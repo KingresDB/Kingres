@@ -168,7 +168,7 @@ export function buildRegistry(): RegistryEntry[] {
       conflictsWith: [
         {
           name: 'timescaledb',
-          text: 'Both take over the planner and utility hooks and both ask to be the first library of shared_preload_libraries.',
+          text: 'Both install planner and utility hooks and must be loaded through shared_preload_libraries; Citus must be the first library, so where both are used citus has to come before timescaledb. Both are refused by KingresDB.',
         },
       ],
       status: 'refused',
@@ -187,7 +187,7 @@ export function buildRegistry(): RegistryEntry[] {
       conflictsWith: [
         {
           name: 'citus',
-          text: 'Both take over the planner and utility hooks and both ask to be the first library of shared_preload_libraries.',
+          text: 'Both install planner and utility hooks and must be loaded through shared_preload_libraries; Citus must be the first library, so where both are used citus has to come before timescaledb. Both are refused by KingresDB.',
         },
       ],
       status: 'refused',

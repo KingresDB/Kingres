@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "75412cdee2133b06"
+const GeneratedRevision = "c21a58e7f2fe6749"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -264,7 +264,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Name: "citus", Summary: "Distributed PostgreSQL (Citus).", Status: "refused", Placement: "everywhere",
 		Description: "Citus: an extension that turns PostgreSQL into a distributed database, with a coordinator and worker nodes, distributed tables, a distributed query executor and a rebalancer. KingresDB refuses it: it does the same job as kingres_shard (sharding), takes the planner, executor and utility hooks of every backend, and would keep its own metadata and topology for the same tables. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with citus_ are refused with it.",
 		ExtensionConflicts: []ExtensionConflict{
-			{Name: "timescaledb", Text: "Both take over the planner and utility hooks and both ask to be the first library of shared_preload_libraries (the documentation of each says so), so they cannot both do their job in one server. Both are refused by KingresDB."},
+			{Name: "timescaledb", Text: "Both install planner and utility hooks and must be loaded through shared_preload_libraries; Citus must be the first library, so where both are used citus has to come before timescaledb. Both are refused by KingresDB."},
 		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
@@ -293,7 +293,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Name: "timescaledb", Summary: "Time-series extension.", Status: "refused", Placement: "everywhere",
 		Description: "TimescaleDB: a time-series extension. It turns a table into a hypertable that is cut into time chunks automatically, with compression, continuous aggregates, retention policies and its own background workers. KingresDB refuses it: it duplicates the time partitioning of KingresDB (kingres_timepart), so two creators of partitions would race, it replaces planner and utility paths with its own chunk catalogue, and a hypertable could not be distributed, referenced or moved. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with timescaledb_ are refused with it.",
 		ExtensionConflicts: []ExtensionConflict{
-			{Name: "citus", Text: "Both take over the planner and utility hooks and both ask to be the first library of shared_preload_libraries (the documentation of each says so), so they cannot both do their job in one server. Both are refused by KingresDB."},
+			{Name: "citus", Text: "Both install planner and utility hooks and must be loaded through shared_preload_libraries; Citus must be the first library, so where both are used citus has to come before timescaledb. Both are refused by KingresDB."},
 			{Name: "pg_partman", Text: "Both create and drop the time partitions of a table with a retention rule (hypertable chunks and native partitions); only one of them should manage a table. Both are refused by KingresDB, which has kingres_timepart for this."},
 		},
 		Classes: []string{"refused"},
