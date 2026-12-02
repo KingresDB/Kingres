@@ -233,6 +233,15 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 - **Merge of origin/kingres-18** (contract 0.37.0 of the main branch, the 0.2.1 texts, the writer lock): the contract stays at the placeholder 0.38.0 with 219 operations (199 of main and the 20 of phase 19), the generated files were regenerated, the CHANGELOG from [0.2.1] down is byte-identical to the tag, the upgrade code writes no managed settings so the writer guard has nothing to move. One test of the janitor of the uploads depended on the date (a fixed fake clock against the real file time) and now reads both from the fake clock.
 - **Verified (Windows host):** `go build` and `go vet ./...` clean; `go test ./...` of the control plane, all packages ok (PostgreSQL-backed tests skip on the host); contract checker (175 paths, 219 operations) passes; `gen-api.mjs --check` and `vue-tsc` clean; web suite 127 files, 2275 tests pass. Not run: the PostgreSQL-backed tests and the cluster tests (owed, see the cluster test list).
 
+
+### The cluster runs after the merge (lane p19c, same day)
+
+- **PostgreSQL-backed packages** (sysdb, upgradesvc, upgradebackend, task) on PG18 and PG19: 164 tests pass on each, none fail (migration 0071, repository, catalog).
+- **Phase 19 cluster suite (`^TestUpgrade`)**: PG18 22 of 25 passed in the full run; PG19 23 of 24 passed in the full run, and the one failure passed 2 of 2 on rerun. The happy run on PG19 in a loop of three: 3 of 3 (the failure with "no trusted release key signed the note" did not come back, so no capture exists for it).
+- **Test 9 in full form** failed on its own input: the database shards by rows only, and a schema cannot be distributed to a group then. It is created with the mode `both` now and passes.
+- **`resumeTask`**: the pause test asserts that `resumeTask` of a paused upgrade answers 422 `unsupported_operation` and the run stays paused (its own request is `resumeUpgrade`). It passes on PG18.
+- **Stuck standby (PG18 only, intermittent)**: test 12 once and the write-load test twice ended after 12 minutes in "Wait for server 127.0.0.2: the standbys of group(s) 0 are not ready". Capture in every case: the standby of group 0 is `creating` with no slot and no copy running, `standby.reconcile` is `running` with an empty step, and the create call of the old leader was cancelled when the leader's own server restarted. This is the known issue of 0.2.1 (a standby that stays `creating` after the restart of a primary), in the standby and task engine of the main branch, and a separate line investigates it. The run does what the design says: it waits and then pauses with the action.
+- **Not evidence:** two failures were caused by a watcher of mine that sent a quit signal to a leader that was only slow (one run of the write-load loop, and the failover test of group 0 on PG19, which then passed twice). No such watcher is used any more.
 ---
 
 ## 2026-12-01 (branch p19-upgrade), eighteenth part: the final check waits for standbys that the leader is rebuilding
