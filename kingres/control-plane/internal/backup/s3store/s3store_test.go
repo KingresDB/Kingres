@@ -413,3 +413,21 @@ func TestAnObjectWrittenByPartsHasItsDigestOnStatAndOnGet(t *testing.T) {
 	}
 	rc.Close()
 }
+
+// L5 of the review: an IfAbsent write is refused by the store itself (If-None-Match: *), so a pusher that passed the check in front of it while another one wrote cannot overwrite.
+func TestAnIfAbsentWriteIsRefusedByTheStoreWhenTheObjectAppearedAfterTheCheck(t *testing.T) {
+	f := newFakeS3(t)
+	s := newStore(t, f, nil)
+	ctx := context.Background()
+	if _, err := s.Put(ctx, "once", strings.NewReader("first"), repo.PutOptions{IfAbsent: true}); err != nil {
+		t.Fatal(err)
+	}
+	// the write that the check let through: the check is skipped by writing the object straight into the store between the check and the write
+	f.store("once2", []byte("other"), nil)
+	if _, err := s.putWhole(ctx, "once2", []byte("mine"), repo.PutOptions{IfAbsent: true}); !errors.Is(err, repo.ErrExist) {
+		t.Fatalf("the second writer: %v", err)
+	}
+	if got := f.objects["once2"].data; string(got) != "other" {
+		t.Fatalf("the first writer was overwritten: %q", got)
+	}
+}

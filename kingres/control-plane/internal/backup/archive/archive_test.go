@@ -316,3 +316,19 @@ func (e endlessStore) Get(ctx context.Context, key string) (io.ReadCloser, repo.
 	}()
 	return pr, repo.ObjectInfo{Key: key, Size: e.size, Meta: e.meta}, nil
 }
+
+// L4 of the review: the bytes that are sent are the bytes that were digested; a file that changed in between is not kept under the digest of the other bytes.
+func TestPushRefusesAFileThatChangedAfterItWasDigested(t *testing.T) {
+	ctx := context.Background()
+	st := repo.NewMemStore()
+	a := Archive{Store: st, Lineage: lin, Compression: Gzip}
+	src := writeSeg(t, t.TempDir(), seg1, segment(1))
+	betweenDigestAndUpload = func() { _ = os.WriteFile(src, segment(2), 0o600) }
+	defer func() { betweenDigestAndUpload = func() {} }()
+	if _, err := a.Push(ctx, src, seg1); !errors.Is(err, repo.ErrChecksum) {
+		t.Fatalf("%v", err)
+	}
+	if objs, _ := st.List(ctx, repo.ArchivePrefix(lin)); len(objs) != 0 {
+		t.Fatalf("an object that does not match its digest was kept: %v", objs)
+	}
+}

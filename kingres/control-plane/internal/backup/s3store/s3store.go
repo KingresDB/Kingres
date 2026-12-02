@@ -397,8 +397,16 @@ func (s *Store) putWhole(ctx context.Context, key string, body []byte, o repo.Pu
 	if err != nil {
 		return repo.ObjectInfo{}, err
 	}
+	if o.IfAbsent {
+		// the store refuses the write itself when the object is there (412); a store that does not know the header ignores it and the check before the write is what is left
+		h.Set("If-None-Match", "*")
+	}
 	resp, err := s.do(ctx, req{method: http.MethodPut, key: key, header: h, body: body})
 	if err != nil {
+		var se *Error
+		if o.IfAbsent && errors.As(err, &se) && se.Status == http.StatusPreconditionFailed {
+			return repo.ObjectInfo{}, fmt.Errorf("%w: %s", repo.ErrExist, key)
+		}
 		return repo.ObjectInfo{}, err
 	}
 	defer resp.Body.Close()

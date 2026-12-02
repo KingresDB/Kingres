@@ -227,6 +227,8 @@ func (f *fakeS3) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.store(key, so.data, meta)
 		fmt.Fprint(w, `<CopyObjectResult><ETag>"x"</ETag></CopyObjectResult>`)
+	case r.Method == "PUT" && r.Header.Get("If-None-Match") == "*" && f.objects[key] != nil:
+		xmlErr(w, 412, "PreconditionFailed", "the object exists")
 	case r.Method == "PUT":
 		f.store(key, body, metaOf(r.Header))
 		sum := md5.Sum(f.objects[key].data) //nolint:gosec // see the import

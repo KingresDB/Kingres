@@ -307,6 +307,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 	var out map[string]any
 	var created catalog.Repository
 	var startSync bool
+	var sealedID int64 // the key file sealed in this call, until the row that it belongs to is committed
 	err = s.Sys(ctx, func(c *pgx.Conn) error {
 		tx, err := c.Begin(ctx)
 		if err != nil {
@@ -329,6 +330,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 			if err := s.creds().Put(r.ID, gen, keys); err != nil {
 				return fmt.Errorf("sealing the key of the repository on this server: %w", err)
 			}
+			sealedID = r.ID
 			salt := make([]byte, 16)
 			if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 				return err
@@ -368,10 +370,15 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 		if err := tx.Commit(ctx); err != nil {
 			return fail(err)
 		}
+		sealedID = 0 // the row is there: the file is its key
 		created, err = catalog.GetRepository(ctx, c, r.ID)
 		return err
 	})
 	if err != nil {
+		if sealedID != 0 {
+			// the transaction did not commit (whatever the way it failed): no row names this key file, and the only copy of a key that nothing can use is not kept
+			_ = s.creds().Remove(sealedID)
+		}
 		return nil, err
 	}
 	out = repositoryJSON(created)

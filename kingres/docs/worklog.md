@@ -7,7 +7,7 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
-## 2026-12-02 (branch p22-impl): phase 22, the fixes of the independent review of 2026-12-02 (four high, eleven medium, four low findings; design 29a; contract 0.42.0 placeholder)
+## 2026-12-02 (branch p22-impl): phase 22, the fixes of the independent review of 2026-12-02 (four high, eleven medium, ten low findings; design 29a; contract 0.42.0 placeholder)
 
 ### What was done
 

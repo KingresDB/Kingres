@@ -116,6 +116,9 @@ func (a Archive) Has(ctx context.Context, name, plain string) (bool, error) {
 	return plain == "" || oi.Meta[metaPlainSHA] == plain, nil
 }
 
+// betweenDigestAndUpload is a place for a test to change the file after it was digested.
+var betweenDigestAndUpload = func() {}
+
 // Push stores the file at srcPath as the WAL file name. The name is validated against the forms PostgreSQL archives before any key is built.
 func (a Archive) Push(ctx context.Context, srcPath, name string) (PushResult, error) {
 	w, err := repo.ParseWALName(name)
@@ -134,6 +137,7 @@ func (a Archive) Push(ctx context.Context, srcPath, name string) (PushResult, er
 		return PushResult{}, fmt.Errorf("reading %s: %w", name, err)
 	}
 	key := repo.ArchiveKey(a.Lineage, w, ext)
+	betweenDigestAndUpload()
 	for attempt := 0; attempt < 2; attempt++ {
 		switch oi, err := a.existing(ctx, w); {
 		case err == nil:
@@ -148,11 +152,17 @@ func (a Archive) Push(ctx context.Context, srcPath, name string) (PushResult, er
 		if err != nil {
 			return PushResult{}, err
 		}
-		body, closeBody := a.encode(f)
+		// what is sent is hashed on the way: a file that changed after it was digested is not kept under the digest of the other bytes
+		sent := sha256.New()
+		body, closeBody := a.encode(io.TeeReader(f, sent))
 		_, perr := a.Store.Put(ctx, key, body, repo.PutOptions{IfAbsent: true,
 			Meta: map[string]string{metaPlainSHA: plain, metaPlainLen: strconv.FormatInt(size, 10), metaCompress: nonEmpty(a.Compression)}})
 		closeBody()
 		_ = f.Close()
+		if perr == nil && hex.EncodeToString(sent.Sum(nil)) != plain {
+			_ = a.Store.Delete(ctx, key)
+			return PushResult{}, fmt.Errorf("%w: %s changed while it was pushed", repo.ErrChecksum, name)
+		}
 		switch {
 		case perr == nil:
 			return PushResult{Key: key, Bytes: size}, nil
@@ -173,7 +183,7 @@ func nonEmpty(s string) string {
 }
 
 // encode returns the body to upload: the file itself, or its gzip stream produced as it is read.
-func (a Archive) encode(f *os.File) (io.Reader, func()) {
+func (a Archive) encode(f io.Reader) (io.Reader, func()) {
 	if a.Compression != Gzip {
 		return f, func() {}
 	}
