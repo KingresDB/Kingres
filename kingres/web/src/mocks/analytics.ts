@@ -13,6 +13,7 @@ import { isoSeconds, splitIso, type DurationUnit } from '@/lib/analytics'
 import { accepted, noContent, ok, paginate, problem, validationFailed, type Handler } from './http'
 import type { OperationId } from '@/api/operations.generated'
 import { COLUMN_DEFS, columnDefsOf, partitionsOf, setPartitionList } from './tables'
+import { tableSnapshotCount } from './tablesnaps'
 import { createTask, mockConfig, nowIso, tickTasks, type DbRec, type MockState } from './state'
 
 type S = components['schemas']
@@ -166,6 +167,12 @@ function columnarStats(p: S['TablePartition'][]): S['ColumnarStats'] | null {
 
 /** A table with what 0.18.0 adds: its `storage`, and the time key, policy and default partition of its `partitioning`. */
 export function describeTable(s: MockState, rec: DbRec, t: Table): Table {
+  const n = tableSnapshotCount(s, rec.info.name, t.schema, t.name)
+  const base = describeTableBase(s, rec, t)
+  return n > 0 ? { ...base, snapshotCount: n } : base
+}
+
+function describeTableBase(s: MockState, rec: DbRec, t: Table): Table {
   const a = analyticsOf(s)
   if (!t.partitioning) {
     return {

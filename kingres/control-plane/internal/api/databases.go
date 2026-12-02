@@ -162,6 +162,8 @@ type Table struct {
 	Partitioning *TablePartitioning `json:"partitioning,omitempty"`
 	// Storage is the storage format (contract 0.17.0, optional); null when it is not known.
 	Storage *TableStorage `json:"storage,omitempty"`
+	// SnapshotCount is the number of snapshots of the table in any state but failed; absent when there is none (contract 0.43.0).
+	SnapshotCount int `json:"snapshotCount,omitempty"`
 	// Operation is the long operation that runs on the table now (contract 0.32.0); null when there is none.
 	Operation *TableOperation `json:"operation"`
 }

@@ -158,9 +158,11 @@ func (o *Ops) StartTask(ctx context.Context, kind, subjType, subjID string, inpu
 	if eng == nil {
 		return task.Task{}, problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
 	}
-	// A task that changes the structure or the distribution of a table is refused while the table has snapshots (phase 23, 14.5).
-	if err := o.refuseWhileTableSnapshots(ctx, kind, subjType, subjID); err != nil {
-		return task.Task{}, err
+	// A task that changes the structure or the distribution of a table is refused while the table has snapshots (phase 23, 14.5), unless the request asked for them to be deleted.
+	if !deleteSnapshotsAsked(ctx) {
+		if err := o.refuseWhileTableSnapshots(ctx, kind, subjType, subjID); err != nil {
+			return task.Task{}, err
+		}
 	}
 	// A table task waits while a database export runs in its database (the catalog, the schema and the data must not be taken at different structural states).
 	if tableTaskKind(kind) {
@@ -168,6 +170,12 @@ func (o *Ops) StartTask(ctx context.Context, kind, subjType, subjID string, inpu
 		o.dbTaskMu.Lock()
 		defer o.dbTaskMu.Unlock()
 		if err := o.exportRunning(ctx, subjType, subjID); err != nil {
+			return task.Task{}, err
+		}
+	}
+	if deleteSnapshotsAsked(ctx) {
+		// The last thing before the task is submitted, so that a request that is refused for another reason deletes nothing.
+		if _, err := o.deleteTableSnapshotsFor(ctx, kind, subjType, subjID, actor); err != nil {
 			return task.Task{}, err
 		}
 	}

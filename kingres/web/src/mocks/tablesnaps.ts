@@ -45,7 +45,12 @@ function paramsOf(c: Ctx): { db: string; schema: string; table: string } {
 }
 
 /** The table of the mock catalog; a table that is not there is 404. */
-function tableOr404(c: Ctx): { bytes: number; rows: number; distributed: boolean } {
+function tableOr404(c: Ctx): {
+  bytes: number
+  rows: number
+  klass: 'ordinary' | 'reference' | 'distributed'
+  unsupported: string
+} {
   const { db, schema, table } = paramsOf(c)
   const rec = c.s.databases.find((d) => d.info.name === db)
   if (!rec) throw problem('not_found', `Database "${db}" does not exist.`)
@@ -54,7 +59,18 @@ function tableOr404(c: Ctx): { bytes: number; rows: number; distributed: boolean
   return {
     bytes: t.sizeBytes ?? 4 * MiB,
     rows: t.estimatedRows ?? 1000,
-    distributed: t.classes.some((k) => k === 'distributed' || k === 'reference'),
+    klass: t.classes.includes('distributed')
+      ? 'distributed'
+      : t.classes.includes('reference')
+        ? 'reference'
+        : 'ordinary',
+    unsupported: t.classes.includes('ledger')
+      ? 'ledger'
+      : t.partitioning
+        ? 'partitioned'
+        : t.storage?.accessMethod === 'columnar'
+          ? 'columnar'
+          : '',
   }
 }
 
@@ -84,10 +100,15 @@ function planOf(c: Ctx): S['TableSnapshotPlan'] {
   const t = tableOr404(c)
   const limits = limitsOf(c)
   const refusals: S['GoBackNote'][] = []
-  if (t.distributed)
+  if (t.unsupported === 'ledger')
+    refusals.push({
+      code: 'table_is_ledger',
+      detail: `${schema}.${table} is under ledger control: a ledger table is never copied or reloaded.`,
+    })
+  else if (t.unsupported !== '')
     refusals.push({
       code: 'table_not_supported',
-      detail: `${schema}.${table} is a distributed table; the cut across the groups that a snapshot of it needs is built in the next increment of this phase.`,
+      detail: `${schema}.${table} is a ${t.unsupported} table; a snapshot of it is not built yet.`,
     })
   if (limits.count >= limits.maxPerTable)
     refusals.push({
@@ -103,10 +124,10 @@ function planOf(c: Ctx): S['TableSnapshotPlan'] {
     database: db,
     schema,
     table,
-    tableClass: t.distributed ? 'distributed' : 'ordinary',
+    tableClass: t.unsupported !== '' ? 'other' : t.klass,
     rows: t.rows,
     bytes: t.bytes,
-    cut: 'statement',
+    cut: t.klass === 'distributed' ? 'barrier' : 'statement',
     snapshots: limits.count,
     limits,
     warnings:
@@ -162,7 +183,7 @@ function create(c: Ctx): ReturnType<typeof accepted> {
           label: b.label ?? '',
           note: b.note ?? '',
           state: 'ready',
-          tableClass: 'ordinary',
+          tableClass: plan.tableClass === 'other' ? 'ordinary' : plan.tableClass,
           snapshotTable: `t${id}_0123456789ab`,
           rows: plan.rows,
           bytes: plan.bytes,
@@ -249,4 +270,69 @@ export function tableSnapshotHandlers(): Partial<Record<OperationId, Handler>> {
     updateTableSnapshot: (c) => ok(update(c)),
     deleteTableSnapshot: (c) => remove(c),
   }
+}
+
+/** The snapshots that hold a table (any state but failed or deleting), for the refusal of 14.5 and the count of the table. */
+function holdingSnapshots(
+  s: MockState,
+  db: string,
+  schema: string,
+  table: string,
+): TableSnapshot[] {
+  return tableSnapshotsOf(s, db, schema, table).filter(
+    (x) => x.state !== 'failed' && x.state !== 'deleting',
+  )
+}
+
+/** The number of snapshots of a table, for `Table.snapshotCount` (absent when there is none). */
+export function tableSnapshotCount(
+  s: MockState,
+  db: string,
+  schema: string,
+  table: string,
+): number {
+  return tableSnapshotsOf(s, db, schema, table).filter((x) => x.state !== 'failed').length
+}
+
+// The operations that change the structure or the distribution of a table (design 14.5): refused with 409 `table_has_snapshots` while the table has a snapshot, unless the request says
+// `deleteSnapshots` (a member of the body, or a query parameter for the requests that have none); then the snapshots are deleted when the operation is accepted.
+const STRUCTURE_OPERATIONS: OperationId[] = [
+  'distributeTable',
+  'undistributeTable',
+  'alterTableDistribution',
+  'createTablePartition',
+  'attachTablePartition',
+  'detachTablePartition',
+  'dropTablePartition',
+  'setTableStorage',
+  'setPartitionStorage',
+]
+
+export function withTableSnapshotGuards(
+  h: Partial<Record<OperationId, Handler>>,
+): Partial<Record<OperationId, Handler>> {
+  const out = { ...h }
+  for (const id of STRUCTURE_OPERATIONS) {
+    const inner = h[id]
+    if (!inner) continue
+    out[id] = (c) => {
+      const { db, schema, table } = paramsOf(c)
+      const held = holdingSnapshots(c.s, db, schema, table)
+      if (held.length === 0 || c.url.searchParams.get('dryRun') === 'true') return inner(c)
+      const body = (c.body ?? {}) as { deleteSnapshots?: unknown }
+      const opted =
+        body.deleteSnapshots === true || c.url.searchParams.get('deleteSnapshots') === 'true'
+      if (!opted)
+        throw problem(
+          'table_has_snapshots',
+          `The table has snapshots (${held.map((x) => x.id).join(', ')}): a snapshot is a copy with the structure the table has now, and this operation changes it. Delete the snapshots first.`,
+        )
+      const result = inner(c)
+      c.s.tableSnapshots![key(db, schema, table)] = tableSnapshotsOf(c.s, db, schema, table).filter(
+        (x) => !held.includes(x),
+      )
+      return result
+    }
+  }
+  return out
 }

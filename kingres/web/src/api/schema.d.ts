@@ -6685,6 +6685,8 @@ export interface components {
              * @description Table size over all shards (primary copies); null when not available.
              */
             sizeBytes: number | null;
+            /** @description Added in 0.43.0 (phase 23), optional. The snapshots of the table in any state but `failed`; absent when there is none. */
+            snapshotCount?: number;
             /** @description Added in 0.32.0, optional. The long operation that runs on the table now; null when there is none. */
             operation?: components["schemas"]["TableOperation"] | null;
             /** @description Added in 0.14.0, optional. How the user partitioned the table (a user-partitioned distributed table is also `distributed`); null when it is not partitioned. */
@@ -6769,6 +6771,11 @@ export interface components {
             distributionColumn?: string;
             /** @description Existing distributed table whose colocation group to join; null creates or reuses a group by column type. */
             colocateWith?: components["schemas"]["TableRef"] | null;
+            /**
+             * @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
             /** @description Added in 0.14.0. Bucket count of a new colocation group; ignored with `colocateWith`. Default: the database setting. */
             bucketCount?: number;
             mode?: components["schemas"]["TableChangeMode"];
@@ -6799,6 +6806,11 @@ export interface components {
             bucketCount?: number;
             /** @description A table whose colocation group to join, `default` (a group of the same type and bucket count) or `none` (a group of its own). */
             colocateWith?: components["schemas"]["TableRef"] | ("default" | "none");
+            /**
+             * @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
             /**
              * @description Change the tables of the colocation group together (blocking mode only).
              * @default false
@@ -6985,15 +6997,31 @@ export interface components {
             bound: string;
             /** @default false */
             ifNotExists?: boolean;
+            /**
+             * @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
         };
         /** @description Added in 0.14.0. */
         AttachTablePartitionRequest: {
             table: components["schemas"]["TableRef"];
             /** @description The text that follows `FOR VALUES`, or `DEFAULT`. */
             bound: string;
+            /**
+             * @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
         };
         /** @description Added in 0.14.0. Reserved for options; the body may be absent. */
-        DetachTablePartitionRequest: Record<string, never>;
+        DetachTablePartitionRequest: {
+            /**
+             * @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
+        };
         /**
          * @description `active` normal; `moving` being copied to another group; `orphan` left-over shard awaiting deferred cleanup; `splitting` (0.15.0) being replaced by buckets of a larger modulus. Clients must tolerate other values.
          * @enum {string}
@@ -7824,6 +7852,11 @@ export interface components {
             compressionLevel?: number;
             stripeRowCount?: number;
             chunkRowCount?: number;
+            /**
+             * @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
         };
         /** @description Added in 0.17.0. The request of `setTableStorage`, plus a sort order. */
         PartitionStorageRequest: components["schemas"]["TableStorageRequest"] & {
@@ -8958,7 +8991,7 @@ export interface components {
             schema: string;
             table: string;
             /**
-             * @description `other` is a table that cannot be snapshotted (a partition, a foreign, unlogged or temporary table, a table of an extension, a user-partitioned or columnar table in this revision).
+             * @description `other` is a table that cannot be snapshotted (a partition, a foreign, unlogged or temporary table, a table of an extension, a user-partitioned or columnar table in this revision). A distributed table needs kingres_shard 0.11 on every group (409 `extension_version_required`).
              * @enum {string}
              */
             tableClass: "ordinary" | "reference" | "distributed" | "other";
@@ -8973,10 +9006,10 @@ export interface components {
              */
             bytes: number;
             /**
-             * @description How the copy is consistent: one statement at `READ COMMITTED` (the only cut of an ordinary table).
+             * @description How the copy is consistent: `statement` is one statement at `READ COMMITTED` (an ordinary or a reference table); `barrier` is the cut across the groups of a distributed table (the commit barrier is raised for milliseconds, a `REPEATABLE READ` snapshot is taken on every group and each group copies its own rows).
              * @enum {string}
              */
-            cut: "statement";
+            cut: "statement" | "barrier";
             /** @description The snapshots the table has now. */
             snapshots: number;
             limits: components["schemas"]["TableSnapshotLimits"];
@@ -12341,6 +12374,8 @@ export interface components {
         TableName: string;
         /** @description Name of a user partition (added in 0.14.0). */
         PartitionName: string;
+        /** @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot. */
+        DeleteSnapshots: boolean;
         /** @description Added in 0.17.0. When true, only check the request and answer what it would do (200 `TableStoragePreview`); no task is started. Default false. */
         DryRunStorage: boolean;
         /** @description Identifier of a run of a time-partitioning policy (added in 0.17.0). */
@@ -14225,6 +14260,8 @@ export interface operations {
                 targetGroupId?: number;
                 mode?: components["schemas"]["TableChangeMode"];
                 dependentViews?: components["schemas"]["DependentViews"];
+                /** @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot. */
+                deleteSnapshots?: components["parameters"]["DeleteSnapshots"];
             };
             header?: never;
             path: {
@@ -14663,7 +14700,10 @@ export interface operations {
     };
     dropTablePartition: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Added in 0.43.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot. */
+                deleteSnapshots?: components["parameters"]["DeleteSnapshots"];
+            };
             header?: never;
             path: {
                 /** @description Database name. */
@@ -14680,6 +14720,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

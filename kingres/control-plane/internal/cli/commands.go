@@ -162,11 +162,11 @@ var specs = []Spec{
 	{Name: "table related", Short: "tables linked by foreign keys that a distribution would include", Op: "listRelatedTables", Args: []ArgSpec{tableArg}, Flags: []FlagSpec{qs("column", "distributionColumn", "the distribution column that is meant")}},
 	{Name: "table distribute", Short: "distribute a table by hash of a column", Op: "distributeTable", Async: true, Args: []ArgSpec{tableArg}, Fixed: map[string]any{"method": "hash"},
 		Flags: []FlagSpec{{Name: "column", Body: "distributionColumn", Kind: "string", Help: "column to hash", Required: true}, bf("buckets", "bucketCount", "int", "bucket count of a new colocation group"),
-			bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("colocate-with", "colocateWith", "json", `a table to join: {"schema":"s","table":"t"} or @file`)}},
+			bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("colocate-with", "colocateWith", "json", `a table to join: {"schema":"s","table":"t"} or @file`), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "table reference", Short: "make a table a reference table (a full copy on every server)", Op: "distributeTable", Async: true, Args: []ArgSpec{tableArg}, Fixed: map[string]any{"method": "reference"},
-		Flags: []FlagSpec{bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate")}},
+		Flags: []FlagSpec{bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "table undistribute", Short: "make a distributed or reference table a plain table again", Op: "undistributeTable", Async: true, Args: []ArgSpec{tableArg}, Confirm: "undistribute the table %s",
-		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qs("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys")}},
+		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qs("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys"), qs("delete-snapshots", "deleteSnapshots", "true: delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 
 	// Rebalance and buckets.
 	{Name: "rebalance status", Short: "whether a rebalance is needed or running", Op: "getRebalanceStatus",
@@ -271,7 +271,7 @@ var specs = []Spec{
 	{Name: "table partitions", Short: "partitions of a table", Op: "listTablePartitions", Args: []ArgSpec{tableArg}},
 	{Name: "table alter", Short: "change the distribution column, the bucket count or the colocation of a table", Op: "alterTableDistribution", Async: true, Args: []ArgSpec{tableArg},
 		Flags: []FlagSpec{bf("column", "distributionColumn", "string", "new distribution column"), bf("buckets", "bucketCount", "int", "new bucket count"), bf("colocate-with", "colocateWith", "json", `a table {"schema":"s","table":"t"}, "default" or "none"`),
-			bf("cascade-colocated", "cascadeToColocated", "bool", "change the colocated tables together (blocking mode)"), bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate")}},
+			bf("cascade-colocated", "cascadeToColocated", "bool", "change the colocated tables together (blocking mode)"), bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "instance list", Short: "PostgreSQL instances of the server the CLI talks to", Op: "listThisServerInstances"},
 	{Name: "instance show", Short: "one instance of this server", Op: "getThisServerInstance", Args: []ArgSpec{{Name: "INSTANCE-ID", Path: "instanceId"}}},
 	{Name: "instance start", Short: "start a stopped instance of this server", Op: "startThisServerInstance", Async: true, Args: []ArgSpec{{Name: "INSTANCE-ID", Path: "instanceId"}}},

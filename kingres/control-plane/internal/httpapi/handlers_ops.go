@@ -444,7 +444,7 @@ func (s *Server) distributeTable(c *call, w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	t, err := o.StartTask(r.Context(), ops.KindTableDistribute, "table", db+"/"+schema+"."+table, in, c.session.Username)
+	t, err := o.StartTask(ops.WithDeleteSnapshots(r.Context(), req.DeleteSnapshots), ops.KindTableDistribute, "table", db+"/"+schema+"."+table, in, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}

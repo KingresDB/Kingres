@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -158,6 +160,26 @@ func TestIntegrationTableSnapshotFailureAndTheStructureRefusal(t *testing.T) {
 	}
 	if err := o.refuseWhileTableSnapshots(ctx, "table.alter", "table", "shop/public.items"); err != nil {
 		t.Errorf("another table: %v", err)
+	}
+	// The opt-in deleteSnapshots (choice 75): the snapshots of that table are deleted, the table is dropped and the row is gone, and nothing of another table or kind is touched.
+	if n, err := o.deleteTableSnapshotsFor(ctx, "table.import", "table", "shop/public.orders", "su2"); err != nil || n != 0 {
+		t.Errorf("a kind that does not change the structure deleted %d: %v", n, err)
+	}
+	if n, err := o.deleteTableSnapshotsFor(ctx, "table.alter", "table", "shop/public.items", "su2"); err != nil || n != 0 {
+		t.Errorf("another table deleted %d: %v", n, err)
+	}
+	if n, err := o.deleteTableSnapshotsFor(ctx, "table.alter", "table", "shop/public.orders", "su2"); err != nil || n != 1 {
+		t.Fatalf("the opt-in deleted %d: %v", n, err)
+	}
+	var left int
+	if err := sys.QueryRow(ctx, "SELECT count(*) FROM kingres_cp.table_snapshot WHERE database_name = 'shop' AND table_name = 'orders' AND state <> 'failed'").Scan(&left); err != nil || left != 0 {
+		t.Errorf("rows left: %d %v", left, err)
+	}
+	if err := d.QueryRow(ctx, "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'kingres_snapshot'").Scan(&left); err != nil || left != 0 {
+		t.Errorf("snapshot tables left: %d %v", left, err)
+	}
+	if err := o.refuseWhileTableSnapshots(ctx, "table.alter", "table", "shop/public.orders"); err != nil {
+		t.Errorf("the table is still held after the opt-in: %v", err)
 	}
 	// The drop of a database takes the rows of its snapshots with it.
 	exec1(t, sys, `INSERT INTO kingres_cp.table_snapshot (database_name, schema_name, table_name, state, table_class, snapshot_table, signature, bound_table_oid, taken_by) VALUES ('gone', 'public', 't', 'ready', 'ordinary', 't1_x', 'x', 1, 'su2')`)
@@ -340,4 +362,64 @@ func TestIntegrationGoBackRebuildsTheTableSnapshots(t *testing.T) {
 		t.Fatalf("the delete: %s %+v", got.State, got.Error)
 	}
 	o.wg.Wait()
+}
+
+// The version check of a distributed table's snapshot (14.3, 15.3): kingres_shard 0.11 on every group. The functions of the extension are stood in for by a schema of the same
+// names in the test database, so the check is run against the answers it must read: no extension at all, a group on an older version, a group that cannot be asked, all current.
+func TestIntegrationShardVersionFinding(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	note, err := c.o.shardVersionFinding(ctx, "shop")
+	if err != nil || note == nil || note.Code != string(problem.ExtensionVersionRequired) || !strings.Contains(note.Detail, "(not installed)") || !strings.Contains(note.Detail, "0.11") {
+		t.Fatalf("no extension: %+v %v", note, err)
+	}
+	d := c.in[11].Connect(t, "shop")
+	defer func() { _ = d.Close(ctx) }()
+	exec1(t, d, `CREATE SCHEMA kingres`)
+	exec1(t, d, `CREATE TABLE kingres.stub_versions (node_id int, group_id int, version text)`)
+	exec1(t, d, `CREATE FUNCTION kingres.node_extension_versions() RETURNS TABLE (node_id int, group_id int, version text) LANGUAGE sql AS 'SELECT node_id, group_id, version FROM kingres.stub_versions'`)
+	// the extension has the version function and not the cut: it is older
+	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note == nil || note.Code != string(problem.ExtensionVersionRequired) {
+		t.Fatalf("the cut is missing: %+v %v", note, err)
+	}
+	exec1(t, d, `CREATE FUNCTION kingres.copy_table_cut(a regclass, b regclass, n int DEFAULT 3) RETURNS TABLE (node_id int, group_id int, rows_copied bigint) LANGUAGE sql AS 'SELECT 1, 0, 0::bigint WHERE false'`)
+	exec1(t, d, `INSERT INTO kingres.stub_versions VALUES (1, 0, '0.11'), (2, 1, '0.11'), (3, 2, '0.12')`)
+	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note != nil {
+		t.Fatalf("every group is current: %+v %v", note, err)
+	}
+	exec1(t, d, `UPDATE kingres.stub_versions SET version = '0.10' WHERE node_id = 2`)
+	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note == nil || !strings.Contains(note.Detail, "group 1 (node 2) runs kingres_shard 0.10") || strings.Contains(note.Detail, "node 1") {
+		t.Fatalf("an older group is named: %+v %v", note, err)
+	}
+	exec1(t, d, `UPDATE kingres.stub_versions SET version = NULL WHERE node_id = 3`)
+	if note, err = c.o.shardVersionFinding(ctx, "shop"); err != nil || note == nil || !strings.Contains(note.Detail, "group 2 (node 3) could not be asked") || !strings.Contains(note.Detail, "group 1 (node 2)") {
+		t.Fatalf("a group that cannot be asked is named with the old one: %+v %v", note, err)
+	}
+}
+
+// A partitioned table has no storage of its own: its size in the facts is the size of its leaves, and the facts say whether its partitions are partitioned again.
+func TestIntegrationTableFactsOfPartitionedTable(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	d := c.in[11].Connect(t, "shop")
+	defer func() { _ = d.Close(ctx) }()
+	exec1(t, d, `CREATE TABLE events (id int, at date) PARTITION BY RANGE (at)`)
+	exec1(t, d, `CREATE TABLE events_a PARTITION OF events FOR VALUES FROM ('2026-01-01') TO ('2026-07-01')`)
+	exec1(t, d, `CREATE TABLE events_b PARTITION OF events FOR VALUES FROM ('2026-07-01') TO ('2027-01-01') PARTITION BY HASH (id)`)
+	exec1(t, d, `CREATE TABLE events_b0 PARTITION OF events_b FOR VALUES WITH (MODULUS 1, REMAINDER 0)`)
+	exec1(t, d, `INSERT INTO events SELECT g, '2026-02-01' FROM generate_series(1, 2000) g`)
+	var f tsFacts
+	if err := c.o.asServiceRO(ctx, "shop", func(tx pgx.Tx) error {
+		var err error
+		f, err = readTableFacts(ctx, tx, "public", "events")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if f.Kind != "p" || f.Total <= 0 || f.Heap <= 0 || !f.Nested || !f.userPartitioned() || f.planClass("public") != tsClassOther {
+		t.Fatalf("the facts: %+v", f)
+	}
+	if got := f.refusals("public", "events"); len(got) != 1 || got[0].Code != string(problem.TableNotSupported) {
+		t.Fatalf("the refusal: %v", got)
+	}
 }

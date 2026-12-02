@@ -103,11 +103,10 @@ describe('the snapshots of a table on the mock API', () => {
     expect((await endpoints.listTableSnapshots(db, t.schema, t.name)).items).toEqual([])
   })
 
-  it('refuses a distributed table and the second snapshot over the limit', async () => {
+  it('refuses a ledger table and the second snapshot over the limit', async () => {
     await enable({ maxPerTable: 1 })
-    const d = await distributed()
-    await expect(endpoints.createTableSnapshot(db, d.schema, d.name, {})).rejects.toMatchObject({
-      code: 'table_not_supported',
+    await expect(endpoints.createTableSnapshot(db, 'public', 'orders', {})).rejects.toMatchObject({
+      code: 'table_is_ledger',
     })
     const t = await ordinary()
     await finished((await endpoints.createTableSnapshot(db, t.schema, t.name, {})).id)
@@ -117,6 +116,50 @@ describe('the snapshots of a table on the mock API', () => {
     await expect(endpoints.getTableSnapshot(db, t.schema, t.name, 99999)).rejects.toMatchObject({
       code: 'not_found',
     })
+  })
+})
+
+describe('the cluster classes of table, and the structure operations beside snapshots', () => {
+  beforeEach(async () => {
+    await signInAs(createPinia())
+    mockConfig.taskDurationMs = 60
+    await enable()
+  })
+
+  it('plans a distributed table with the barrier cut and a reference table with the statement', async () => {
+    const d = await distributed()
+    const plan = await endpoints.getTableSnapshotPlan(db, d.schema, d.name)
+    expect(plan.tableClass).toBe('distributed')
+    expect(plan.cut).toBe('barrier')
+    expect(plan.refusals).toEqual([])
+    const ref = await endpoints.getTableSnapshotPlan(db, 'public', 'countries')
+    expect(ref.tableClass).toBe('reference')
+    expect(ref.cut).toBe('statement')
+    const task = await endpoints.createTableSnapshot(db, d.schema, d.name, { label: 'cut' })
+    await finished(task.id)
+    const s = (await endpoints.listTableSnapshots(db, d.schema, d.name)).items[0]
+    expect(s?.tableClass).toBe('distributed')
+  })
+
+  it('counts the snapshots on the table, refuses the structure operations, and deletes them on request', async () => {
+    const d = await ordinary()
+    expect((await endpoints.getTable(db, d.schema, d.name)).snapshotCount).toBeUndefined()
+    await finished((await endpoints.createTableSnapshot(db, d.schema, d.name, {})).id)
+    expect((await endpoints.getTable(db, d.schema, d.name)).snapshotCount).toBe(1)
+    const request = { method: 'reference' as const }
+    await expect(endpoints.distributeTable(db, d.schema, d.name, request)).rejects.toMatchObject({
+      code: 'table_has_snapshots',
+    })
+    await expect(
+      endpoints.alterTableDistribution(db, d.schema, d.name, { bucketCount: 256 }),
+    ).rejects.toMatchObject({ code: 'table_has_snapshots' })
+    const t = await endpoints.distributeTable(db, d.schema, d.name, {
+      ...request,
+      deleteSnapshots: true,
+    })
+    expect(t.kind).toBe('table.distribute')
+    expect((await endpoints.listTableSnapshots(db, d.schema, d.name)).items).toEqual([])
+    expect((await endpoints.getTable(db, d.schema, d.name)).snapshotCount).toBeUndefined()
   })
 })
 

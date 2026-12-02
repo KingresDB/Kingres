@@ -12,7 +12,7 @@ import { analyticsHandlers, describePartitions, describeTable, explainPlan } fro
 import { transferHandlers } from './transfer'
 import { cloneSnapshotHandlers } from './clonesnap'
 import { snapshotHandlers } from './snapshots'
-import { tableSnapshotHandlers } from './tablesnaps'
+import { tableSnapshotHandlers, withTableSnapshotGuards } from './tablesnaps'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
@@ -3359,9 +3359,9 @@ export function createHandlers(): HttpHandler[] {
     },
   }
 
-  return (Object.entries(withFeatureLocks(h)) as [OperationId, Handler][]).map(([id, fn]) =>
-    register(id, fn),
-  )
+  return (
+    Object.entries(withTableSnapshotGuards(withFeatureLocks(h))) as [OperationId, Handler][]
+  ).map(([id, fn]) => register(id, fn))
 }
 
 // Re-exported for tests that want to inspect derived data without going through HTTP.

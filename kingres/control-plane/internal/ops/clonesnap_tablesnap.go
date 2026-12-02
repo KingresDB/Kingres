@@ -126,6 +126,11 @@ type tsFacts struct {
 	Class       string
 	Ledger      bool
 	Code        string
+	// DistColumn and Colocation are the distribution column and the colocation group of a hash-distributed table (14.1).
+	DistColumn string
+	Colocation int32
+	// Nested says that the bucket partitions of a distributed table are partitioned again by the user (a user-partitioned distributed table).
+	Nested bool
 }
 
 // snapshotSchemaNames are the schemas whose tables are never snapshotted.
@@ -154,11 +159,16 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 	var f tsFacts
 	err := q.QueryRow(ctx, `SELECT c.oid::pg_catalog.oid, c.relkind::pg_catalog.text, c.relpersistence::pg_catalog.text, c.relispartition, coalesce(am.amname, '')::pg_catalog.text,
 			EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid AND d.deptype = 'e'),
-			pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8, pg_catalog.pg_relation_size(c.oid)::pg_catalog.int8,
-			CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::pg_catalog.int8 END, `+signatureSQL+`
+			-- a partitioned table has no storage of its own: its size is the size of its leaves on this node (for a distributed table, the buckets that this node holds)
+			CASE WHEN c.relkind = 'p' THEN (SELECT coalesce(sum(pg_catalog.pg_total_relation_size(t.relid)), 0)::pg_catalog.int8 FROM pg_catalog.pg_partition_tree(c.oid) t WHERE t.isleaf)
+				ELSE pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 END,
+			CASE WHEN c.relkind = 'p' THEN (SELECT coalesce(sum(pg_catalog.pg_relation_size(t.relid)), 0)::pg_catalog.int8 FROM pg_catalog.pg_partition_tree(c.oid) t WHERE t.isleaf)
+				ELSE pg_catalog.pg_relation_size(c.oid)::pg_catalog.int8 END,
+			CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::pg_catalog.int8 END, `+signatureSQL+`,
+			EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class ch ON ch.oid = i.inhrelid WHERE i.inhparent = c.oid AND ch.relkind = 'p')
 		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
 		WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text`, schema, table).
-		Scan(&f.Oid, &f.Kind, &f.Persistence, &f.IsPartition, &f.Method, &f.Extension, &f.Total, &f.Heap, &f.Rows, &f.Signature)
+		Scan(&f.Oid, &f.Kind, &f.Persistence, &f.IsPartition, &f.Method, &f.Extension, &f.Total, &f.Heap, &f.Rows, &f.Signature, &f.Nested)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tsFacts{}, nil
 	}
@@ -170,8 +180,9 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 	if ok, err := extUsable(ctx, q, extguard.Shard); err != nil {
 		return f, err
 	} else if ok {
-		var method *string
-		if err := q.QueryRow(ctx, `SELECT dt.method::pg_catalog.text FROM kingres.dist_table dt WHERE dt.relid::pg_catalog.oid = $1::pg_catalog.oid`, f.Oid).Scan(&method); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		var method, col *string
+		var coloc *int32
+		if err := q.QueryRow(ctx, `SELECT dt.method::pg_catalog.text, dt.dist_column::pg_catalog.text, dt.colocation_id FROM kingres.dist_table dt WHERE dt.relid::pg_catalog.oid = $1::pg_catalog.oid`, f.Oid).Scan(&method, &col, &coloc); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return f, err
 		}
 		switch {
@@ -180,6 +191,12 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 			f.Class = tsClassReference
 		default:
 			f.Class = tsClassDistributed
+			if col != nil {
+				f.DistColumn = *col
+			}
+			if coloc != nil {
+				f.Colocation = *coloc
+			}
 		}
 	}
 	if ok, err := extUsable(ctx, q, extguard.Ledger); err != nil {
@@ -195,10 +212,22 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 // planClass is the class the plan names: other for a table that is no ordinary, reference or distributed table (a partition, a view, an unlogged or columnar table, a table of
 // the system or of an extension).
 func (f tsFacts) planClass(schema string) string {
-	if !f.Exists || f.Kind != "r" || f.IsPartition || f.Persistence != "p" || f.Method == "columnar" || f.Extension || systemSnapshotSchema(schema) {
+	if !f.Exists || !f.snapshotKind() || f.IsPartition || f.Persistence != "p" || f.Method == "columnar" || f.Extension || systemSnapshotSchema(schema) || f.userPartitioned() {
 		return tsClassOther
 	}
 	return f.Class
+}
+
+// snapshotKind says that the relation is of a kind that a snapshot can be taken of: a table, or the parent of a hash-distributed table (which PostgreSQL knows as a partitioned
+// table: its partitions are the buckets).
+func (f tsFacts) snapshotKind() bool {
+	return f.Kind == "r" || (f.Kind == "p" && f.Class == tsClassDistributed)
+}
+
+// userPartitioned says that the table is partitioned by the user: a partitioned table that is not a distributed one, or a distributed one whose bucket partitions are
+// partitioned again (14.1, built in step 14).
+func (f tsFacts) userPartitioned() bool {
+	return (f.Kind == "p" && f.Class != tsClassDistributed) || (f.Class == tsClassDistributed && f.Nested)
 }
 
 // refusals are the refusals of 14.1 for a table, in the order of the table of the design; each has the code of the problem list and says why.
@@ -214,18 +243,16 @@ func (f tsFacts) refusals(schema, table string) []api.GoBackNote {
 		return n(problem.TableNotSupported, name+" is a table of the system or of an extension.")
 	case f.Ledger:
 		return n(problem.TableIsLedger, name+" is under ledger control: a ledger table is never copied or reloaded.")
-	case f.Kind == "p":
+	case f.userPartitioned():
 		return n(problem.TableNotSupported, name+" is a user-partitioned table; a snapshot of it is not built yet.")
-	case f.Kind != "r":
-		return n(problem.TableNotSupported, name+" is not an ordinary table (a view, a foreign table or a sequence).")
+	case !f.snapshotKind():
+		return n(problem.TableNotSupported, name+" is not an ordinary, a reference or a distributed table (a view, a foreign table or a sequence).")
 	case f.IsPartition:
 		return n(problem.TableNotSupported, name+" is a partition; snapshot the partitioned table.")
 	case f.Persistence != "p":
 		return n(problem.TableNotSupported, name+" is an unlogged or a temporary table.")
 	case f.Method == "columnar":
 		return n(problem.TableNotSupported, name+" is a columnar table; a snapshot of it is not built yet.")
-	case f.Class != tsClassOrdinary:
-		return n(problem.TableNotSupported, name+" is a "+f.Class+" table; the cut across the groups that a snapshot of it needs is built in the next increment of this phase.")
 	}
 	return nil
 }
@@ -291,6 +318,9 @@ func (o *Ops) tablePlanOf(ctx context.Context, db, schema, table string, s clone
 	}
 	plan.TableClass = f.planClass(schema)
 	plan.Bytes, plan.Rows = f.Total, f.Rows
+	if plan.TableClass == tsClassDistributed {
+		plan.Cut = "barrier"
+	}
 	plan.Refusals = append(plan.Refusals, f.refusals(schema, table)...)
 	if f.Code != "" {
 		plan.Refusals = append(plan.Refusals, api.GoBackNote{Code: string(problem.TableHasCode), Detail: fmt.Sprintf("%s.%s reaches %s, which carries code that is not trusted: the copy runs as the service role.", schema, table, f.Code)})
@@ -311,6 +341,14 @@ func (o *Ops) tablePlanOf(ctx context.Context, db, schema, table string, s clone
 	}
 	if limits.Count > 0 {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("the table has %d snapshots that hold %d bytes: every snapshot is a full copy of the rows and stays until it is deleted.", limits.Count, limits.TotalBytes))
+	}
+	if len(plan.Refusals) == 0 {
+		refusals, warnings, err := o.tableClusterFindings(ctx, db, f, plan.TableClass)
+		if err != nil {
+			return plan, f, err
+		}
+		plan.Refusals = append(plan.Refusals, refusals...)
+		plan.Warnings = append(plan.Warnings, warnings...)
 	}
 	return plan, f, nil
 }
@@ -456,7 +494,7 @@ func (o *Ops) tsStepCheck(ctx context.Context, env *task.Env) error {
 	resumed := o.tsRowExists(ctx, in.Snapshot)
 	for _, r := range plan.Refusals {
 		// A task that is resumed after its row was made counts its own row: that is not a refusal.
-		if r.Code == string(problem.SnapshotLimit) && resumed {
+		if (r.Code == string(problem.SnapshotLimit) || r.Code == string(problem.InsufficientDisk)) && resumed {
 			continue
 		}
 		return closureErr(problem.Code(r.Code), false, "%s", r.Detail)
@@ -518,7 +556,10 @@ func (o *Ops) tsStepMake(ctx context.Context, env *task.Env) error {
 	}
 	doc, _ := json.Marshal(snapshotComment{ID: in.Snapshot, Schema: in.Schema, Table: in.Table, Label: in.Label, Note: in.Note, Class: in.TableClass, Signature: f.Signature, BoundOid: f.Oid, TakenBy: in.Actor, ExpiresAt: in.ExpiresAt})
 	snap, src := snapshotTableName(phys), sourceTableName(in.Schema, in.Table)
-	return o.asService(ctx, in.Database, func(tx pgx.Tx) error {
+	if f.planClass(in.Schema) != in.TableClass {
+		return closureErr(problem.TableChanged, false, "the table %s.%s is a %s table now and was a %s table when the snapshot was asked for", in.Schema, in.Table, f.planClass(in.Schema), in.TableClass)
+	}
+	if err := o.asService(ctx, in.Database, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `CREATE SCHEMA IF NOT EXISTS `+pgx.Identifier{SnapshotSchema}.Sanitize()); err != nil {
 			return err
 		}
@@ -547,7 +588,10 @@ func (o *Ops) tsStepMake(ctx context.Context, env *task.Env) error {
 		}
 		_, err := tx.Exec(ctx, `COMMENT ON TABLE `+snap+` IS `+quoteLiteral(string(doc)))
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	return o.tsPlaceSnapshotTable(ctx, in, f, snap, src)
 }
 
 // quoteLiteral is a string literal for a statement that cannot take a parameter (COMMENT).
@@ -575,11 +619,24 @@ func (o *Ops) tsStepCopy(ctx context.Context, env *task.Env) error {
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	snap := snapshotTableName(in.physical())
+	rows := int64(0)
+	if in.TableClass == tsClassDistributed {
+		// The cut across the groups (14.3): the extension raises the barrier, takes the snapshots and copies on every group.
+		if rows, err = o.tsCopyDistributed(ctx, c, in, s); err != nil {
+			return err
+		}
+		if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE kingres_cp.table_snapshot SET rows_total = $2 WHERE id = $1`, in.Snapshot, rows)
+			return err
+		}); err != nil {
+			return err
+		}
+		return env.SetDetail(ctx, fmt.Sprintf("%d rows copied by the cut of every group", rows))
+	}
 	var have bool
 	if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+snap+`)`).Scan(&have); err != nil {
 		return err
 	}
-	rows := int64(0)
 	if !have {
 		if _, err := c.Exec(ctx, `SELECT pg_catalog.set_config('statement_timeout', $1::pg_catalog.text, false)`, strconv.Itoa(s.TableSnapshots.MaxCopySeconds*1000)); err != nil {
 			return err
@@ -619,7 +676,9 @@ func (o *Ops) tsStepVerify(ctx context.Context, env *task.Env) error {
 		if err := tx.QueryRow(ctx, `SELECT count(*)::pg_catalog.int8 FROM `+snap).Scan(&got); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `SELECT pg_catalog.pg_total_relation_size($1::pg_catalog.text::pg_catalog.regclass)::pg_catalog.int8`, snap).Scan(&bytes)
+		// A distributed snapshot table is a partitioned table: its size is the size of the buckets that this node holds.
+		return tx.QueryRow(ctx, `SELECT CASE WHEN c.relkind = 'p' THEN (SELECT coalesce(sum(pg_catalog.pg_total_relation_size(t.relid)), 0) FROM pg_catalog.pg_partition_tree(c.oid) t WHERE t.isleaf)
+			ELSE pg_catalog.pg_total_relation_size(c.oid) END::pg_catalog.int8 FROM pg_catalog.pg_class c WHERE c.oid = $1::pg_catalog.text::pg_catalog.regclass`, snap).Scan(&bytes)
 	}); err != nil {
 		return err
 	}
@@ -1113,4 +1172,88 @@ func (o *Ops) refuseWhileTableSnapshots(ctx context.Context, kind, subjType, sub
 		list[i] = strconv.FormatInt(id, 10)
 	}
 	return problem.New(problem.TableHasSnapshots, fmt.Sprintf("The table has snapshots (%s): a snapshot is a copy with the structure the table has now, and this operation changes it. Delete the snapshots first.", strings.Join(list, ", ")))
+}
+
+// ---------------------------------------------------------------- the opt-in of the structure operations (14.5, choice 75)
+
+type deleteSnapshotsKey struct{}
+
+// WithDeleteSnapshots marks the context of a request that asked for deleteSnapshots: StartTask then deletes the snapshots of the table that a structure operation would refuse
+// to run beside, instead of refusing, and starts the operation.
+func WithDeleteSnapshots(ctx context.Context, on bool) context.Context {
+	if !on {
+		return ctx
+	}
+	return context.WithValue(ctx, deleteSnapshotsKey{}, true)
+}
+
+func deleteSnapshotsAsked(ctx context.Context) bool {
+	on, _ := ctx.Value(deleteSnapshotsKey{}).(bool)
+	return on
+}
+
+// deleteTableSnapshotsFor deletes the snapshots that hold the table of the subject (a snapshot that failed or is being deleted does not hold it): the snapshot table is dropped and
+// the row removed, one snapshot at a time, each with its audit event. A snapshot that is still being made is not deleted: the administrator cancels its task first. It returns the
+// number of snapshots it deleted.
+func (o *Ops) deleteTableSnapshotsFor(ctx context.Context, kind, subjType, subjID, actor string) (int, error) {
+	if !structureKinds[kind] || subjType != "table" {
+		return 0, nil
+	}
+	db, rest, ok := strings.Cut(subjID, "/")
+	if !ok {
+		return 0, nil
+	}
+	type held struct {
+		id    int64
+		state string
+		task  *int64
+		name  string
+	}
+	var list []held
+	err := o.asServiceRO(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, state, task_id, snapshot_table FROM kingres_cp.table_snapshot WHERE database_name = $1 AND schema_name || '.' || table_name = $2 AND state NOT IN ('failed', 'deleting') ORDER BY id`, db, rest)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h held
+			if err := rows.Scan(&h.id, &h.state, &h.task, &h.name); err != nil {
+				return err
+			}
+			list = append(list, h)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, h := range list {
+		if h.state == clonesnap.SnapshotCreating && h.task != nil {
+			if active, err := o.taskIsActive(ctx, *h.task); err == nil && active {
+				return 0, problem.New(problem.TableHasSnapshots, fmt.Sprintf("Task %d is still making snapshot %d of the table: cancel it first.", *h.task, h.id))
+			}
+		}
+	}
+	n := 0
+	for _, h := range list {
+		if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE kingres_cp.table_snapshot SET state = 'deleting' WHERE id = $1`, h.id)
+			return err
+		}); err != nil {
+			return n, err
+		}
+		if err := o.dropSnapshotTable(ctx, db, h.name); err != nil {
+			return n, err
+		}
+		if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM kingres_cp.table_snapshot WHERE id = $1`, h.id)
+			return err
+		}); err != nil {
+			return n, err
+		}
+		n++
+		o.auditEnd(ctx, "deleteTableSnapshot", "table", subjID, actor, 0, true, map[string]any{"database": db, "table": rest, "snapshot": h.id, "reason": "deleteSnapshots of " + kind})
+	}
+	return n, nil
 }

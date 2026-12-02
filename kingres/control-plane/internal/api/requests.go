@@ -74,6 +74,8 @@ type DistributeTableRequest struct {
 	DependentViews string `json:"dependentViews,omitempty"`
 	// RelatedTables (contract 0.32.0, optional) are the tables linked by foreign keys that are distributed together with the table.
 	RelatedTables []RelatedTableChoice `json:"relatedTables,omitempty"`
+	// DeleteSnapshots (contract 0.43.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
 }
 
 // RelatedTableChoice is a table that is distributed together with the table of the request (contract 0.32.0).
