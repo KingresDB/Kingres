@@ -7,6 +7,35 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p23-impl): phase 23, step 15 (documentation) and the text for the CHANGELOG of 0.4.0
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 15 of design section 27 for what is built (steps 3 to 12 and the alert); the parts of the phase that are not built are said so in the documents (table going back, the other classes of table).
+
+### What was done
+
+- **Operator guide, chapter 16 "Clone and snapshots"** (`docs/guide/operator-guide.md`): the three switches and that all is off, **a snapshot is not a backup**, what each of clone, structure-only clone, snapshot of a database, clone from a snapshot, going back (the three methods, none preselected, the kept state that never expires) and snapshot of a table does with the commands and operations that start it, the closure and its limit, what they cost and stop (the ledger, the layout tasks, `pg_upgrade`, base backups, the role that a snapshot holds, the disk alerts), the alerts and the orphan snapshots, and what to check before turning it on.
+- **Limitations** (`docs/guide/limitations.md`): a section "Clone and snapshots": not a backup, the closed source, the ledger, the topology rule, `pg_upgrade` and base backups, what going back drops, and that only an ordinary table can be snapshotted and a table cannot be gone back to yet. The index of the guide names the chapter.
+- **kingres-cli reference**: the commands are in chapter 16 and in `kingres-cli --help` (they are specs of `internal/cli/commands.go` and have usage text): `database clone [plan]`, `database reopen`, `database snapshot list | show | create | update | delete | orphans | clone | go-back [plan]`, `table snapshot list | plan | show | create | update | delete`, `settings clone-snapshot show | set`. The tests of the CLI check the path, the body and the query of each against the contract.
+- **The wiki** is updated by the coordinator after the merge (the pages follow the guide).
+
+### Text for the CHANGELOG `[Unreleased]` of release 0.4.0 (one entry, to replace the entries of the steps)
+
+> **Clone and snapshot of a database and of a table** (phase 23; REST contract 0.43.0 as a placeholder of the integration plan). New operations: `getCloneSnapshotSettings` and `updateCloneSnapshotSettings` (the three parts, clone, snapshots of a database and snapshots of a table, are **off** until an administrator turns them on), `getDatabaseClonePlan`, `cloneDatabase` (a copy of a database by the files of every shard group; the source is closed to every client while they are copied, for a time that the plan shows and `clone.maxClosedSeconds` limits; `mode: structure` empties the copy), `reopenDatabase`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot`, `deleteDatabaseSnapshot`, `listOrphanDatabaseSnapshots`, `cloneDatabaseFromSnapshot` (nothing is closed), `getDatabaseSnapshotGoBackPlan` and `revertDatabaseToSnapshot` (the methods `swap`, `copy` and `copyOpen`, none preselected; the state before is kept as a snapshot that never expires by itself), and for the ordinary class of table `listTableSnapshots`, `getTableSnapshotPlan`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot` and `deleteTableSnapshot`. **A snapshot is a copy on the same servers: it is not a backup.** A database with the ledger extension cannot be cloned or gone back to. New tasks `database.clone`, `database.reopen`, `database.snapshot.create`, `database.snapshot.delete`, `database.snapshot.revert`, `table.snapshot.create` and `table.snapshot.delete`; new alerts `databaseClosedStale`, `cloneOverDeadline`, `snapshotIncomplete`, `snapshotExpiring`, `snapshotSpaceHigh` and `snapshotKeptStateOld`; `diskSpaceLow` names the snapshots; new metrics `kingres_database_*`; new problem codes (`clone_snapshot_disabled`, `source_busy`, `database_closed`, `closure_deadline`, `plan_changed`, `topology_changed`, `snapshot_limit`, `table_has_snapshots` and others); `kingres_shard` 0.11 adds `kingres.lock_table_everywhere`; migration 0095 (placeholder number) adds the tables of the phase and the exclusion rules KX017 to KX019. `kingres-cli database clone | reopen | snapshot ...` and `table snapshot ...`, the Clone and Snapshots tabs of a database, the Snapshots panel of a table and the settings of the part. In this release a snapshot of a table is taken only of an ordinary table, and going back to a snapshot of a table is [not built yet; fill in when step 13 and the other classes of step 12 land].
+
+### How it was verified
+
+- The documents are plain prose; every command and operation named in them exists in `internal/cli/commands.go` and in the contract (checked by the tests of the CLI and by `check-contract.mjs`). Prettier checks the Markdown of the console only; the guide has no link checker beyond the rules of `dev/documentation.md`, and the one link added (to the design) resolves.
+
+### Still open
+
+- The chapter and the limitations must be brought up to date when step 13 (table going back) and the other classes of step 12 are built, and the wiki follows after the merge.
+- **The cluster tests owed for the whole phase** are collected in the report of the agent that wrote this part (every part of the worklog names its own).
+
+### Core patches
+
+None.
+
+---
 ## 2026-12-02 (branch p23-impl): phase 23, step 12 (snapshots of a table, the ordinary class), and the alert cloneOverDeadline
 
 Not landed (the branch waits for the release gate and for phase 22). Build-order step 12 of design section 27 for the **ordinary class of table**, with the filter of the lists, the reconcile after a going back and the refusal of 14.5; and the alert `cloneOverDeadline` of section 22. Choices 70 to 77 of the design.
