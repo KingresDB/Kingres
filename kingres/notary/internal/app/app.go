@@ -73,6 +73,7 @@ type App struct {
 
 	restore *restoring
 	limit   *limiter
+	members *limiter
 }
 
 type restoring struct {
@@ -102,7 +103,7 @@ func New(opt Options) (*App, error) {
 			}
 		}
 	}
-	a := &App{opt: opt, history: map[int64]*registry.Registry{}, limit: newLimiter(time.Now)}
+	a := &App{opt: opt, history: map[int64]*registry.Registry{}, limit: newLimiter(time.Now), members: newMemberLimiter(time.Now)}
 	b, err := os.ReadFile(a.statePath())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -213,6 +214,9 @@ func (a *App) CheckTx(_ context.Context, req *abci.RequestCheckTx) (*abci.Respon
 	}
 	if res.OK() && req.Type != abci.CheckTxType_Recheck && !a.limit.allow(res.Origin) {
 		return &abci.ResponseCheckTx{Code: CodeRateLimited, Log: "too many transactions for this log: try again in a few seconds"}, nil
+	}
+	if res.OK() && req.Type != abci.CheckTxType_Recheck && res.Kind == "register_log" && !a.members.allowAll(registry.Voters(req.Tx)) {
+		return &abci.ResponseCheckTx{Code: CodeRateLimited, Log: "too many votes of one member: try again in a few seconds"}, nil
 	}
 	return &abci.ResponseCheckTx{Code: res.Code, Log: res.Log, Data: []byte(res.Data)}, nil
 }

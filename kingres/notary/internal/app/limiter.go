@@ -6,6 +6,8 @@ package app
 import (
 	"sync"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/notary/registry"
 )
 
 // Codes of the application in the answer of CheckTx (they never reach the state: only the local mempool is concerned).
@@ -24,6 +26,15 @@ const (
 	limitMaxLogs   = 4096
 )
 
+// The governance transactions (register_log) are rare: a member takes part in a few a day. The mempool takes at most memberBurst votes of one
+// member at once and memberPerSecond more each second (one every ten seconds). The registry has no owner of a log, so a transaction of a log
+// is not charged to a member; only the votes are (choice I-3 of the design, section 26).
+const (
+	memberBurst     = 6
+	memberPerSecond = 0.1
+	memberMax       = registry.MaxMembers * 4
+)
+
 type bucket struct {
 	tokens float64
 	at     time.Time
@@ -31,44 +42,65 @@ type bucket struct {
 
 // limiter is a token bucket for each log origin. It is local to the node (CheckTx is not consensus) and bounded in size.
 type limiter struct {
-	mu  sync.Mutex
-	now func() time.Time
-	m   map[string]*bucket
+	mu            sync.Mutex
+	now           func() time.Time
+	m             map[string]*bucket
+	burst, perSec float64
+	max           int
 }
 
-func newLimiter(now func() time.Time) *limiter { return &limiter{now: now, m: map[string]*bucket{}} }
+func newLimiter(now func() time.Time) *limiter {
+	return &limiter{now: now, m: map[string]*bucket{}, burst: limitBurst, perSec: limitPerSecond, max: limitMaxLogs}
+}
 
-func (l *limiter) allow(origin string) bool {
+// newMemberLimiter is the limiter of the votes of one member.
+func newMemberLimiter(now func() time.Time) *limiter {
+	return &limiter{now: now, m: map[string]*bucket{}, burst: memberBurst, perSec: memberPerSecond, max: memberMax}
+}
+
+// allowAll charges one token to every key, or to none of them when one key has no token left: a vote that is refused costs nobody.
+func (l *limiter) allowAll(keys []string) bool {
 	if l == nil {
 		return true
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t := l.now()
-	b := l.m[origin]
+	for _, k := range keys {
+		if !l.refill(k, t) {
+			return false
+		}
+	}
+	for _, k := range keys {
+		l.m[k].tokens--
+	}
+	return true
+}
+
+// refill brings the bucket of key up to date at time t (making it full when it is new) and says whether it holds a token. The caller holds mu.
+func (l *limiter) refill(key string, t time.Time) bool {
+	b := l.m[key]
 	if b == nil {
-		if len(l.m) >= limitMaxLogs {
+		if len(l.m) >= l.max {
 			// forget the buckets that are full again: nothing is lost by it
 			for k, v := range l.m {
-				if t.Sub(v.at).Seconds()*limitPerSecond+v.tokens >= limitBurst {
+				if t.Sub(v.at).Seconds()*l.perSec+v.tokens >= l.burst {
 					delete(l.m, k)
 				}
 			}
-			if len(l.m) >= limitMaxLogs {
+			if len(l.m) >= l.max {
 				return false
 			}
 		}
-		b = &bucket{tokens: limitBurst, at: t}
-		l.m[origin] = b
+		b = &bucket{tokens: l.burst, at: t}
+		l.m[key] = b
 	}
-	b.tokens += t.Sub(b.at).Seconds() * limitPerSecond
-	if b.tokens > limitBurst {
-		b.tokens = limitBurst
+	b.tokens += t.Sub(b.at).Seconds() * l.perSec
+	if b.tokens > l.burst {
+		b.tokens = l.burst
 	}
 	b.at = t
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
+	return b.tokens >= 1
 }
+
+func (l *limiter) allow(key string) bool { return l.allowAll([]string{key}) }

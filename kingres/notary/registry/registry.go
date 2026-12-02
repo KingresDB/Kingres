@@ -919,3 +919,22 @@ func (r *Registry) decideRefusal(rp *Report, height int64) (Result, change) {
 		en.Refusals = append(en.Refusals, rf)
 	}
 }
+
+// Voters returns the distinct members whose votes a register_log transaction carries, sorted; nil for a transaction that is not one or does not
+// decode. It reads the votes only: whether they are valid is the decision of Check, and the application asks after Check accepted the transaction.
+func Voters(tx []byte) []string {
+	t, err := DecodeTx(tx)
+	if err != nil || t.Kind != "register_log" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range t.Votes {
+		if !seen[v.Member] {
+			seen[v.Member] = true
+			out = append(out, v.Member)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

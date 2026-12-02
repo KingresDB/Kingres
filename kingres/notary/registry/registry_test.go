@@ -566,3 +566,14 @@ func TestAPanicWhileApplyingTheChangeLeavesTheStateAsItWas(t *testing.T) {
 		t.Fatal("the successor was not created")
 	}
 }
+
+func TestVotersAreTheDistinctMembersSorted(t *testing.T) {
+	cfg := LogConfig{Origin: "kingres.test/x", Keys: []string{"k"}}
+	tx := Tx{Kind: "register_log", Log: &cfg, Votes: []Vote{{Member: "b"}, {Member: "a"}, {Member: "b"}}}.Encode()
+	if got := Voters(tx); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("%v", got)
+	}
+	if Voters([]byte("junk")) != nil || Voters(Tx{Kind: "submit"}.Encode()) != nil {
+		t.Fatal("a transaction that is not a registration has voters")
+	}
+}

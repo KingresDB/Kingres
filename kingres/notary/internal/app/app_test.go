@@ -419,3 +419,88 @@ func TestTheFirstBlockIsHeightOne(t *testing.T) {
 	}
 	block(t, a, 1)
 }
+
+func TestPerMemberRateLimitOfVotesInCheckTx(t *testing.T) {
+	now := time.Unix(1000, 0)
+	const chain = "kingres-notary-test"
+	var ms []registry.Member
+	var ks []ed25519.PrivateKey
+	for i := 0; i < 3; i++ {
+		seed := sha256.Sum256([]byte("member " + strconv.Itoa(i)))
+		k := ed25519.NewKeyFromSeed(seed[:])
+		ks = append(ks, k)
+		ms = append(ms, registry.Member{ID: "org-" + strconv.Itoa(i), Key: base64.StdEncoding.EncodeToString(k.Public().(ed25519.PublicKey))})
+	}
+	g, _ := json.Marshal(registry.Genesis{Rules: registry.RulesVersion, Members: ms})
+	a := newApp(t, t.TempDir(), nil)
+	if _, err := a.InitChain(ctx, &abci.RequestInitChain{ChainId: chain, AppStateBytes: g}); err != nil {
+		t.Fatal(err)
+	}
+	a.members = newMemberLimiter(func() time.Time { return now })
+	register := func(i int, voters ...int) []byte {
+		l := newLog("kingres.test/new-" + strconv.Itoa(i))
+		cfg := registry.LogConfig{Origin: l.origin, Keys: []string{base64.StdEncoding.EncodeToString(l.priv.Public().(ed25519.PublicKey))}}
+		var votes []registry.Vote
+		for _, v := range voters {
+			votes = append(votes, registry.Vote{Member: ms[v].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[v], registry.VoteMessage(chain, cfg)))})
+		}
+		return registry.Tx{Kind: "register_log", Log: &cfg, Votes: votes}.Encode()
+	}
+	// a registration needs more than two thirds of three members, so all three vote; each registration costs each of them one token
+	for i := 0; i < memberBurst; i++ {
+		if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: register(i, 0, 1, 2)}); r.Code != 0 {
+			t.Fatalf("registration %d inside the burst: %+v", i, r)
+		}
+	}
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: register(100, 0, 1, 2)}); r.Code != CodeRateLimited || !strings.Contains(r.Log, "votes of one member") {
+		t.Fatalf("the burst of the members was not bounded: %+v", r)
+	}
+	// a refused registration (too few votes) is refused for its own reason and costs nobody a token
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: register(101, 0, 1)}); r.Code != registry.CodeGovernance {
+		t.Fatalf("too few votes: %+v", r)
+	}
+	// a recheck is not counted
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: register(100, 0, 1, 2), Type: abci.CheckTxType_Recheck}); r.Code != 0 {
+		t.Fatalf("a recheck is limited: %+v", r)
+	}
+	// one second brings back a tenth of a token: still nothing; ten seconds bring back one for every member
+	now = now.Add(time.Second)
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: register(102, 0, 1, 2)}); r.Code != CodeRateLimited {
+		t.Fatalf("after one second: %+v", r)
+	}
+	now = now.Add(10 * time.Second)
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: register(103, 0, 1, 2)}); r.Code != 0 {
+		t.Fatalf("after eleven seconds: %+v", r)
+	}
+	// the limit is the member's: a member that is short of a token blocks a registration that needs it, but not one of the others' own
+	// (here every registration needs all three, so one empty bucket is enough to refuse)
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: register(104, 0, 1, 2)}); r.Code != CodeRateLimited {
+		t.Fatalf("the bucket is empty again: %+v", r)
+	}
+	// the submissions of a log are not charged to a member: a registered log is submitted to without touching the members
+	if n := len(a.members.m); n != 3 {
+		t.Fatalf("%d buckets of members, expected 3", n)
+	}
+}
+
+func TestMemberLimiterChargesAllOrNone(t *testing.T) {
+	now := time.Unix(5, 0)
+	lim := newMemberLimiter(func() time.Time { return now })
+	for i := 0; i < memberBurst; i++ {
+		if !lim.allowAll([]string{"a", "b"}) {
+			t.Fatalf("refused inside the burst at %d", i)
+		}
+	}
+	// "c" is untouched, "a" and "b" are empty: a set with one empty member is refused and takes nothing from "c"
+	if lim.allowAll([]string{"c", "a"}) {
+		t.Fatal("a set with an empty member was accepted")
+	}
+	for i := 0; i < memberBurst; i++ {
+		if !lim.allow("c") {
+			t.Fatalf("the refused set charged c: refused at %d", i)
+		}
+	}
+	if lim.allow("c") {
+		t.Fatal("the burst of c was not bounded")
+	}
+}
