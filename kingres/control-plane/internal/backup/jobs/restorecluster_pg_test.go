@@ -46,7 +46,7 @@ func (h *clusterHooks) Sequences(context.Context) (seqmargin.Reading, error) {
 	n := h.reads
 	h.mu.Unlock()
 	h.note("sequences")
-	return seqmargin.Reading{seqKey: []int64{100, 250, 120}[(n-1)%3]}, nil
+	return seqmargin.Reading{seqKey: seqmargin.Seq{Last: []int64{100, 250, 120}[(n-1)%3]}}, nil
 }
 func (h *clusterHooks) RaiseSequences(_ context.Context, r []seqmargin.Raise) error {
 	h.note("raise")

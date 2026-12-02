@@ -24,6 +24,11 @@ type Sequence struct {
 	Schema   string `json:"schema"`
 	Name     string `json:"name"`
 	Value    int64  `json:"value"`
+	// Increment, Min, Max and Cycle are what steps and bounds the sequence (pg_sequences): a sequence that counts down is raised downwards, and none is set outside its limits.
+	Increment int64 `json:"increment,omitempty"`
+	Min       int64 `json:"min,omitempty"`
+	Max       int64 `json:"max,omitempty"`
+	Cycle     bool  `json:"cycle,omitempty"`
 }
 
 // Cluster is what the hooks need of the cluster: where the primaries run, the hold of one primary and what is read from and written to its sequences.
@@ -146,7 +151,7 @@ func (h *Hooks) Sequences(ctx context.Context) (seqmargin.Reading, error) {
 			return nil, fmt.Errorf("reading the sequences of group %d on %s: %w", g, prim[g], err)
 		}
 		for _, r := range rows {
-			out[seqmargin.Key{Group: g, Database: r.Database, Schema: r.Schema, Name: r.Name}] = r.Value
+			out[seqmargin.Key{Group: g, Database: r.Database, Schema: r.Schema, Name: r.Name}] = seqmargin.Seq{Last: r.Value, Increment: r.Increment, Min: r.Min, Max: r.Max, Cycle: r.Cycle}
 		}
 	}
 	return out, nil

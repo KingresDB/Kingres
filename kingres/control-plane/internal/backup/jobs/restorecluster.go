@@ -299,14 +299,18 @@ func (t *Tasks) seqFile(id int64, which string) string {
 }
 
 type seqRow struct {
-	Key   seqmargin.Key `json:"key"`
-	Value int64         `json:"value"`
+	Key       seqmargin.Key `json:"key"`
+	Value     int64         `json:"value"`
+	Increment int64         `json:"increment,omitempty"`
+	Min       int64         `json:"min,omitempty"`
+	Max       int64         `json:"max,omitempty"`
+	Cycle     bool          `json:"cycle,omitempty"`
 }
 
 func (t *Tasks) writeSeq(id int64, which string, rd seqmargin.Reading) error {
 	rows := make([]seqRow, 0, len(rd))
 	for k, v := range rd {
-		rows = append(rows, seqRow{k, v})
+		rows = append(rows, seqRow{Key: k, Value: v.Last, Increment: v.Increment, Min: v.Min, Max: v.Max, Cycle: v.Cycle})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Key.String() < rows[j].Key.String() })
 	b, err := json.Marshal(map[string]any{"at": t.now().UTC(), "rows": rows})
@@ -338,7 +342,7 @@ func (t *Tasks) readSeq(id int64, which string) (seqmargin.Reading, time.Time, e
 	}
 	rd := seqmargin.Reading{}
 	for _, r := range doc.Rows {
-		rd[r.Key] = r.Value
+		rd[r.Key] = seqmargin.Seq{Last: r.Value, Increment: r.Increment, Min: r.Min, Max: r.Max, Cycle: r.Cycle}
 	}
 	return rd, doc.At, nil
 }
@@ -546,7 +550,24 @@ func (t *Tasks) rcSequences(ctx context.Context, env *task.Env) error {
 		}
 	}
 	n, largest := seqmargin.Summary(plan)
-	return r.save(ctx, "sequences", fmt.Sprintf("%d raised, the largest jump %d", n, largest))
+	detail := fmt.Sprintf("%d raised, the largest jump %d", n, largest)
+	// a sequence with less room than the margin is set to its limit and told here, never refused: the restore is past its point of no return
+	if shorts := seqmargin.Shorts(plan); len(shorts) > 0 {
+		names := make([]string, 0, len(shorts))
+		for i, s := range shorts {
+			if i == 10 {
+				names = append(names, fmt.Sprintf("and %d more", len(shorts)-10))
+				break
+			}
+			name := s.Key.String()
+			if s.Cycle {
+				name += " (it cycles: values may come again)"
+			}
+			names = append(names, name)
+		}
+		detail += fmt.Sprintf("; %d sequences have less room than the margin: %s", len(shorts), strings.Join(names, ", "))
+	}
+	return r.save(ctx, "sequences", detail)
 }
 
 func (t *Tasks) rcStandbys(ctx context.Context, env *task.Env) error {

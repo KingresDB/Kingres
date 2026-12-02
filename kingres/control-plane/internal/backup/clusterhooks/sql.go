@@ -6,10 +6,13 @@ package clusterhooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -18,9 +21,9 @@ import (
 // Dial opens a session of the service role on one database of the primary that the call is about.
 type Dial func(ctx context.Context, database string) (*pgx.Conn, error)
 
-// userDatabases are the databases whose sequences a restore reads and raises: every database that takes connections and is not a template, not the maintenance database and not
-// the system database (its sequences are restored with it and never handed out to anyone else).
-const userDatabases = `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname NOT IN ('postgres', 'kingres_system') ORDER BY datname`
+// userDatabases are the databases whose sequences a restore reads and raises: every database that takes connections and is not a template and not the system database (its
+// sequences are restored with it and never handed out to anyone else). The maintenance database postgres is one of them: a client may keep tables, and so sequences, there.
+const userDatabases = `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> 'kingres_system' ORDER BY datname`
 
 // ReadSequences reads the last_value of every sequence that has been used (a sequence that never handed out a value has none and needs no raise) in every user database of
 // the instance that dial reaches.
@@ -52,14 +55,14 @@ func ReadSequences(ctx context.Context, dial Dial) ([]Sequence, error) {
 		if err != nil {
 			return nil, fmt.Errorf("connecting to database %s: %w", d, err)
 		}
-		rs, err := c.Query(ctx, `SELECT schemaname, sequencename, last_value FROM pg_sequences WHERE last_value IS NOT NULL ORDER BY schemaname, sequencename`)
+		rs, err := c.Query(ctx, `SELECT schemaname, sequencename, last_value, increment_by, min_value, max_value, cycle FROM pg_sequences WHERE last_value IS NOT NULL ORDER BY schemaname, sequencename`)
 		if err != nil {
 			_ = c.Close(context.WithoutCancel(ctx))
 			return nil, fmt.Errorf("reading the sequences of database %s: %w", d, err)
 		}
 		for rs.Next() {
 			s := Sequence{Database: d}
-			if err := rs.Scan(&s.Schema, &s.Name, &s.Value); err != nil {
+			if err := rs.Scan(&s.Schema, &s.Name, &s.Value, &s.Increment, &s.Min, &s.Max, &s.Cycle); err != nil {
 				rs.Close()
 				_ = c.Close(context.WithoutCancel(ctx))
 				return nil, err
@@ -72,8 +75,10 @@ func ReadSequences(ctx context.Context, dial Dial) ([]Sequence, error) {
 	return out, nil
 }
 
-// RaiseSequences sets each sequence to its value with setval (the next value handed out is the one above it). A sequence that is not there (it was made after the restore point
-// and the restored database does not have it) is skipped, and one whose value is already above the one asked for is left alone: setval never goes backwards here.
+// RaiseSequences sets each sequence to its value with setval (the next value handed out is the one after it, in the direction of the sequence). A sequence that is not there (it
+// was made after the restore point and the restored database does not have it) is skipped, and one whose value is already beyond the one asked for is left alone: setval never
+// goes backwards here. A value that the sequence cannot take (outside its limits, SQLSTATE class 22) is skipped too, and is not an error: the plan clamps and reports it, and this
+// runs after the point of no return, where one sequence must not stop the rest.
 func RaiseSequences(ctx context.Context, dial Dial, to []Sequence) error {
 	byDB := map[string][]Sequence{}
 	var order []string
@@ -90,18 +95,23 @@ func RaiseSequences(ctx context.Context, dial Dial, to []Sequence) error {
 		}
 		for _, s := range byDB[d] {
 			var cur *int64
+			var inc int64
 			qn := pgx.Identifier{s.Schema, s.Name}.Sanitize()
-			if err := c.QueryRow(ctx, `SELECT last_value FROM pg_sequences WHERE schemaname = $1 AND sequencename = $2`, s.Schema, s.Name).Scan(&cur); err != nil {
+			if err := c.QueryRow(ctx, `SELECT last_value, increment_by FROM pg_sequences WHERE schemaname = $1 AND sequencename = $2`, s.Schema, s.Name).Scan(&cur, &inc); err != nil {
 				if err == pgx.ErrNoRows {
 					continue // the sequence is not in the restored database
 				}
 				_ = c.Close(context.WithoutCancel(ctx))
 				return fmt.Errorf("reading %s.%s: %w", d, qn, err)
 			}
-			if cur != nil && *cur >= s.Value {
+			if cur != nil && ((inc >= 0 && *cur >= s.Value) || (inc < 0 && *cur <= s.Value)) {
 				continue
 			}
 			if _, err := c.Exec(ctx, `SELECT setval($1::regclass, $2, true)`, qn, s.Value); err != nil {
+				var pe *pgconn.PgError
+				if errors.As(err, &pe) && strings.HasPrefix(pe.Code, "22") {
+					continue
+				}
 				_ = c.Close(context.WithoutCancel(ctx))
 				return fmt.Errorf("setting %s.%s: %w", d, qn, err)
 			}

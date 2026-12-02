@@ -131,3 +131,59 @@ func TestTheRestoredSystemDatabaseEndsTheTasksOfThePastAndRecordsTheRestore(t *t
 		t.Fatalf("a later restore got id %d: %v", next2.ID, err)
 	}
 }
+
+// M6 of the review: a sequence that counts down or steps by more than one is read with its steps and limits and raised in its own direction, one in the maintenance database
+// is read too, and a value that a sequence cannot take is skipped, never an error.
+func TestSequencesThatCountDownOrStepAreRaisedInTheirOwnDirection(t *testing.T) {
+	if !pgtest.Available() {
+		t.Skip("KINGRES_PG_BIN is not set; skipping the test that needs a real PostgreSQL instance")
+	}
+	ctx := context.Background()
+	in := pgtest.Start(t, nil)
+	pg := in.Connect(t, "postgres")
+	exec(t, pg, `CREATE SEQUENCE maint_seq; SELECT nextval('maint_seq')`)
+	exec(t, pg, `CREATE SEQUENCE down_seq INCREMENT -1 MINVALUE -1000000 MAXVALUE -1 START -1; SELECT nextval('down_seq') FROM generate_series(1, 50)`)
+	exec(t, pg, `CREATE SEQUENCE step_seq INCREMENT 10 START 5; SELECT nextval('step_seq')`)
+	exec(t, pg, `CREATE SEQUENCE tight_seq MAXVALUE 100; SELECT nextval('tight_seq')`)
+	dial := func(ctx context.Context, db string) (*pgx.Conn, error) { return pgx.Connect(ctx, in.DSN(db)) }
+	got, err := ReadSequences(ctx, dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]Sequence{}
+	for _, s := range got {
+		by[s.Database+"."+s.Name] = s
+	}
+	if by["postgres.maint_seq"].Value != 1 {
+		t.Fatalf("the sequence of the maintenance database was not read: %+v", got)
+	}
+	if d := by["postgres.down_seq"]; d.Increment != -1 || d.Max != -1 || d.Min != -1000000 || d.Value != -50 {
+		t.Fatalf("a sequence that counts down: %+v", d)
+	}
+	if s := by["postgres.step_seq"]; s.Increment != 10 || s.Value != 5 {
+		t.Fatalf("a sequence that steps: %+v", s)
+	}
+	// raise: down below its value, the step above, one that cannot take the value (outside its limit) is skipped without an error
+	err = RaiseSequences(ctx, dial, []Sequence{
+		{Database: "postgres", Schema: "public", Name: "down_seq", Value: -1500},
+		{Database: "postgres", Schema: "public", Name: "step_seq", Value: 1000},
+		{Database: "postgres", Schema: "public", Name: "tight_seq", Value: 5000},
+	})
+	if err != nil {
+		t.Fatalf("a value outside the limits stopped the raise: %v", err)
+	}
+	var next int64
+	if err := pg.QueryRow(ctx, `SELECT nextval('down_seq')`).Scan(&next); err != nil || next != -1501 {
+		t.Fatalf("a sequence that counts down was raised to the wrong side: %d %v", next, err)
+	}
+	if err := pg.QueryRow(ctx, `SELECT nextval('step_seq')`).Scan(&next); err != nil || next != 1010 {
+		t.Fatalf("the step sequence: %d %v", next, err)
+	}
+	// a request to move a descending sequence the wrong way is left alone
+	if err := RaiseSequences(ctx, dial, []Sequence{{Database: "postgres", Schema: "public", Name: "down_seq", Value: -10}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.QueryRow(ctx, `SELECT nextval('down_seq')`).Scan(&next); err != nil || next != -1502 {
+		t.Fatalf("a descending sequence went the wrong way: %d %v", next, err)
+	}
+}

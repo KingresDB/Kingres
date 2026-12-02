@@ -149,7 +149,7 @@ func TestTheSequencesAreReadFromEveryPrimaryAndRaisedOnTheirOwn(t *testing.T) {
 	f := newFake()
 	h := hooks(f)
 	r, err := h.Sequences(context.Background())
-	if err != nil || len(r) != 2 || r[seqmargin.Key{Group: 1, Database: "shop", Schema: "public", Name: "orders_id_seq"}] != 250 || r[seqmargin.Key{Group: 2, Database: "shop", Schema: "public", Name: "items_id_seq"}] != 40 {
+	if err != nil || len(r) != 2 || r[seqmargin.Key{Group: 1, Database: "shop", Schema: "public", Name: "orders_id_seq"}].Last != 250 || r[seqmargin.Key{Group: 2, Database: "shop", Schema: "public", Name: "items_id_seq"}].Last != 40 {
 		t.Fatalf("%v %v", r, err)
 	}
 	k1 := seqmargin.Key{Group: 1, Database: "shop", Schema: "public", Name: "orders_id_seq"}
