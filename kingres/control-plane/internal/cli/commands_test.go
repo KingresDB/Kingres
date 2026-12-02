@@ -150,6 +150,8 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"ledger witness remove", []string{"ledger", "witness", "remove", "4", "--yes"}, "/api/v1/ledger/witnesses/4", "", ""},
 		{"ledger witness settings", []string{"ledger", "witness", "settings", "--threshold", "3", "--max-age-seconds", "7200", "--max-skew-seconds", "60", "--assumed-colluding", "1"},
 			"/api/v1/ledger/witness-settings", `{"threshold":3,"maxCosignatureAgeSeconds":7200,"maxCosignatureSkewSeconds":60,"assumedColluding":1}`, ""},
+		{"ledger trust-file", []string{"ledger", "trust-file"}, "/api/v1/ledger/signing/trust-file", "", ""},
+		{"ledger trust-file with the witness policy", []string{"ledger", "trust-file", "--with-witness-policy"}, "/api/v1/ledger/signing/trust-file?witnessPolicy=true", "", ""},
 		{"ledger witness policy", []string{"ledger", "witness", "policy"}, "/api/v1/ledger/witness-policy", "", ""},
 		{"ledger epoch show", []string{"ledger", "epoch", "show", "sales"}, "/api/v1/databases/sales/ledger/aggregate-epoch", "", ""},
 		{"ledger epoch start", []string{"ledger", "epoch", "start", "sales", "--kind", "restore", "--reason", "restored", "--yes"},

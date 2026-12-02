@@ -10310,6 +10310,10 @@ export interface components {
             witnesses: {
                 [key: string]: unknown;
             }[];
+            /** @description Added in 0.80.0. Present only when the download asked for it (`witnessPolicy=true`); the value of `LedgerWitnessPolicy.witnessPolicy`. */
+            witness_policy?: {
+                [key: string]: unknown;
+            };
         };
         /** @description Added in 0.11.0. One published log. */
         LedgerPublicationLog: {
@@ -16439,7 +16443,10 @@ export interface operations {
     };
     getLedgerTrustFile: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Added in 0.80.0. When true the file also has the member `witness_policy` of the witness policy (the same value as `getLedgerWitnessPolicy`), so that an auditor who trusts these witnesses can use the file as it is. The default is false and the file is then unchanged. 422 `ledger_witness_policy_invalid` when the threshold is 0 or the policy is not valid. */
+                witnessPolicy?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -16457,6 +16464,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerTrustFile"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];

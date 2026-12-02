@@ -6,6 +6,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -107,9 +108,28 @@ func (s *Server) getLedgerTrustFile(_ *call, w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		return err
 	}
+	pp := newParams(r)
+	withPolicy := pp.boolQuery("witnessPolicy")
+	if p := pp.err(); p != nil {
+		return p
+	}
 	b, err := ls.TrustFile(r.Context())
 	if err != nil {
 		return s.ledgerProblem(r, err)
+	}
+	if withPolicy != nil && *withPolicy {
+		lw, err := s.needLedgerWitnesses()
+		if err != nil {
+			return err
+		}
+		pol, err := lw.Policy(r.Context())
+		if err != nil {
+			return s.witnessProblem(r, err)
+		}
+		if b, err = withWitnessPolicy(b, pol.WitnessPolicy); err != nil {
+			s.log.Error("ledger trust file", "request_id", stateOf(r).id, "error", err.Error())
+			return problem.New(problem.ServiceUnavailable, "The trust file cannot be put together now.").WithRetryAfter(5)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="trust.json"`)
@@ -190,4 +210,34 @@ func (s *Server) optionalBodyClosed(w http.ResponseWriter, r *http.Request, dst 
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	return s.bodyClosed(w, r, dst)
+}
+
+// withWitnessPolicy adds the member witness_policy to the bytes of a trust file, after its last member, so that the order and the text of the
+// members the signer wrote stay as they are. The file of the signer never has the member (a test of the signer says so); a file that has it is refused.
+func withWitnessPolicy(file []byte, policy map[string]any) ([]byte, error) {
+	trimmed := bytes.TrimRight(file, " \t\r\n")
+	if !json.Valid(trimmed) || len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, errors.New("the trust file is not a JSON object")
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &members); err != nil {
+		return nil, err
+	}
+	if _, dup := members["witness_policy"]; dup {
+		return nil, errors.New("the trust file has a witness policy already")
+	}
+	raw, err := json.MarshalIndent(policy, "  ", "  ")
+	if err != nil {
+		return nil, err
+	}
+	body := bytes.TrimRight(trimmed[:len(trimmed)-1], " \t\r\n")
+	out := make([]byte, 0, len(file)+len(raw)+32)
+	out = append(out, body...)
+	out = append(out, ",\n  \"witness_policy\": "...)
+	out = append(out, raw...)
+	out = append(out, "\n}\n"...)
+	if !json.Valid(out) {
+		return nil, errors.New("the trust file with the policy is not valid JSON")
+	}
+	return out, nil
 }

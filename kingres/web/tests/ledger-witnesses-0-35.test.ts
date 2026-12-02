@@ -405,6 +405,18 @@ describe('the policy and its settings', () => {
     expect(await d.findByText('Copied.')).toBeInTheDocument()
     expect(writes[0]).toContain('"threshold": 3')
     await user.click(d.getByRole('button', { name: 'Download' }))
+    await user.click(d.getByRole('button', { name: 'Download the trust file with this policy' }))
+    expect(await d.findByTestId('trust-with-policy-saved')).toBeInTheDocument()
+  })
+
+  it('the trust file with the policy comes from the server with the member, and without it by default', async () => {
+    await open([{ name: 'alpha' }])
+    await endpoints.updateLedgerWitnessSettings({ threshold: 1 })
+    expect(await endpoints.getLedgerTrustFile()).not.toContain('witness_policy')
+    const withPolicy = JSON.parse(await endpoints.getLedgerTrustFile({ witnessPolicy: true }))
+    expect(withPolicy.witness_policy.threshold).toBe(1)
+    expect(withPolicy.witness_policy.witnesses).toHaveLength(1)
+    expect(withPolicy.format).toBe(1)
   })
 })
 

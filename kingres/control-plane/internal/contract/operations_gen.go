@@ -151,7 +151,7 @@ var operations = []Operation{
 	{ID: "createLedgerSigningKey", Method: "POST", Path: "/ledger/signing/keys", Tag: "Ledger", Role: "kingres_admin", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
 	{ID: "retireLedgerSigningKey", Method: "POST", Path: "/ledger/signing/keys/{fingerprint}/retire", Tag: "Ledger", Role: "kingres_admin", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: []string{"fingerprint"}, QueryParams: nil},
 	{ID: "revokeLedgerSigningKey", Method: "POST", Path: "/ledger/signing/keys/{fingerprint}/revoke", Tag: "Ledger", Role: "kingres_admin", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: []string{"fingerprint"}, QueryParams: nil},
-	{ID: "getLedgerTrustFile", Method: "GET", Path: "/ledger/signing/trust-file", Tag: "Ledger", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
+	{ID: "getLedgerTrustFile", Method: "GET", Path: "/ledger/signing/trust-file", Tag: "Ledger", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: []string{"witnessPolicy"}},
 	{ID: "listLedgerStatus", Method: "GET", Path: "/ledger/status", Tag: "Ledger", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
 	{ID: "getLedgerWitnessPolicy", Method: "GET", Path: "/ledger/witness-policy", Tag: "Ledger", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
 	{ID: "updateLedgerWitnessSettings", Method: "PUT", Path: "/ledger/witness-settings", Tag: "Ledger", Role: "kingres_admin", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},

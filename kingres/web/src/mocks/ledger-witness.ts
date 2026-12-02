@@ -199,25 +199,7 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
       })
     },
     getLedgerWitnessPolicy: (c) => {
-      const w = stateOf(c)
-      if (w.settings.threshold === 0)
-        throw problem(
-          'ledger_witness_policy_invalid',
-          'The threshold is 0: no witness policy is set.',
-        )
-      const policy = {
-        witnesses: w.items
-          .filter((x) => x.enabled)
-          .map((x) => ({
-            name: x.name,
-            key: x.vkey,
-            operator: x.operator,
-            independent_of_log_operator: x.independentOfLogOperator,
-          })),
-        threshold: w.settings.threshold,
-        max_cosignature_age: `${w.settings.maxCosignatureAgeSeconds}s`,
-        max_cosignature_skew: `${w.settings.maxCosignatureSkewSeconds}s`,
-      }
+      const policy = witnessPolicyOf(c)
       return ok({
         witnessPolicy: policy,
         member: `"witness_policy": ${JSON.stringify(policy, null, 2)}`,
@@ -271,5 +253,25 @@ function epochView(db: string, witnessed: boolean): S['LedgerAggregateEpoch'] {
     closingRoot: null,
     frozen: false,
     frozenHead: null,
+  }
+}
+
+/** The value of the member `witness_policy` (the names of its members are those of the trust file); the problem of the server when the threshold is 0. */
+export function witnessPolicyOf(c: Ctx): Record<string, unknown> {
+  const w = stateOf(c)
+  if (w.settings.threshold === 0)
+    throw problem('ledger_witness_policy_invalid', 'The threshold is 0: no witness policy is set.')
+  return {
+    witnesses: w.items
+      .filter((x) => x.enabled)
+      .map((x) => ({
+        name: x.name,
+        key: x.vkey,
+        operator: x.operator,
+        independent_of_log_operator: x.independentOfLogOperator,
+      })),
+    threshold: w.settings.threshold,
+    max_cosignature_age: `${w.settings.maxCosignatureAgeSeconds}s`,
+    max_cosignature_skew: `${w.settings.maxCosignatureSkewSeconds}s`,
   }
 }

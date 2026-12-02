@@ -663,7 +663,7 @@ What was built, and where it differs from the text above. The specifications wer
    checkpoint object and to bundles as extra lines; the stored note stays as signed (anchors and state files are
    unchanged), and `ledgerlog.ParseNote` still reads only 64 byte signatures, so it must be applied to stored notes,
    never to served ones. The log is not stopped when a witness refuses (7, table): the alert is raised and the
-   operator decides (after an accepted restore: the new epoch above). The trust-file download does not yet include the policy; `getLedgerWitnessPolicy` gives the
+   operator decides (after an accepted restore: the new epoch above). The trust-file download can include the policy (choice I-1, section 26); `getLedgerWitnessPolicy` also gives the
    member to paste.
 6. **The verifier judges aggregate logs only** (chain logs are covered through the aggregate).
 7. **Tests.** Reference-tree unit tests, adversarial tests (a forked log shown to disjoint witness sets, rollback,
@@ -723,3 +723,9 @@ What was built, and where it differs from sections 5.2 and 15. The code is in `k
 3. **Abandon cannot unfreeze behind a witness that recorded the statement (N15).** The freeze records the witnesses the statement is sent to (`sent=` in the marker). Abandon is refused while any of them is disabled or removed (not asked), cannot be asked, or answers 403 or 404 to the dry run (its configuration may have changed after it recorded the statement); a witness never sent the statement and answering 403 or 404 does not block.
 4. **The closing statement is verified with the keys valid when it was made (N16).** `bundle verify` uses the trust-file keys valid at the oldest counted cosignature of the witnessed successor; a key that expired or was retired since still verifies a good statement, a key the trust file revokes never does.
 5. **Monitor coverage is verified once per aggregate (N17)**, not once per aggregate and chain; only when the whole check does not pass are the chains judged one by one.
+
+## 26. Choices of the integration line (2026-12-02)
+
+Questions the text above left open, answered by the recommendation of the design, in the order they came up. Each is a numbered choice; an item that is changed later gets a new number and says which one it replaces.
+
+- **I-1. The trust file with the policy (contract 0.80.0).** `getLedgerTrustFile` gains the optional query parameter `witnessPolicy` (default false). With `true` the server adds the member `witness_policy` (the value of `getLedgerWitnessPolicy`) after the last member the signer wrote, so the bytes the signer produced are kept in front of it. Why a parameter and not a new default: the default file is what auditors pin and compare; it must not change under them, and a cluster that lists witnesses must not hand every auditor a policy that names the cluster operator's own witnesses by default. The member is the operator's statement (`independent_of_log_operator` included); the note of `getLedgerWitnessPolicy` says so, and the download is not a source of first trust either. A threshold of 0 or an invalid policy answers 422 `ledger_witness_policy_invalid` instead of a file without the policy: the caller asked for it and must not save a file that looks complete. A server without the witnesses answers 422 `unsupported_operation`. `kingres-cli ledger trust-file --with-witness-policy` and a button in the policy dialog of the Witnesses tab use it. The member for the notary (`notary_policy`) follows the same rule with its own parameter in item 4 of the plan (choice I-5 below when it is built).

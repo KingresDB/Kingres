@@ -13,7 +13,7 @@ import type { Ctx, Handler } from './http'
 import { createTask, mockConfig, nowIso } from './state'
 import type { DbRec, MockState } from './state'
 import { hex64, NOT_BUILT_YET, prefixLocked, signingKey, type Ledger7State } from './ledger-data'
-import { aggregateWitnesses, witnessHandlers } from './ledger-witness'
+import { aggregateWitnesses, witnessHandlers, witnessPolicyOf } from './ledger-witness'
 import {
   aggregateMembers,
   aggregateSummary,
@@ -205,6 +205,12 @@ function trustFile(c: Ctx) {
     client_keys: [],
     witnesses: [],
   }
+  const wp = c.url.searchParams.get('witnessPolicy')
+  if (wp !== null && wp !== 'true' && wp !== 'false')
+    throw validationFailed([
+      { field: 'witnessPolicy', message: 'must be true or false', code: 'type' },
+    ])
+  if (wp === 'true') file.witness_policy = witnessPolicyOf(c)
   return {
     status: 200,
     rawJson: `${JSON.stringify(file, null, 2)}\n`,

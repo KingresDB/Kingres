@@ -4,7 +4,7 @@
 // The witness policy as the member `witness_policy` of the trust file of kingres-verify (contract 0.80.0): shown as text with
 // a copy button and a download, with the note of the server and its warnings. It changes no trust file.
 import { computed, ref } from 'vue'
-import { useQuery } from '@tanstack/vue-query'
+import { useMutation, useQuery } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import SafeName from '@/components/SafeName.vue'
@@ -29,6 +29,11 @@ async function copy(): Promise<void> {
     copied.value = 'failed'
   }
 }
+// The whole trust file of the signing keys with this policy added by the server (contract 0.80.0: `witnessPolicy`), saved as sent.
+const wholeFile = useMutation({
+  mutationFn: () => endpoints.getLedgerTrustFile({ witnessPolicy: true }),
+  onSuccess: (text) => saveTextFile('trust.json', text),
+})
 function download(): void {
   if (policy.value) saveTextFile('witness-policy.json', policy.value.member, 'application/json')
 }
@@ -57,11 +62,28 @@ function download(): void {
       <div class="row">
         <button type="button" class="btn btn-small" @click="copy">Copy the member</button>
         <button type="button" class="btn btn-small" @click="download">Download</button>
+        <button
+          type="button"
+          class="btn btn-small"
+          :disabled="wholeFile.isPending.value"
+          @click="wholeFile.mutate()"
+        >
+          Download the trust file with this policy
+        </button>
         <span v-if="copied === 'done'" role="status">Copied.</span>
         <span v-else-if="copied === 'failed'" role="status"
           >The browser did not allow copying. Select the text instead.</span
         >
       </div>
+      <ProblemNotice v-if="wholeFile.error.value" :error="wholeFile.error.value" />
+      <p
+        v-if="wholeFile.isSuccess.value"
+        class="muted"
+        role="status"
+        data-testid="trust-with-policy-saved"
+      >
+        The trust file with the policy was saved as trust.json.
+      </p>
     </div>
     <template #footer>
       <button type="button" class="btn btn-primary" @click="$emit('close')">Close</button>
