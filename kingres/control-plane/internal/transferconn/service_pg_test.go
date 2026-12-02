@@ -211,7 +211,18 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 	// A new port changes the port and forgets the result of the old test; the rest stays.
-	u, err := svc.Update(ctx, c.ID, transferconn.Input{Port: 6432})
+	// A new port, host or user would send the stored password somewhere else: it is refused unless the password comes with it.
+	for _, in := range []transferconn.Input{{Port: 6432}, {Host: "203.0.113.7"}, {User: "someone_else"}} {
+		_, err := svc.Update(ctx, c.ID, in)
+		var p *problem.Problem
+		if !errors.As(err, &p) || p.Code != problem.ValidationFailed || len(p.Errors) != 1 || p.Errors[0].Code != "reenter_secret" {
+			t.Errorf("%+v: %v", in, err)
+		}
+	}
+	if got, _ := svc.Get(ctx, c.ID); got.Port != 5432 || got.Host != "203.0.113.5" || got.User != "kingres_push" {
+		t.Fatalf("a refused change was stored: %+v", got)
+	}
+	u, err := svc.Update(ctx, c.ID, transferconn.Input{Port: 6432, Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("new-pass-new")}})
 	if err != nil || u.Port != 6432 || u.Host != "203.0.113.5" || u.LastTestCode != nil || u.User != "kingres_push" {
 		t.Fatalf("%+v %v", u, err)
 	}
@@ -237,7 +248,7 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 	}
 	var sid string
 	var gen int64
-	if err := conn.QueryRow(ctx, `SELECT secret_id, secret_generation FROM kingres_cp.transfer_connection`).Scan(&sid, &gen); err != nil || gen != 3 {
+	if err := conn.QueryRow(ctx, `SELECT secret_id, secret_generation FROM kingres_cp.transfer_connection`).Scan(&sid, &gen); err != nil || gen != 4 {
 		t.Errorf("generation %d: %v", gen, err)
 	}
 	if string(store.data[sid][transferconn.SecretPassword]) != "another-password" || len(store.data[sid][transferconn.SecretRootCertificate]) == 0 {

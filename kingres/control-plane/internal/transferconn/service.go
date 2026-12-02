@@ -207,6 +207,20 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, e
 			return Connection{}, err
 		}
 	}
+	// A stored login must not be sent to another server by a change of where it goes: when the host, the port or the user changes, the
+	// password (or the certificate with its key) is given again in the same request, and so is the root certificate that was pinned.
+	moved := (in.Host != "" && in.Host != cur.Host) || (in.Port != 0 && in.Port != cur.Port) || (in.User != "" && in.User != cur.User)
+	if moved {
+		_, pw := in.Secrets[SecretPassword]
+		_, cert := in.Secrets[SecretClientCertificate]
+		_, key := in.Secrets[SecretClientKey]
+		if !pw && !(cert && key) {
+			return Connection{}, problem.Validation("The connection is not valid.", fieldErr("/password", "the host, the port or the user changed: give the password, or the certificate with its key, again", "reenter_secret"))
+		}
+		if _, root := in.Secrets[SecretRootCertificate]; cur.RootCertificateDigest != "" && !root {
+			return Connection{}, problem.Validation("The connection is not valid.", fieldErr("/rootCertificate", "the host, the port or the user changed: give the pinned root certificate again", "reenter_secret"))
+		}
+	}
 	var secretID string
 	var gen int64
 	if len(in.Secrets) > 0 {
@@ -223,8 +237,10 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, e
 			return Connection{}, err
 		}
 		merged := Secrets{}
-		for k, v := range old {
-			merged[k] = v
+		if !moved { // a login that goes to another place takes nothing of the old one with it
+			for k, v := range old {
+				merged[k] = v
+			}
 		}
 		for k, v := range in.Secrets {
 			merged[k] = v

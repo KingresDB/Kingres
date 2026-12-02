@@ -176,3 +176,23 @@ func TestRootDigestPinsTheCertificates(t *testing.T) {
 		t.Error("a bundle has its own digest")
 	}
 }
+
+// An encrypted key in the PKCS#8 form is refused as the other encrypted forms are; the curve block that openssl writes before an EC key is
+// not a second key.
+func TestKeyFormsThatAreAndAreNotAccepted(t *testing.T) {
+	cert, key := testCert(t)
+	in := good()
+	in.Secrets = Secrets{SecretClientCertificate: cert, SecretClientKey: pem.EncodeToMemory(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: []byte("x")})}
+	if got := fieldsOf(in, true); !strings.Contains(got, "/clientKey") {
+		t.Errorf("an encrypted PKCS#8 key: %q", got)
+	}
+	params := pem.EncodeToMemory(&pem.Block{Type: "EC PARAMETERS", Bytes: []byte{6, 8, 42, 134, 72, 206, 61, 3, 1, 7}})
+	in.Secrets = Secrets{SecretClientCertificate: cert, SecretClientKey: append(params, key...)}
+	if got := fieldsOf(in, true); got != "" {
+		t.Errorf("an EC key with its parameters: %q", got)
+	}
+	in.Secrets = Secrets{SecretClientCertificate: cert, SecretClientKey: params}
+	if got := fieldsOf(in, true); !strings.Contains(got, "/clientKey") {
+		t.Errorf("parameters alone are not a key: %q", got)
+	}
+}

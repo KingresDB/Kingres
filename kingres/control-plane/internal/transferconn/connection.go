@@ -233,6 +233,14 @@ func checkPEM(name string, v []byte) error {
 				return fmt.Errorf("holds a certificate that cannot be read")
 			}
 		case SecretClientKey:
+			if b.Type == "EC PARAMETERS" {
+				// openssl writes the curve before an EC key; it is not a second key.
+				blocks--
+				continue
+			}
+			if b.Type == "ENCRYPTED PRIVATE KEY" {
+				return fmt.Errorf("must not be encrypted with a passphrase")
+			}
 			if !strings.HasSuffix(b.Type, "PRIVATE KEY") {
 				return fmt.Errorf("must hold a private key")
 			}
