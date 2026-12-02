@@ -456,7 +456,7 @@ func (r *Runner) Preflight(ctx context.Context, in Input) *Refusal {
 		}
 		// F2-13: an old primary that answers and runs without a watchdog is covered by its lease manager alone (a hung
 		// kingresd could not stop it): the failover does not count it as fenceable and refuses until it has one.
-		st, serr := r.Peers.State(ctx, in.oldOf(g), g)
+		st, serr := r.stateOfOld(ctx, in.oldOf(g), g)
 		if serr == nil && st.Watchdog != nil && !*st.Watchdog && len(st.OutOfRecovery()) > 0 {
 			return &Refusal{Code: "cluster_inconsistent", Status: 409, Group: &g,
 				Message: fmt.Sprintf("No watchdog runs for the primary of shard group %d on %s, so a hung kingresd there could not stop it.", g, in.oldOf(g))}
@@ -479,7 +479,7 @@ func (r *Runner) Preflight(ctx context.Context, in Input) *Refusal {
 		}
 		// FO-15: a standby that the primary names in synchronous_standby_names and that is not in the
 		// catalog would make every commit on the promoted instance wait for ever.
-		if ids, ok := r.Plan.PrimaryNames(ctx, in.oldOf(g), g); ok {
+		if ids, ok := r.primaryNamesOf(ctx, in.oldOf(g), g); ok {
 			known := map[int64]bool{}
 			for _, s := range recs {
 				if s.CatalogNode != 0 {
@@ -545,6 +545,10 @@ func (r *Runner) leaseSettings(ctx context.Context, members []string) *Refusal {
 	var first *LeaseSettings
 	firstOf := ""
 	for _, m := range members {
+		// A member that the tracker calls dead cannot answer, and waiting for its dial to end is what the failover must not do.
+		if r.deadServer(ctx, m) {
+			continue
+		}
 		ls, err := r.Peers.LeaseSettings(ctx, m)
 		if err != nil {
 			if IsOlderServer(err) {
@@ -655,6 +659,10 @@ func primaryServers(nodes []Node, except string) []string {
 // off, and its lease fences it.
 func (sc *stepCtx) ensureFrozen(ctx context.Context) error {
 	r := sc.r
+	// A server that the tracker calls dead needs no freeze, and its dial is not waited for: its lease fences it.
+	if r.deadServer(ctx, sc.old()) {
+		return nil
+	}
 	ttl := orDur(r.FreezeTTL, 5*time.Minute)
 	for try := 0; try < 3; try++ {
 		if err := r.Peers.Freeze(ctx, sc.old(), sc.group, ttl); err != nil {
@@ -704,7 +712,7 @@ func (r *Runner) stopOld(ctx context.Context, env *task.Env, sc *stepCtx) error 
 	if err := sc.ensureFrozen(ctx); err != nil {
 		return err
 	}
-	if _, err := r.Peers.State(ctx, sc.old(), sc.group); err != nil {
+	if _, err := r.stateOfOld(ctx, sc.old(), sc.group); err != nil {
 		if errors.Is(err, ErrUnreachable) || IsCode(err, "no_instance") {
 			sc.event(ctx, "oldUnreachable", map[string]any{"error": err.Error()})
 			return task.Skip("the server does not answer; its lease fences it (the next step)")
@@ -2023,4 +2031,34 @@ func (sc *stepCtx) oldUnfreeze(ctx context.Context) error {
 	oc, cancel := sc.oldCtx(ctx)
 	defer cancel()
 	return sc.oldErr(ctx, oc, sc.r.Peers.Unfreeze(oc, sc.old(), sc.group))
+}
+
+// deadServer says that the liveness tracker of this server calls the server dead: it did not answer for the whole failure
+// timeout, and the automatic decision (or the operator, who read the same view) went on from there. A server that is only
+// suspect, unknown or slow is not dead: it is asked as before, and the lease fence of the old primary still decides what is
+// safe. Asking a dead server costs the whole dial (a host that drops packets holds the connection until the kernel gives up),
+// and every step of the task would pay it again; the answer is known ("it does not answer").
+func (r *Runner) deadServer(ctx context.Context, server string) bool {
+	return server != r.Plan.Self() && r.Plan.Live(ctx, server) == "dead"
+}
+
+// errDeadServer is what a call that was not made to a dead server answers: the same as a server that does not answer.
+func errDeadServer(server string) error {
+	return fmt.Errorf("%w: %s: the liveness tracker calls the server dead", ErrUnreachable, server)
+}
+
+// stateOfOld reads the state of a group on the server of its old primary, without asking a dead server.
+func (r *Runner) stateOfOld(ctx context.Context, server string, group int32) (State, error) {
+	if r.deadServer(ctx, server) {
+		return State{}, errDeadServer(server)
+	}
+	return r.Peers.State(ctx, server, group)
+}
+
+// primaryNamesOf reads the standby names of a primary, which a dead server cannot give (ok false, as for a server that does not answer).
+func (r *Runner) primaryNamesOf(ctx context.Context, server string, group int32) ([]int64, bool) {
+	if r.deadServer(ctx, server) {
+		return nil, false
+	}
+	return r.Plan.PrimaryNames(ctx, server, group)
 }
