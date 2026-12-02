@@ -64,7 +64,12 @@ func (e *Engine) FetchChain(ctx context.Context, lin engine.Lineage, label, dest
 			return nil, err
 		}
 		for _, d := range rec.Dirs {
-			if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(d)), 0o700); err != nil {
+			// a record that was written by something else must not make a directory outside the one of the backup
+			clean, err := repo.CleanMemberName(d)
+			if err != nil {
+				return nil, fmt.Errorf("backup %s names the directory %q: %w", rec.Label, d, err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(clean)), 0o700); err != nil {
 				return nil, err
 			}
 		}
