@@ -321,11 +321,37 @@ describe('going back to a snapshot of a table (design 15)', () => {
       await user.click(screen.getByTestId('tsnap-goback-keep'))
       expect(await screen.findByTestId('tsnap-goback-lost')).toHaveTextContent(/not kept/)
       await user.click(screen.getByTestId('tsnap-goback-keep'))
+      expect(await screen.findByText(/kept as a snapshot of this table/)).toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.getByTestId('tsnap-goback-start')).not.toHaveAttribute(
+          'aria-disabled',
+          'true',
+        ),
+      )
       await user.click(screen.getByTestId('tsnap-goback-start'))
       expect(await screen.findByTestId('tsnap-goback-started')).toHaveTextContent(/goes back/i)
       expect(await screen.findByTestId('tsnap-2', {}, { timeout: 30_000 })).toHaveTextContent(
         'before going back to #1',
       )
+    })
+
+    it('does not keep the notice of one going back when another snapshot is chosen', async () => {
+      mockConfig.taskDurationMs = 60
+      const user = userEvent.setup()
+      const t = await ordinary()
+      await renderApp(`/databases/${db}/tables/${t.schema}/${t.name}`)
+      await enable({ maxPerTable: 5 })
+      await finished((await endpoints.createTableSnapshot(db, t.schema, t.name, { label: 'a' })).id)
+      await finished((await endpoints.createTableSnapshot(db, t.schema, t.name, { label: 'b' })).id)
+      await user.click(await screen.findByTestId('tsnap-goback-1', {}, { timeout: 30_000 }))
+      expect(await screen.findByTestId('tsnap-goback-lost')).toBeInTheDocument()
+      await user.type(screen.getByTestId('tsnap-goback-confirm'), `${t.schema}.${t.name}`)
+      const start = screen.getByTestId('tsnap-goback-start')
+      await waitFor(() => expect(start).not.toHaveAttribute('aria-disabled', 'true'))
+      await user.click(start)
+      expect(await screen.findByTestId('tsnap-goback-started')).toBeInTheDocument()
+      await user.click(await screen.findByTestId('tsnap-goback-2', {}, { timeout: 30_000 }))
+      await waitFor(() => expect(screen.queryByTestId('tsnap-goback-started')).toBeNull())
     })
   })
 })

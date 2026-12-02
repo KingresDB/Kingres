@@ -127,6 +127,8 @@ const goPlan = useQuery({
   retry: false,
   staleTime: 0,
   gcTime: 0,
+  // the plan that was read stays on the screen while the next one is read (the switch of the kept state), and the button waits for it
+  placeholderData: (previous) => previous,
 })
 const needsReplaced = computed(() =>
   (goPlan.data.value?.refusals ?? []).some((r) => r.detail.includes('tableReplaced')),
@@ -137,13 +139,18 @@ const goRefusals = computed(() =>
   ),
 )
 const goBlocked = computed(
-  () => !goPlan.data.value || goRefusals.value.length > 0 || goConfirm.value !== fullName.value,
+  () =>
+    !goPlan.data.value ||
+    goPlan.isPlaceholderData.value ||
+    goRefusals.value.length > 0 ||
+    goConfirm.value !== fullName.value,
 )
 function startGoBack(s: TableSnapshot): void {
   going.value = s
   keepBefore.value = true
   goConfirm.value = ''
   replaced.value = false
+  goBack.reset() // the notice of an earlier going back is not this one
 }
 const goBack = useMutation({
   mutationFn: () =>

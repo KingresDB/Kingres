@@ -136,6 +136,9 @@ type tsFacts struct {
 	// PartDigest and PartCount describe the partitions of a partitioned table (name and bound of each, in name order): a going back says when they changed (14.1, 15.3).
 	PartDigest string
 	PartCount  int
+	// Inherits says that the table takes part in classic inheritance (INHERITS): it has a child that is not a partition, or it is a child itself. TRUNCATE of a parent empties its
+	// children, and a copy of it holds their rows, so such a table is refused (14.1).
+	Inherits bool
 }
 
 // snapshotSchemaNames are the schemas whose tables are never snapshotted.
@@ -174,10 +177,12 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 			CASE WHEN c.relkind = 'p' THEN EXISTS (SELECT 1 FROM pg_catalog.pg_partition_tree(c.oid) t JOIN pg_catalog.pg_class l ON l.oid = t.relid JOIN pg_catalog.pg_am a2 ON a2.oid = l.relam WHERE t.isleaf AND a2.amname = 'columnar') ELSE false END,
 			CASE WHEN c.relkind = 'p' THEN (SELECT coalesce(pg_catalog.md5(pg_catalog.string_agg(l.relname::pg_catalog.text || ' ' || coalesce(pg_catalog.pg_get_expr(l.relpartbound, l.oid), ''), ',' ORDER BY l.relname)), '')
 				FROM pg_catalog.pg_partition_tree(c.oid) t JOIN pg_catalog.pg_class l ON l.oid = t.relid WHERE t.level > 0) ELSE '' END,
-			CASE WHEN c.relkind = 'p' THEN (SELECT count(*) FROM pg_catalog.pg_partition_tree(c.oid) t WHERE t.level > 0)::pg_catalog.int4 ELSE 0 END
+			CASE WHEN c.relkind = 'p' THEN (SELECT count(*) FROM pg_catalog.pg_partition_tree(c.oid) t WHERE t.level > 0)::pg_catalog.int4 ELSE 0 END,
+			(EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class ch ON ch.oid = i.inhrelid WHERE i.inhparent = c.oid AND NOT ch.relispartition)
+				OR (NOT c.relispartition AND EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid)))
 		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
 		WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text`, schema, table).
-		Scan(&f.Oid, &f.Kind, &f.Persistence, &f.IsPartition, &f.Method, &f.Extension, &f.Total, &f.Heap, &f.Rows, &f.Signature, &f.Nested, &f.ColumnarLeaves, &f.PartDigest, &f.PartCount)
+		Scan(&f.Oid, &f.Kind, &f.Persistence, &f.IsPartition, &f.Method, &f.Extension, &f.Total, &f.Heap, &f.Rows, &f.Signature, &f.Nested, &f.ColumnarLeaves, &f.PartDigest, &f.PartCount, &f.Inherits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tsFacts{}, nil
 	}
@@ -221,7 +226,7 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 // planClass is the class the plan names: other for a table that is no ordinary, reference or distributed table (a partition, a view, an unlogged or columnar table, a table of
 // the system or of an extension).
 func (f tsFacts) planClass(schema string) string {
-	if !f.Exists || !f.snapshotKind() || f.IsPartition || f.Persistence != "p" || f.Extension || systemSnapshotSchema(schema) || f.clusterUnverified() {
+	if !f.Exists || !f.snapshotKind() || f.IsPartition || f.Persistence != "p" || f.Extension || systemSnapshotSchema(schema) || f.clusterUnverified() || f.Inherits {
 		return tsClassOther
 	}
 	return f.Class
@@ -275,6 +280,8 @@ func (f tsFacts) refusals(schema, table string) []api.GoBackNote {
 		return n(problem.TableNotSupported, name+" is a table of the system or of an extension.")
 	case f.Ledger:
 		return n(problem.TableIsLedger, name+" is under ledger control: a ledger table is never copied or reloaded.")
+	case f.Inherits:
+		return n(problem.TableNotSupported, name+" takes part in inheritance (INHERITS): TRUNCATE of a parent empties its children and a copy of it holds their rows, so a snapshot of it, and a going back, would change tables that are not this one.")
 	case f.clusterUnverified():
 		return n(problem.TableNotSupported, name+" is a distributed or reference table that is partitioned by the user or columnar: a snapshot of it waits for the cluster test (T18) and is not supported in this release.")
 	case !f.snapshotKind():

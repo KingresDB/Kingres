@@ -7,6 +7,28 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p23-impl): phase 23, steps 13 and 14, fixes of the independent review
+
+Not landed. Choices 95 to 98 of the design. The review found the reload transaction sound and these points:
+
+- **Classic inheritance** (high): `readTableFacts` looked only at children that are partitions, so a table with an `INHERITS` child was snapshotted with the child's rows and a going back would have emptied the child. `tsFacts.Inherits` (a child that is not a partition, or the table is such a child) is now a refusal (`table_not_supported`) in the plan and the request of a snapshot and in those of a going back.
+- **The hook after a failure** (medium): an unreadable marker or snapshot row is an unknown outcome: the kept state is left as it is.
+- **The columns** (medium-low): read again inside the transaction after the lock; a difference is `table_changed`.
+- **The cause of a failure** (low): `safeCause` gives the server's message and SQLSTATE and never its detail.
+- **Console** (panel): the notice of an earlier going back is cleared when another snapshot is chosen, the plan on the screen stays while the next is read (the button waits), and the test waits for both before it clicks (the one-off failure of the full suite).
+
+### How it was verified
+
+- New tests: unit (`TestTableInheritanceIsRefused`, `TestSafeCause`), PG18 and PG19 (`TestIntegrationTableInheritanceIsRefused`: a parent, a child and a table that got a child after its snapshot, by the plan, the request and the going back plan; `...GoBackSeesAColumnAddedBeforeTheLock`: an `ALTER` in the hook `beforeLock`; `...GoBackKeepsTheKeptStateWhenTheOutcomeIsUnknown`), web (the notice test). Results and mutants are in the report of the commit.
+
+### Still open
+
+The cluster tests owed are those of the entries of steps 13 and 14 (T17, T31, T22, T18); a table with inheritance on a cluster is refused the same way.
+
+### Core patches
+
+None.
+---
 ## 2026-12-02 (branch p23-impl): phase 23, step 14: snapshots and going back for a columnar table and a table that the user partitioned (one node)
 
 Not landed (the branch waits for the release gate and for phase 22). Build-order step 14 of design section 27 for what one node can decide; the classes that only a cluster test can decide stay refused with the reason (choices 92 to 94 of the design).

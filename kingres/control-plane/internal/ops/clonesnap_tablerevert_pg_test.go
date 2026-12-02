@@ -521,3 +521,90 @@ func TestIntegrationTableGoBackMarkerSettlesARepeatedReload(t *testing.T) {
 		t.Errorf("the table of the kept state is left: %v %v", there, err)
 	}
 }
+
+// A table with a classic inheritance child, or a child itself, is refused by the plan of a snapshot, by the request, and by the plan of a going back.
+func TestIntegrationTableInheritanceIsRefused(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	c.enableTableSnapshots(nil)
+	d := c.in[11].Connect(t, "shop")
+	exec1(t, d, `CREATE TABLE inh_late (id int)`)
+	exec1(t, d, `INSERT INTO inh_late SELECT g FROM generate_series(1, 5) g`)
+	id := c.snapshotOf("inh_late", "before the child")
+	exec1(t, d, `CREATE TABLE inh_p (id int)`)
+	exec1(t, d, `CREATE TABLE inh_c (extra int) INHERITS (inh_p)`)
+	exec1(t, d, `CREATE TABLE inh_late_c (extra int) INHERITS (inh_late)`)
+	for _, name := range []string{"inh_p", "inh_c", "inh_late"} {
+		p, err := c.o.TableSnapshotPlan(ctx, "shop", "public", name)
+		if err != nil || len(p.Refusals) != 1 || p.Refusals[0].Code != string(problem.TableNotSupported) || !strings.Contains(p.Refusals[0].Detail, "inheritance") {
+			t.Errorf("the plan of %s: %+v %v", name, p, err)
+		}
+		if _, err := c.o.CreateTableSnapshot(ctx, clonesnap.TableSnapshotRequest{Database: "shop", Schema: "public", Table: name}, "su2"); problemCode(err) != problem.TableNotSupported {
+			t.Errorf("the request for %s: %v", name, err)
+		}
+	}
+	// a snapshot taken before the child came is not gone back to: the TRUNCATE would empty the child
+	g, err := c.o.TableSnapshotGoBackPlan(ctx, "shop", "public", "inh_late", id, false)
+	if err != nil || len(g.Refusals) == 0 || g.Refusals[0].Code != string(problem.TableNotSupported) || g.Snapshot.CanGoBack {
+		t.Errorf("the going back plan: %+v %v", g, err)
+	}
+	if _, err := c.goBackTable("inh_late", id, "public.inh_late", boolp(false)); problemCode(err) != problem.TableNotSupported {
+		t.Errorf("the going back request: %v", err)
+	}
+}
+
+// A column that is added between the reading of the columns and the lock stops the going back with the table as it was.
+func TestIntegrationTableGoBackSeesAColumnAddedBeforeTheLock(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	c.enableTableSnapshots(nil)
+	c.makeOrders(20)
+	d := c.in[11].Connect(t, "shop")
+	id := c.snapshotOf("orders", "w")
+	exec1(t, d, `DELETE FROM orders WHERE id > 5`)
+	c.o.reloadHook = func(stage string) {
+		if stage == "beforeLock" {
+			r := c.in[11].Connect(t, "shop")
+			defer func() { _ = r.Close(ctx) }()
+			exec1(t, r, `ALTER TABLE orders ADD COLUMN late int`)
+		}
+	}
+	tk, err := c.goBackTable("orders", id, "public.orders", boolp(false))
+	c.o.reloadHook = nil
+	if err != nil || tk.State != task.Failed || failedCode(tk) != string(problem.TableChanged) || !strings.Contains(tk.Error.Message, "added column late") {
+		t.Fatalf("the going back: %v %+v", err, tk.Error)
+	}
+	if n, _ := c.sumOf(d, "orders"); n != 5 {
+		t.Errorf("the table was changed: %d rows", n)
+	}
+}
+
+// A going back whose outcome cannot be read leaves the kept state as it is: it may be the only copy of what was replaced.
+func TestIntegrationTableGoBackKeepsTheKeptStateWhenTheOutcomeIsUnknown(t *testing.T) {
+	c := newSnapCluster(t)
+	ctx := context.Background()
+	o := c.o
+	c.enableTableSnapshots(nil)
+	c.makeOrders(10)
+	d := c.in[11].Connect(t, "shop")
+	sys := c.in[11].Connect(t, sysdb.Database)
+	id := c.snapshotOf("orders", "w")
+	tk, err := c.goBackTable("orders", id, "public.orders", nil)
+	if err != nil || tk.State != task.Done {
+		t.Fatalf("the going back: %v %+v", err, tk)
+	}
+	in, _ := o.trInputOfTask(tk)
+	exec1(t, sys, `UPDATE kingres_cp.table_snapshot SET state = 'creating' WHERE id = $1`, in.Before)
+	lost := tk
+	lost.Mark = ""
+	lost.Input = []byte(strings.Replace(string(tk.Input), `"snapshot":`+strconv.FormatInt(in.Snapshot, 10), `"snapshot":99999`, 1))
+	o.trOnFail(ctx, lost) // the row of the snapshot cannot be read
+	var state string
+	var there bool
+	if err := sys.QueryRow(ctx, `SELECT coalesce((SELECT state FROM kingres_cp.table_snapshot WHERE id = $1), 'gone')`, in.Before).Scan(&state); err != nil || state != "creating" {
+		t.Errorf("the row of the kept state: %q %v", state, err)
+	}
+	if err := d.QueryRow(ctx, `SELECT to_regclass('kingres_snapshot.' || $1) IS NOT NULL`, tableSnapshotName(in.Before, in.BeforeNonce)).Scan(&there); err != nil || !there {
+		t.Errorf("the table of the kept state: %v %v", there, err)
+	}
+}

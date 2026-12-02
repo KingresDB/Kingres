@@ -139,6 +139,19 @@ func readColumns(ctx context.Context, q rowsQuerier, schema, table string) ([]tr
 	return out, rows.Err()
 }
 
+// sameColumns says that two lists have the same columns in the same order with the same types, generation and identity.
+func sameColumns(a, b []trColumn) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // columnDiff names what differs between the columns the snapshot has and the columns the table has now: added, dropped and retyped (15.2).
 func columnDiff(snap, now []trColumn) []string {
 	was := map[string]string{}
@@ -639,8 +652,9 @@ func (o *Ops) trStepBefore(ctx context.Context, env *task.Env) error {
 // reloadSQL are the statements of the transaction (15.3) for a table, made from the columns the table has now.
 type reloadSQL struct {
 	src, snap, before string
-	keep              string // the columns of the kept copy: every column, a generated one holds its value
-	load              string // the columns of the reload: none that is generated
+	cols              []trColumn // the columns the statements were made from
+	keep              string     // the columns of the kept copy: every column, a generated one holds its value
+	load              string     // the columns of the reload: none that is generated
 	overriding        string
 }
 
@@ -660,8 +674,24 @@ func buildReloadSQL(in tableRevertInput, snapTable string, cols []trColumn) relo
 			q.overriding = " OVERRIDING SYSTEM VALUE"
 		}
 	}
+	q.cols = cols
 	q.keep, q.load = strings.Join(all, ", "), strings.Join(load, ", ")
 	return q
+}
+
+// safeCause says why a statement failed without leaking what firstSentence hides: the message and the SQLSTATE of the server (never its detail, which names the values of a
+// row), or a word for an error that is not the server's.
+func safeCause(err error) string {
+	var pe *pgconn.PgError
+	switch {
+	case errors.As(err, &pe):
+		return fmt.Sprintf("%s (SQLSTATE %s)", pe.Message, pe.Code)
+	case errors.Is(err, context.DeadlineExceeded):
+		return "a time limit passed"
+	case errors.Is(err, context.Canceled):
+		return "the request was cancelled"
+	}
+	return "the connection to the server failed"
 }
 
 func lockBusy(err error) bool {
@@ -689,13 +719,16 @@ func reloadError(err error, holdOver bool, maxHold int) error {
 	if errors.As(err, &ce) {
 		return err
 	}
-	return closureErr(problem.Unprocessable, true, "the table could not be reloaded and was not changed: %v", firstSentence(err))
+	return closureErr(problem.Unprocessable, true, "the table could not be reloaded and was not changed: %s", safeCause(err))
 }
 
 // reloadOnce is one attempt of the transaction of 15.3: the lock first, the marker, the kept copy, the TRUNCATE, the reload, the check of the count, the marker, the commit. It returns
 // done = true when the marker says that an earlier run committed (nothing is changed then), and a retryable lockBusy error when the lock was not got in time.
 func (o *Ops) reloadOnce(ctx context.Context, c *pgx.Conn, in tableRevertInput, row tableSnapshotRow, q reloadSQL, s clonesnap.Settings) (done bool, err error) {
 	maxHold := s.TableSnapshots.MaxLockHoldSeconds
+	if o.reloadHook != nil {
+		o.reloadHook("beforeLock")
+	}
 	tx, err := c.Begin(ctx)
 	if err != nil {
 		return false, closureErr(problem.ServerUnreachable, true, "the service role cannot start a transaction now")
@@ -747,6 +780,12 @@ func (o *Ops) reloadOnce(ctx context.Context, c *pgx.Conn, in tableRevertInput, 
 	if doc.ReloadedBy == in.ReloadID {
 		return true, nil // an earlier run committed: the table is reloaded, and this transaction ends with a rollback of nothing
 	}
+	// The statements were made from the columns that were read before the lock: a column added or changed in between would be reset, or lost from the kept copy.
+	if now, err := readColumns(hold, tx, in.Schema, in.Table); err != nil {
+		return fail(err)
+	} else if !sameColumns(q.cols, now) {
+		return false, closureErr(problem.TableChanged, false, "the columns of %s.%s changed while the going back waited for the lock (%s): nothing was changed", in.Schema, in.Table, strings.Join(columnDiff(q.cols, now), "; "))
+	}
 	if in.KeepBefore {
 		var n0, n1 int64
 		if err := tx.QueryRow(hold, `SELECT count(*)::pg_catalog.int8 FROM `+q.src).Scan(&n0); err != nil {
@@ -793,7 +832,7 @@ func (o *Ops) reloadOnce(ctx context.Context, c *pgx.Conn, in tableRevertInput, 
 	committed = true
 	if err := tx.Commit(ctx); err != nil {
 		// The outcome is unknown: the marker of the next run tells (it reads the comment after it has the lock).
-		return false, closureErr(problem.Unprocessable, true, "the transaction of the reload ended without an answer: %v", firstSentence(err))
+		return false, closureErr(problem.Unprocessable, true, "the transaction of the reload ended without an answer: %s", safeCause(err))
 	}
 	return false, nil
 }
@@ -836,7 +875,7 @@ func (o *Ops) trStepReload(ctx context.Context, env *task.Env) error {
 			break
 		} else if lockBusy(err) {
 			if time.Now().After(deadline) {
-				return closureErr(problem.SourceBusy, false, "the table could not be locked within tableSnapshots.lockWaitSeconds (%d): %s", s.TableSnapshots.LockWaitSeconds, firstSentence(err))
+				return closureErr(problem.SourceBusy, false, "the table could not be locked within tableSnapshots.lockWaitSeconds (%d): %s", s.TableSnapshots.LockWaitSeconds, safeCause(err))
 			}
 			select {
 			case <-ctx.Done():
@@ -967,16 +1006,29 @@ func (o *Ops) trOnFail(ctx context.Context, t task.Task) {
 	}
 	bg := context.WithoutCancel(ctx)
 	committed := t.Mark != ""
+	unknown := false // the marker could not be read: the outcome is not known, as with task.MarkUnreadable
+	if t.Mark == task.MarkUnreadable {
+		unknown = true
+	}
 	if !committed {
-		if row, err := o.trSnapshotRow(bg, in); err == nil {
-			if ok, err := o.trMarkerCommitted(bg, in, row.SnapshotTable); err == nil && ok {
-				committed = true
-			}
+		if row, err := o.trSnapshotRow(bg, in); err != nil {
+			unknown = true
+		} else if ok, err := o.trMarkerCommitted(bg, in, row.SnapshotTable); err != nil {
+			unknown = true
+		} else if ok {
+			committed = true
 		}
 	}
 	o.auditEnd(bg, "revertTableToSnapshot", "table", tableSubject(in.Database, in.Schema, in.Table), in.Actor, t.ID, committed,
 		map[string]any{"database": in.Database, "table": in.Schema + "." + in.Table, "snapshot": in.Snapshot, "before": in.Before, "phase": "finished"})
 	if !in.KeepBefore {
+		return
+	}
+	if unknown && !committed {
+		// Neither kept nor dropped: the kept copy may be the only copy of what was replaced. The row stays (creating) and the table stays; an administrator decides.
+		if o.Log != nil {
+			o.Log.Error("the outcome of a going back of a table is not known: its kept state is left as it is", "task", t.ID, "database", in.Database)
+		}
 		return
 	}
 	if committed {

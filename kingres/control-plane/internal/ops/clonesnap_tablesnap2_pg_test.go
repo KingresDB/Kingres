@@ -57,7 +57,6 @@ func TestIntegrationTableSnapshotRefusals(t *testing.T) {
 		want                problem.Code
 	}{
 		{"a table that does not exist", "public", "nothere", problem.NotFound},
-		{"a partitioned table", "public", "parted", problem.TableNotSupported},
 		{"a partition", "public", "parted_2026", problem.TableNotSupported},
 		{"an unlogged table", "public", "quick", problem.TableNotSupported},
 		{"a view", "public", "v", problem.TableNotSupported},
@@ -424,10 +423,11 @@ func TestIntegrationTableFactsOfPartitionedTable(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if f.Kind != "p" || f.Total <= 0 || f.Heap <= 0 || !f.Nested || !f.clusterUnverified() || f.planClass("public") != tsClassOther {
+	if f.Kind != "p" || f.Total <= 0 || f.Heap <= 0 || !f.Nested || !f.partitionedOrdinary() || f.clusterUnverified() || f.planClass("public") != tsClassOrdinary || f.layout() != "partitioned" {
 		t.Fatalf("the facts: %+v", f)
 	}
-	if got := f.refusals("public", "events"); len(got) != 1 || got[0].Code != string(problem.TableNotSupported) {
+	// partitioned again by the user, on one node: still the class ordinary (step 14); only a distributed table with nested partitions waits for T18
+	if got := f.refusals("public", "events"); len(got) != 0 {
 		t.Fatalf("the refusal: %v", got)
 	}
 }

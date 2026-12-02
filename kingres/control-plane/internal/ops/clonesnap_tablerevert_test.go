@@ -203,3 +203,27 @@ func TestTableRevertInputIsChecked(t *testing.T) {
 		t.Errorf("a going back that keeps nothing needs no kept copy: %v", err)
 	}
 }
+
+// A table that takes part in classic inheritance is refused (a parent's TRUNCATE empties its children, and a copy of it holds their rows).
+func TestTableInheritanceIsRefused(t *testing.T) {
+	f := tsFacts{Exists: true, Kind: "r", Persistence: "p", Class: tsClassOrdinary, Inherits: true}
+	got := f.refusals("public", "p")
+	if len(got) != 1 || got[0].Code != string(problem.TableNotSupported) || !strings.Contains(got[0].Detail, "inheritance") || f.planClass("public") != tsClassOther {
+		t.Errorf("a table with inheritance: %v, class %s", got, f.planClass("public"))
+	}
+}
+
+// The cause of a failure that the task shows is the server's message and SQLSTATE, never its detail; an error that is not the server's gets a word.
+func TestSafeCause(t *testing.T) {
+	got := reloadError(&pgconn.PgError{Code: "40P01", Message: "deadlock detected", Detail: "Process 5 waits for the row (7)"}, false, 600)
+	var ce *closureError
+	if !errors.As(got, &ce) || !strings.Contains(ce.msg, "deadlock detected") || !strings.Contains(ce.msg, "40P01") || strings.Contains(ce.msg, "(7)") || !ce.retry {
+		t.Errorf("the cause: %v", got)
+	}
+	if c := safeCause(errors.New("dial tcp 10.0.0.5:5432: refused")); strings.Contains(c, "10.0.0.5") {
+		t.Errorf("an address leaked: %s", c)
+	}
+	if !sameColumns([]trColumn{{Name: "a", Type: "int"}}, []trColumn{{Name: "a", Type: "int"}}) || sameColumns([]trColumn{{Name: "a"}}, []trColumn{{Name: "a"}, {Name: "b"}}) || sameColumns([]trColumn{{Name: "a", Type: "int"}}, []trColumn{{Name: "a", Type: "bigint"}}) {
+		t.Error("sameColumns")
+	}
+}
