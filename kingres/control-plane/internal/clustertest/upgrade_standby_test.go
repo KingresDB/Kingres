@@ -136,6 +136,11 @@ func clustertestKill(n *clustertest.Node) {
 func TestUpgradeAFailoverOfGroupZeroBeforeTheLeadersOwnInstall(t *testing.T) {
 	r := newUpgradeRigOpts(t, 3, upgradetest.Spec{}, true, rigOpts{standbys: true})
 	r.loginMayFail = true
+	t.Cleanup(func() {
+		if t.Failed() {
+			dumpFailoverState(t, r.c)
+		}
+	})
 	leader := r.c.Leader()
 	r.fetched(t)
 	r.hold(leader.Host, clusterupgrade.StepInstall+leader.Host)

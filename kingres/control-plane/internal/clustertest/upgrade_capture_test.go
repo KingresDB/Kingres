@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,5 +95,58 @@ func TestTheStandbyCaptureSaysWhatEachStandbyWasDoing(t *testing.T) {
 	}
 	if empty := formatStandbyCapture(nil, nil); !strings.Contains(empty, "standby rows (0)") || !strings.Contains(empty, "standby tasks (0)") {
 		t.Errorf("an empty capture: %q", empty)
+	}
+}
+
+// dumpFailoverState is what a failover test prints when it fails: for every node that answers, every column of the failover runs, their groups and the failover and standby tasks
+// (state, lease holder, lease expiry, step, detail), read from the system database of that node's own instance, and then the stacks of every kingresd (a quit signal makes
+// the process write them into its log, which the cleanup of the rig prints). Each node is read in a goroutine of its own, so that a node that does not answer cannot hold the
+// others.
+func dumpFailoverState(t *testing.T, c *clustertest.Cluster) {
+	t.Helper()
+	var mu sync.Mutex
+	var out strings.Builder
+	var wg sync.WaitGroup
+	for _, nd := range c.Nodes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var b strings.Builder
+			defer func() {
+				_ = recover()
+				mu.Lock()
+				out.WriteString(b.String())
+				mu.Unlock()
+			}()
+			fmt.Fprintf(&b, "---- system database as read on %s\n", nd.Host)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			db := nd.ServicePG("kingres_system")
+			defer db.Close(context.Background())
+			for _, q := range []struct{ name, sql string }{
+				{"failover_run", `SELECT to_jsonb(r)::text FROM kingres_cp.failover_run r ORDER BY task_id`},
+				{"failover_group", `SELECT to_jsonb(g)::text FROM kingres_cp.failover_group g ORDER BY task_id, 1`},
+				{"task failover*/standby*", `SELECT to_jsonb(k)::text FROM kingres_cp.task k WHERE kind LIKE 'failover%' OR kind LIKE 'standby%' OR kind LIKE 'switchover%' ORDER BY id`},
+			} {
+				rs, err := db.Query(ctx, q.sql)
+				if err != nil {
+					fmt.Fprintf(&b, "%s: %v\n", q.name, err)
+					continue
+				}
+				for rs.Next() {
+					var s string
+					if rs.Scan(&s) == nil {
+						fmt.Fprintf(&b, "%s: %s\n", q.name, s)
+					}
+				}
+				rs.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	t.Logf("the failover state of every node:\n%s", out.String())
+	for _, nd := range c.Nodes {
+		nd.DumpGoroutines()
+		t.Logf("the end of the log of %s after its stacks were written:\n%s", nd.Host, nd.LogTail(30000))
 	}
 }
