@@ -216,6 +216,7 @@ func (a *App) CheckTx(_ context.Context, req *abci.RequestCheckTx) (*abci.Respon
 		return &abci.ResponseCheckTx{Code: CodeRateLimited, Log: "too many transactions for this log: try again in a few seconds"}, nil
 	}
 	if res.OK() && req.Type != abci.CheckTxType_Recheck && res.Kind == "register_log" && !a.members.allowAll(registry.Voters(req.Tx)) {
+		a.limit.refund(res.Origin) // the registration was refused: it must not have cost its log a token either
 		return &abci.ResponseCheckTx{Code: CodeRateLimited, Log: "too many votes of one member: try again in a few seconds"}, nil
 	}
 	return &abci.ResponseCheckTx{Code: res.Code, Log: res.Log, Data: []byte(res.Data)}, nil

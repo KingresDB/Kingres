@@ -66,19 +66,23 @@ func (l *limiter) allowAll(keys []string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t := l.now()
+	// the buckets are taken in the first loop and charged through the pointers: making room for a later key may evict an earlier one from the map
+	bs := make([]*bucket, 0, len(keys))
 	for _, k := range keys {
-		if !l.refill(k, t) {
+		b, ok := l.refill(k, t)
+		if !ok {
 			return false
 		}
+		bs = append(bs, b)
 	}
-	for _, k := range keys {
-		l.m[k].tokens--
+	for _, b := range bs {
+		b.tokens--
 	}
 	return true
 }
 
 // refill brings the bucket of key up to date at time t (making it full when it is new) and says whether it holds a token. The caller holds mu.
-func (l *limiter) refill(key string, t time.Time) bool {
+func (l *limiter) refill(key string, t time.Time) (*bucket, bool) {
 	b := l.m[key]
 	if b == nil {
 		if len(l.m) >= l.max {
@@ -89,7 +93,7 @@ func (l *limiter) refill(key string, t time.Time) bool {
 				}
 			}
 			if len(l.m) >= l.max {
-				return false
+				return nil, false
 			}
 		}
 		b = &bucket{tokens: l.burst, at: t}
@@ -100,7 +104,19 @@ func (l *limiter) refill(key string, t time.Time) bool {
 		b.tokens = l.burst
 	}
 	b.at = t
-	return b.tokens >= 1
+	return b, b.tokens >= 1
+}
+
+// refund gives back the token that allow took for key (the transaction was refused for another reason after it was charged).
+func (l *limiter) refund(key string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b := l.m[key]; b != nil && b.tokens < l.burst {
+		b.tokens++
+	}
 }
 
 func (l *limiter) allow(key string) bool { return l.allowAll([]string{key}) }

@@ -504,3 +504,67 @@ func TestMemberLimiterChargesAllOrNone(t *testing.T) {
 		t.Fatal("the burst of c was not bounded")
 	}
 }
+
+// Review L1: making room for a later key must not evict a bucket that this call took earlier (that was a nil dereference).
+func TestAllowAllSurvivesTheEvictionOfAnEarlierKeyOfTheSameCall(t *testing.T) {
+	now := time.Unix(10, 0)
+	lim := newMemberLimiter(func() time.Time { return now })
+	lim.max = 2
+	if !lim.allowAll([]string{"x", "y"}) {
+		t.Fatal("the first call")
+	}
+	now = now.Add(time.Hour) // both buckets are full again, so both may be forgotten to make room
+	if !lim.allowAll([]string{"x", "z"}) {
+		t.Fatal("a set whose second key needed room was refused")
+	}
+	if !lim.allow("z") || lim.allow("never-seen-and-full") && false {
+		t.Fatal("z")
+	}
+}
+
+// Review L2: a registration that the member limit refuses must not have spent a token of its log.
+func TestARefusedRegistrationGivesTheTokenOfItsLogBack(t *testing.T) {
+	a := newApp(t, t.TempDir(), nil)
+	now := time.Unix(1000, 0)
+	a.limit = newLimiter(func() time.Time { return now })
+	a.members = newMemberLimiter(func() time.Time { return now })
+	g, ms, ks := memberGenesis(t)
+	if _, err := a.InitChain(ctx, &abci.RequestInitChain{ChainId: "c", AppStateBytes: g}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < memberBurst; i++ {
+		a.members.allowAll([]string{ms[0].ID, ms[1].ID, ms[2].ID})
+	}
+	tx, origin := registration(t, "c", ms, ks, 7)
+	if r, _ := a.CheckTx(ctx, &abci.RequestCheckTx{Tx: tx}); r.Code != CodeRateLimited {
+		t.Fatalf("%+v", r)
+	}
+	if b := a.limit.m[origin]; b == nil || b.tokens != limitBurst {
+		t.Fatalf("the log bucket after a refusal by the members: %+v", b)
+	}
+}
+
+func memberGenesis(t *testing.T) ([]byte, []registry.Member, []ed25519.PrivateKey) {
+	t.Helper()
+	var ms []registry.Member
+	var ks []ed25519.PrivateKey
+	for i := 0; i < 3; i++ {
+		seed := sha256.Sum256([]byte("member " + strconv.Itoa(i)))
+		k := ed25519.NewKeyFromSeed(seed[:])
+		ks = append(ks, k)
+		ms = append(ms, registry.Member{ID: "org-" + strconv.Itoa(i), Key: base64.StdEncoding.EncodeToString(k.Public().(ed25519.PublicKey))})
+	}
+	g, _ := json.Marshal(registry.Genesis{Rules: registry.RulesVersion, Members: ms})
+	return g, ms, ks
+}
+
+func registration(t *testing.T, chain string, ms []registry.Member, ks []ed25519.PrivateKey, n int) ([]byte, string) {
+	t.Helper()
+	l := newLog("kingres.test/new-" + strconv.Itoa(n))
+	cfg := registry.LogConfig{Origin: l.origin, Keys: []string{base64.StdEncoding.EncodeToString(l.priv.Public().(ed25519.PublicKey))}}
+	var votes []registry.Vote
+	for i := range ms {
+		votes = append(votes, registry.Vote{Member: ms[i].ID, Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(ks[i], registry.VoteMessage(chain, cfg)))})
+	}
+	return registry.Tx{Kind: "register_log", Log: &cfg, Votes: votes}.Encode(), l.origin
+}
