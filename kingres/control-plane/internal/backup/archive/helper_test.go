@@ -211,9 +211,17 @@ func TestOffDropsOnlyAbandonedSegmentsAndCountsThem(t *testing.T) {
 			t.Fatalf("an abandoned segment %s: exit %d", name, code)
 		}
 	}
-	st, err := ReadState(StatePath(r.dataDir, false, 1))
-	if err != nil || st.Dropped != 70 || len(st.DroppedNames) != 64 || st.DroppedNames[63] != "000000010000000000000046" {
-		t.Fatalf("dropped %d, last names %d, %v", st.Dropped, len(st.DroppedNames), err)
+	n, names := ReadDropped(r.dataDir, 1)
+	if n != 70 || len(names) != 64 || names[63] != "000000010000000000000046" {
+		t.Fatalf("dropped %d, last names %d", n, len(names))
+	}
+	// the state file is not written by the helper: an abandon that writes it meanwhile is never lost (M5 of the review)
+	before, _ := os.ReadFile(StatePath(r.dataDir, false, 1))
+	if code := r.h.Main(ctx, []string{"push", "--instance", "1", writeSeg(t, t.TempDir(), "000000010000000000000047", []byte("x"))}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if after, _ := os.ReadFile(StatePath(r.dataDir, false, 1)); !bytes.Equal(before, after) {
+		t.Fatal("the helper wrote the state file when it dropped a segment")
 	}
 	if ok, _ := r.archive().Has(ctx, "000000010000000000000001", ""); ok {
 		t.Fatal("an abandoned segment was stored")

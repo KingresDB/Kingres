@@ -72,9 +72,43 @@ type State struct {
 	// SummariesOff is set by the local exit for a summarizer that holds WAL back (design 9.5, exit 2a): the monitor then leaves summarize_wal off in the primary,
 	// whatever its role says, until the next full backup (or a new switch-on) clears it.
 	SummariesOff bool `json:"summariesOff,omitempty"`
-	// Dropped counts the segments an off state let go and DroppedNames keeps the last 64, so that an off set by mistake shows as a counter that grows.
-	Dropped      int      `json:"dropped,omitempty"`
-	DroppedNames []string `json:"droppedNames,omitempty"`
+}
+
+// DroppedPath is the file that keeps what an off state let go, one segment name a line, only ever appended to: the helper that drops a segment and the abandon that writes the
+// state file never write one file (a read, a change and a write of the state file by two processes lost one of them), so that an off set by mistake shows as a list that grows.
+func DroppedPath(dataDir string, id int) string {
+	return filepath.Join(dataDir, "backup", "instances", fmt.Sprintf("%d.dropped", id))
+}
+
+// AppendDropped records one dropped segment.
+func AppendDropped(dataDir string, id int, name string) error {
+	p := DroppedPath(dataDir, id)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // below the data directory of kingresd
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(name + "\n"); err != nil { // one short write: appended whole
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// ReadDropped returns how many segments were dropped and the last 64 names.
+func ReadDropped(dataDir string, id int) (int, []string) {
+	b, err := os.ReadFile(DroppedPath(dataDir, id)) //nolint:gosec // below the data directory of kingresd
+	if err != nil {
+		return 0, nil
+	}
+	names := strings.Fields(string(b))
+	n := len(names)
+	if len(names) > 64 {
+		names = names[len(names)-64:]
+	}
+	return n, names
 }
 
 // StatePath is the path of the state file of an instance or, with restore, of a restore.
@@ -249,16 +283,11 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 			h.logf(id, "push %s: the archive is off and was not abandoned: refused, the segment stays", name)
 			return 1
 		}
-		st.Dropped++
-		st.DroppedNames = append(st.DroppedNames, name)
-		if len(st.DroppedNames) > 64 {
-			st.DroppedNames = st.DroppedNames[len(st.DroppedNames)-64:]
-		}
-		if err := WriteState(StatePath(h.DataDir, false, id), st); err != nil {
+		if err := AppendDropped(h.DataDir, id, name); err != nil {
 			h.logf(id, "push %s: counting the dropped segment: %v", name, err)
 			return 1
 		}
-		h.logf(id, "push %s: dropped (the archive was abandoned; %d dropped in all)", name, st.Dropped)
+		h.logf(id, "push %s: dropped (the archive was abandoned)", name)
 		return 0
 	}
 	a, _, err := st.OpenIn(h.DataDir)

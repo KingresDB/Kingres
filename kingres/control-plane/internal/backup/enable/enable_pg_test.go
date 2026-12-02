@@ -250,8 +250,8 @@ func TestEnableAndDisableOnARealInstance(t *testing.T) {
 	if code := (&archive.Helper{DataDir: r.cfg.DataDir}).Push(ctx, 1, src); code != 0 {
 		t.Fatalf("a segment after the switch-off: exit %d", code)
 	}
-	if st, _ := archive.ReadState(archive.StatePath(r.cfg.DataDir, false, 1)); st.Dropped < 1 {
-		t.Fatalf("%+v", st)
+	if n, _ := archive.ReadDropped(r.cfg.DataDir, 1); n < 1 {
+		t.Fatalf("dropped %d", n)
 	}
 	// after the restart that removes the block, archive_mode is off again
 	if err := enable.RemoveBlock(ctx, m, 1); err != nil {

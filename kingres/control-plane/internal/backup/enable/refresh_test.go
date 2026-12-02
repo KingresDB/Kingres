@@ -24,7 +24,7 @@ func TestRefreshStateLaysTheSettingsOverTheInstancesAndNothingElse(t *testing.T)
 	lin := repo.Lineage{GroupID: 2, SystemIdentifier: "7000000000000000001"}
 	write := func(id int, state string, abandoned bool) {
 		st := archive.State{Instance: id, State: state, Repository: archive.RepoRef{Kind: "directory", Path: "/repo"}, ClusterID: "c", Lineage: lin, Compression: "none", CompressionLvl: 1,
-			DeadlineSeconds: 120, Abandoned: abandoned, Dropped: 4}
+			DeadlineSeconds: 120, Abandoned: abandoned, SummariesOff: true}
 		if err := archive.WriteState(archive.StatePath(dir, false, id), st); err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +50,7 @@ func TestRefreshStateLaysTheSettingsOverTheInstancesAndNothingElse(t *testing.T)
 		t.Errorf("the state of a held instance changed: %s", st.State)
 	}
 	// an abandoned instance keeps its counters and its settings: the helper writes its file
-	if st, _ := archive.ReadState(archive.StatePath(dir, false, 3)); st.Compression != "none" || st.Dropped != 4 || !st.Abandoned {
+	if st, _ := archive.ReadState(archive.StatePath(dir, false, 3)); st.Compression != "none" || !st.SummariesOff || !st.Abandoned {
 		t.Errorf("an instance in the state off was touched: %+v", st)
 	}
 	// a second call changes nothing

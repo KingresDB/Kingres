@@ -120,8 +120,8 @@ func TestTheAbandonAndTheSummariesExit(t *testing.T) {
 	if code := (&archive.Helper{DataDir: dir}).Push(ctx, 3, src); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if st, _ = archive.ReadState(archive.StatePath(dir, false, 3)); st.Dropped != 1 {
-		t.Fatalf("%+v", st)
+	if n, _ := archive.ReadDropped(dir, 3); n != 1 {
+		t.Fatalf("dropped %d", n)
 	}
 	// the summaries come back only when asked
 	if err := abandon.ResumeSummaries(dir, 3); err != nil {
