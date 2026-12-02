@@ -213,7 +213,7 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 	// A new port changes the port and forgets the result of the old test; the rest stays.
 	// A new port, host or user would send the stored password somewhere else: it is refused unless the password comes with it.
 	for _, in := range []transferconn.Input{{Port: 6432}, {Host: "203.0.113.7"}, {User: "someone_else"}} {
-		_, err := svc.Update(ctx, c.ID, in)
+		_, _, err := svc.Update(ctx, c.ID, in)
 		var p *problem.Problem
 		if !errors.As(err, &p) || p.Code != problem.ValidationFailed || len(p.Errors) != 1 || p.Errors[0].Code != "reenter_secret" {
 			t.Errorf("%+v: %v", in, err)
@@ -222,27 +222,27 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 	if got, _ := svc.Get(ctx, c.ID); got.Port != 5432 || got.Host != "203.0.113.5" || got.User != "kingres_push" {
 		t.Fatalf("a refused change was stored: %+v", got)
 	}
-	u, err := svc.Update(ctx, c.ID, transferconn.Input{Port: 6432, Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("new-pass-new")}})
+	u, _, err := svc.Update(ctx, c.ID, transferconn.Input{Port: 6432, Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("new-pass-new")}})
 	if err != nil || u.Port != 6432 || u.Host != "203.0.113.5" || u.LastTestCode != nil || u.User != "kingres_push" {
 		t.Fatalf("%+v %v", u, err)
 	}
 	// A new host is checked as a new address.
-	if _, err := svc.Update(ctx, c.ID, transferconn.Input{Host: "127.0.0.1"}); codeOf(err) != problem.AddressRefused {
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Host: "127.0.0.1"}); codeOf(err) != problem.AddressRefused {
 		t.Errorf("%v", err)
 	}
 	if got, _ := svc.Get(ctx, c.ID); got.Host != "203.0.113.5" {
 		t.Errorf("a refused host was stored: %s", got.Host)
 	}
 	// The purpose is not changed.
-	if _, err := svc.Update(ctx, c.ID, transferconn.Input{Purpose: transferconn.PurposeSource}); codeOf(err) != problem.ValidationFailed {
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Purpose: transferconn.PurposeSource}); codeOf(err) != problem.ValidationFailed {
 		t.Errorf("%v", err)
 	}
 	// A new password replaces the old one, the generation goes up, and the other secrets stay.
 	_, root := certPair(t)
-	if _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretRootCertificate: root}}); err != nil {
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretRootCertificate: root}}); err != nil {
 		t.Fatal(err)
 	}
-	u, err = svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("another-password")}})
+	u, _, err = svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("another-password")}})
 	if err != nil || !u.HasPassword || len(u.RootCertificateDigest) != 64 {
 		t.Fatalf("%+v %v", u, err)
 	}
@@ -256,10 +256,10 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 	}
 	// A change of a secret needs the seal like a new connection.
 	store.sealed = false
-	if _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("third-password")}}); codeOf(err) != problem.CredentialSealUnavailable {
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("third-password")}}); codeOf(err) != problem.CredentialSealUnavailable {
 		t.Errorf("%v", err)
 	}
-	if _, err := svc.Update(ctx, c.ID+50, transferconn.Input{Port: 1}); codeOf(err) != problem.NotFound {
+	if _, _, err := svc.Update(ctx, c.ID+50, transferconn.Input{Port: 1}); codeOf(err) != problem.NotFound {
 		t.Errorf("%v", err)
 	}
 }

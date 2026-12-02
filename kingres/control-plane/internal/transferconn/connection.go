@@ -6,6 +6,7 @@ package transferconn
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -198,6 +199,11 @@ func (in Input) Validate(create bool) []problem.FieldError {
 		}
 	}
 	if create {
+		if c, k := in.Secrets[SecretClientCertificate], in.Secrets[SecretClientKey]; len(c) > 0 && len(k) > 0 {
+			if _, err := tls.X509KeyPair(c, k); err != nil {
+				errs = append(errs, fieldErr("/clientCertificate", "the certificate does not match the key", "mismatch"))
+			}
+		}
 		_, pw := in.Secrets[SecretPassword]
 		_, cert := in.Secrets[SecretClientCertificate]
 		_, key := in.Secrets[SecretClientKey]
@@ -205,9 +211,12 @@ func (in Input) Validate(create bool) []problem.FieldError {
 			errs = append(errs, fieldErr("/password", "a password, or a client certificate with its key, is required", "required"))
 		}
 	}
-	_, cert := in.Secrets[SecretClientCertificate]
-	_, key := in.Secrets[SecretClientKey]
-	if cert != key {
+	cert, key := false, false
+	if create {
+		_, cert = in.Secrets[SecretClientCertificate]
+		_, key = in.Secrets[SecretClientKey]
+	}
+	if create && cert != key {
 		errs = append(errs, fieldErr("/clientCertificate", "the certificate and the key are given together", "required"))
 	}
 	return errs

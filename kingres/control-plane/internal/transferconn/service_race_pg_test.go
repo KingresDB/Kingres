@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package transferconn_test
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
+)
+
+// hookStore is a credential store whose writes can be watched and held.
+type hookStore struct {
+	*memStore
+	mu    sync.Mutex
+	onPut func()
+}
+
+func (h *hookStore) Put(ctx context.Context, id string, s transferconn.Secrets) (int64, error) {
+	h.mu.Lock()
+	f := h.onPut
+	h.mu.Unlock()
+	if f != nil {
+		f()
+	}
+	return h.memStore.Put(ctx, id, s)
+}
+
+// pair makes two services over two connections to one system database, so that two requests can really run at the same time.
+func pair(t *testing.T, store transferconn.SecretStore, wrap func(livetransfer.Records) livetransfer.Records) (a, b *transferconn.Service) {
+	t.Helper()
+	in := pgtest.Start(t, nil)
+	ctx := context.Background()
+	if _, err := in.Connect(t, "postgres").Exec(ctx, "CREATE DATABASE kingres_system"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sysdb.Migrate(ctx, in.Connect(t, "kingres_system")); err != nil {
+		t.Fatal(err)
+	}
+	mk := func() *transferconn.Service {
+		conn := in.Connect(t, "kingres_system")
+		rs := livetransfer.Records{Run: func(ctx context.Context, f func(tx pgx.Tx) error) error {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if err := f(tx); err != nil {
+				_ = tx.Rollback(ctx)
+				return err
+			}
+			return tx.Commit(ctx)
+		}}
+		if wrap != nil {
+			rs = wrap(rs)
+		}
+		return &transferconn.Service{Records: rs, Store: store, Guard: &transferconn.Guard{
+			Resolve:      func(context.Context, string) ([]netip.Addr, error) { return nil, errors.New("none") },
+			ClusterAddrs: func(context.Context) ([]netip.Addr, error) { return nil, nil },
+			LocalAddrs:   func() ([]netip.Addr, error) { return nil, nil },
+		}}
+	}
+	return mk(), mk()
+}
+
+func passwordOf(m *memStore) string {
+	for _, s := range m.data {
+		return string(s[transferconn.SecretPassword])
+	}
+	return ""
+}
+
+// A delete that comes while an update holds the connection waits for it: the secret of the update is not written for a row that is gone.
+func TestADeleteWaitsForAnUpdateAndLeavesNoSecret(t *testing.T) {
+	ctx := context.Background()
+	h := &hookStore{memStore: newMem(true)}
+	a, b := pair(t, h, nil)
+	c, err := a.Create(ctx, alice, input("race"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := make(chan error, 1)
+	h.onPut = func() { // inside the update, after it has the row and before it has written the secret
+		go func() { deleted <- b.Delete(ctx, c.ID) }()
+		select {
+		case err := <-deleted:
+			t.Errorf("the delete did not wait for the update: %v", err)
+			deleted <- err
+		case <-time.After(1500 * time.Millisecond):
+		}
+	}
+	if _, _, err := a.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("rotated-password")}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-deleted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the delete never went on")
+	}
+	if len(h.data) != 0 {
+		t.Errorf("the store holds %d secrets of a connection that is gone", len(h.data))
+	}
+	if _, err := a.Get(ctx, c.ID); codeOf(err) != problem.NotFound {
+		t.Errorf("%v", err)
+	}
+}
+
+// Two updates at once do not lose a rotation: the second waits, reads what the first wrote and writes after it.
+func TestTwoUpdatesAtOnceKeepBothRotations(t *testing.T) {
+	ctx := context.Background()
+	h := &hookStore{memStore: newMem(true)}
+	a, b := pair(t, h, nil)
+	c, err := a.Create(ctx, alice, input("two"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, root := certPair(t)
+	second := make(chan error, 1)
+	h.onPut = func() {
+		h.mu.Lock()
+		h.onPut = nil
+		h.mu.Unlock()
+		go func() { // a rotation of the root certificate while the first rotates the password
+			_, _, err := b.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretRootCertificate: root}})
+			second <- err
+		}()
+		time.Sleep(700 * time.Millisecond)
+	}
+	if _, _, err := a.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("first-rotation")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range h.data {
+		if string(s[transferconn.SecretPassword]) != "first-rotation" || len(s[transferconn.SecretRootCertificate]) == 0 {
+			t.Errorf("a rotation was lost: password %q, root %d bytes", s[transferconn.SecretPassword], len(s[transferconn.SecretRootCertificate]))
+		}
+	}
+}
+
+// When the row cannot be written the old login stays: the new secret is put back as it was.
+func TestAFailedUpdateKeepsTheOldPassword(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(true)
+	failing := false
+	a, _ := pair(t, m, func(rs livetransfer.Records) livetransfer.Records {
+		return livetransfer.Records{Run: func(ctx context.Context, f func(tx pgx.Tx) error) error {
+			return rs.Run(ctx, func(tx pgx.Tx) error {
+				if err := f(tx); err != nil {
+					return err
+				}
+				if failing {
+					return errors.New("the commit failed")
+				}
+				return nil
+			})
+		}}
+	})
+	c, err := a.Create(ctx, alice, input("keep"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failing = true
+	if _, _, err := a.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("never-committed")}}); err == nil {
+		t.Fatal("the update did not fail")
+	}
+	if got := passwordOf(m); got != "pa55-word-pa55" {
+		t.Errorf("the password after a failed update is %q", got)
+	}
+}
+
+// An update that gives nothing is refused, one that changes nothing keeps the last test, a certificate that does not match the stored
+// key is a clear error, and what changed is named.
+func TestUpdateOfNothingAndOfACertificate(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(true)
+	a, _ := pair(t, m, nil)
+	key, cert := certPair(t)
+	in := input("certs")
+	in.Secrets = transferconn.Secrets{transferconn.SecretClientKey: key, transferconn.SecretClientCertificate: cert}
+	c, err := a.Create(ctx, alice, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordTest(ctx, c.ID, "ok", 180003); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Update(ctx, c.ID, transferconn.Input{}); codeOf(err) != problem.ValidationFailed {
+		t.Errorf("an empty update: %v", err)
+	}
+	// The same values again change nothing and the last test stays.
+	u, changed, err := a.Update(ctx, c.ID, transferconn.Input{Port: 5432, Host: "203.0.113.5"})
+	if err != nil || len(changed) != 0 || u.LastTestCode == nil || *u.LastTestCode != "ok" {
+		t.Errorf("%+v %v %v", u, changed, err)
+	}
+	// A certificate for another key does not match the key that is stored with it.
+	_, other := certPair(t)
+	if _, _, err := a.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretClientCertificate: other}}); codeOf(err) != problem.ValidationFailed {
+		t.Errorf("a certificate that does not match the stored key: %v", err)
+	}
+	// What changed is named, and nothing else.
+	u, changed, err = a.Update(ctx, c.ID, transferconn.Input{Database: "elsewhere"})
+	if err != nil || len(changed) != 1 || changed[0] != "databaseName" || u.LastTestCode != nil {
+		t.Errorf("%+v %v %v", u, changed, err)
+	}
+}
+
+// The test works from what it read and writes its result only into the row that it read; a row that is gone is 404.
+func TestATestWritesOnlyIntoTheRowItRead(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(true)
+	a, b := pair(t, m, nil)
+	release := make(chan struct{})
+	entered := make(chan struct{}, 4)
+	a.Guard.Dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, errors.New("the other end is down")
+	}
+	c, err := a.Create(ctx, alice, input("probe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. The connection is changed while the probe runs: its result belongs to the old row and is not written.
+	res := make(chan error, 1)
+	go func() { _, err := a.Test(ctx, c.ID, 20*time.Second); res <- err }()
+	<-entered
+	if _, _, err := b.Update(ctx, c.ID, transferconn.Input{Database: "changed", Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("new-password!")}}); err != nil {
+		t.Fatal(err)
+	}
+	release <- struct{}{}
+	if err := <-res; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := b.Get(ctx, c.ID); got.LastTestCode != nil {
+		t.Errorf("the result of a test of the old row was written: %v", *got.LastTestCode)
+	}
+	// 2. The connection is deleted while the probe runs: 404, and nothing is written.
+	go func() { _, err := a.Test(ctx, c.ID, 20*time.Second); res <- err }()
+	<-entered
+	if err := b.Delete(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	release <- struct{}{}
+	if err := <-res; codeOf(err) != problem.NotFound {
+		t.Errorf("a connection that went during its test: %v", err)
+	}
+	// 3. A test of a row that did not change records its result.
+	c2, err := a.Create(ctx, alice, input("probe2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, err := a.Test(ctx, c2.ID, 20*time.Second); res <- err }()
+	<-entered
+	release <- struct{}{}
+	if err := <-res; err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := a.Get(ctx, c2.ID); got.LastTestCode == nil || *got.LastTestCode != transferconn.CodeUnreachable {
+		t.Errorf("%+v", got.LastTestCode)
+	}
+}

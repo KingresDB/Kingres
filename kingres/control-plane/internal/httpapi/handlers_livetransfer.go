@@ -212,6 +212,8 @@ func (s *Server) createTransferConnection(c *call, w http.ResponseWriter, r *htt
 	if err != nil {
 		return err
 	}
+	// The names of the request are in the audit event even when the create is refused (no secret among them).
+	c.addDetails(map[string]any{"name": req.Name, "purpose": req.Purpose, "host": req.Host, "port": req.Port})
 	x, err := svc.Create(r.Context(), by, transferconn.Input{Name: req.Name, Purpose: req.Purpose, SingleUse: req.SingleUse, Host: req.Host, Port: req.Port,
 		Database: req.DatabaseName, User: req.UserName, SSLMode: req.SSLMode, Secrets: secretsOf(map[string]string{transferconn.SecretPassword: req.Password,
 			transferconn.SecretClientKey: req.ClientKey, transferconn.SecretClientCertificate: req.ClientCertificate, transferconn.SecretRootCertificate: req.RootCertificate})})
@@ -232,6 +234,19 @@ func (s *Server) updateTransferConnection(c *call, w http.ResponseWriter, r *htt
 	var req api.TransferConnectionUpdate
 	if err := s.decodeStrict(w, r, &req); err != nil {
 		return err
+	}
+	// A member that is present and empty is a mistake, not an absent member: the service reads "" and 0 as absent.
+	var errs []problem.FieldError
+	for name, p := range map[string]*string{"host": req.Host, "databaseName": req.DatabaseName, "userName": req.UserName, "sslmode": req.SSLMode} {
+		if p != nil && *p == "" {
+			errs = append(errs, problem.FieldError{Field: "/" + name, Message: "must not be empty", Code: "required"})
+		}
+	}
+	if req.Port != nil && (*req.Port < 1 || *req.Port > 65535) {
+		errs = append(errs, problem.FieldError{Field: "/port", Message: "must be 1 to 65535", Code: "out_of_range"})
+	}
+	if len(errs) > 0 {
+		return problem.Validation("The connection is not valid.", errs...)
 	}
 	in := transferconn.Input{Secrets: transferconn.Secrets{}}
 	str := func(p *string) string {
@@ -254,11 +269,12 @@ func (s *Server) updateTransferConnection(c *call, w http.ResponseWriter, r *htt
 	if err != nil {
 		return err
 	}
-	x, err := svc.Update(r.Context(), id, in)
+	x, changed, err := svc.Update(r.Context(), id, in)
 	if err != nil {
 		return err
 	}
-	c.addDetails(map[string]any{"connectionId": x.ID, "name": x.Name, "host": x.Host, "port": x.Port})
+	// The audit event names what changed and never the values: a host or a user is not a secret, but the log is not the place for them.
+	c.addDetails(map[string]any{"connectionId": x.ID, "name": x.Name, "changed": []string(changed)})
 	s.writeJSON(w, r, http.StatusOK, connectionOf(x))
 	return nil
 }
