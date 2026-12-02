@@ -367,3 +367,38 @@ func TestAServerReserveOfItsOwnDecidesTheRoom(t *testing.T) {
 		t.Fatalf("a server that leaves 40 percent: %v %v", err, plan.Refusals)
 	}
 }
+
+// M10 of the review: a recovery to a time or to the end of the archive ends on the newest timeline, so the backup that it starts from must be on the path to it, as for a
+// restore point: a newer backup of an abandoned branch is not used, and the history file that proves the path is asked for.
+func TestATimeOrLatestTargetStartsFromABackupOnThePathToTheNewestTimeline(t *testing.T) {
+	f := newFixture(t)
+	// timeline 2 branched off timeline 1 at the start of segment 6; the newest backup ended on timeline 1 after that
+	f.history(t, 2, "1\t"+lsn(6, 0)+"\tno recovery target specified\n")
+	f.wal(t, 1, 1, 5)
+	f.wal(t, 2, 6, 12)
+	good := backup("good", "", 1, 2, 3, now.Add(-9*time.Hour))
+	dead := backup("dead", "", 1, 7, 8, now.Add(-5*time.Hour))
+	for name, req := range map[string]Request{
+		"latest": {Kind: KindInstance, GroupID: new(int), Target: Target{Type: TargetLatest}},
+		"time":   {Kind: KindTable, Target: Target{Type: TargetTime, Time: "2026-12-01T11:00:00Z"}, Database: "shop", Table: "orders", NewName: "o2"},
+	} {
+		plan, err := Build(context.Background(), f.inputs(req, good, dead))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := plan.Groups[0].Backups; len(got) != 1 || got[0] != "good" {
+			t.Errorf("%s: chose %v, want good (the newer backup is on an abandoned branch)", name, got)
+		}
+	}
+	// only the dead one: nothing is on the path
+	if _, err := Build(context.Background(), f.inputs(Request{Kind: KindInstance, GroupID: new(int), Target: Target{Type: TargetLatest}}, dead)); code(err) != CodeNoBackup {
+		t.Errorf("a backup of an abandoned branch only: %v", err)
+	}
+	// the history file is not in the archive: the path cannot be proved
+	f2 := newFixture(t)
+	f2.wal(t, 1, 1, 5)
+	f2.wal(t, 2, 6, 12)
+	if _, err := Build(context.Background(), f2.inputs(Request{Kind: KindInstance, GroupID: new(int), Target: Target{Type: TargetLatest}}, good)); code(err) != CodeArchiveGap {
+		t.Errorf("without the history file: %v", err)
+	}
+}

@@ -522,9 +522,13 @@ func planGroup(ctx context.Context, in Inputs, g Group, point *Point) (GroupPlan
 		}
 	case req.Target.Type == TargetTime:
 		t, _ := ParseTime(req.Target.Time)
+		path, err := pathToNewest(ctx, in.Store, g.Lineage, g.Backups, segFor)
+		if err != nil {
+			return gp, err
+		}
 		found := false
 		for i := len(g.Backups) - 1; i >= 0; i-- {
-			if !g.Backups[i].FinishedAt.After(t) {
+			if !g.Backups[i].FinishedAt.After(t) && backupOnPath(path, g.Backups[i]) {
 				rec, found = g.Backups[i], true
 				break
 			}
@@ -537,7 +541,20 @@ func planGroup(ctx context.Context, in Inputs, g Group, point *Point) (GroupPlan
 			return gp, err
 		}
 	default: // latest
-		rec = g.Backups[len(g.Backups)-1]
+		path, err := pathToNewest(ctx, in.Store, g.Lineage, g.Backups, segFor)
+		if err != nil {
+			return gp, err
+		}
+		found := false
+		for i := len(g.Backups) - 1; i >= 0; i-- {
+			if backupOnPath(path, g.Backups[i]) {
+				rec, found = g.Backups[i], true
+				break
+			}
+		}
+		if !found {
+			return gp, &Refusal{CodeNoBackup, fmt.Sprintf("no backup of group %d lies on the timeline that the archive ends on", g.GroupID)}
+		}
 		gp.Target = GroupTarget{Kind: "latest"}
 		if err := proveToEnd(ctx, in.Store, g.Lineage, rec, segFor(rec), &gp); err != nil {
 			return gp, err
@@ -647,6 +664,41 @@ func timelinePath(ctx context.Context, st repo.Store, l repo.Lineage, target uin
 		out = append(out, pathEntry{Timeline: uint32(tli), EndLSN: lsn})
 	}
 	return append(out, pathEntry{Timeline: target}), nil
+}
+
+// pathToNewest returns the path of timelines to the newest timeline that the archive holds, which is where a recovery to a time or to the end of the archive ends up (the
+// timeline of a recovery is the newest, which is what PostgreSQL follows when it is not told otherwise). It is nil when the archive holds no segment: the proof of the range then
+// refuses with the hole. A history file that is missing makes the path unknown, and that is refused naming the file.
+func pathToNewest(ctx context.Context, st repo.Store, l repo.Lineage, backups []repo.BackupRecord, segFor func(repo.BackupRecord) uint64) ([]pathEntry, error) {
+	if len(backups) == 0 {
+		return nil, nil
+	}
+	tls, err := repo.InspectArchive(ctx, st, l, segFor(backups[0]))
+	if err != nil {
+		return nil, err
+	}
+	var newest uint32
+	for _, t := range tls {
+		if t.Count > 0 && t.Timeline > newest {
+			newest = t.Timeline
+		}
+	}
+	if newest == 0 {
+		return nil, nil
+	}
+	return timelinePath(ctx, st, l, newest)
+}
+
+// backupOnPath says that the backup ended on the path (a nil path is no proof to ask for).
+func backupOnPath(path []pathEntry, b repo.BackupRecord) bool {
+	if path == nil {
+		return true
+	}
+	end, err := repo.ParseLSN(b.EndLSN)
+	if err != nil {
+		return false
+	}
+	return onPath(path, b.Timeline, end)
 }
 
 // onPath says whether a backup that ended at end on timeline tli is an ancestor of the target: its timeline is on the path and it ended before the path left it.
