@@ -4,8 +4,12 @@
 package pgstore
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 )
@@ -24,7 +28,7 @@ func TestIntegrationLiveTransferSettings(t *testing.T) {
 		`CREATE TABLE kingres_cp.cluster_setting (key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`,
 		`GRANT SELECT ON kingres_cp.cluster_setting TO cp_service`,
 		`INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ('liveTransfer.enabled', 'true'), ('liveTransfer.maxActive', '5'),
-			('liveTransfer.copyWorkers', '99'), ('liveTransfer.giveWay', 'false'), ('liveTransfer.maxRetainedWalBytes', '2147483648')`,
+			('liveTransfer.copyWorkers', '99'), ('liveTransfer.giveWay', 'false'), ('liveTransfer.maxRetainedWalBytes', '2147483648'), ('liveTransfer.applyMaxTps', 'null')`,
 	} {
 		if _, err := c.Exec(ctx(t), q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -41,5 +45,24 @@ func TestIntegrationLiveTransferSettings(t *testing.T) {
 	}
 	if l.CopyWorkers != 4 {
 		t.Errorf("a value outside its range (99, the range is 1 to 16) must leave the default: %d", l.CopyWorkers)
+	}
+	// A damaged row is logged once for each read, naming the setting and not the value.
+	var buf bytes.Buffer
+	dsn, err := setupFixture(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged, err := New(Options{DSN: dsn, Logger: slog.New(slog.NewTextHandler(&buf, nil)), PanelPort: "8091", Version: "test", Started: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(logged.Close)
+	if _, err := logged.ClusterSettings(ctx(t)); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if strings.Count(out, "is damaged and is ignored") != 2 || !strings.Contains(out, "liveTransfer.copyWorkers") || !strings.Contains(out, "liveTransfer.applyMaxTps") ||
+		strings.Contains(out, "liveTransfer.maxActive") || strings.Contains(out, "99") {
+		t.Errorf("the log of damaged rows: %s", out)
 	}
 }

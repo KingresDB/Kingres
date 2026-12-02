@@ -116,16 +116,17 @@ func Defaults() api.LiveTransferSettings {
 	return out
 }
 
-// Apply sets one value from a row of kingres_cp.cluster_setting. A key of another setting, an unknown name, a value of the wrong type
-// or a value outside its range changes nothing, so a damaged row never changes what is in force.
-func Apply(s *api.LiveTransferSettings, key string, raw []byte) {
+// Apply sets one value from a row of kingres_cp.cluster_setting. A key of another feature is not its concern (nil). An unknown name, a
+// value of the wrong type, a null or a value outside its range changes nothing, so a damaged row never changes what is in force, and the
+// error names the setting and never the value, for the caller to log.
+func Apply(s *api.LiveTransferSettings, key string, raw []byte) error {
 	name, ok := strings.CutPrefix(key, KeyPrefix)
 	if !ok {
-		return
+		return nil
 	}
 	// A JSON null is a damaged row, not a zero or a false.
 	if string(bytes.TrimSpace(raw)) == "null" {
-		return
+		return fmt.Errorf("the setting %s holds a null", key)
 	}
 	v := reflect.ValueOf(s).Elem()
 	for _, st := range table {
@@ -135,17 +136,20 @@ func Apply(s *api.LiveTransferSettings, key string, raw []byte) {
 		f := fieldOf(v, name)
 		if st.isBool {
 			var b bool
-			if json.Unmarshal(raw, &b) == nil {
-				f.SetBool(b)
+			if json.Unmarshal(raw, &b) != nil {
+				return fmt.Errorf("the setting %s is not true or false", key)
 			}
-			return
+			f.SetBool(b)
+			return nil
 		}
 		var n int64
-		if json.Unmarshal(raw, &n) == nil && n >= st.min && n <= st.max {
-			f.SetInt(n)
+		if json.Unmarshal(raw, &n) != nil || n < st.min || n > st.max {
+			return fmt.Errorf("the setting %s is not a number from %d to %d", key, st.min, st.max)
 		}
-		return
+		f.SetInt(n)
+		return nil
 	}
+	return fmt.Errorf("the setting %s is not a setting of the live transfer", key)
 }
 
 // Querier is the part of a pgx connection or transaction that the reader needs.
@@ -167,7 +171,7 @@ func Load(ctx context.Context, q Querier) (api.LiveTransferSettings, error) {
 		if err := r.Scan(&k, &v); err != nil {
 			return out, err
 		}
-		Apply(&out, k, v)
+		_ = Apply(&out, k, v) // a damaged row keeps the default; the store that reads it for the console logs it
 	}
 	return out, r.Err()
 }

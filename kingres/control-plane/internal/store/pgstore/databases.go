@@ -384,7 +384,9 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 				}
 			default:
 				dt.Apply(k, v)
-				livetransfer.Apply(&lt, k, v)
+				if err := livetransfer.Apply(&lt, k, v); err != nil {
+					s.opts.Logger.Warn("a row of kingres_cp.cluster_setting is damaged and is ignored", "error", err)
+				}
 			}
 		}
 		out.DataTransfer = dt.API()

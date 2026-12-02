@@ -132,3 +132,22 @@ func TestANullRowIsDamagedNotZero(t *testing.T) {
 		t.Errorf("a null changed the setting: %+v", s)
 	}
 }
+
+// A damaged row is reported by name and never with its value.
+func TestADamagedRowIsReportedWithoutItsValue(t *testing.T) {
+	s := Defaults()
+	for k, v := range map[string]string{
+		KeyEnabled: "null", KeyPrefix + "maxActive": "99", KeyPrefix + "copyWorkers": `"secret-looking-text"`, KeyPrefix + "giveWay": "7", KeyPrefix + "nothing": "1",
+	} {
+		err := Apply(&s, k, []byte(v))
+		if err == nil || !strings.Contains(err.Error(), k) || strings.Contains(err.Error(), "secret-looking") || strings.Contains(err.Error(), ": "+v) {
+			t.Errorf("%s=%s: %v", k, v, err)
+		}
+	}
+	if err := Apply(&s, "dataTransfer.enabled", []byte("true")); err != nil {
+		t.Errorf("a row of another feature: %v", err)
+	}
+	if err := Apply(&s, KeyPrefix+"maxActive", []byte("3")); err != nil || s.MaxActive != 3 {
+		t.Errorf("%v %+v", err, s)
+	}
+}
