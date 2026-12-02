@@ -435,6 +435,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.LedgerPublication = lgs.coll
 		deps.LedgerAnchoring = lgs.anchor
 		deps.LedgerWitnesses = lgs.witness
+		deps.LedgerNotary = lgs.notary
 		deps.LedgerAudit = lgs.audit
 		if prev := deps.ExtraMetrics; prev != nil {
 			deps.ExtraMetrics = func(w io.Writer) { prev(w); lgs.audit.Metrics(w) }

@@ -108,6 +108,8 @@ type Deps struct {
 	LedgerAnchoring LedgerAnchoring
 	// LedgerWitnesses serves the witnesses of the ledger and the settings of their policy (contract 0.80.0); nil makes them answer "not supported".
 	LedgerWitnesses LedgerWitnesses
+	// LedgerNotary serves the notary of the ledger: its status and the switch of the submitter (contract 0.80.0); nil makes them answer "not supported".
+	LedgerNotary LedgerNotary
 	// Config serves the Configuration operations (phase 13); nil makes them answer "not supported".
 	Config *pgconfig.Leader
 	// LocalSettings serves getThisServerSettings and updateThisServerSettings;

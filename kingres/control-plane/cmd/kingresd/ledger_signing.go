@@ -26,6 +26,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgeranchor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgeraudit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerkeys"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgernotary"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerround"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgersign"
@@ -49,6 +50,9 @@ type ledgerParts struct {
 	anchor *ledgeranchor.Service
 	// witness is the witnessing of the aggregate checkpoints (multi-node ledger, increment L-3).
 	witness *ledgerwitness.Service
+	// notary is the submitter of the aggregate checkpoints to the notary (multi-node ledger, layer 2) and notarySup the process of the notary node this server runs, nil when it runs none.
+	notary    *ledgernotary.Service
+	notarySup *ledgernotary.Supervisor
 	// audit is the scheduled audit of the publication (phase 18).
 	audit *ledgeraudit.Service
 	log   *slog.Logger
@@ -218,6 +222,9 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	// the cosignatures of the witnesses are served with the checkpoint of a log (the publication and the bundle); the stored note is not changed
 	witStore := ledgerwitness.PGStore{Sys: ledgerwitness.SysFunc(sys)}
 	pub.Cosignatures = ledgerwitness.SourceOf(witStore)
+	// the registration proofs of the notary are served beside the checkpoint and put into a bundle (choice I-4 of the design)
+	notaryStore := ledgernotary.PGStore{Sys: ledgernotary.SysFunc(sys)}
+	pub.NotaryProofs = ledgernotary.SourceOf(notaryStore)
 	if faultHook != nil {
 		pub.OnWrite = faultHook.LedgerWrite
 	}
@@ -249,6 +256,10 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 			Handler: &ledgerpub.Handler{Objects: files.Objects, Log: log.With("component", "ledger-publication")}, Log: log.With("component", "ledger-publication")}
 	}
 	wit, err := newLedgerWitness(witStore, sys, sched, pub, log, alertFn)
+	if err != nil {
+		return nil, err
+	}
+	not, sup, err := newLedgerNotary(cfg, notaryStore, sys, sched, pub, log, alertFn)
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +390,7 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	if err := addExtensionAlertJob(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}
-	return &ledgerParts{svc: s, sched: sched, coll: coll, listener: listener, anchor: anch, witness: wit, audit: aud, log: log}, nil
+	return &ledgerParts{svc: s, sched: sched, coll: coll, listener: listener, anchor: anch, witness: wit, notary: not, notarySup: sup, audit: aud, log: log}, nil
 }
 
 // run is the loop of the scheduler; it ends when ctx ends and zeroes the opened keys then. The publication listener, when one is configured,
@@ -392,7 +403,14 @@ func (p *ledgerParts) run(ctx context.Context) {
 			p.log.Info("the ledger publication is served", "address", p.listener.BoundAddr(), "tls", p.listener.TLSCert != "")
 		}
 	}
+	if p.notarySup != nil {
+		p.notarySup.Start(ctx)
+		p.log.Info("the notary node of this server is kept running")
+	}
 	p.sched.Run(ctx)
+	if p.notarySup != nil {
+		p.notarySup.Stop()
+	}
 	if p.listener != nil {
 		p.listener.Stop()
 	}

@@ -18,6 +18,7 @@ import { useLedgerStatusList } from '@/api/queries'
 import OverviewTab from '@/components/ledger/OverviewTab.vue'
 import DigestsTab from '@/components/ledger/DigestsTab.vue'
 import AnchoringTab from '@/components/ledger/AnchoringTab.vue'
+import NotaryTab from '@/components/ledger/NotaryTab.vue'
 import WitnessesTab from '@/components/ledger/WitnessesTab.vue'
 import ClientKeysTab from '@/components/ledger/ClientKeysTab.vue'
 import SigningTab from '@/components/ledger/SigningTab.vue'
@@ -33,6 +34,7 @@ const TABS = [
   { id: 'digests', label: 'Digests' },
   { id: 'anchoring', label: 'Anchoring' },
   { id: 'witnesses', label: 'Witnesses' },
+  { id: 'notary', label: 'Notary' },
   { id: 'clients', label: 'Client keys' },
   { id: 'signing', label: 'Signing' },
   { id: 'publication', label: 'Publication' },
@@ -156,6 +158,9 @@ const aboutDatabase = computed(() => tab.value === 'overview' || tab.value === '
     aria-labelledby="tab-witnesses"
   >
     <WitnessesTab :database-name="dbName" />
+  </div>
+  <div v-else-if="tab === 'notary'" id="panel-notary" role="tabpanel" aria-labelledby="tab-notary">
+    <NotaryTab />
   </div>
   <div
     v-else-if="tab === 'clients'"

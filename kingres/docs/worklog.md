@@ -7,6 +7,33 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02 (branch p8-ledger-int): the ledger line brought up to kingres-18, layer 1 finished, layer 2 in kingresd
+
+### What was done
+
+- **Merged `kingres-18`** (22 commits: the 0.2.2 documents, the port-clash and test fixes, the base-image pin) into the ledger integration line. One conflict, the top of this work log (both sides added entries; both kept). No contract or generated file changed on main, so nothing had to be regenerated; the placeholder numbers stay (contract 0.80.0, migrations 0980 and 0981).
+- **Layer 1 finished.** (1) `getLedgerTrustFile` takes `witnessPolicy=true` and then adds the member `witness_policy` after the last member the signer wrote (choice I-1: a parameter, not a new default, so the file auditors pin does not change under them; a threshold of 0 is 422, not a file without the policy); `kingres-cli ledger trust-file --with-witness-policy` and a button in the policy dialog. (2) Abandon and resend over REST and CLI were already in the line (contract 0.80.0, `kingres-cli ledger epoch ...`); nothing was missing. (3) **Packaging of `kingres-witness`** (choice I-2): `witness/scripts/build-one.sh` (reproducible), `witness/packaging/deb` (build script, maintainer scripts, copyright, changelog, lintian overrides, README.Debian), `witness/packaging/rpm` (spec and build script), `LimitCORE=0` in the unit, and `packaging/test/test-witness-package.sh`. The package is separate from `kingres` and the image, ships no key, does not start the service, and neither remove nor purge deletes the key, the state or the user.
+- **PostgreSQL-backed tests of the layer 1 store** (there were none): `ledgerwitness/pgstore_pg_test.go` (term guard, revisions, cosignature replacement, constraints, cascade, one transaction, migration 0980).
+- **Layer 2 in `kingresd`** (choices I-3 to I-7 in design section 26): `internal/ledgernotary` (supervisor of `kingres-notary`, client of its local API, the submitter job on the leader with consistency proofs, the stored registration proof, three alerts), migration 0981 (placeholder), the proof served as `notary-proof.json` and carried in a bundle (`ledgerpub`), `kingres-verify bundle fetch` copying it, `getLedgerNotary` and `updateLedgerNotarySettings` (contract 0.80.0: now 211 operations, 168 paths), the configuration options `ledger-notary-*`, `kingres-cli ledger notary status|on|off`, the Notary tab of the console with its mock, and a rate limit for the votes of one member in `CheckTx` of the notary.
+- Left out on purpose and recorded: a validator-set change by transaction (I-5), packaging of `kingres-notary` (I-6), the `close` and registration of the successor at the notary after an epoch start, and the `notary_policy` download of the trust file (I-7).
+
+### How it was verified
+
+Host (Windows, private Go cache, no Docker): `go vet ./...` clean and `go test -short -count=1 ./...` ok in all 89 packages of the control plane; verifier (31 packages), witness (7) and notary (registry, app, node, difftest, licenses and the 4 network tests of 4 validator processes) ok; `node api/scripts/check-contract.mjs`: 211 operations, 168 paths, all rules hold; `gen-api.mjs --check` current; web: `vue-tsc` clean, prettier clean, 128 test files with 2310 tests ok (the Notary tab: 10 new tests; witness tab: 1 new).
+
+New tests that fail without the code (mutants run, each failed, restored): trust file with the policy (handler, CLI query); notary submitter (the old size and the consistency proof, frozen log skipped, the "notary is ahead" case, the stalled alert, the proof refresh age); the member limit in `CheckTx` (the all-or-none charge and the burst); `bundle fetch` copying and removing the proof; the PostgreSQL store (cosignature replacement, the revision lock).
+
+PostgreSQL 18 and 19 (WSL, private `cp -a` copies of the two installs under `~/kw-p8li`, ports 58400 to 58599, the run directories removed): `ledgerwitness` (PG store: 2 new tests, migration 0980: 1 new test), `sysdb` (4 migration tests, with 0980 and 0981), `ledgernotary` (all its tests, with the PG store and migration 0981, and the supervisor tests that need unix signals), `ledgerpub` (the proof served and in a bundle on PostgreSQL: 2 new tests); all pass on both majors. The deb of `kingres-witness`: `test-witness-package.sh` in WSL, 72 checks, 72 pass (lintian clean, shellcheck clean, two builds are the same bytes).
+
+
+### Needs-verification items (owed)
+
+- **Cluster and network tests** (none run; no cluster lane): the end-to-end publication with three real witnesses and a real `kingresd` (`internal/clustertest`), a real `kingresd` that submits to a real notary (the fake of the tests decides a submission by the rules the registry applies, it is not the registry), the notary network tests with more than four validators, a partition, a double-signing validator and state sync over a network, the unix key-file mode checks of the notary.
+- **Docker and package builds**: the RPM of `kingres-witness` in a builder, installing both packages of the witness on a real systemd, any package or image of `kingres-notary`. No Docker build was run.
+- Migrations 0980 and 0981 renumber at the landing together with the contract revision (`grep -rn "0\.80\.0\|0980\|0981"`); the alert kinds and audit actions are already at the ends of their enums.
+- The independent review of the whole ledger part.
+
+---
 ## 2026-12-02: the life of a maintenance branch, and the Docker Hub overview as a release step
 
 ### What was done

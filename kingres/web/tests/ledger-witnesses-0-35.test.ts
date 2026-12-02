@@ -467,10 +467,7 @@ describe('roles and keyboard', () => {
     await screen.findByRole('heading', { name: 'Witnesses' })
     screen.getByRole('tab', { name: 'Witnesses' }).focus()
     await user.keyboard('{ArrowRight}')
-    expect(screen.getByRole('tab', { name: 'Client keys' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
+    expect(screen.getByRole('tab', { name: 'Notary' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('the dialog to add a witness closes with Escape and gives the focus back', async () => {

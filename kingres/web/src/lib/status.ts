@@ -263,6 +263,9 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   ledgerWitnessRefused: 'A ledger witness refused a checkpoint',
   ledgerWitnessBelowThreshold: 'A ledger checkpoint has too few witness cosignatures',
   ledgerWitnessStale: 'The witness cosignatures of the ledger are getting old',
+  ledgerNotaryStalled: 'The notary of the ledger has stopped',
+  ledgerNotaryEquivocation: 'The notary and the ledger disagree',
+  ledgerNotaryRefused: 'The notary does not take the checkpoints of a ledger',
   ledgerEpochStartFrozen: 'A new epoch of the ledger is half started and the log is frozen',
   certificateAuthorityUnavailable: 'The certificate authority is unavailable',
   partitionsAheadLow: 'Partitions ahead are running low',
@@ -399,6 +402,12 @@ const ALERT_KIND_HINT: Partial<Record<AlertKind, string>> = {
     'The newest aggregate checkpoint has fewer valid cosignatures than the threshold of the witness policy, so an auditor who requires that many will refuse it. Look at which witness does not answer.',
   ledgerWitnessStale:
     'The newest witness cosignature is at 80 percent of the maximum age of the policy. After that an auditor refuses the checkpoint as stale; the server asks the witnesses again every few minutes.',
+  ledgerNotaryStalled:
+    'The notary node of this cluster has been unreachable, catching up or without a new block for five minutes. New checkpoints are not recorded there; the ledger keeps building and the clusters keep working. Look at the Notary tab of the Ledger page, and at the process and the network of the validators.',
+  ledgerNotaryEquivocation:
+    'The notary and the aggregate log of this database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster. The cluster state may have been restored from an old backup, or the log forked. Nothing is overwritten from here; the Notary tab says which.',
+  ledgerNotaryRefused:
+    'The notary has not taken the checkpoints of the aggregate log of this database for ten minutes: the log is not registered there (the members of the notary must register it) or the notary refused the submission. The Notary tab shows the reason it gave.',
   ledgerEpochStartFrozen:
     'A start of a new epoch of the aggregate log froze the log at the head the witnesses hold and has not finished: nothing new is published for this database until it does. Finish it by starting the epoch again once the new origin is declared as a successor at enough witnesses, resend the closing statement to witnesses that are behind, or give the start up - which is only possible while no witness recorded the closing statement. All three are on the Witnesses tab of the Ledger page.',
 }
@@ -522,6 +531,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateLedgerWitness: 'Change a ledger witness',
   removeLedgerWitness: 'Remove a ledger witness',
   updateLedgerWitnessSettings: 'Change the ledger witness policy settings',
+  updateLedgerNotarySettings: 'Turn the submission of checkpoints to the notary on or off',
   startLedgerAggregateEpoch: 'Start a new epoch of the aggregate log',
   abandonLedgerAggregateEpochStart: 'Give up a started epoch of the aggregate log',
   resendLedgerAggregateEpochClosing: 'Send the closing statement of the epoch again',

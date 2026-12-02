@@ -4048,6 +4048,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ledger/notary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the state of the notary
+         * @description Added in 0.80.0 (multi-node ledger, layer 2). What the manager leader knows of the notary (`kingres-notary`, a network of validators that records the signed checkpoints of the aggregate logs): the switch, whether this server has a notary node configured, the status of the node (height, whether it is catching up, its voting power), the process that `kingresd` supervises on this server (when it runs one), and for each aggregate log the size it holds and the size the notary holds, with the phase. `phase` is `current` (the notary holds the checkpoint), `behind` (it is being submitted, or was refused: `lastError` says why), `notRegistered` (the notary has no log with this origin: the members must register it), `ahead` (the notary holds a larger tree than the cluster: the cluster's state may have been restored from an old backup), `diverged` (the same size with another root), `equivocating` (the notary recorded two checkpoints of one size signed with the key of the log and froze it) or `closed`. `statement` says what the notary proves and what it does not. With the switch off nothing is asked and `logs` is empty.
+         */
+        get: operations["getLedgerNotary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ledger/notary-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Turn the submission of checkpoints to the notary on or off
+         * @description Added in 0.80.0. `enabled` is the switch of the submitter on the manager leader. It is off by default: a cluster without a notary does nothing and shows nothing. Turning it on without a notary node configured on the leader is allowed and shows `configured` false. The notary node itself is configured in the configuration file of `kingresd` (`ledger-notary-binary`, `ledger-notary-home`, `ledger-notary-api`), not through this API: it holds keys that belong in a file on the server, not in a request.
+         */
+        put: operations["updateLedgerNotarySettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ledger/witness-policy": {
         parameters: {
             query?: never;
@@ -8597,11 +8637,11 @@ export interface components {
          *     (a wrong setup token), `autoFailover` (a failover started by the manager, actor `system`). From 0.5.0 also `certificateRenewed` and `certificateRenewalFailed` (a server renewed its certificates by itself, or failed to; actor `system`). From 0.7.0 also `leaseLost`, `leaseFenced` and `leaseAcquired` (the lease of a shard group, actor `system`, resource type `shardGroup`, resource id the group id) and the operation `cancelStatement`; and the standby events `standbyCreated`, `standbyRemoved`, `standbyRebuilt` (resource type `standby`, by the leader), `standbyInstanceStarted`, `standbyInstanceRemoved`, `standbyInstanceRebuilt` (by the server that runs the instance), `synchronousStandbyNamesChanged` and `replicationSlotDropped` (by the server that runs the primary), all with actor `system` unless an administrator started the task. A denied
          *     or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
          *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event.
-         *     From 0.80.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`.
+         *     From 0.80.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. From 0.80.0 also `updateLedgerNotarySettings`.
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -10521,6 +10561,119 @@ export interface components {
             /** @description Who may put it into a trust file */
             note: string;
         };
+        /** @description Added in 0.80.0. A change of the switch of the notary submitter. */
+        LedgerNotarySettingsUpdate: {
+            /** @description Whether the manager leader submits the aggregate checkpoints to the notary. */
+            enabled: boolean;
+        };
+        /** @description Added in 0.80.0. The switch of the notary submitter. */
+        LedgerNotarySettings: {
+            /** @description Whether the manager leader submits the aggregate checkpoints to the notary. */
+            enabled: boolean;
+        };
+        /** @description Added in 0.80.0. The status of the notary node that this server asked. */
+        LedgerNotaryNode: {
+            /** @description The chain id of the notary network. */
+            chainId: string;
+            /**
+             * Format: int64
+             * @description The newest block the node has.
+             */
+            height: number;
+            /** @description Whether the node is still catching up with the network. */
+            catchingUp: boolean;
+            /** @description The address of the validator key of the node (public). */
+            validatorAddress: string;
+            /**
+             * Format: int64
+             * @description The voting power of the node (0 when it is not a validator).
+             */
+            votingPower: number;
+        };
+        /** @description Added in 0.80.0. The notary process that `kingresd` keeps running on this server. */
+        LedgerNotarySupervisor: {
+            /** @description Whether the process runs. */
+            running: boolean;
+            /**
+             * Format: date-time
+             * @description When the current process started; null when none runs.
+             */
+            since: string | null;
+            /** @description How many times the process was started again after it exited. */
+            restarts: number;
+            /** @description How the last process ended, for example `exit status 2`, or `stopped by kingresd`; empty when none ended. */
+            lastExit: string;
+            /**
+             * Format: date-time
+             * @description When it ended.
+             */
+            lastExitAt: string | null;
+            /** @description Whether an operator stopped it and it is not started again until it is started. */
+            held: boolean;
+        };
+        /** @description Added in 0.80.0. One aggregate log and the notary. */
+        LedgerNotaryLog: {
+            /** @description The database of the aggregate log. */
+            database: string;
+            /** @description The origin of the log. */
+            origin: string;
+            /**
+             * Format: int64
+             * @description The size of the newest checkpoint of the log in this cluster.
+             */
+            size: number;
+            /**
+             * Format: int64
+             * @description The size the notary holds; 0 when it holds none.
+             */
+            registeredSize: number;
+            /**
+             * @description Where the log stands at the notary.
+             * @enum {string}
+             */
+            phase: "current" | "behind" | "notRegistered" | "ahead" | "diverged" | "equivocating" | "closed";
+            /**
+             * Format: date-time
+             * @description When this server last submitted a checkpoint of the log.
+             */
+            lastSubmitAt: string | null;
+            /** @description Why the log is not current; empty when it is. */
+            lastError: string;
+            /**
+             * Format: int64
+             * @description The size the stored registration proof is for; 0 when there is none.
+             */
+            proofSize: number;
+            /**
+             * Format: date-time
+             * @description When the stored proof was fetched.
+             */
+            proofAt: string | null;
+        };
+        /** @description Added in 0.80.0. What the manager leader knows of the notary. */
+        LedgerNotary: {
+            /** @description The switch. */
+            enabled: boolean;
+            /** @description Whether this server has a notary node configured (its API address). */
+            configured: boolean;
+            /** @description The status of the node; null when it was not read. */
+            node: components["schemas"]["LedgerNotaryNode"] | null;
+            /** @description Why the node is not fine (unreachable */
+            nodeError: string;
+            /**
+             * Format: date-time
+             * @description When the node was last asked.
+             */
+            nodeCheckedAt: string | null;
+            /** @description How long the node has not been fine; 0 when it is. */
+            downSeconds: number;
+            /** @description The process this server supervises; null when it supervises none. */
+            supervisor: components["schemas"]["LedgerNotarySupervisor"] | null;
+            /** @description The aggregate logs; empty while the switch is off. */
+            logs: components["schemas"]["LedgerNotaryLog"][];
+            /** @description What the notary proves and what it does not. */
+            statement: string;
+        };
         /** @description Added in 0.80.0. A cosignature of a witness that a checkpoint of the aggregate carries. */
         LedgerWitnessCosignature: {
             /** @description The label of the witness. */
@@ -10888,7 +11041,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.80.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.80.0 (the notary): `ledgerNotaryStalled` (the notary node of this cluster has been unreachable, catching up or without a new block for five minutes while the switch is on; new checkpoints are not recorded, the ledger keeps building; subject `cluster`; `warning`), `ledgerNotaryEquivocation` (the notary and the aggregate log of the database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster; subject `databaseName`; `critical`) and `ledgerNotaryRefused` (the notary has not taken the checkpoints of the aggregate log of the database for ten minutes: it is not registered there, or the submission was refused; subject `databaseName`; `warning`). Added in 0.80.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -10902,7 +11055,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers";
         /** @description An alert. */
         Alert: {
             /**
@@ -10951,7 +11104,7 @@ export interface components {
          *     `groupWithoutSynchronousStandby`, `groupUnderReplicated`: `shardGroupId`, and `serverId` the server that
          *     runs the group's primary. `clockDifference` (0.8.0): `serverId` is the server whose clock differs. `versionMismatch`: all null.
          *     Added in 0.11.0: `ledgerNotAnchored`, `ledgerDigestOverdue`: `databaseName`. `ledgerAnchorBehind`, `ledgerAnchorFailed`: `aspect` is `target:<id>`. `ledgerAnchorConflict`: `databaseName` and `aspect` `target:<id>`. `ledgerChainDiverged`, `ledgerGroupUnread`, `ledgerPublicationBehind`: `databaseName` and `shardGroupId`. `ledgerSignerUnavailable`: all null.
-         *     Added in 0.17.0: `partitionsAheadLow` and `partitionPolicyFailed` set `databaseName`, `tableSchema` and `tableName` (the table), and leave `aspect` null. `taskId` (0.9.0, optional) names a task the alert is about, so that a client can link to it; `kingresd` sets it for
+         *     Added in 0.80.0: `ledgerNotaryEquivocation` and `ledgerNotaryRefused` set `databaseName`; `ledgerNotaryStalled` has the subject `cluster` and sets nothing. Added in 0.17.0: `partitionsAheadLow` and `partitionPolicyFailed` set `databaseName`, `tableSchema` and `tableName` (the table), and leave `aspect` null. `taskId` (0.9.0, optional) names a task the alert is about, so that a client can link to it; `kingresd` sets it for
          *     `taskFailed` alerts (the only kind about a task; `kingresd` raises it for a rebalance that ended failed, subject `task:<id>`), and no other kind sets it.
          */
         AlertSubject: {
@@ -17007,6 +17160,61 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LedgerWitnessSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getLedgerNotary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The notary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerNotary"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateLedgerNotarySettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LedgerNotarySettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LedgerNotarySettings"];
                 };
             };
             400: components["responses"]["BadRequest"];

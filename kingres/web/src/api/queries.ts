@@ -140,6 +140,7 @@ export const keys = {
   ledgerAudit: ['ledgerAudit'] as const,
   ledgerAnchorTargets: ['ledgerAnchorTargets'] as const,
   ledgerWitnesses: ['ledgerWitnesses'] as const,
+  ledgerNotary: ['ledgerNotary'] as const,
   ledgerEpoch: (name: string) => ['ledger', name, 'epoch'] as const,
   ledgerClientKeys: (name: string) => ['ledger', name, 'clientKeys'] as const,
   alerts: ['alerts'] as const,
@@ -729,6 +730,15 @@ export const useLedgerWitnesses = (enabled: MaybeRefOrGetter<boolean> = true) =>
   useQuery({
     queryKey: keys.ledgerWitnesses,
     queryFn: endpoints.listLedgerWitnesses,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.80.0: the notary of the ledger (the switch, the node, every aggregate log with its phase). */
+export const useLedgerNotary = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerNotary,
+    queryFn: endpoints.getLedgerNotary,
     refetchInterval: every(POLL.normal),
     enabled: computed(() => toValue(enabled)),
   })

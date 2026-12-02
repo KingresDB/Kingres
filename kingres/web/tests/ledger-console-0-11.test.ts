@@ -62,7 +62,7 @@ async function openPublication() {
 const rows = (testId: string) => screen.queryAllByTestId(testId)
 
 describe('the tab bar of the Ledger page', () => {
-  it('has Overview, Digests, Anchoring, Witnesses, Client keys, Signing and Publication, and keeps the database and the tab in the address', async () => {
+  it('has Overview, Digests, Anchoring, Witnesses, Notary, Client keys, Signing and Publication, and keeps the database and the tab in the address', async () => {
     const user = userEvent.setup()
     const { router } = await renderApp('/ledger')
     await screen.findByText(/status of shop/i)
@@ -72,6 +72,7 @@ describe('the tab bar of the Ledger page', () => {
       'Digests',
       'Anchoring',
       'Witnesses',
+      'Notary',
       'Client keys',
       'Signing',
       'Publication',

@@ -885,6 +885,9 @@ export const endpoints = {
   updateLedgerWitnessSettings: (body: S['LedgerWitnessSettingsUpdate']) =>
     j(api.PUT('/ledger/witness-settings', { body })),
   getLedgerWitnessPolicy: () => j(api.GET('/ledger/witness-policy')),
+  getLedgerNotary: () => j(api.GET('/ledger/notary')),
+  updateLedgerNotarySettings: (body: S['LedgerNotarySettingsUpdate']) =>
+    j(api.PUT('/ledger/notary-settings', { body })),
   /** 0.80.0: the origins of the next epoch of the aggregate log of a database, and whether a start froze it. */
   getLedgerAggregateEpoch: (databaseName: string) =>
     j(

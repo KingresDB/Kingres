@@ -14,6 +14,7 @@ import { createTask, mockConfig, nowIso } from './state'
 import type { DbRec, MockState } from './state'
 import { hex64, NOT_BUILT_YET, prefixLocked, signingKey, type Ledger7State } from './ledger-data'
 import { aggregateWitnesses, witnessHandlers, witnessPolicyOf } from './ledger-witness'
+import { notaryHandlers } from './ledger-notary'
 import {
   aggregateMembers,
   aggregateSummary,
@@ -922,6 +923,7 @@ function auditView(s: MockState): S['LedgerPublicationAudit'] {
 export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
   return {
     ...witnessHandlers(),
+    ...notaryHandlers(),
     getLedgerSettings: (c) => ok(structuredClone(l7(c.s).settings)),
     updateLedgerSettings: updateSettings,
     getLedgerSigning: (c) => ok(signingView(c.s)),
