@@ -343,15 +343,27 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 	if errors.As(err, &ee) && ee.ExitCode() == 3 {
 		return false, nil
 	}
-	// Exit 4 is "not a database cluster directory": the data directory is missing or empty. A copy that was cut off (pg_basebackup removes its own target when
-	// it ends on SIGTERM, or it was cut off before its first file) is like that, and nothing runs in a directory that has no postmaster.pid. Read as an error, it
-	// made the unfinished copy impossible to remove, and the standby could never be made again.
+	return false, fmt.Errorf("instance: pg_ctl status: %w", err)
+}
+
+// RunningOrUnfinishedCopy is Running for the one case where a data directory that is missing or empty is not an error: the directory of an instance that carries
+// the positive mark of an unfinished copy (CopyUnfinishedMarker). A copy that was cut off (pg_basebackup removes its own target when it ends on SIGTERM, or it
+// was cut off before its first file) is like that: pg_ctl status answers exit 4 ("not a database cluster directory"), and nothing runs in a directory that has no
+// postmaster.pid, so the answer is "not running" and the copy can be thrown away. Without the mark the answer of Running stands, an error: a primary whose
+// data directory is missing or empty (an unmounted volume) must stay an error for the callers that decide on it (the start at boot, the failover, the rebuild).
+func (m *Manager) RunningOrUnfinishedCopy(ctx context.Context, id int) (bool, error) {
+	up, err := m.Running(ctx, id)
+	if err == nil || !m.CopyUnfinished(id) {
+		return up, err
+	}
+	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 4 {
+		data, _ := m.DataDir(id)
 		if _, serr := os.Stat(filepath.Join(data, "postmaster.pid")); errors.Is(serr, os.ErrNotExist) {
 			return false, nil
 		}
 	}
-	return false, fmt.Errorf("instance: pg_ctl status: %w", err)
+	return false, err
 }
 
 // Start starts the instance and waits until it accepts connections. Starting
@@ -486,7 +498,7 @@ func (m *Manager) Stop(ctx context.Context, id int) error {
 }
 
 func (m *Manager) stop(ctx context.Context, id int) error {
-	if up, err := m.Running(ctx, id); err != nil || !up {
+	if up, err := m.RunningOrUnfinishedCopy(ctx, id); err != nil || !up {
 		return err
 	}
 	data, _ := m.DataDir(id)

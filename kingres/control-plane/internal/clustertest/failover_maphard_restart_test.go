@@ -18,7 +18,9 @@ func TestHardFailoverOfTheMapGroupThenTheOldLeaderRestartsAtOnce(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	leader.Start()
 	mapHardDone(t, leader, nw, id)
-	_ = w.Stop()
+	if acked := w.Stop(); len(acked) == 0 {
+		t.Error("the writers acknowledged no row")
+	}
 	deadline := time.Now().Add(8 * time.Minute)
 	for {
 		ok := false

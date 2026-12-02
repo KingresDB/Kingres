@@ -86,9 +86,19 @@ func TestAStandbyCopyIsTakenOverWhenAServerRestartsMidCopy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := formStandbys(t, 3, 1)
 			leader := c.Leader()
+			// Ballast in the primary of the map group (about 300 MB), so that its copy takes long enough to be met by the poll below and cannot finish between two polls.
+			if _, err := leader.ServicePG("postgres").Exec(context.Background(), `CREATE TABLE ballast AS SELECT i, repeat('x', 1000) AS pad FROM generate_series(1, 300000) i`); err != nil {
+				t.Fatal(err)
+			}
 			leader.Expect(200, "PATCH", "/settings/cluster", map[string]any{"defaultReplicaCount": 2})
 			var victim *clustertest.Node
-			until(t, 3*time.Minute, "a copy to run", func() bool { victim = copyHost(c); return victim != nil })
+			copyDeadline := time.Now().Add(3 * time.Minute)
+			for victim = copyHost(c); victim == nil; victim = copyHost(c) {
+				if time.Now().After(copyDeadline) {
+					t.Fatal("no copy ran within 3 minutes")
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 			if !tc.host {
 				victim = leader
 			}
