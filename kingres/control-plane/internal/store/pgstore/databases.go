@@ -305,6 +305,7 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 			return out, s.wrap("reading kingres_cp.cluster_setting", err)
 		}
 		defer rows.Close()
+		var liveProblems []error
 		for rows.Next() {
 			var k string
 			var v []byte
@@ -385,12 +386,13 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 			default:
 				dt.Apply(k, v)
 				if err := livetransfer.Apply(&lt, k, v); err != nil {
-					s.opts.Logger.Warn("a row of kingres_cp.cluster_setting is damaged and is ignored", "error", err)
+					liveProblems = append(liveProblems, err)
 				}
 			}
 		}
 		out.DataTransfer = dt.API()
 		out.LiveTransfer = &lt
+		s.logLiveRows(liveProblems)
 		if err := rows.Err(); err != nil {
 			return out, s.wrap("reading kingres_cp.cluster_setting", err)
 		}

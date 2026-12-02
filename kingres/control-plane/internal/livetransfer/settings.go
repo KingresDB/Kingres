@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -22,6 +23,10 @@ import (
 
 // KeyPrefix is the prefix of the keys of kingres_cp.cluster_setting that belong to this feature.
 const KeyPrefix = "liveTransfer."
+
+// ErrUnknownSetting is wrapped by the error of a row under the prefix of this feature that is not a setting of it (a row of a newer or
+// an older version, which is not damaged and is not an error of the data).
+var ErrUnknownSetting = errors.New("unknown setting")
 
 // KeyEnabled is the key of the switch (rule R1: it is read at the moment of every decision and never cached).
 const KeyEnabled = KeyPrefix + "enabled"
@@ -149,7 +154,7 @@ func Apply(s *api.LiveTransferSettings, key string, raw []byte) error {
 		f.SetInt(n)
 		return nil
 	}
-	return fmt.Errorf("the setting %s is not a setting of the live transfer", key)
+	return fmt.Errorf("the setting %s is unknown: %w", key, ErrUnknownSetting)
 }
 
 // Querier is the part of a pgx connection or transaction that the reader needs.

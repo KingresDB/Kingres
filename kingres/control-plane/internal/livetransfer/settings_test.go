@@ -4,6 +4,7 @@
 package livetransfer
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -143,6 +144,12 @@ func TestADamagedRowIsReportedWithoutItsValue(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), k) || strings.Contains(err.Error(), "secret-looking") || strings.Contains(err.Error(), ": "+v) {
 			t.Errorf("%s=%s: %v", k, v, err)
 		}
+	}
+	if err := Apply(&s, KeyPrefix+"nothing", []byte("1")); !errors.Is(err, ErrUnknownSetting) {
+		t.Errorf("an unknown row: %v", err)
+	}
+	if err := Apply(&s, KeyPrefix+"maxActive", []byte("99")); errors.Is(err, ErrUnknownSetting) {
+		t.Errorf("a damaged row is not an unknown one: %v", err)
 	}
 	if err := Apply(&s, "dataTransfer.enabled", []byte("true")); err != nil {
 		t.Errorf("a row of another feature: %v", err)

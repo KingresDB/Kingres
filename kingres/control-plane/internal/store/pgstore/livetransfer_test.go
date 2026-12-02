@@ -28,7 +28,7 @@ func TestIntegrationLiveTransferSettings(t *testing.T) {
 		`CREATE TABLE kingres_cp.cluster_setting (key text PRIMARY KEY, value jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`,
 		`GRANT SELECT ON kingres_cp.cluster_setting TO cp_service`,
 		`INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ('liveTransfer.enabled', 'true'), ('liveTransfer.maxActive', '5'),
-			('liveTransfer.copyWorkers', '99'), ('liveTransfer.giveWay', 'false'), ('liveTransfer.maxRetainedWalBytes', '2147483648'), ('liveTransfer.applyMaxTps', 'null')`,
+			('liveTransfer.copyWorkers', '99'), ('liveTransfer.giveWay', 'false'), ('liveTransfer.maxRetainedWalBytes', '2147483648'), ('liveTransfer.applyMaxTps', 'null'), ('liveTransfer.fromTheFuture', '1')`,
 	} {
 		if _, err := c.Exec(ctx(t), q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -60,7 +60,14 @@ func TestIntegrationLiveTransferSettings(t *testing.T) {
 	if _, err := logged.ClusterSettings(ctx(t)); err != nil {
 		t.Fatal(err)
 	}
+	// Read again: a row that stays as it is is not logged again, and what the log says is said once.
+	if _, err := logged.ClusterSettings(ctx(t)); err != nil {
+		t.Fatal(err)
+	}
 	out := buf.String()
+	if strings.Count(out, "is not a setting of the live transfer") != 1 || strings.Contains(out, "fromTheFuture is damaged") {
+		t.Errorf("an unknown row is called unknown, once: %s", out)
+	}
 	if strings.Count(out, "is damaged and is ignored") != 2 || !strings.Contains(out, "liveTransfer.copyWorkers") || !strings.Contains(out, "liveTransfer.applyMaxTps") ||
 		strings.Contains(out, "liveTransfer.maxActive") || strings.Contains(out, "99") {
 		t.Errorf("the log of damaged rows: %s", out)

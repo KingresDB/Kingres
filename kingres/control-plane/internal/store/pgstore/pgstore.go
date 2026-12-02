@@ -71,6 +71,10 @@ type Store struct {
 	base *pgxpool.Config
 	now  func() time.Time
 
+	// liveLogged is what was last logged about the rows of the live transfer settings that are ignored.
+	liveLogMu  sync.Mutex
+	liveLogged string
+
 	mu     sync.Mutex
 	pools  map[string]*pgxpool.Pool
 	closed bool
