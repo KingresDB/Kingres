@@ -29,7 +29,7 @@ D=""
 while [ $# -gt 0 ]; do if [ "$1" = "-D" ]; then D=$2; fi; shift; done
 pid="$D/postmaster.pid"
 case "$cmd" in
-status) [ -f "$pid" ] && exit 0; exit 3 ;;
+status) [ -d "$D" ] || exit 4; [ -f "$pid" ] && exit 0; exit 3 ;;
 start) echo 1 > "$pid"; exit 0 ;;
 stop) rm -f "$pid"; exit 0 ;;
 esac

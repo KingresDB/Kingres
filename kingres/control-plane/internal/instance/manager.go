@@ -343,6 +343,14 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 	if errors.As(err, &ee) && ee.ExitCode() == 3 {
 		return false, nil
 	}
+	// Exit 4 is "not a database cluster directory": the data directory is missing or empty. A copy that was cut off (pg_basebackup removes its own target when
+	// it ends on SIGTERM, or it was cut off before its first file) is like that, and nothing runs in a directory that has no postmaster.pid. Read as an error, it
+	// made the unfinished copy impossible to remove, and the standby could never be made again.
+	if errors.As(err, &ee) && ee.ExitCode() == 4 {
+		if _, serr := os.Stat(filepath.Join(data, "postmaster.pid")); errors.Is(serr, os.ErrNotExist) {
+			return false, nil
+		}
+	}
 	return false, fmt.Errorf("instance: pg_ctl status: %w", err)
 }
 
