@@ -52,6 +52,9 @@ Nothing of phase 22 is released, so the format of an encrypted object (`KBE1`), 
 - **A restore of a table and of a database by an ordinary role** without and with SELECT / ownership (M8).
 - **A restore to a time or to the end of the archive after a promotion** that left a newer backup on an abandoned branch (M10).
 - **A swap and a rollback cut at each point** by a kill of kingresd on a real server (M2, M3).
+- **A standby that is rebuilt after a cluster restore** does not keep the hold rules of the primary it was copied from (M1): its own rules are in force, and the clients that the end of the restore lets in reach it.
+- **A lost executor** leaves the restore task paused, so that a takeover works and a rollback or a resume is accepted (H2): kill the executor at the point of no return, at the promotion mark and after it.
+- **A sequence that was unused at the restore point and used since** (a serial and an identity column) on a real cluster restore (N1); a promotion with one server that does not take the mark (N2); a restore of a table under row-level security by an ordinary role (N5); a scheduled expiry and a scheduled incremental run on a public-key repository (M7); a bucket with versioning (N3).
 
 ### Text for the CHANGELOG
 
