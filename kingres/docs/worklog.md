@@ -7,6 +7,94 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: the life of a maintenance branch, and the Docker Hub overview as a release step
+
+### What was done
+
+- The owner asked why `kingres-18-0.1` and `kingres-19-0.1` are still on GitHub although they were never merged. They are the maintenance branches of the line 0.1 (0.1.1 was released from them); fixes flow from the main branch to them and never back, so they are never merged. The owner agreed to the rule now written in [dev/releases.md](dev/releases.md) ("How long a maintenance branch lives"): GitHub keeps the maintenance branches of the current and the previous minor line, and those of the line two back are deleted when a new minor line is published. `kingres-18-0.1` and `kingres-19-0.1` are therefore deleted when 0.3.0 is published; the tags `kingres-0.1.1-pg18` and `kingres-0.1.1-pg19` stay.
+- The Docker Hub overview still named 0.2.0 after the release of 0.2.1 (the images and tags were right). It was updated through the Hub API: the 0.2.1 rows with their tag commits, `latest-pgNN` on 0.2.1, the paragraph on which version to use, the quick start, and the known issue of the failover of a vanished server (fixed in 0.2.2). It was read back without a login and is equal to the text sent. Updating the overview is now step 6 of "Push the images to Docker Hub" in [dev/releases.md](dev/releases.md).
+
+### How it was verified
+
+- The overview was read back anonymously (`GET /v2/repositories/kingres/kingres/`) and compared byte for byte with the text sent.
+- Documents only; no code or test is touched.
+
+### Still open
+
+- Delete `kingres-18-0.1` and `kingres-19-0.1` from GitHub when 0.3.0 is published.
+
+---
+## 2026-12-02: a vanished server is failed over slowly; the owner's decisions and the plan of 0.2.2
+
+### What was done
+
+- The run of the phase 21 chart on kind showed an automatic failover that started minutes after its decision when a node was
+  stopped. An investigation reproduced it outside Kubernetes with a cluster test that makes every address of the lost server drop
+  its connections (no root needed), on PostgreSQL 18 and 19 with the code of 0.2.1: the decision about 34 s after the loss, the
+  task started about 14 minutes later, no new primary after 20 minutes; the old primary was fenced by its lease, so no data was at
+  risk. Two causes: no connect timeout in the client between servers (each call to the lost server waits about 134 s, three
+  tries), and the data-loss verdict of "Choose the standby" aged from the time of the last check row instead of the last heartbeat.
+- The project owner decided on 2026-12-02 (ADR 0060): the verdict ages from the last heartbeat (the guard stays as strict), the
+  fix ships in a patch release 0.2.2 from maintenance branches cut from the 0.2.1 tags, with the fixes on the main branch that
+  matter to a running 0.2.1 cluster and a base image snapshot in which the packages agree (a build on a clean cache fails with the
+  snapshot of 0.2.1).
+- Documented before the implementation: ADR 0060, the section "The patch release 0.2.2 (planned)" of the developer release
+  notes, the known issue on the limitations page, the README state line, the ADR numbering of the integration plan (next free
+  0061).
+
+### Still open
+
+- The fix (branch `ha-vanish`), its review and its cluster tests on both majors; the base image snapshot; the maintenance
+  branches and the release of 0.2.2.
+
+---
+## 2026-12-02: release 0.2.1
+
+### What was done
+
+- The release check of 0.2.1 ran on 2026-12-01 on the candidate commits of both branches: the tree of each major (build with
+  assertions, core regress, the five extension suites in tree, the console, the Go checks), the packages (Debian, the RPMs of el9,
+  el10, fc44 and fc45 with their SELinux analysis, the image and compose), the one-server preload checks with pgaudit and pg_cron,
+  the rolling upgrade from the published 0.2.0 images on both majors, the import of a database archive of the other major, and
+  the whole integration suite of each major with the real extension files (76 packages, 3215 tests passed, 33 allowed skips each).
+- One cluster test failed in each full integration run: `TestLedgerPublicationOfADatabaseOnTwoGroups` on PostgreSQL 18 and
+  `TestRebalance` on PostgreSQL 19. Both were timing faults of the tests (the aggregate read before the collector's round; the
+  rebalance started while the standbys were still being registered). The tests were fixed and ran three times each alone on both
+  majors: 12 of 12 passed. The product side of the second, a pre-move check that stops the run on a passing `catalog_differs`, is
+  a known issue of 0.2.1 (CHANGELOG, limitations).
+- The release texts were corrected where the check showed they were not exact: a preload change during a rolling upgrade is
+  decided by the leader, and `KINGRES_IMAGE_JOBS` does not reach the build of the bundled extensions yet.
+- The date 2026-12-02 is set in the CHANGELOG heading, the README files, the guide and the install page, and the section "The
+  patch release 0.2.1" of the developer release notes.
+
+### Still open
+
+- The check before a bucket move repeats `check_cluster()` before it stops (the known issue above).
+- `KINGRES_IMAGE_JOBS` reaches the build of the bundled extensions (fixed on a branch, after the release).
+
+---
+## 2026-12-01 (branch writer-lock): one lock for every writer of the managed settings
+
+### What was done
+
+- **`Manager.UpdateManaged`, `Manager.Modify` and `Manager.ModifyOrCreate`** (the last starts from a base when the settings file is absent, which replaces the one `WriteManaged` exception of the cluster trust; the guard test now allows nothing) (new file `internal/instance/settings_lock.go`) read the managed settings of an instance, let a function change them and write them, all under one lock per data directory. `WriteManaged` takes the same lock for its own write (`writeManagedLocked` is the unlocked body).
+- **The seven callers that read the settings and wrote their copy back now use `Modify`:** the quota and the log directory of the local settings, `EmptySyncNames` and the repoint of a standby, the synchronous standby names of the primary agent, the rebuild of an old primary, `EnsureConfig`, and the certificate paths of a cluster change. Each changes only the fields it names. No production code outside the instance package calls `WriteManaged` any more.
+- **The rebuild of an old primary** (both branches; `StandbySpec.Edit` carries the edit into `RebaseStandby`, which applies it after `pg_basebackup` under the settings lock) no longer writes a copy of the settings: it applies the standby fields (`standbyEdit`) to the settings as they are when it runs, so a change made during the rewind stays. The settings are read before the base-backup branch only. `setStandbyPort` and `reconcileStandbyPort` take the settings lock around their read and write.
+- The fakes of the local settings and of the HTTP API got `Modify`. `TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile` makes another writer change the listen addresses and `Extra` between the read and the write of a quota change; `TestNoWriterOutsideThePackageWritesBackWhatItRead` fails when production code outside the instance package calls `WriteManaged`.
+
+### Why
+
+The race exists on the main branch: a change made by another writer between the read and the write of a caller was silently lost. This is cut out as a small branch so that it can land before 0.3.0.
+
+### A writer that runs while the base backup copies
+
+A `Modify` that runs during `pg_basebackup` writes `kingres-managed.conf` into the target data directory. This cannot make the copy fail or leave a wrong file, from the PostgreSQL source in this tree. `pg_basebackup` checks that the target is absent or empty only once, before the copy (`verify_dir_is_empty_or_create`, `src/bin/pg_basebackup/pg_basebackup.c`: absent is created with `pg_mkdir_p`, empty is accepted). The plain format extracts every regular file with `fopen(filename, "wb")` (`create_file_for_extract`, `src/fe_utils/astreamer_file.c`, called from the member loop of the same file): no `O_EXCL`, an existing file is truncated and overwritten, and only an existing directory of another name than the allowed ones is an error (`extract_directory`), which a file written by a writer is not. The writer's file is made by `writeAtomic` (a `.tmp` file renamed over the name), so it is whole at every moment: either `pg_basebackup` opens the name after the rename and replaces its content with the primary's copy, or it opened it before and writes into the replaced file while the writer's whole file stays. Either way the rebuild writes `kingres-managed.conf` again after the copy, under the settings lock (`RebaseStandby`), and that is the file that remains; a stray file cannot be left because the `.tmp` is renamed or removed. What a writer can meet is an error, not a loss: between the removal of the old data directory and the creation of the new one by `pg_basebackup` the directory does not exist, the write of the conf fails, and the settings record is written after the conf, so it is unchanged and the writer is told.
+
+### Verification
+
+Windows host, with the race detector: instance 70 passed (12 skipped), localsettings 7, standby 43 (8 skipped), cluster 18 (2 skipped), httpapi 140 (4 skipped); no failure. PostgreSQL 18 (private copy of the install): instance 101 passed and 2 failed, standby 66 passed; the 2 failures (`TestEnsureConfigBringsThePreloadUpToDate`, `TestLifecycle`) are the ones the PG18 install without kingres_columnar and kingres_timepart gives at the base too. PostgreSQL 19: instance 103 passed, standby 66 passed (including `TestAChangeMadeDuringTheRewindSurvivesTheRebuild` and `TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild`). Mutants, each failing its test: a moved caller that writes back what it read (`TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile`), a `WriteManaged` call or method value added in standby (`TestNoWriterOutsideThePackageWritesBackWhatItRead`), the lock removed in `settings_lock.go` (`TestConcurrentModifyKeepsEveryWritersChange`), the rebuild of an old primary writing a copy read before the rewind (`TestAChangeMadeDuringTheRewindSurvivesTheRebuild`), `RebaseStandby` ignoring the edit and writing the copy read before the base backup (`TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild`).
+
+---
 ## 2026-12-01 (branch p8-ledger-int): increment 1, the kingres-cli commands of the witnesses and the epoch
 
 ### What was done

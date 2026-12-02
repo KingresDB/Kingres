@@ -696,3 +696,13 @@ func TestSessionAndInstancesWhileTheSystemDatabaseIsStopped(t *testing.T) {
 		}
 	})
 }
+
+func (f *fakeSettingsInstances) Modify(id int, fn func(*instance.ManagedSettings) error) error {
+	f.mu.Lock()
+	s := f.s
+	f.mu.Unlock()
+	if err := fn(&s); err != nil {
+		return err
+	}
+	return f.WriteManaged(id, s)
+}

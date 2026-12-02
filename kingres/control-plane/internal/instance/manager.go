@@ -409,7 +409,10 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	logPath := filepath.Join(data, "kingres-startup.log")
 	// The startup log is appended to by every start: the reason of this start is what comes after the size it had before it.
 	var logFrom int64
+	var logDirBefore map[string]int64
+	logDir, _ := m.LogDir(id)
 	pgStart := func() (string, error) {
+		logDirBefore = logDirSizes(logDir)
 		if st, serr := os.Stat(logPath); serr == nil {
 			logFrom = st.Size()
 		} else {
@@ -433,6 +436,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			// pg_ctl only says that the postmaster stopped; the reason (a port that is taken, a recovery that
 			// failed) is in the startup log, so the end of it goes into the error, which the log of kingresd keeps.
 			tail, bind := startupLogSince(logPath, logFrom)
+			// With the logging collector on the reason of a bind failure is in the log directory, not in the startup log.
+			if collected := logDirSince(logDir, logDirBefore); collected != "" {
+				bind = bind || bindFailure(collected)
+				tail = strings.TrimPrefix(tail+" | log directory: "+foldTail(collected), " | ")
+			}
 			if tail != "" {
 				out += "\nstartup log: " + tail
 			}
@@ -614,6 +622,18 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 // WriteManaged replaces kingres-managed.conf atomically; changes of port,
 // listen addresses and preloaded libraries need a restart, others a reload.
 func (m *Manager) WriteManaged(id int, s ManagedSettings) error {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
+	return m.writeManagedLocked(id, s)
+}
+
+// writeManagedLocked is WriteManaged for a caller that holds the lock of the settings.
+func (m *Manager) writeManagedLocked(id int, s ManagedSettings) error {
 	mk, err := m.Managed(id)
 	if err != nil {
 		return err

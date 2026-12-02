@@ -211,6 +211,9 @@ cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 
 - An older line.
 CL
+# The older sections are longer than a pipe buffer (64 KiB), as the real changelog is since 0.2.1: the extraction of the section of
+# the release must read past its end without killing the writer of the pipe (the release run of 0.2.1 ended on SIGPIPE there).
+for i in $(seq 1 1500); do printf -- '- An older filler line number %04d of the history of the changelog.\n' "${i}"; done >>"${repo}/kingres/CHANGELOG.md"
 cat >"${repo}/kingres/docs/release-notes-template.md" <<'TPL'
 # KingresDB @VERSION@
 Date @DATE@. PostgreSQL @PG18_VERSION@ and @PG19_VERSION@. Tags @TAG18@ and @TAG19@.
@@ -536,6 +539,7 @@ check "the manual steps send the sums and the note with each tag" has "kingres-S
 check "the notes carry the version" grep -q "^# KingresDB ${version}\$" "${out1}/RELEASE-NOTES.md"
 check "the notes carry the changelog section" grep -q "first release marker line" "${out1}/RELEASE-NOTES.md"
 check "the notes do not carry an older section" bash -c "! grep -q 'An older line' '${out1}/RELEASE-NOTES.md'"
+check "the notes do not carry the long older section either" bash -c "! grep -q 'An older filler line' '${out1}/RELEASE-NOTES.md'"
 check "the notes say the images were not built" grep -q "Container images: \*\*not built" "${out1}/RELEASE-NOTES.md"
 check "the notes say the RPMs were not built" grep -q "RPMs: \*\*not built" "${out1}/RELEASE-NOTES.md"
 check "the skipped RPMs are announced" has "SKIPPED: RPMs"
