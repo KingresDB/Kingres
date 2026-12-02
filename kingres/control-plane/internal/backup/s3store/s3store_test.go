@@ -369,3 +369,47 @@ func TestTheEndpointAndTheCredentialsAreChecked(t *testing.T) {
 		t.Fatalf("host style: %v %v", hr.URL, err)
 	}
 }
+
+// H3 of the review: an object that went by parts has its digest too (a store takes the metadata when the upload begins, when the digest is not known yet), so that a
+// verification can prove it and a read checks it.
+func TestAnObjectWrittenByPartsHasItsDigestOnStatAndOnGet(t *testing.T) {
+	f := newFakeS3(t)
+	s := newStore(t, f, nil) // parts of 64 KiB
+	ctx := context.Background()
+	body := randomBytes(300_000)
+	if _, err := s.Put(ctx, "big", bytes.NewReader(body), repo.PutOptions{Meta: map[string]string{"kind": "full"}}); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("POST uploadId") != 1 {
+		t.Fatalf("not an upload by parts: %v", f.requests)
+	}
+	st, err := s.Stat(ctx, "big")
+	if err != nil || st.SHA256 != sum(body) || st.Meta["kind"] != "full" || st.Size != int64(len(body)) {
+		t.Fatalf("%+v %v", st, err)
+	}
+	rc, info, err := s.Get(ctx, "big")
+	if err != nil || info.SHA256 != sum(body) {
+		t.Fatalf("%+v %v", info, err)
+	}
+	if _, ok := rc.(interface{ Close() error }); !ok {
+		t.Fatal("no closer")
+	}
+	got, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("a read of the object: %v", err)
+	}
+	// bytes that the store changed are caught at the end of the read
+	f.flip = true
+	if _, err := s.Put(ctx, "flipped", bytes.NewReader(body), repo.PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rc, _, err = s.Get(ctx, "flipped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(rc); !errors.Is(err, repo.ErrChecksum) {
+		t.Fatalf("the read of changed bytes: %v", err)
+	}
+	rc.Close()
+}

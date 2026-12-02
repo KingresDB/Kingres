@@ -518,6 +518,9 @@ func (s *Store) putParts(ctx context.Context, key string, first []byte, rest io.
 	if o.ExpectSHA256 != "" && !strings.EqualFold(o.ExpectSHA256, digest) {
 		return repo.ObjectInfo{}, fmt.Errorf("%w: %s", repo.ErrChecksum, key)
 	}
+	if size > maxCopySize {
+		return repo.ObjectInfo{}, fmt.Errorf("s3: %s is %d bytes: more than the 5 GiB that a store copies in one request, which is how the digest of an object written by parts is recorded", key, size)
+	}
 	body, _ := xml.Marshal(completeBody{Parts: parts})
 	cresp, err := s.do(ctx, req{method: http.MethodPost, key: key, query: url.Values{"uploadId": {ini.UploadID}}, body: body})
 	if err != nil {
@@ -529,7 +532,39 @@ func (s *Store) putParts(ctx context.Context, key string, first []byte, rest io.
 	if bytes.Contains(cb, []byte("<Error>")) {
 		return repo.ObjectInfo{}, errors.New("s3: the store did not complete the upload")
 	}
-	return repo.ObjectInfo{Key: key, Size: size, Modified: s.cfg.Now(), Meta: o.Meta}, nil
+	// The digest can only be known now, and a store takes the metadata of an object when the upload begins: the object is copied onto itself with the metadata replaced, which
+	// every store that speaks S3 does on its own side (nothing is sent again). Without this the object would have no digest to verify it with.
+	if cerr := s.recordDigest(ctx, key, o.Meta, digest); cerr != nil {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_ = s.Delete(dctx, key)
+		return repo.ObjectInfo{}, cerr
+	}
+	return repo.ObjectInfo{Key: key, Size: size, Modified: s.cfg.Now(), SHA256: digest, Meta: o.Meta}, nil
+}
+
+// maxCopySize is the largest object that a store copies in one request (5 GiB).
+const maxCopySize = 5 << 30
+
+// recordDigest puts the digest into the metadata of an object that was written by parts: a copy of the object onto itself with the metadata replaced (design 8.6).
+func (s *Store) recordDigest(ctx context.Context, key string, meta map[string]string, digest string) error {
+	h, err := metaHeaders(meta, digest)
+	if err != nil {
+		return err
+	}
+	h.Set("X-Amz-Copy-Source", sigv4.Escape("/"+s.cfg.Bucket+"/"+s.objectKey(key), true))
+	h.Set("X-Amz-Metadata-Directive", "REPLACE")
+	resp, err := s.do(ctx, req{method: http.MethodPut, key: key, header: h})
+	if err != nil {
+		return fmt.Errorf("s3: recording the digest of %s: %w", key, err)
+	}
+	cb, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	// S3 may answer 200 with an error document
+	if bytes.Contains(cb, []byte("<Error>")) {
+		return fmt.Errorf("s3: the store did not record the digest of %s", key)
+	}
+	return nil
 }
 
 // partUploader sends the parts of one multipart upload, up to Config.Parallelism of them at a time. The first error stops the submission of more parts and is the error of

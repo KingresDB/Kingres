@@ -212,6 +212,21 @@ func (f *fakeS3) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "DELETE" && q.Has("uploadId"):
 		delete(f.uploads, q.Get("uploadId"))
 		w.WriteHeader(204)
+	case r.Method == "PUT" && r.Header.Get("X-Amz-Copy-Source") != "":
+		// CopyObject: onto itself with the metadata replaced is how the digest of an object written by parts is recorded
+		src, _ := url.PathUnescape(strings.TrimPrefix(r.Header.Get("X-Amz-Copy-Source"), "/"))
+		sb, sk, _ := strings.Cut(src, "/")
+		so := f.objects[sk]
+		if sb != f.bucket || so == nil {
+			xmlErr(w, 404, "NoSuchKey", "the source does not exist")
+			return
+		}
+		meta := so.meta
+		if r.Header.Get("X-Amz-Metadata-Directive") == "REPLACE" {
+			meta = metaOf(r.Header)
+		}
+		f.store(key, so.data, meta)
+		fmt.Fprint(w, `<CopyObjectResult><ETag>"x"</ETag></CopyObjectResult>`)
 	case r.Method == "PUT":
 		f.store(key, body, metaOf(r.Header))
 		sum := md5.Sum(f.objects[key].data) //nolint:gosec // see the import
