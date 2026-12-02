@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"reflect"
 	"runtime"
 	"testing"
@@ -109,7 +110,8 @@ func TestEveryMessageOfProtocolVersionOne(t *testing.T) {
 		LogicalMessage{Transactional: true, LSN: 99, Prefix: "app", Content: []byte("abc")}) {
 		t.Errorf("message: %+v", m)
 	}
-	// A binary field, and a text that holds a zero byte inside its length.
+	// A binary field (a stream that asked for binary), and a text that holds a zero byte inside its length.
+	d.Binary = true
 	bin := mustDecode(t, d, (&enc{}).u8('I').u32(16385).u8('N').raw(tuple([]byte{'b', 0, 0, 0, 2, 0xFF, 0x00}, text("a\x00b"), null)).bytes()).(Insert)
 	if bin.New[0].Kind != KindBinary || !bytes.Equal(bin.New[0].Data, []byte{0xFF, 0}) || string(bin.New[1].Data) != "a\x00b" {
 		t.Errorf("fields: %+v", bin.New)
@@ -295,5 +297,84 @@ func TestALieAllocatesNothing(t *testing.T) {
 	runtime.ReadMemStats(&after)
 	if got := after.TotalAlloc - before.TotalAlloc; got > 8<<20 {
 		t.Errorf("the decoder allocated %d bytes for messages of a few bytes", got)
+	}
+}
+
+// What is remembered is bounded: past the number of relations or of columns the stream is refused, and a changed relation does not count twice.
+func TestWhatTheDecoderRemembersIsBounded(t *testing.T) {
+	d := NewDecoder()
+	one := func(id uint32) []byte {
+		return (&enc{}).u8('R').u32(id).cs("p").cs("t").u8('d').u16(1).u8(0).cs("c").u32(23).u32(0xFFFFFFFF).bytes()
+	}
+	for i := uint32(0); i < MaxRelations; i++ {
+		if _, err := d.Decode(one(i)); err != nil {
+			t.Fatalf("relation %d: %v", i, err)
+		}
+	}
+	if _, err := d.Decode(one(MaxRelations + 1)); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("a relation past the bound: %v", err)
+	}
+	if _, ok := d.Relation(MaxRelations + 1); ok {
+		t.Error("it was remembered")
+	}
+	// A relation that is described again replaces its place.
+	if _, err := d.Decode(one(5)); err != nil {
+		t.Errorf("a relation described again: %v", err)
+	}
+	// Columns: wide relations fill the bound before the count of relations does.
+	d = NewDecoder()
+	wide := func(id uint32) []byte {
+		e := (&enc{}).u8('R').u32(id).cs("p").cs("t").u8('d').u16(MaxColumns)
+		for i := 0; i < MaxColumns; i++ {
+			e.u8(0).cs("c").u32(23).u32(0)
+		}
+		return e.bytes()
+	}
+	var failedAt uint32
+	for i := uint32(0); i < 1000; i++ {
+		if _, err := d.Decode(wide(i)); err != nil {
+			failedAt = i
+			break
+		}
+	}
+	if failedAt == 0 || int(failedAt)*MaxColumns > MaxRememberedColumns || (int(failedAt)+1)*MaxColumns <= MaxRememberedColumns {
+		t.Errorf("the columns bound failed at relation %d", failedAt)
+	}
+}
+
+// A value that is never unchanged, and a binary field that was not asked for, are refused where they stand.
+func TestFieldKindsWhereTheyAreNotAllowed(t *testing.T) {
+	d := NewDecoder()
+	mustDecode(t, d, relationMsg(1))
+	bin := []byte{'b', 0, 0, 0, 1, 7}
+	for name, m := range map[string][]byte{
+		"unchanged in an insert":    (&enc{}).u8('I').u32(1).u8('N').raw(tuple(text("1"), unchanged, null)).bytes(),
+		"unchanged in a delete":     (&enc{}).u8('D').u32(1).u8('K').raw(tuple(text("1"), unchanged, null)).bytes(),
+		"unchanged in an old tuple": (&enc{}).u8('U').u32(1).u8('O').raw(tuple(text("1"), unchanged, null)).u8('N').raw(tuple(text("1"), null, null)).bytes(),
+		"binary, not asked for":     (&enc{}).u8('I').u32(1).u8('N').raw(tuple(bin, null, null)).bytes(),
+	} {
+		if _, err := d.Decode(m); !errors.Is(err, ErrCorrupt) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Where they are allowed they are accepted.
+	if _, err := d.Decode((&enc{}).u8('U').u32(1).u8('N').raw(tuple(text("1"), unchanged, null)).bytes()); err != nil {
+		t.Errorf("unchanged in the new tuple of an update: %v", err)
+	}
+	d.Binary = true
+	if _, err := d.Decode((&enc{}).u8('I').u32(1).u8('N').raw(tuple(bin, null, null)).bytes()); err != nil {
+		t.Errorf("binary, asked for: %v", err)
+	}
+}
+
+func TestTimeIsClamped(t *testing.T) {
+	for _, us := range []int64{math.MaxInt64, math.MinInt64, math.MaxInt64 / 2, math.MinInt64 / 2} {
+		got := Time(us)
+		if us > 0 && got.Before(epoch) || us < 0 && got.After(epoch) {
+			t.Errorf("%d wrapped round to %v", us, got)
+		}
+	}
+	if !Time(math.MaxInt64).Equal(Time(math.MaxInt64 / 1000)) {
+		t.Error("the limit is the largest a duration holds")
 	}
 }

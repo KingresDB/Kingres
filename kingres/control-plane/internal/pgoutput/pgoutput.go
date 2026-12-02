@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -44,8 +45,10 @@ const (
 	MaxColumns = 1664
 	// MaxFieldBytes is the largest value of one field that the decoder accepts (the largest value of PostgreSQL is 1 GiB).
 	MaxFieldBytes = 1 << 30
-	// MaxRelations is the largest number of relations the decoder remembers.
-	MaxRelations = 1 << 20
+	// MaxRelations is the largest number of relations the decoder remembers, and MaxRememberedColumns the largest number of columns of
+	// all of them together (a relation takes about 50 bytes a column): a stream that describes more is refused, not remembered.
+	MaxRelations         = 1 << 15
+	MaxRememberedColumns = 1 << 19
 	// MaxTruncated is the largest number of tables of one TRUNCATE.
 	MaxTruncated = 1 << 16
 )
@@ -64,7 +67,17 @@ func corrupt(format string, a ...any) error {
 var epoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Time converts a timestamp of PostgreSQL (microseconds since 2000-01-01) to a time.
-func Time(us int64) time.Time { return epoch.Add(time.Duration(us) * time.Microsecond) }
+func Time(us int64) time.Time {
+	// A duration holds 292 years in either direction; a timestamp of PostgreSQL that is further away (a hostile or damaged one) is
+	// clamped to the limit and does not wrap round to a time in another century.
+	const limit = math.MaxInt64 / int64(time.Microsecond)
+	if us > limit {
+		us = limit
+	} else if us < -limit {
+		us = -limit
+	}
+	return epoch.Add(time.Duration(us) * time.Microsecond)
+}
 
 // Micros converts a time to a timestamp of PostgreSQL.
 func Micros(t time.Time) int64 { return t.Sub(epoch).Microseconds() }
@@ -284,7 +297,11 @@ func (r *reader) bytes(n int) []byte {
 	return out
 }
 
-func (r *reader) tuple(rel *Relation) Tuple {
+// tupleKinds says which kinds of field a tuple may hold where it stands. A new row and an old key or row never carry the marker of an
+// unchanged TOAST value (only the new tuple of an update does), and a binary field is allowed only when the stream asked for binary.
+type tupleKinds struct{ unchanged, binary bool }
+
+func (r *reader) tuple(rel *Relation, allow tupleKinds) Tuple {
 	n := int(r.u16())
 	if r.err != nil {
 		return nil
@@ -306,9 +323,19 @@ func (r *reader) tuple(rel *Relation) Tuple {
 	for i := 0; i < n && r.err == nil; i++ {
 		k := r.u8()
 		switch k {
-		case KindNull, KindUnchanged:
+		case KindNull:
+			t = append(t, Field{Kind: k})
+		case KindUnchanged:
+			if !allow.unchanged {
+				r.fail("an unchanged value where a value is always sent")
+				break
+			}
 			t = append(t, Field{Kind: k})
 		case KindText, KindBinary:
+			if k == KindBinary && !allow.binary {
+				r.fail("a binary field in a stream that did not ask for binary")
+				break
+			}
 			l := r.i32()
 			if r.err != nil {
 				break
@@ -332,6 +359,9 @@ func (r *reader) tuple(rel *Relation) Tuple {
 // the number of the relation and a tuple must have the columns of it.
 type Decoder struct {
 	rels map[uint32]*Relation
+	cols int
+	// Binary allows fields in binary form, which only a stream that asked for them (the option binary) carries.
+	Binary bool
 }
 
 // NewDecoder returns a decoder for protocol version 1 with no relation known.
@@ -380,13 +410,17 @@ func (d *Decoder) Decode(b []byte) (Message, error) {
 		default:
 			r.fail("a replica identity %#02x", rel.Identity)
 		}
-		if r.err == nil && len(d.rels) >= MaxRelations {
-			if _, known := d.rels[rel.ID]; !known {
-				r.fail("more than %d relations", MaxRelations)
-			}
+		old, known := d.rels[rel.ID]
+		total := d.cols + len(rel.Columns)
+		if known {
+			total -= len(old.Columns)
+		}
+		if r.err == nil && ((!known && len(d.rels) >= MaxRelations) || total > MaxRememberedColumns) {
+			r.fail("the stream describes more than %d relations or %d columns", MaxRelations, MaxRememberedColumns)
 		}
 		if r.err == nil && len(r.b) == 0 {
 			d.rels[rel.ID] = rel
+			d.cols = total
 		}
 		m = rel
 	case 'Y':
@@ -397,7 +431,7 @@ func (d *Decoder) Decode(b []byte) (Message, error) {
 		if r.u8() != 'N' {
 			r.fail("an insert without a new tuple")
 		}
-		m = Insert{Relation: id, New: r.tuple(rel)}
+		m = Insert{Relation: id, New: r.tuple(rel, tupleKinds{binary: d.Binary})}
 	case 'U':
 		id := r.u32()
 		rel := d.known(r, id)
@@ -405,13 +439,13 @@ func (d *Decoder) Decode(b []byte) (Message, error) {
 		k := r.u8()
 		if k == 'K' || k == 'O' {
 			v.OldKind = k
-			v.Old = r.tuple(rel)
+			v.Old = r.tuple(rel, tupleKinds{binary: d.Binary})
 			k = r.u8()
 		}
 		if k != 'N' {
 			r.fail("an update without a new tuple")
 		}
-		v.New = r.tuple(rel)
+		v.New = r.tuple(rel, tupleKinds{unchanged: true, binary: d.Binary})
 		m = v
 	case 'D':
 		id := r.u32()
@@ -420,7 +454,7 @@ func (d *Decoder) Decode(b []byte) (Message, error) {
 		if v.OldKind != 'K' && v.OldKind != 'O' {
 			r.fail("a delete without a key or an old tuple")
 		}
-		v.Old = r.tuple(rel)
+		v.Old = r.tuple(rel, tupleKinds{binary: d.Binary})
 		m = v
 	case 'T':
 		n := int(r.u32())
