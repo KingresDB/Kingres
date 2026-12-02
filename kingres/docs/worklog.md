@@ -7,6 +7,30 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: a vanished server is failed over slowly; the owner's decisions and the plan of 0.2.2
+
+### What was done
+
+- The run of the phase 21 chart on kind showed an automatic failover that started minutes after its decision when a node was
+  stopped. An investigation reproduced it outside Kubernetes with a cluster test that makes every address of the lost server drop
+  its connections (no root needed), on PostgreSQL 18 and 19 with the code of 0.2.1: the decision about 34 s after the loss, the
+  task started about 14 minutes later, no new primary after 20 minutes; the old primary was fenced by its lease, so no data was at
+  risk. Two causes: no connect timeout in the client between servers (each call to the lost server waits about 134 s, three
+  tries), and the data-loss verdict of "Choose the standby" aged from the time of the last check row instead of the last heartbeat.
+- The project owner decided on 2026-12-02 (ADR 0060): the verdict ages from the last heartbeat (the guard stays as strict), the
+  fix ships in a patch release 0.2.2 from maintenance branches cut from the 0.2.1 tags, with the fixes on the main branch that
+  matter to a running 0.2.1 cluster and a base image snapshot in which the packages agree (a build on a clean cache fails with the
+  snapshot of 0.2.1).
+- Documented before the implementation: ADR 0060, the section "The patch release 0.2.2 (planned)" of the developer release
+  notes, the known issue on the limitations page, the README state line, the ADR numbering of the integration plan (next free
+  0061).
+
+### Still open
+
+- The fix (branch `ha-vanish`), its review and its cluster tests on both majors; the base image snapshot; the maintenance
+  branches and the release of 0.2.2.
+
+---
 ## 2026-12-02: release 0.2.1
 
 ### What was done

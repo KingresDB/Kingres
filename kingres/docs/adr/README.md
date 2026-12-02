@@ -64,6 +64,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0057](0057-the-release-plan-after-0-2-0.md) | The release plan after 0.2.0: 0.2.1 carries phase 18 task 1; 0.3.0 carries phases 16, 19, 20 and 21; then phase 22, 23 and 24; phase 17 last | Accepted; its plan after 0.3.0 is superseded by 0058 | 2026-11-30 | - |
 | [0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md) | Release 0.4.0 carries phases 22, 23, 24 and 17, in this order, phase 17 last and before the release | Accepted | 2026-11-30 | Supersedes the plan after 0.3.0 of 0057 |
 | [0059](0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) | The server checks its own anchors and audits its own publication, and says what that does not prove | Proposed | 2026-11-29 | - |
+| [0060](0060-a-vanished-server-is-failed-over-like-a-crashed-one-and-the-fix-ships-in-0-2-2.md) | A vanished server is failed over like a crashed one, and the fix ships in a patch release 0.2.2 | Accepted | 2026-12-02 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
