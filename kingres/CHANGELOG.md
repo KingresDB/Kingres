@@ -10,7 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 Nothing yet.
 
-## [0.2.2] - not released
+## [0.2.2] - 2026-12-02
 
 The second patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0, made from the maintenance branches `kingres-18-0.2` and `kingres-19-0.2` (cut from the tags of 0.2.1; nothing of 0.3.0 is in it). It fixes the automatic failover of a server that vanished (it began a quarter of an hour late and then paused for an operator), the loss of a change to the settings of a server when two writers change them at once, a failed start that was a port clash, the build of the container image on a clean cache, the job count of the image and package builds, and the list of dangerous predefined roles. The REST contract and the extension versions are those of 0.2.1.
 
