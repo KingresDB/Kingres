@@ -7,6 +7,25 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, fixes after the independent review of increments 1 to 5
+
+### What was done
+
+- Five new commits, each with tests that fail without the fix: the address rule (IPv4 inside NAT64, 6to4 and IPv4-compatible addresses, site-local, the metadata addresses, a nil guard, no raw dial error; B17); the update of a connection (password again when host, port or user changes; encrypted PKCS#8 key refused, `EC PARAMETERS` accepted); switching off under an advisory lock that the creation of a transfer takes, a null in a settings row, a CHECK that a push has its connection; the decoder (bounded memory of relations, unchanged and binary markers where they are not allowed, clamped time); the transfer rules file (durable unique write, fail closed on a damaged record). Choices B17 to B19 record them and the items that are recorded and not changed.
+
+### How it was verified
+
+- Host: unit tests of the guard (15 IPv6 forms, nil guard, dial error), the key forms, the null row, the decoder bounds, the field kinds and the clamp. PostgreSQL 18 and 19: the update of a connection, the lock (a switch-off that starts while a creation is in flight waits for it and then sees the transfer), the CHECK, the manager with a damaged record, the decoder against the real server. Linux only: the concurrent durable writers. Mutants for each fix failed their test and were restored.
+
+### Still open
+
+- Items 15 to 17 of the review were given by number only; B19 records the pg_hba limits that the code has, and the review's own wording of them is to be added.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, increment 6: the test of a connection (the probe)
 
 ### What was done

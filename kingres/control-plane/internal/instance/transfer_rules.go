@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // TransferFile is the name of the file in an instance directory that records the access rules of the outgoing live transfers (phase 24).
@@ -143,6 +144,9 @@ func (m *Manager) SetTransfer(id int, t TransferRules) error {
 	dir, _ := m.Dir(id)
 	path := filepath.Join(dir, TransferFile)
 	if len(t.Rules) == 0 {
+		transferMu.Lock()
+		defer transferMu.Unlock()
+		m.noteTransfer(id, nil)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -152,7 +156,13 @@ func (m *Manager) SetTransfer(id int, t TransferRules) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(path, b)
+	transferMu.Lock()
+	defer transferMu.Unlock()
+	if err := writeDurable(path, b); err != nil {
+		return err
+	}
+	m.noteTransfer(id, nil)
+	return nil
 }
 
 // RuleMatch is the rule of a pg_hba.conf that a connection meets first.
@@ -223,4 +233,62 @@ func listHas(list, name string) bool {
 func AcceptsTransferRole(text, database, role string, addr netip.Addr) (RuleMatch, bool) {
 	m, found := FirstMatch(text, "hostssl", database, role, addr)
 	return m, found && m.Method == "scram-sha-256"
+}
+
+// transferMu serialises the writes of the record of the transfer rules of every instance of this process.
+var transferMu sync.Mutex
+
+// writeDurable writes a file so that a crash leaves the old one or the new one and never a half: a temporary file with a name of its own
+// in the same directory, written, flushed to disk, renamed over the old one, and the directory flushed too.
+func writeDurable(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".kingres-transfer-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	fail := func(err error) error { _ = f.Close(); _ = os.Remove(tmp); return err }
+	if err := f.Chmod(0o600); err != nil {
+		return fail(err)
+	}
+	if _, err := f.Write(b); err != nil {
+		return fail(err)
+	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if d, err := os.Open(dir); err == nil { // a directory cannot always be flushed (Windows); the file is
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+var damagedTransfer sync.Map // instance id -> error
+
+// noteTransfer records, or clears, that the transfer rules of an instance could not be read, and logs it once per change.
+func (m *Manager) noteTransfer(id int, err error) {
+	if err == nil {
+		damagedTransfer.Delete(m.root + "/" + fmt.Sprint(id))
+		return
+	}
+	if _, was := damagedTransfer.Swap(m.root+"/"+fmt.Sprint(id), err); !was && m.log != nil {
+		m.log.Error("the record of the transfer rules cannot be read: the rules of the transfers are left out of pg_hba.conf until it is written again", "instance", id, "error", err)
+	}
+}
+
+// TransferDamaged returns the error that made the transfer rules of an instance be left out of pg_hba.conf, or nil.
+func (m *Manager) TransferDamaged(id int) error {
+	if v, ok := damagedTransfer.Load(m.root + "/" + fmt.Sprint(id)); ok {
+		return v.(error)
+	}
+	return nil
 }

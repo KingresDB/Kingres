@@ -72,12 +72,23 @@ func TestManagerWritesTheTransferRules(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{"revision":1,"rules":[{"database":"all","role":"kingres_xfer_7","address":"10.0.0.0/24"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.WriteHBA(1, reject, false); err == nil {
-		t.Error("a damaged record was written")
+	// It fails closed for the transfers and not for everybody: the write goes on without their rules, and the damage stays visible.
+	if err := m.WriteHBA(1, reject, false); err != nil {
+		t.Fatalf("a damaged record blocked the write of pg_hba.conf: %v", err)
 	}
-	if read() != good {
-		t.Error("pg_hba.conf changed although the write was refused")
+	if got := read(); strings.Contains(got, "kingres_xfer") || !strings.Contains(got, "reject") {
+		t.Errorf("the rules after a damaged record: %s", got)
 	}
+	if m.TransferDamaged(1) == nil {
+		t.Error("the damage is not visible")
+	}
+	if err := m.SetTransfer(1, tr); err != nil || m.TransferDamaged(1) != nil {
+		t.Errorf("a new record did not clear the damage: %v %v", err, m.TransferDamaged(1))
+	}
+	if err := m.WriteHBA(1, reject, false); err != nil || !strings.Contains(read(), rule) {
+		t.Errorf("the rules did not come back: %v", err)
+	}
+	_ = good
 	// An empty set removes the file and the rules.
 	if err := m.SetTransfer(1, instance.TransferRules{Revision: 6}); err != nil {
 		t.Fatal(err)
