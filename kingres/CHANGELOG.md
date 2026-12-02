@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Added
+
+- **Every extension has a description, and the conflicts between extensions are written down** (release 0.3.0; [design](docs/design/extension-management-phase15.md), "Descriptions and conflicts between extensions"). The registry has two new fields: `description` (what the extension is, what it does, and what it needs in KingresDB: sharding on in the database, a superuser, a preload library and a restart, settings, where it lives, what it must not be used for) and `extensionConflicts` (another extension of the registry that it conflicts or overlaps with, and how). The console shows the description under the summary of each extension, collapsed, and a warning line that names the other extension, prominently when that extension is installed in the same database. `kingres-cli extension show` prints both. The Extensions tab of a database whose sharding is off now says that extensions need sharding and offers a button that opens the edit dialog of the database. REST contract: two additive fields of the catalogue entries.
+
 ### Fixed
 
 - **A failed start that was a port clash is recognised when the logging collector is on.** Every managed instance runs the logging collector, which takes the bind error away from the startup log, so a start that failed because another program held the port was not seen as a port clash and a new standby did not move to a free port. The check now also reads what the instance wrote to its log directory during that start (at most 64 KiB of each of the three newest changed files) and names it in the error. The integration tests use the same check: a test instance whose port was taken between the check and the start is made again with a new port (a bind failure only; any other failure still fails the test).
