@@ -343,6 +343,7 @@ func TestPreflightRefusals(t *testing.T) {
 		{"a standby whose node is not a standby of the group", func(w *world, in *Input) { w.standbys[0].CatalogNode = 2 }, "cluster_inconsistent"},
 		{"the primary names a standby that is not in the catalog (FO-15)", func(w *world, in *Input) {
 			w.oldAlive = true
+			w.live["s1"] = "suspect" // an old primary that answers is not one the tracker calls dead
 			w.primaryNames = []int64{10, 99}
 		}, "cluster_inconsistent"},
 		{"no majority", func(w *world, in *Input) { w.live["s3"] = "dead" }, "quorum_unavailable"},
@@ -353,7 +354,10 @@ func TestPreflightRefusals(t *testing.T) {
 		{"a group the server is not primary of", func(w *world, in *Input) { in.Groups = []int32{2} }, "unprocessable"},
 		{"a target that is not a standby of the group", func(w *world, in *Input) { in.Targets = map[int32]string{1: "s1"} }, "unprocessable"},
 		{"graceful on a server that is not live", func(w *world, in *Input) { in.Mode = ModeGraceful }, "node_state_invalid"},
-		{"an old primary that runs with no watchdog (F2-13)", func(w *world, in *Input) { w.oldAlive, w.oldWritable, w.noWatchdog = true, true, true }, "cluster_inconsistent"},
+		{"an old primary that runs with no watchdog (F2-13)", func(w *world, in *Input) {
+			w.oldAlive, w.oldWritable, w.noWatchdog = true, true, true
+			w.live["s1"] = "suspect"
+		}, "cluster_inconsistent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld()
