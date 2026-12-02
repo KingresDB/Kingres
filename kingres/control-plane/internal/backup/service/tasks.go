@@ -78,8 +78,11 @@ func (s *Service) ExpireBackups(ctx context.Context, id int64, dryRun bool, acto
 	if dryRun {
 		var plan jobs.ExpirePlan
 		err := s.Sys(ctx, func(c *pgx.Conn) error {
-			_, spec, err := s.repositoryOf(ctx, c, id)
+			row, spec, err := s.repositoryOf(ctx, c, id)
 			if err != nil {
+				return err
+			}
+			if err := publicKeyRefusal(row, "the expiry of backups"); err != nil {
 				return err
 			}
 			plan, err = jobs.ExpireRepository(ctx, c, s.Engine, spec, spec.Repository(filepath.Clean(s.DataDir), []string{filepath.Join(s.DataDir, "instances")}), time.Now().UTC(), true)
@@ -95,10 +98,13 @@ func (s *Service) ExpireBackups(ctx context.Context, id int64, dryRun bool, acto
 	}
 	var paused bool
 	err := s.Sys(ctx, func(c *pgx.Conn) error {
-		if _, _, err := s.repositoryOf(ctx, c, id); err != nil {
+		row, _, err := s.repositoryOf(ctx, c, id)
+		if err != nil {
 			return err
 		}
-		var err error
+		if err := publicKeyRefusal(row, "the expiry of backups"); err != nil {
+			return err
+		}
 		paused, err = catalog.Paused(ctx, c)
 		return err
 	})
@@ -229,6 +235,20 @@ func (s *Service) StartVerify(ctx context.Context, backupID int64, level int, ac
 		}
 		if b.State == "running" || b.State == "failed" || b.State == "expired" {
 			return &ValidationError{"backupId", "a backup that is " + b.State + " cannot be verified"}
+		}
+		lins, err := catalog.ListLineages(ctx, c)
+		if err != nil {
+			return err
+		}
+		for _, l := range lins {
+			if l.ID != b.LineageID {
+				continue
+			}
+			row, err := catalog.GetRepository(ctx, c, l.RepositoryID)
+			if err != nil {
+				return err
+			}
+			return publicKeyRefusal(row, "the verification of a backup")
 		}
 		return nil
 	})

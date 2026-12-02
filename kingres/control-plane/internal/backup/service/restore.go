@@ -65,6 +65,9 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 	if err != nil {
 		return restoreplan.Plan{}, zero, err
 	}
+	if err := publicKeyRefusal(*chosen, "the planning of a restore"); err != nil {
+		return restoreplan.Plan{}, zero, err
+	}
 	spec, err := jobs.SpecOf(*chosen, s.ClusterID())
 	if err != nil {
 		return restoreplan.Plan{}, zero, err

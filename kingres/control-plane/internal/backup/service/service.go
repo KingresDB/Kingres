@@ -223,6 +223,10 @@ func repositoryJSON(r catalog.Repository) map[string]any {
 	if r.Kind == "s3" || out["encryption"] != "none" {
 		out["credentials"], out["credentialsMissing"] = credentialsJSON(r)
 	}
+	if out["encryption"] == engine.EncryptionPublicKey {
+		w, _ := out["warnings"].([]string)
+		out["warnings"] = append(append([]string(nil), w...), "It is "+publicKeyNotice+".")
+	}
 	if r.KeySheetCheckedAt != nil {
 		out["keySheetCheckedAt"] = r.KeySheetCheckedAt.UTC().Format(time.RFC3339)
 	}

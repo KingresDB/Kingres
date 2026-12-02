@@ -17,11 +17,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/crypt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/s3store/s3fake"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
@@ -464,5 +466,50 @@ func TestWrongKeysDoNotReplaceTheKeysThatWork(t *testing.T) {
 	}
 	if after != before || len(rec.got) != tasks {
 		t.Fatalf("a refused key was counted or sent: generation %d (was %d), tasks %d (was %d)", after, before, len(rec.got), tasks)
+	}
+}
+
+// M7 of the review: no server holds the private key of a repository that is encrypted to a public key and this release has no way to give it to a task, so the operations that
+// read the backups are refused at once (409 credentials_missing) and the repository says so in its warnings.
+func TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups(t *testing.T) {
+	s, sys, dataDir := newService(t)
+	ctx := context.Background()
+	rec := withTasks(s)
+	if err := catalog.SetEnabled(ctx, sys, true); err != nil {
+		t.Fatal(err)
+	}
+	_, pub, err := crypt.KeyPairText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(dataDir, "pk")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "pk", Kind: "directory", Directory: dir, AcknowledgePlainDirectory: true, Encryption: "public-key", PublicKey: pub}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	if w, _ := r["warnings"].([]string); len(w) == 0 || !strings.Contains(w[len(w)-1], "public key") {
+		t.Fatalf("the answer of the creation does not say what the repository cannot do: %v", r["warnings"])
+	}
+	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.backup_repository SET state = 'ready', cluster_default = true`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ExpireBackups(ctx, id, true, "t"); !errors.Is(err, service.ErrCredentialsMissing) {
+		t.Errorf("the plan of an expiry: %v", err)
+	}
+	if _, _, err := s.ExpireBackups(ctx, id, false, "t"); !errors.Is(err, service.ErrCredentialsMissing) || len(rec.got) != 0 {
+		t.Errorf("an expiry: %v (tasks %d)", err, len(rec.got))
+	}
+	g := 0
+	if _, err := s.PlanRestore(ctx, restoreplan.Request{Kind: restoreplan.KindInstance, GroupID: &g, Target: restoreplan.Target{Type: restoreplan.TargetLatest}}); !errors.Is(err, service.ErrCredentialsMissing) {
+		t.Errorf("the plan of a restore: %v", err)
+	}
+	if got, err := s.Repository(ctx, id); err != nil {
+		t.Error(err)
+	} else if w, _ := got["warnings"].([]string); len(w) == 0 {
+		t.Errorf("the repository does not say it: %v", got["warnings"])
 	}
 }

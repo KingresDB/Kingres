@@ -504,6 +504,19 @@ func (s *Service) tryKeys(ctx context.Context, eng engine.Repository, c credstor
 	return s.adoptWith(ctx, st, eng)
 }
 
+// publicKeyNotice is what a repository that is encrypted to a public key says of itself (a warning of its answer), and the text of the refusals: no server holds the private key,
+// and this release has no way to give it to the task of an expiry, a verification or a restore, which read the backups.
+const publicKeyNotice = "encrypted to a public key: the servers can write and never read, and this release cannot give the private key to a task, so the expiry of backups, their verification, the planning of a restore and every restore are refused for this repository (known limit; the repository is written to and its key can be checked)"
+
+// publicKeyRefusal refuses, before anything changes, an operation that must read the backups of a repository that is encrypted to a public key: no server holds the private key.
+// It is 409 credentials_missing.
+func publicKeyRefusal(r catalog.Repository, op string) error {
+	if modeOf(r) != engine.EncryptionPublicKey {
+		return nil
+	}
+	return fmt.Errorf("%w: %s needs to read the backups of repository %q, which is %s", ErrCredentialsMissing, op, r.Name, publicKeyNotice)
+}
+
 // modeOf reads the encryption mode of a repository row.
 func modeOf(r catalog.Repository) string {
 	var enc struct {
