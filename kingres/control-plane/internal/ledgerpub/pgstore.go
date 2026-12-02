@@ -32,6 +32,8 @@ type PGStore struct {
 	// Cosignatures, when set, gives the cosignatures of witnesses that Object adds to the checkpoint it serves (WithCosignatures). The stored
 	// note is not changed. An error of the source is not an error of the checkpoint: the note is served as it was signed.
 	Cosignatures CosignatureSource
+	// NotaryProofs, when set, gives the registration proof of the notary that Object serves as notary-proof.json (see notaryproof.go).
+	NotaryProofs NotaryProofSource
 }
 
 func (s PGStore) write(ctx context.Context, term scheduler.Term, kind string, f func(tx pgx.Tx) error) error {
@@ -558,6 +560,13 @@ func (s PGStore) Object(ctx context.Context, origin, rest string) (Object, error
 			return Object{Data: note, ContentType: "text/plain; charset=utf-8"}, nil
 		}
 		return Object{}, ErrNotFound
+	}
+	if rest == NotaryProofFile {
+		c, err := s.LatestCheckpoint(ctx, row.ID)
+		if err != nil {
+			return Object{}, err
+		}
+		return notaryProof(ctx, s.NotaryProofs, row, c.Size)
 	}
 	r, err := ParseRest(rest)
 	if err != nil {

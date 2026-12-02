@@ -46,6 +46,8 @@ type MemStore struct {
 	Clock func() time.Time
 	// Cosignatures is the source of the cosignatures that Object adds to a served checkpoint (as PGStore.Cosignatures).
 	Cosignatures CosignatureSource
+	// NotaryProofs is the source of notary-proof.json (as PGStore.NotaryProofs).
+	NotaryProofs NotaryProofSource
 }
 
 // NewMemStore returns an empty store whose stored term is term.
@@ -497,6 +499,13 @@ func (m *MemStore) Object(ctx context.Context, origin, rest string) (Object, err
 			return Object{Data: note, ContentType: "text/plain; charset=utf-8"}, nil
 		}
 		return Object{}, ErrNotFound
+	}
+	if rest == NotaryProofFile {
+		c, err := m.LatestCheckpoint(ctx, row.ID)
+		if err != nil {
+			return Object{}, err
+		}
+		return notaryProof(ctx, m.NotaryProofs, row, c.Size)
 	}
 	r, err := ParseRest(rest)
 	if err != nil {
