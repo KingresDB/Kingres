@@ -41,4 +41,4 @@ SELECT (SELECT rolsuper OR rolreplication OR rolbypassrls FROM me)
     OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid IN (SELECT roleid FROM m) AND r.rolname = ANY($1))`
 
 // DangerousPredefinedRoles are the predefined roles that no cluster API grants and whose members the workbench refuses.
-var DangerousPredefinedRoles = []string{"pg_execute_server_program", "pg_read_server_files", "pg_write_server_files", "pg_read_server_logs"}
+var DangerousPredefinedRoles = []string{"pg_execute_server_program", "pg_read_server_files", "pg_write_server_files"}

@@ -47,10 +47,12 @@ func (a *Agent) EmptySyncNames(ctx context.Context, dir int) error {
 	if _, has := settings.Extra[syncNamesKey]; !has {
 		return nil
 	}
-	next := settings
-	next.Extra = maps.Clone(settings.Extra)
-	delete(next.Extra, syncNamesKey)
-	if err := a.mgr().WriteManaged(dir, next); err != nil {
+	err = a.mgr().Modify(dir, func(s *instance.ManagedSettings) error {
+		s.Extra = maps.Clone(s.Extra)
+		delete(s.Extra, syncNamesKey)
+		return nil
+	})
+	if err != nil {
 		return fmt.Errorf("standby: writing the managed settings: %w", err)
 	}
 	if up, err := a.mgr().Running(ctx, dir); err == nil && up {
@@ -98,14 +100,16 @@ func (a *Agent) Repoint(ctx context.Context, r RepointRequest, wait time.Duratio
 		return RepointAnswer{}, fmt.Errorf("standby: reading the managed settings: %w", err)
 	}
 	if settings.Extra["primary_conninfo"] != conninfo || settings.Extra["primary_slot_name"] != slot {
-		next := settings
-		next.Extra = maps.Clone(settings.Extra)
-		if next.Extra == nil {
-			next.Extra = map[string]string{}
-		}
-		next.Extra["primary_conninfo"] = conninfo
-		next.Extra["primary_slot_name"] = slot
-		if err := a.mgr().WriteManaged(dir, next); err != nil {
+		err := a.mgr().Modify(dir, func(s *instance.ManagedSettings) error {
+			s.Extra = maps.Clone(s.Extra)
+			if s.Extra == nil {
+				s.Extra = map[string]string{}
+			}
+			s.Extra["primary_conninfo"] = conninfo
+			s.Extra["primary_slot_name"] = slot
+			return nil
+		})
+		if err != nil {
 			return RepointAnswer{}, fmt.Errorf("standby: writing the managed settings: %w", err)
 		}
 		if err := a.writeMeta(dir, moved); err != nil {

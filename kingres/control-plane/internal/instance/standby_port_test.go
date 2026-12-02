@@ -54,7 +54,9 @@ type fakeServer struct {
 
 type fakeStart struct {
 	log string
-	ok  bool
+	// collector is what the logging collector writes to the log directory of the instance during the start (a file of the day, appended to).
+	collector string
+	ok        bool
 	// runs: the start fails (pg_ctl -w ran out of time) but the postmaster goes on and is running afterwards.
 	runs bool
 }
@@ -90,6 +92,22 @@ func (f *fakeServer) run(ctx context.Context, prog string, args ...string) (stri
 			}
 			_, _ = fh.WriteString(st.log)
 			_ = fh.Close()
+		}
+		if st.collector != "" {
+			for i, a := range args {
+				if a == "-D" {
+					ld := filepath.Join(args[i+1], "log")
+					if err := os.MkdirAll(ld, 0o700); err != nil {
+						f.t.Fatal(err)
+					}
+					fh, err := os.OpenFile(filepath.Join(ld, "postgresql-Mon.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+					if err != nil {
+						f.t.Fatal(err)
+					}
+					_, _ = fh.WriteString(st.collector)
+					_ = fh.Close()
+				}
+			}
 		}
 		if st.runs {
 			f.running = true
@@ -614,4 +632,83 @@ func TestReconcileRepairsTheConfAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPort(t, m, id, 57002)
+}
+
+// With the logging collector on (every managed instance) the startup log only says that the output is redirected; the bind
+// error is in the log directory. Both layouts are a port clash, and only what the failed start itself wrote counts.
+const (
+	redirectedLog = "LOG:  redirecting log output to logging collector process\nHINT:  Future log output will appear in directory \"log\".\n"
+	collectedBind = "2026-12-01 10:00:00 LOG:  could not bind IPv4 address \"127.0.0.1\": Address already in use\n2026-12-01 10:00:00 HINT:  Is another postmaster already running on port 57002?\n2026-12-01 10:00:00 FATAL:  could not create any TCP/IP sockets\n"
+)
+
+func TestBindErrorInTheLogDirectoryIsAPortClash(t *testing.T) {
+	fs := &fakeServer{starts: []fakeStart{{log: redirectedLog, collector: collectedBind}, {ok: true}}}
+	m := newFakeManager(t, fs)
+	id := newStandbyDir(t, m, 57002, true)
+	picks := 0
+	if err := m.StartStandby(context.Background(), id, func() (int, error) { picks++; return 57077, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if picks != 1 || fs.nStart != 2 {
+		t.Fatalf("picks %d, starts %d", picks, fs.nStart)
+	}
+	wantPort(t, m, id, 57077)
+
+	// The error of a plain Start names it too.
+	fs2 := &fakeServer{starts: []fakeStart{{log: redirectedLog, collector: collectedBind}}}
+	m2 := newFakeManager(t, fs2)
+	id2 := newStandbyDir(t, m2, 57002, true)
+	err := m2.Start(context.Background(), id2)
+	if !IsPortInUse(err) || !strings.Contains(err.Error(), "log directory:") {
+		t.Fatalf("a bind error in the log directory: %v", err)
+	}
+}
+
+func TestBindErrorFromAnEarlierStartInTheLogDirectoryIsNotThisStartsReason(t *testing.T) {
+	// The file of the day already holds a bind error of an earlier start; this start fails for another reason.
+	fs := &fakeServer{starts: []fakeStart{{log: redirectedLog, collector: collectedBind}, {log: redirectedLog, collector: "2026-12-01 10:05:00 FATAL:  could not locate a valid checkpoint record\n"}}}
+	m := newFakeManager(t, fs)
+	id := newStandbyDir(t, m, 57002, true)
+	if err := m.Start(context.Background(), id); !IsPortInUse(err) {
+		t.Fatalf("first start: %v", err)
+	}
+	err := m.Start(context.Background(), id)
+	if err == nil || IsPortInUse(err) {
+		t.Fatalf("the old bind error is not the reason of the second failure: %v", err)
+	}
+}
+
+func TestLogDirSince(t *testing.T) {
+	dir := t.TempDir()
+	if logDirSince(filepath.Join(dir, "none"), nil) != "" {
+		t.Fatal("no directory, no text")
+	}
+	f := filepath.Join(dir, "a.log")
+	if err := os.WriteFile(f, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := logDirSizes(dir)
+	if got := logDirSince(dir, before); got != "" {
+		t.Fatalf("nothing changed: %q", got)
+	}
+	fh, _ := os.OpenFile(f, os.O_APPEND|os.O_WRONLY, 0o600)
+	_, _ = fh.WriteString("new\n")
+	_ = fh.Close()
+	if got := logDirSince(dir, before); got != "new\n" {
+		t.Fatalf("only the new part: %q", got)
+	}
+	// Truncated on rotation: shorter than before, so all of it.
+	if err := os.WriteFile(f, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := logDirSince(dir, before); got != "x\n" {
+		t.Fatalf("a truncated file is read from its start: %q", got)
+	}
+	// A new file, and the read is bounded.
+	if err := os.WriteFile(filepath.Join(dir, "b.log"), []byte("could not bind IPv4 address: Address already in use\n"+strings.Repeat("y", 3*logDirRead)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := logDirSince(dir, before); len(got) > 2*logDirRead+8 || !strings.Contains(got, "y") {
+		t.Fatalf("bounded: %d", len(got))
+	}
 }

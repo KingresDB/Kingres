@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# Limitations of release 0.2.1
+# Limitations of release 0.2.2
 
-Read this before you decide what to run on KingresDB. Each item is a boundary that the design or a review stated, not an accident. Items marked **Open** are left open by the design. The state is that of release 0.2.1 (REST contract 0.37.0).
+Read this before you decide what to run on KingresDB. Each item is a boundary that the design or a review stated, not an accident. Items marked **Open** are left open by the design. The state is that of release 0.2.2 (REST contract 0.37.0).
 
 ## Consistency
 
@@ -101,7 +101,7 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 - No automated backup, no point-in-time recovery archive configuration, and no backup of the certificate authority key ([operator-guide.md](operator-guide.md), section 7). Phase 22 plans backups and restores ([../architecture.md](../architecture.md#phase-22-backup-and-restore-added-2026-11-29)); phase 21 plans a Helm chart and an operator for Kubernetes, for which nothing exists today ([../architecture.md](../architecture.md#phase-21-kingresdb-on-kubernetes-a-helm-chart-and-an-operator-added-2026-11-29)).
 - The compose cluster is for development; its test does not exercise removing a server, failover, switchover or rebalance.
 - No NLS, GSSAPI, LDAP, PAM, JIT or procedural languages other than PL/pgSQL are built in. Phase 16 plans them as build options and optional packages ([../architecture.md](../architecture.md#phase-16-build-options-of-the-released-packages-and-extension-packages-added-2026-11-29)); nothing of it is decided or built.
-- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). Release 0.2.1 is tagged `kingres-0.2.1-pg18` and `kingres-0.2.1-pg19`; the releases 0.1.0, 0.1.1 and 0.2.0 are superseded.
+- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). Release 0.2.2 is tagged `kingres-0.2.2-pg18` and `kingres-0.2.2-pg19`; the releases 0.1.0, 0.1.1, 0.2.0 and 0.2.1 are superseded.
 
 ## Outside the code
 
