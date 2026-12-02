@@ -519,7 +519,8 @@ refuses "a heading of releases.md that says the version is not released (kingres
 if ! has "PASS  kingres-18: no README file"; then pass "no PASS line for the marker check of kingres-18 after the releases.md heading was refused"; else fail "a PASS line follows the FAIL of the releases.md heading"; fi
 tg reset -q --hard "${c18}"
 printf 'The pgvector support of 0.9.0 is not released yet; this is 0.1.0 (2026-12-01).\n' >"${repo}/README.md"
-printf '## The patch release 0.9.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md" 2>/dev/null || { mkdir -p "${repo}/kingres/docs/dev"; printf '## The patch release 0.9.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md"; }
+mkdir -p "${repo}/kingres/docs/dev"
+printf '## The patch release 0.9.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md"
 tg add README.md kingres/docs/dev/releases.md
 tg commit -q -m "kingres-18 where another version is not released yet"
 c18_other="$(tg rev-parse HEAD)"
