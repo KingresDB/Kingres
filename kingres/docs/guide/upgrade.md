@@ -6,6 +6,15 @@ Three things change when you upgrade: the package (the programs, including `king
 
 Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0 and 0.2.1 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021).
 
+## From 0.2.1 to 0.2.2
+
+0.2.2 is a patch release: no extension has a new version, the REST contract is the same as in 0.2.1 (0.37.0), there is no new migration, and nothing has to be done by hand in a database. What the release changes is in the `[0.2.2]` section of the [CHANGELOG](../../CHANGELOG.md).
+
+1. **Upgrade by package or by image, one server at a time.** Replace the package (or the image) of the same major on each server and wait for it to come back (Servers page) before the next one, as in "The package" below. A rolling upgrade is allowed: servers of 0.2.1 and of 0.2.2 work together while it lasts, and the alert `versionMismatch` shows the progress.
+2. **There is no rollback.** Back up first ([operator-guide.md](operator-guide.md), section 7).
+
+When the last server runs 0.2.2, check the alert list (the Alerts page or `GET /api/v1/alerts`) and see that `versionMismatch` is gone.
+
 ## From 0.2.0 to 0.2.1
 
 0.2.1 is a patch release: no extension has a new version, the REST contract is additive, and nothing has to be done by hand in a database. What the release changes is in the `[0.2.1]` section of the [CHANGELOG](../../CHANGELOG.md).

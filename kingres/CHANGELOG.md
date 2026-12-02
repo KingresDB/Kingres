@@ -8,15 +8,25 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.2.2] - not released
+
+The second patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0, made from the maintenance branches `kingres-18-0.2` and `kingres-19-0.2` (cut from the tags of 0.2.1; nothing of 0.3.0 is in it). It fixes the loss of a change to the settings of a server when two writers change them at once, a failed start that was a port clash, the build of the container image on a clean cache, the job count of the image and package builds, and the list of dangerous predefined roles. The REST contract and the extension versions are those of 0.2.1.
+
 ### Fixed
+
 
 - **The container image builds on a clean Docker cache again.** The first step of the build stage installs `ca-certificates` from the archive of the day, which had moved ahead of the pinned Ubuntu snapshot (`libssl3t64` at 3.0.13-0ubuntu3.17 against .16 in the snapshot), so the next step failed with `libssl-dev : Depends: libssl3t64 (= 3.0.13-0ubuntu3.16)`; the image of 0.2.1 was built only because a machine still had that layer cached. The install of the build packages now passes `--allow-downgrades`, so apt takes such a package back to the version of the snapshot. The snapshot date is unchanged, so the build stays reproducible and the digests of the bundled extensions stay valid.
 - **A failed start that was a port clash is recognised when the logging collector is on.** Every managed instance runs the logging collector, which takes the bind error away from the startup log, so a start that failed because another program held the port was not seen as a port clash and a new standby did not move to a free port. The check now also reads what the instance wrote to its log directory during that start (at most 64 KiB of each of the three newest changed files) and names it in the error. The integration tests use the same check: a test instance whose port was taken between the check and the start is made again with a new port (a bind failure only; any other failure still fails the test).
 - **Tests leave less behind.** A test of the verifier that made thousands of temporary directories at once (`kingres-verify-test-*`) now removes each world as it ends, so a run that is killed leaves a few hundred at most instead of thousands.
 - **`pg_read_server_logs` is no longer in the list of dangerous predefined roles.** It is not a predefined role of PostgreSQL 18 or 19 (`pg_authid.dat`), so the entry protected nothing; the three roles that exist (`pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`) stay, and any other `pg_*` target is still refused by the role API.
 - **`KINGRES_IMAGE_JOBS` and `KINGRES_RPM_JOBS` reach the bundled extensions.** The job count of the package and image builds held the compile of PostgreSQL and KingresDB but not the build of pgvector, pg_cron and pgaudit, which still used every CPU. `packaging/build/build.sh --jobs` now gives it to `extensions/build-all.sh --jobs` and so to every `build-extension.sh`; without a value every CPU is used, as before.
-
 - **A change to the settings of a server is no longer lost when two things change them at the same time.** The settings file of an instance was rewritten as a whole by every part that changes it (the memory quota and the log directory in the local settings, the synchronous standby names, the repointing of a standby during a failover, the rebuild of an old primary, the certificates a cluster change brings). Each of them read the settings, changed its own copy and wrote it back, so a change that another part made between the read and the write was silently undone, for example a quota change during a failover repoint. All of them now change only the fields they name, on the settings as they are at that moment, under one lock per instance; the rebuild of an old primary does so after the copy (pg_rewind or the base backup) has finished. Only the creation of a new instance still writes a whole record, because there is nothing else to lose.
+
+### Upgrade
+
+A rolling package or image upgrade from 0.2.1: replace the package (or the image) of the same major on every server, one at a time. Nothing else is to be done: no extension has a new version, there is no migration and no change to the REST contract.
 
 ## [0.2.1] - 2026-12-02
 
