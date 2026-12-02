@@ -1427,7 +1427,7 @@ An optional member of the trust file (a verifier older than this release refuses
 
 `pinned_at` and `trust_period` are the weak-subjectivity rule: a set pinned longer ago than the trust period is not trusted until you refresh it (status 1, step `notary`). With a notary policy, every **aggregate** log that a command judges (`checkpoint`, `aggregate`, `bundle verify`, `monitor`) must be covered by a proof of exactly that checkpoint (size and root): a missing proof, a proof of another set, a stale block, a registered head that is older, newer or different, and a recorded equivocation are failures at the step `notary`, exit status 1, like a bad signature. A chain log judged on its own fails (`not notarised`); inside a bundle it is covered through its aggregate, as with witnesses. Without a notary policy the output only says "notary: not checked".
 
-The proof is read from `--notary-proof FILE`, or from `notary-proof.json` beside the checkpoint of the log (a bundle carries one beside each aggregate checkpoint; `kingres-notary proof -o` makes the file). `--require-notary` fails a trust file that has no policy. `--as-of TIME` judges the age of the block and the pin at that time (an archive; the output says so), `--as-of cosigned` does not judge the age.
+The proof is read from `--notary-proof FILE`, or from `notary-proof.json` beside the checkpoint of the log (a bundle carries one beside each aggregate checkpoint; `bundle fetch` copies the one a publication serves beside an aggregate checkpoint, removes an older one that has no counterpart now, and does not judge it; `kingres-notary proof -o` makes the file). `--require-notary` fails a trust file that has no policy. `--as-of TIME` judges the age of the block and the pin at that time (an archive; the output says so), `--as-of cosigned` does not judge the age.
 
 ### `notary check`
 
@@ -1438,7 +1438,7 @@ kingres-verify notary check PROOF --trust FILE --log aggregate:<id> --note NOTE_
 
 Without `--note` it verifies the proof against the policy and prints the registration. With `--note` and `--log` the checkpoint is verified like the `checkpoint` command does and must be the head the proof registers. A trust file without a notary policy fails. Exit status: 0 verified, 1 failed (step `notary`), 2 usage or input error; the same as the other commands.
 
-Not built: a proof for an older checkpoint than the registered head (the notary keeps the head only, so a bundle's checkpoint must be the registered one; a bundle made later needs a newer proof), copying `notary-proof.json` in `bundle fetch`, and following validator-set changes by a chain of proofs (a changed set is a refresh of the pin).
+Not built: a proof for an older checkpoint than the registered head (the notary keeps the head only, so a bundle's checkpoint must be the registered one; a bundle made later needs a newer proof), and following validator-set changes by a chain of proofs (a changed set is a refresh of the pin).
 
 ## Limits and memory
 

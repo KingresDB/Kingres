@@ -501,7 +501,7 @@ func (s *Service) wanted() []wanted {
 	}
 	var out []wanted
 	if s.status.Down >= StallAfter {
-		out = append(out, wanted{AlertStalled, "notary", "warning",
+		out = append(out, wanted{AlertStalled, "cluster", "warning",
 			fmt.Sprintf("The notary has been unreachable, catching up or without a new block for %s (%s). New checkpoints are not recorded; the ledger keeps building and the clusters keep working.",
 				s.status.Down.Round(time.Minute), s.status.NodeError)})
 	}
