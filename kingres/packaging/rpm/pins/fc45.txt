@@ -1,5 +1,5 @@
 # The pinned packages of the RPM builder of fc45: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-11-30 in a fresh container of the base image of rpm/targets.txt.
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-02 in a fresh container of the base image of rpm/targets.txt.
 R-srpm-macros-0:1.3.7-3.fc45.noarch
 abattis-cantarell-vf-fonts-0:0.301-18.fc45.noarch
 add-determinism-0:0.7.3-3.fc45.x86_64
@@ -356,8 +356,8 @@ perl-Math-BigInt-FastCalc-0:0.502.000-527.fc45.x86_64
 perl-Math-Complex-0:1.63-527.fc45.noarch
 perl-Memoize-0:1.17-527.fc45.noarch
 perl-Module-Build-2:0.42.34-11.fc45.noarch
-perl-Module-CoreList-1:5.20261022-1.fc45.noarch
-perl-Module-CoreList-tools-1:5.20261022-1.fc45.noarch
+perl-Module-CoreList-1:5.20261119-1.fc45.noarch
+perl-Module-CoreList-tools-1:5.20261119-1.fc45.noarch
 perl-Module-Load-1:0.36-527.fc45.noarch
 perl-Module-Load-Conditional-0:0.74-527.fc45.noarch
 perl-Module-Loaded-1:0.08-527.fc45.noarch
@@ -407,7 +407,7 @@ perl-Test-0:1.31-527.fc45.noarch
 perl-Test-Harness-1:3.52-528.fc45.noarch
 perl-Test-Simple-3:1.302225-1.fc45.noarch
 perl-Text-Abbrev-0:1.02-527.fc45.noarch
-perl-Text-Balanced-0:2.07-527.fc45.noarch
+perl-Text-Balanced-0:2.08-1.fc45.noarch
 perl-Text-Diff-0:1.45-26.fc45.noarch
 perl-Text-Glob-0:0.11-28.fc45.noarch
 perl-Text-ParseWords-0:3.31-527.fc45.noarch
