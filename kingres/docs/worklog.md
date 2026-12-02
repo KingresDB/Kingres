@@ -7,6 +7,29 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: a standby that stays creating after a restart in the middle of its copy (a known issue of 0.2.1)
+
+### What was done
+
+- The phase 19 cluster tests showed, about once in six runs on PostgreSQL 18, a group 0 standby that stayed `creating` with no slot and no `pg_basebackup` running, a `standby.reconcile` task reported `running`, and `pg_basebackup: context canceled` in the log of the standby's server. The first idea (a task that is never reclaimed after the restart of the leader, so that `StartTask` answers `subject_busy` for ever) was tested and is not the cause: stopping or killing the leader, or the server of the copy, in the middle of a copy (four variants, PostgreSQL 18) always ended with the standby streaming, the engine claimed the task again after its lease, as designed. The "empty step" of the old capture was no evidence either: the capture read `progress->>'currentStep'` and a `detail` column, which the task row does not have.
+- The log of the phase 19 run that stuck did hold the cause: the tasks did not hang, they failed every few seconds with `internal API answered 409 not_a_standby: The instance is not proved to be a standby, so it is neither deleted nor rebuilt` on the standby's server, so every repeat of the copy was refused. A copy that was cut off leaves the directory of the instance with its marks and no data directory (`pg_basebackup` removes its own target on SIGTERM), `pg_ctl status` answers exit 4 ("not a database cluster directory") for it, `Manager.Running` returned that as an error, and the agent reads "cannot be asked" as "not proved". A new cluster test makes exactly that state (it kills the server of the copy and deletes the data directory of the unfinished copy, as `pg_basebackup` does), and on the code of 0.2.1 the standby stayed `creating` and the task failed every few seconds with the same 409 for 7 minutes.
+- The fix (narrowed after the review) is the new `Manager.RunningOrUnfinishedCopy`, used by the stop of an instance and by `provedStandby` only: exit 4 without a `postmaster.pid` means "not running" when, and only when, the instance directory carries the mark `kingres-copy-unfinished`. `Manager.Running` is unchanged, so a primary whose data directory is missing or empty (an unmounted volume at boot, the old primary of a failover) still gets the error. The unfinished copy (it carries the mark of one) is then removed and made again by the next repeat. Nothing else changed: a directory that is not proved (no mark, a broken role file, a role file that says primary) is still never deleted.
+
+### How it was verified
+
+- Unit test `TestAnUnfinishedCopyWithoutAUsableDataDirectoryIsThrownAway` (standby package; the fake `pg_ctl` now answers 4 for a missing data directory, as the real one does, checked with the real `pg_ctl` of both installations): passes with the fix, fails with the fix disabled (mutant `ExitCode() == 44`: the helper answers the exit 4 error and the removal and the create are refused with ErrNotProvedStandby).
+- Cluster test `TestAStandbyCopyIsTakenOverWhenAServerRestartsMidCopy` with five variants (leader stopped, leader killed, server of the copy stopped, killed, killed with its data directory deleted) on a three-server cluster, replica count raised to 2: all five pass on PostgreSQL 18 and 19; the variant with the data directory deleted passed 10 of 10 runs on each major, and fails with the fix disabled (the same 409 on every repeat for the whole wait of 6 minutes).
+- Unit tests of `internal/instance` and `internal/standby` on PostgreSQL 18 and 19 (private installs), on Windows the three touched packages; the six existing standby cluster tests (create, replica count, synchronous commit, restarts and certificate renewal, removing a server, slot retention) pass on both majors.
+
+### Still open
+
+- The trigger in the field is not proved: no run reproduced the cut off copy by timing alone (the variants that stop or kill at a copy all passed, because the server's own cleanup removes the directory in time). The cluster test makes the state by hand. What is proved is that this state is permanent in 0.2.1 and that it matches the logs of the stuck run (409 every few seconds, a standby `creating`, no `pg_basebackup`).
+- The older text of the known issue, a failing `connecting to the primary of group G: the primary cannot be reached` on PostgreSQL 19, was one run whose log was not kept; it was not shown to have this cause.
+- A server that is already in this state keeps it until the directory is deleted by hand (steps on the limitations page) or the fixed version runs: the fixed version removes it on the next repeat.
+- Whether the fix goes to 0.2.2 is for the owner; the change is eight lines in one function and a test file (see the report).
+- The second intermittent issue of the phase 19 tests (an old map group primary that stays "held back for a switchover that nothing owns" after a hard failover of group 0 and the restart of its kingresd, with the standby on the other server promoted) was not reproduced on this code: a new test (`TestHardFailoverOfTheMapGroupThenTheOldLeaderRestartsAtOnce`, hard failover of the live leader, its kingresd restarted at once) passed 6 of 6 on PostgreSQL 18; PostgreSQL 19 was not run. That hold ends only when the old primary is rebuilt as a standby (`BecameStandby`), which is a create of the standby reconcile on the old leader's server, and the reconcile skips every group that a non-final failover task names (`busyGroups`): a failover task row that is never claimed again would keep the group busy and the hold in place. This is a reading of the code, not a proof.
+
+---
 ## 2026-12-02: the life of a maintenance branch, and the Docker Hub overview as a release step
 
 ### What was done
