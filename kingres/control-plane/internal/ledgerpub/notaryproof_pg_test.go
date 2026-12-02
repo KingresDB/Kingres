@@ -17,6 +17,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerkeys"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
+	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
 
 func bundleFiles(t *testing.T, st ledgerpub.PGStore) map[string][]byte {
@@ -100,5 +101,55 @@ func TestTheNotaryProofIsInTheBundleBesideTheCheckpoint(t *testing.T) {
 	st.NotaryProofs = func(context.Context, int64, int64) ([]byte, bool, error) { return nil, false, errors.New("down") }
 	if _, err := st.WriteBundle(bg, "shop", ledgerpub.BundleRequest{}, "ledger.test/kingres", time.Now(), io.Discard); err == nil {
 		t.Fatal("a bundle was written while the proof source failed")
+	}
+}
+
+// Review L4: the checkpoint and its proof of a bundle are of one size even when a newer checkpoint is made while the bundle is written.
+func TestTheBundleProofIsOfTheSizeOfTheCheckpointItHolds(t *testing.T) {
+	f, st, admin := pgFixture(t)
+	if _, err := admin.Exec(bg, `UPDATE kingres_cp.ledger_cluster SET cluster_id = '\x0102030405060708090a0b0c0d0e0f100102030405060708090a0b0c0d0e0f10'`); err != nil {
+		t.Fatal(err)
+	}
+	var id [32]byte
+	id[0] = 9
+	origin, _ := ledgerlog.AggregateOrigin("ledger.test/kingres", id)
+	row, err := st.CreateLog(bg, f.term, ledgerpub.LogRow{Kind: ledgerpub.KindAggregate, Database: "shop", Epoch: 1, Origin: origin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, _ := ledgerkeys.NewFileSigner(make([]byte, 32))
+	checkpoint := func(from, n int) int64 {
+		cur, _ := st.LogByOrigin(bg, origin)
+		size, root := grow(t, f, cur, from, n)
+		var h ledgerlog.Hash
+		copy(h[:], root)
+		note, err := ledgerlog.SignCheckpoint(bg, ledgerlog.Checkpoint{Origin: origin, Size: uint64(size), Root: h}, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutCheckpoint(bg, f.term, ledgerpub.Checkpoint{LogID: row.ID, Size: size, Root: root, Note: note, SignedAt: time.Now()}, f.rev(), true, "ledger.test/kingres"); err != nil {
+			t.Fatal(err)
+		}
+		return size
+	}
+	old := checkpoint(0, 3)
+	var asked []int64
+	st.NotaryProofs = func(_ context.Context, _ int64, sz int64) ([]byte, bool, error) {
+		asked = append(asked, sz)
+		return []byte(`{"for":"` + strings.Repeat("x", 1) + `"}`), sz == old, nil
+	}
+	// while the checkpoint of the bundle is read, a newer one is made
+	once := false
+	st.Cosignatures = func(context.Context, int64, int64) ([]witness.Cosignature, error) {
+		if !once {
+			once = true
+			checkpoint(3, 2)
+		}
+		return nil, nil
+	}
+	files := bundleFiles(t, st)
+	logPath := origin[strings.LastIndex(origin, "/a/")+1:]
+	if _, ok := files[logPath+"/notary-proof.json"]; !ok {
+		t.Fatalf("the proof of the size of the checkpoint in the bundle is missing; the source was asked for %v", asked)
 	}
 }

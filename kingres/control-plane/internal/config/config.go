@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -265,7 +266,7 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationTLSCert })},
 	{key: "ledger-publication-tls-key", env: "KINGRES_LEDGER_PUBLICATION_TLS_KEY", usage: "TLS private key file of the publication listener",
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationTLSKey })},
-	{key: "ledger-notary-api", env: "KINGRES_LEDGER_NOTARY_API", usage: "address (http://host:port) of the local API of the notary node (kingres-notary) that the manager leader submits the aggregate checkpoints to; keep it on the loopback interface or a private network (it has no authentication); empty: no notary on this server",
+	{key: "ledger-notary-api", env: "KINGRES_LEDGER_NOTARY_API", usage: "address (http://host:port) of the local API of the notary node (kingres-notary) that the manager leader submits the aggregate checkpoints to; http only for a loopback address (it has no authentication), https for another host; empty: no notary on this server",
 		apply: str(func(c *Config) *string { return &c.LedgerNotaryAPI })},
 	{key: "ledger-notary-binary", env: "KINGRES_LEDGER_NOTARY_BINARY", usage: "path of kingres-notary: with ledger-notary-home and ledger-notary-api, kingresd starts it, restarts it when it exits and stops it with itself",
 		apply: str(func(c *Config) *string { return &c.LedgerNotaryBinary })},
@@ -625,6 +626,11 @@ func checkNotaryAPI(raw string) error {
 	}
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return errors.New("has no user, path, query or fragment")
+	}
+	if u.Scheme == "http" {
+		if a, perr := netip.ParseAddr(u.Hostname()); u.Hostname() != "localhost" && (perr != nil || !a.IsLoopback()) {
+			return errors.New("the API has no authentication: http is for a loopback address only (127.0.0.1, ::1, localhost); another host needs https")
+		}
 	}
 	return nil
 }

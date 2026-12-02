@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -89,6 +90,9 @@ func CheckBase(raw string) (string, error) {
 	}
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return "", errors.New("the notary API address has no user, path, query or fragment")
+	}
+	if u.Scheme == "http" && !loopbackHost(u.Hostname()) {
+		return "", errors.New("the notary API has no authentication: http is for a loopback address only (127.0.0.1, ::1, localhost); another host needs https")
 	}
 	return u.Scheme + "://" + u.Host, nil
 }
@@ -239,4 +243,13 @@ func SubmitTx(old uint64, proof [][32]byte, note []byte) []byte {
 	}
 	b, _ := json.Marshal(t) //nolint:errchkjson // fixed types
 	return b
+}
+
+// loopbackHost says whether a host of a URL is the loopback interface of this machine.
+func loopbackHost(h string) bool {
+	if h == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.IsLoopback()
 }

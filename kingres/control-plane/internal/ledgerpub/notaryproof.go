@@ -3,7 +3,12 @@
 
 package ledgerpub
 
-import "context"
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+)
 
 // The registration proof of the notary (design phase8-multinode-ledger.md 5.2 and 26, choice I-4).
 //
@@ -32,4 +37,17 @@ func notaryProof(ctx context.Context, src NotaryProofSource, row LogRow, size in
 		return Object{}, ErrNotFound
 	}
 	return Object{Data: data, Mutable: true, ContentType: "application/json"}, nil
+}
+
+// checkpointSize is the size a checkpoint note says: the second line of its text (origin, size, root).
+func checkpointSize(note []byte) (int64, error) {
+	parts := strings.SplitN(string(note), "\n", 3)
+	if len(parts) < 3 {
+		return 0, errors.New("the checkpoint is not origin, size and root")
+	}
+	n, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || n < 0 {
+		return 0, errors.New("the size of the checkpoint is not a number")
+	}
+	return n, nil
 }

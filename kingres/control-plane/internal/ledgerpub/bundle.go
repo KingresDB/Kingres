@@ -171,7 +171,12 @@ func (s PGStore) WriteBundle(ctx context.Context, db string, req BundleRequest, 
 		}
 		if l.Kind == KindAggregate {
 			// the registration proof of the notary, beside the checkpoint it is for (nothing when there is none)
-			if o, oerr := s.Object(ctx, l.Origin, NotaryProofFile); oerr == nil {
+			// for the size of the checkpoint that was just put (read once: a newer checkpoint made meanwhile must not pair its proof with this one)
+			size, serr := checkpointSize(cp.Data)
+			if serr != nil {
+				return info, fmt.Errorf("the checkpoint of %s: %w", lp, serr)
+			}
+			if o, oerr := notaryProof(ctx, s.NotaryProofs, l, size); oerr == nil {
 				if err := put(lp+"/"+NotaryProofFile, o.Data); err != nil {
 					return info, err
 				}

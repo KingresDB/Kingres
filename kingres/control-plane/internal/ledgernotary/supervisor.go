@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -209,6 +210,15 @@ func (s *Supervisor) setExit(err error, stopped bool) {
 // runOnce starts the process and waits for it. The output goes to the log line by line, cut at maxLine; the notary prints no key.
 func (s *Supervisor) runOnce(ctx context.Context, began time.Time) error {
 	cmd := s.command(ctx)
+	if s.cfg.Command == nil {
+		// the real command: a minimal environment (nothing of the environment of kingresd, which may hold tokens, reaches the validator), the home directory
+		// checked, and the child tied to the life of kingresd; a test command keeps what its test gave it
+		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TZ=UTC"}
+		if err := checkHome(s.cfg.Home); err != nil {
+			return err
+		}
+		confine(cmd)
+	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = StopWait
 	out, err := cmd.StdoutPipe()
@@ -234,4 +244,20 @@ func (s *Supervisor) runOnce(ctx context.Context, began time.Time) error {
 	// a line longer than the buffer ends the scan: what follows is read and dropped, so that the process never blocks on a full pipe
 	_, _ = io.Copy(io.Discard, out)
 	return cmd.Wait()
+}
+
+// checkHome refuses to start a validator whose home directory other users can enter: it holds the validator key and its signing state. A home
+// that does not exist is left to the notary itself to complain about (init makes it).
+func checkHome(home string) error {
+	st, err := os.Stat(home)
+	if err != nil {
+		return nil
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("the home directory of the notary %s is not a directory", home)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("the home directory of the notary %s is mode %04o: it holds the validator key, and group and others must have no access (chmod 0700)", home, st.Mode().Perm())
+	}
+	return nil
 }

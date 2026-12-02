@@ -610,12 +610,12 @@ func TestSubmitTxBytes(t *testing.T) {
 }
 
 func TestCheckBase(t *testing.T) {
-	for _, ok := range []string{"http://127.0.0.1:26658", "https://notary.example:443/"} {
+	for _, ok := range []string{"http://127.0.0.1:26658", "http://localhost:1", "http://[::1]:1", "https://notary.example:443/"} {
 		if _, err := CheckBase(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "127.0.0.1:26658", "ftp://x:1", "http://x", "http://u@x:1", "http://x:1/path", "http://x:1?q=1", "http://x:1#f"} {
+	for _, bad := range []string{"", "127.0.0.1:26658", "ftp://x:1", "http://x", "http://u@x:1", "http://x:1/path", "http://x:1?q=1", "http://x:1#f", "http://notary.example:1", "http://10.0.0.5:26658"} {
 		if _, err := CheckBase(bad); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}
