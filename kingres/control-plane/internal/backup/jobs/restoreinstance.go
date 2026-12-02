@@ -182,6 +182,21 @@ func (r *riRun) save(ctx context.Context, step, detail string) error {
 	return nil
 }
 
+// markPromoted puts the promotion mark of the groups in the journal of every server. When a server does not take it nothing is promoted, so the mark is taken off again here (and
+// mirrored again, best effort): a journal that says promoted for a promotion that was never made would refuse a rollback for good.
+func (r *riRun) markPromoted(ctx context.Context, groups ...int) error {
+	before := append([]int(nil), r.j.Promoted...)
+	for _, g := range groups {
+		r.j.MarkPromoted(g)
+	}
+	if err := r.saveStrict(ctx); err != nil {
+		r.j.Promoted = before
+		_ = r.save(ctx, "", "")
+		return err
+	}
+	return nil
+}
+
 // saveStrict writes the journal here and on every other server, and fails when one of them does not take it (the promotion mark: a rollback that asks a server that does not
 // know of the promotion would put an old directory back over a promoted instance).
 func (r *riRun) saveStrict(ctx context.Context) error {
@@ -439,8 +454,7 @@ func (t *Tasks) riPromote(ctx context.Context, env *task.Env) error {
 	}
 	// the journal says the group is promoted before the call returns: a rollback is refused from the moment the call is made, not from the moment it is answered, and on every
 	// server: a mark that a server did not take stops the promotion before it is made
-	r.j.MarkPromoted(r.in.GroupID)
-	if err := r.saveStrict(ctx); err != nil {
+	if err := r.markPromoted(ctx, r.in.GroupID); err != nil {
 		return err
 	}
 	rep, err := t.Restore.RestoreStep(ctx, server, r.stepReq(restoreinst.StepPromote, spec))

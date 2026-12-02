@@ -25,7 +25,8 @@ type Dial func(ctx context.Context, database string) (*pgx.Conn, error)
 // sequences are restored with it and never handed out to anyone else). The maintenance database postgres is one of them: a client may keep tables, and so sequences, there.
 const userDatabases = `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname <> 'kingres_system' ORDER BY datname`
 
-// ReadSequences reads the last_value of every sequence that has been used (a sequence that never handed out a value has none and needs no raise) in every user database of
+// ReadSequences reads the last_value of every sequence, used or not (a sequence that was not used at the restore point may be used since, and then the restored one must be raised
+// over what it handed out: the reading of an unused one is marked NeverCalled and has the value before its first) in every user database of
 // the instance that dial reaches.
 func ReadSequences(ctx context.Context, dial Dial) ([]Sequence, error) {
 	maint, err := dial(ctx, "postgres")
@@ -55,17 +56,24 @@ func ReadSequences(ctx context.Context, dial Dial) ([]Sequence, error) {
 		if err != nil {
 			return nil, fmt.Errorf("connecting to database %s: %w", d, err)
 		}
-		rs, err := c.Query(ctx, `SELECT schemaname, sequencename, last_value, increment_by, min_value, max_value, cycle FROM pg_sequences WHERE last_value IS NOT NULL ORDER BY schemaname, sequencename`)
+		rs, err := c.Query(ctx, `SELECT schemaname, sequencename, last_value, start_value, increment_by, min_value, max_value, cycle FROM pg_sequences ORDER BY schemaname, sequencename`)
 		if err != nil {
 			_ = c.Close(context.WithoutCancel(ctx))
 			return nil, fmt.Errorf("reading the sequences of database %s: %w", d, err)
 		}
 		for rs.Next() {
 			s := Sequence{Database: d}
-			if err := rs.Scan(&s.Schema, &s.Name, &s.Value, &s.Increment, &s.Min, &s.Max, &s.Cycle); err != nil {
+			var last *int64
+			var start int64
+			if err := rs.Scan(&s.Schema, &s.Name, &last, &start, &s.Increment, &s.Min, &s.Max, &s.Cycle); err != nil {
 				rs.Close()
 				_ = c.Close(context.WithoutCancel(ctx))
 				return nil, err
+			}
+			if last != nil {
+				s.Value = *last
+			} else {
+				s.NeverCalled, s.Value = true, start-s.Increment
 			}
 			out = append(out, s)
 		}

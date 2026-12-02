@@ -196,6 +196,20 @@ func (r *rcRun) save(ctx context.Context, step, detail string) error {
 	return nil
 }
 
+// markPromoted is riRun.markPromoted for the groups of a cluster restore.
+func (r *rcRun) markPromoted(ctx context.Context, groups ...int) error {
+	before := append([]int(nil), r.j.Promoted...)
+	for _, g := range groups {
+		r.j.MarkPromoted(g)
+	}
+	if err := r.saveStrict(ctx); err != nil {
+		r.j.Promoted = before
+		_ = r.save(ctx, "", "")
+		return err
+	}
+	return nil
+}
+
 // saveStrict writes the journal here and on every other server, and fails when one of them does not take it (see riRun.saveStrict).
 func (r *rcRun) saveStrict(ctx context.Context) error {
 	if err := restorestate.WriteJournal(r.t.DataDir, &r.j, r.t.now()); err != nil {
@@ -320,18 +334,19 @@ func (t *Tasks) seqFile(id int64, which string) string {
 }
 
 type seqRow struct {
-	Key       seqmargin.Key `json:"key"`
-	Value     int64         `json:"value"`
-	Increment int64         `json:"increment,omitempty"`
-	Min       int64         `json:"min,omitempty"`
-	Max       int64         `json:"max,omitempty"`
-	Cycle     bool          `json:"cycle,omitempty"`
+	Key         seqmargin.Key `json:"key"`
+	Value       int64         `json:"value"`
+	Increment   int64         `json:"increment,omitempty"`
+	Min         int64         `json:"min,omitempty"`
+	Max         int64         `json:"max,omitempty"`
+	Cycle       bool          `json:"cycle,omitempty"`
+	NeverCalled bool          `json:"neverCalled,omitempty"`
 }
 
 func (t *Tasks) writeSeq(id int64, which string, rd seqmargin.Reading) error {
 	rows := make([]seqRow, 0, len(rd))
 	for k, v := range rd {
-		rows = append(rows, seqRow{Key: k, Value: v.Last, Increment: v.Increment, Min: v.Min, Max: v.Max, Cycle: v.Cycle})
+		rows = append(rows, seqRow{Key: k, Value: v.Last, Increment: v.Increment, Min: v.Min, Max: v.Max, Cycle: v.Cycle, NeverCalled: v.NeverCalled})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Key.String() < rows[j].Key.String() })
 	b, err := json.Marshal(map[string]any{"at": t.now().UTC(), "rows": rows})
@@ -363,7 +378,7 @@ func (t *Tasks) readSeq(id int64, which string) (seqmargin.Reading, time.Time, e
 	}
 	rd := seqmargin.Reading{}
 	for _, r := range doc.Rows {
-		rd[r.Key] = seqmargin.Seq{Last: r.Value, Increment: r.Increment, Min: r.Min, Max: r.Max, Cycle: r.Cycle}
+		rd[r.Key] = seqmargin.Seq{Last: r.Value, Increment: r.Increment, Min: r.Min, Max: r.Max, Cycle: r.Cycle, NeverCalled: r.NeverCalled}
 	}
 	return rd, doc.At, nil
 }
@@ -471,11 +486,12 @@ func (t *Tasks) rcPromote(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	for _, g := range r.groups {
-		r.j.MarkPromoted(g.GroupID)
-	}
 	// every server must hold the mark before any group is promoted
-	if err := r.saveStrict(ctx); err != nil {
+	ids := make([]int, 0, len(r.groups))
+	for _, g := range r.groups {
+		ids = append(ids, g.GroupID)
+	}
+	if err := r.markPromoted(ctx, ids...); err != nil {
 		return err
 	}
 	var tl []string

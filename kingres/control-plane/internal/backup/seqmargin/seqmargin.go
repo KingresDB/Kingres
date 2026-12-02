@@ -40,6 +40,8 @@ type Seq struct {
 	Increment int64
 	Min, Max  int64
 	Cycle     bool
+	// NeverCalled: the sequence had handed out nothing (Last is the value before its first).
+	NeverCalled bool
 }
 
 // Reading is every sequence at one moment.
@@ -121,7 +123,8 @@ func Plan(first, final, restored Reading) []Raise {
 	var out []Raise
 	for k, f := range final {
 		r, ok := restored[k]
-		if !ok {
+		if !ok || f.NeverCalled {
+			// not in the restored database, or it handed out nothing before the clients were put out: there is nothing to keep clear of
 			continue
 		}
 		m := marginOf(first[k], f)

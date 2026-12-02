@@ -72,12 +72,17 @@ func MayReadSource(ctx context.Context, c sourceReader, req restoreplan.Request)
 	switch req.Kind {
 	case restoreplan.KindTable:
 		sch, tab, _ := restoreplan.SplitName(req.Table)
-		var ok *bool
-		if err := c.QueryRow(ctx, `SELECT has_table_privilege(current_user, to_regclass($1), 'SELECT')`, pgx.Identifier{sch, tab}.Sanitize()).Scan(&ok); err != nil {
+		var ok, rls *bool
+		err := c.QueryRow(ctx, `SELECT has_table_privilege(current_user, c.oid, 'SELECT'), c.relrowsecurity OR c.relforcerowsecurity FROM pg_class c WHERE c.oid = to_regclass($1)`, pgx.Identifier{sch, tab}.Sanitize()).Scan(&ok, &rls)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("checking the right to read %s.%s: %w", sch, tab, err)
 		}
 		if ok == nil || !*ok {
 			return fail("forbidden", "the role of the person who asked cannot read the table %s.%s now (or the table is gone): a restore of a table needs the SELECT privilege on it, or the role kingres_admin", sch, tab)
+		}
+		if rls != nil && *rls {
+			// the rows that the policies show the role now are not the rows of the backup: the old data of a table under row-level security is for the administrator
+			return fail("forbidden", "the table %s.%s has row-level security: the role of the person who asked sees only some of its rows now, so a restore of it needs the role kingres_admin", sch, tab)
 		}
 	case restoreplan.KindDatabase:
 		var ok *bool

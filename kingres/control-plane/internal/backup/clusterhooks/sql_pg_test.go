@@ -48,12 +48,12 @@ func TestTheSequencesOfEveryUserDatabaseAreReadAndRaisedAndNeverLowered(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"blog.public.posts_id_seq": 500, "shop.public.orders_id_seq": 7, `shop.Mixed Case.odd "name`: 1}
+	want := map[string]int64{"blog.public.posts_id_seq": 500, "shop.public.orders_id_seq": 7, `shop.Mixed Case.odd "name`: 1, "shop.public.never_used_seq": 0}
 	if len(got) != len(want) {
-		t.Fatalf("read %+v: the system database and a sequence that was never used must not be there", got)
+		t.Fatalf("read %+v: the system database must not be there, a sequence that was never used must", got)
 	}
 	for _, s := range got {
-		if want[s.Database+"."+s.Schema+"."+s.Name] != s.Value {
+		if want[s.Database+"."+s.Schema+"."+s.Name] != s.Value || s.NeverCalled != (s.Name == "never_used_seq") {
 			t.Errorf("%+v", s)
 		}
 	}
@@ -185,5 +185,43 @@ func TestSequencesThatCountDownOrStepAreRaisedInTheirOwnDirection(t *testing.T) 
 	}
 	if err := pg.QueryRow(ctx, `SELECT nextval('down_seq')`).Scan(&next); err != nil || next != -1502 {
 		t.Fatalf("a descending sequence went the wrong way: %d %v", next, err)
+	}
+}
+
+// N1 of the re-review: a sequence that is unused in the restored database (it was unused at the restore point) is read and raised like any other, and an identity column's
+// sequence too.
+func TestAnUnusedSequenceOfTheRestoredDatabaseIsReadAndRaised(t *testing.T) {
+	if !pgtest.Available() {
+		t.Skip("KINGRES_PG_BIN is not set; skipping the test that needs a real PostgreSQL instance")
+	}
+	ctx := context.Background()
+	in := pgtest.Start(t, nil)
+	pg := in.Connect(t, "postgres")
+	exec(t, pg, `CREATE SEQUENCE late_seq; CREATE TABLE ident (id int GENERATED ALWAYS AS IDENTITY, v int)`)
+	dial := func(ctx context.Context, db string) (*pgx.Conn, error) { return pgx.Connect(ctx, in.DSN(db)) }
+	got, err := ReadSequences(ctx, dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]Sequence{}
+	for _, s := range got {
+		seen[s.Name] = s
+	}
+	if s, ok := seen["late_seq"]; !ok || !s.NeverCalled || s.Value != 0 {
+		t.Fatalf("an unused sequence: %+v", got)
+	}
+	if s, ok := seen["ident_id_seq"]; !ok || !s.NeverCalled {
+		t.Fatalf("the sequence of an identity column: %+v", got)
+	}
+	if err := RaiseSequences(ctx, dial, []Sequence{{Database: "postgres", Schema: "public", Name: "late_seq", Value: 5000}, {Database: "postgres", Schema: "public", Name: "ident_id_seq", Value: 7000}}); err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	if err := pg.QueryRow(ctx, `SELECT nextval('late_seq')`).Scan(&n); err != nil || n != 5001 {
+		t.Fatalf("%d %v", n, err)
+	}
+	exec(t, pg, `INSERT INTO ident (v) VALUES (1)`)
+	if err := pg.QueryRow(ctx, `SELECT id FROM ident`).Scan(&n); err != nil || n != 7001 {
+		t.Fatalf("the identity column: %d %v", n, err)
 	}
 }

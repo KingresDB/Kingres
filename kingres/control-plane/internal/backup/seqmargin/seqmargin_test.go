@@ -132,3 +132,22 @@ func TestPlanFollowsTheDirectionAndTheLimitsOfEachSequence(t *testing.T) {
 		t.Errorf("an overflow: %+v", one)
 	}
 }
+
+// N1 of the re-review: a sequence that handed out nothing when the clients were put out is not raised, and one that was unused at the restore point and used since is.
+func TestASequenceThatWasUnusedAtThePointAndUsedSinceIsRaised(t *testing.T) {
+	late := Key{Group: 1, Database: "d", Schema: "public", Name: "late_seq"}
+	idle := Key{Group: 1, Database: "d", Schema: "public", Name: "idle_seq"}
+	first := Reading{late: {Last: 0, NeverCalled: true}, idle: {Last: 0, NeverCalled: true}}
+	final := Reading{late: {Last: 4200}, idle: {Last: 0, NeverCalled: true}}
+	restored := Reading{late: {Last: 0, NeverCalled: true}, idle: {Last: 0, NeverCalled: true}}
+	by := map[Key]Raise{}
+	for _, r := range Plan(first, final, restored) {
+		by[r.Key] = r
+	}
+	if r := by[late]; r.To < 4200+MinMargin || !r.Moves() {
+		t.Errorf("a sequence used since the point: %+v", r)
+	}
+	if _, ok := by[idle]; ok {
+		t.Error("a sequence that nobody used was raised")
+	}
+}
