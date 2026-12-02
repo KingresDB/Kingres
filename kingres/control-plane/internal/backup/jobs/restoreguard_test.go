@@ -88,3 +88,13 @@ func TestThePromotionMarkMustBeTakenByEveryServerBeforeAGroupIsPromoted(t *testi
 		t.Fatalf("%+v %v %v", j, ok, err)
 	}
 }
+
+func TestOnlyTheSwapOfAClusterRestoreAsksForTheHold(t *testing.T) {
+	r := &rcRun{t: &Tasks{}, in: RestoreClusterInput{RestoreID: 5}}
+	g := restoreplan.GroupPlan{GroupID: 1, Backups: []string{"b"}}
+	for _, step := range []string{restoreinst.StepStop, restoreinst.StepPrepare, restoreinst.StepSwap, restoreinst.StepStart, restoreinst.StepPromote} {
+		if got := r.req(g, step, RepoSpec{}).Hold; got != (step == restoreinst.StepSwap) {
+			t.Errorf("step %s asks for the hold: %v", step, got)
+		}
+	}
+}

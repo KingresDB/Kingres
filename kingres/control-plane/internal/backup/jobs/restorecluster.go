@@ -220,7 +220,7 @@ func (r *rcRun) saveStrict(ctx context.Context) error {
 // req makes the request of a step for one group: the chain, the named point on its timeline, and the LSN that the replay must reach.
 func (r *rcRun) req(g restoreplan.GroupPlan, step string, spec RepoSpec) RestoreStepRequest {
 	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: g.GroupID, Repo: spec, SystemIdentifier: g.SystemIdentifier, Label: g.Backups[len(g.Backups)-1],
-		Target: RestoreTarget{Kind: g.Target.Kind, Value: g.Target.Value, Timeline: g.Target.Timeline}, WantLSN: g.RestoreLSN}
+		Target: RestoreTarget{Kind: g.Target.Kind, Value: g.Target.Value, Timeline: g.Target.Timeline}, WantLSN: g.RestoreLSN, Hold: step == restoreinst.StepSwap}
 }
 
 func (r *rcRun) servers(ctx context.Context) (map[int]string, error) {

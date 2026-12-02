@@ -74,6 +74,9 @@ type StepRequest struct {
 	ExtraOptions []string
 	// Adopt is the instance that StepAdopt makes.
 	Adopt *AdoptRequest
+	// Hold puts the hold rules (no client but the service role) on the restored instance as soon as it is the data directory (StepSwap): a restore of a cluster holds the clients
+	// out until it ends, and the restored directory carries the rules that its backup was taken with, which let every client in.
+	Hold bool
 }
 
 // StepReply is what a step answers.
@@ -112,6 +115,18 @@ type Server struct {
 	// AdoptDefaults completes the managed settings that StepAdopt makes an instance from (the task knows the port of the node in the catalogue; the listen address, the
 	// name of the cluster and the certificates are this server's): nil leaves the settings as the request has them.
 	AdoptDefaults func(instance.ManagedSettings) (instance.ManagedSettings, error)
+	// Quiesce puts the hold rules on an instance (default: Manager.Quiesce); a test sets it.
+	Quiesce func(ctx context.Context, id int) error
+}
+
+func (s *Server) hold(ctx context.Context, id int) error {
+	if s.Quiesce != nil {
+		return s.Quiesce(ctx, id)
+	}
+	if s.Manager == nil {
+		return errors.New("this server has no manager to hold the clients with")
+	}
+	return s.Manager.Quiesce(ctx, id)
 }
 
 func (s *Server) group(req StepRequest) ([]Located, error) {
@@ -224,6 +239,12 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 			err = s.Restorer.Prepare(ctx, params(p))
 		case StepSwap:
 			err = s.Restorer.Swap(ctx, params(p), lin)
+			if err == nil && req.Hold {
+				// the restored directory is the data directory now, with the rules of its backup: the clients are held out of it again before it starts
+				if herr := s.hold(ctx, p.ID); herr != nil {
+					err = fmt.Errorf("holding the clients out of the restored instance %d: %w", p.ID, herr)
+				}
+			}
 		case StepStart:
 			rep.Reached, err = s.Restorer.StartPaused(ctx, params(p))
 		case StepPromote:

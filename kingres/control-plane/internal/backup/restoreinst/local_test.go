@@ -504,3 +504,40 @@ func TestSwapOfAnInstanceWithoutADataDirectoryRecordsItBeforeTheRename(t *testin
 		t.Fatalf("%q", got)
 	}
 }
+
+// M1 of the review: a restore of a cluster holds the clients out of every restored instance from the moment it is the data directory: the restored directory carries the access
+// rules of its backup, and without the hold the clients would be let in between the promotion and the end of the restore.
+func TestTheSwapOfAClusterRestoreHoldsTheClientsOutOfTheRestoredInstance(t *testing.T) {
+	f := newFakeServer(t)
+	f.roles[4], f.groupOf[4] = "primary", 0
+	f.write(filepath.Join(f.pgdata(4), "which"), "old")
+	f.write(filepath.Join(f.pgdata(4)+".restore-9", "which"), "new")
+	f.write(filepath.Join(f.root, "i4", "restore-9.json"), "{}")
+	var held []int
+	srv := &restoreinst.Server{Restorer: f.restorer(), Name: "a", Locate: f.locate, DataDir: f.dataDir,
+		Quiesce: func(_ context.Context, id int) error { held = append(held, id); return nil }}
+	req := restoreinst.StepRequest{Step: restoreinst.StepSwap, RestoreID: 9, Group: 0, Hold: true}
+	if _, err := srv.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 1 || held[0] != 4 {
+		t.Fatalf("the restored instance was not held: %v", held)
+	}
+	if got := f.read(filepath.Join(f.pgdata(4), "which")); got != "new" {
+		t.Fatalf("%q", got)
+	}
+	// a repeat of the step holds again (the hold is repeatable), and a swap that does not ask for a hold holds nothing
+	if _, err := srv.Run(context.Background(), req); err != nil || len(held) != 2 {
+		t.Fatalf("the repeat: %v %v", err, held)
+	}
+	req.Hold = false
+	if _, err := srv.Run(context.Background(), req); err != nil || len(held) != 2 {
+		t.Fatalf("a swap of an instance restore held the clients: %v %v", err, held)
+	}
+	// a hold that cannot be put is a failure of the step
+	srv.Quiesce = func(context.Context, int) error { return errors.New("no rules file") }
+	req.Hold = true
+	if _, err := srv.Run(context.Background(), req); err == nil {
+		t.Fatal("a swap whose hold failed was reported as done")
+	}
+}
