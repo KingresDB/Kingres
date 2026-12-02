@@ -25,6 +25,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/s3store/s3fake"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
@@ -508,9 +509,56 @@ func TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups(t *testing.T
 	if _, err := s.PlanRestore(ctx, restoreplan.Request{Kind: restoreplan.KindInstance, GroupID: &g, Target: restoreplan.Target{Type: restoreplan.TargetLatest}}); !errors.Is(err, service.ErrCredentialsMissing) {
 		t.Errorf("the plan of a restore: %v", err)
 	}
+	// an incremental run reads the manifest of the backup before it; the schedules skip with a reason instead of failing at every time
+	n := len(rec.got)
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "incremental", RepositoryID: &id}, "t"); !errors.Is(err, service.ErrCredentialsMissing) || len(rec.got) != n {
+		t.Errorf("an incremental run: %v", err)
+	}
+	var skip *schedule.Skip
+	if _, err := (service.ScheduleStarter{S: s}).StartExpire(ctx, id, "t"); !errors.As(err, &skip) {
+		t.Errorf("a scheduled expiry: %v", err)
+	}
+	if _, err := (service.ScheduleStarter{S: s}).StartRun(ctx, "incremental", id, 1, false, "t"); !errors.As(err, &skip) {
+		t.Errorf("a scheduled incremental run: %v", err)
+	}
 	if got, err := s.Repository(ctx, id); err != nil {
 		t.Error(err)
 	} else if w, _ := got["warnings"].([]string); len(w) == 0 {
 		t.Errorf("the repository does not say it: %v", got["warnings"])
+	}
+}
+
+type brokenTopo struct{ topo }
+
+func (brokenTopo) Servers(context.Context) ([]string, error) {
+	return nil, errors.New("the catalogue of servers cannot be read")
+}
+
+// N4 of the re-review: when a step after the seal fails and the keys that worked are put back, the catalogue shows the same keys as the file: the fingerprint and the holders are
+// written in one transaction after the file was read back.
+func TestWhenTheOldKeysArePutBackTheCatalogueStillShowsThem(t *testing.T) {
+	s, sys, dataDir := newService(t)
+	ctx := context.Background()
+	withTasks(s)
+	s.ServerID = "a"
+	fake := s3fake.New(t)
+	r, err := s.CreateRepository(ctx, s3Request(fake, "offsite", ""), "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	if _, err := s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: fake.Secret}, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	s.Topology = brokenTopo{topo{0: "a"}}
+	if _, err := s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: fake.Secret}, "second"); err == nil {
+		t.Fatal("a step that failed was reported as done")
+	}
+	var by string
+	if err := sys.QueryRow(ctx, `SELECT cred_changed_by FROM kingres_cp.backup_repository WHERE id = $1`, id).Scan(&by); err != nil || by != "tester" {
+		t.Fatalf("the catalogue shows the keys that were put back as changed by %q: %v", by, err)
+	}
+	if c, _, err := (credstore.Store{Dir: dataDir}).Get(id); err != nil || c.SecretAccessKey != fake.Secret {
+		t.Fatalf("the file: %v", err)
 	}
 }

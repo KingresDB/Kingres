@@ -400,7 +400,7 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 				// the manifest is kept in memory as it is stored: the backup reads it to record its WAL ranges, and a repository that this server cannot read back must not stop it
 				cr = &countReader{r: io.TeeReader(tr, &limitedCapture{buf: &manifestBytes, max: maxManifestBytes})}
 			}
-			if _, err := st.Put(ctx, repo.BackupDataKey(l, label, name), cr, repo.PutOptions{Relaxed: true}); err != nil {
+			if _, err := st.Put(ctx, repo.BackupDataKey(l, label, name), cr, repo.PutOptions{Relaxed: true, Size: hdr.Size}); err != nil {
 				return fail(fmt.Errorf("storing %s: %w", name, err))
 			}
 			seen[name] = true

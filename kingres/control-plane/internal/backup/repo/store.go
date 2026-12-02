@@ -56,6 +56,8 @@ type PutOptions struct {
 	Relaxed bool
 	// Meta is stored with the object.
 	Meta map[string]string
+	// Size is the number of bytes that will be written when the caller knows it up front (0: not known). A store that has a limit of an object refuses a larger one before it reads.
+	Size int64
 }
 
 // Store is the object store of a repository. Keys are validated by ValidKey.

@@ -361,6 +361,10 @@ func (s *Store) Put(ctx context.Context, key string, r io.Reader, o repo.PutOpti
 	if err := repo.ValidKey(key); err != nil {
 		return repo.ObjectInfo{}, err
 	}
+	if o.Size > maxCopySize {
+		// known up front: refused before a byte is read or sent (an object by parts is given its digest by a copy, which a store makes only up to 5 GiB)
+		return repo.ObjectInfo{}, fmt.Errorf("s3: %s is %d bytes: more than the 5 GiB that a store copies in one request, which is how the digest of an object written by parts is recorded", key, o.Size)
+	}
 	if o.IfAbsent {
 		if _, err := s.Stat(ctx, key); err == nil {
 			return repo.ObjectInfo{}, fmt.Errorf("%w: %s", repo.ErrExist, key)

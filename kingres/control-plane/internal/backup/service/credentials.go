@@ -480,20 +480,26 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 				return err
 			}
 		}
-		if err := catalog.RecordCredentials(ctx, c, id, salt, credstore.Fingerprint(next, salt), actor); err != nil {
-			return err
-		}
-		if err := s.recordHolders(ctx, c, id, gen); err != nil {
-			return err
-		}
-		// the sealed file is read back the way every server reads it
+		// the sealed file is read back the way every server reads it, before the catalogue says anything of the new keys
 		if err := s.adopt(ctx, eng); err != nil {
 			if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
 				return err
 			}
 			return fmt.Errorf("%w: %w", ErrUnreachable, redact(err, secrets...))
 		}
-		return nil
+		// the fingerprint and the holders are one step: both or neither, so that the keys that are put back are the ones that the catalogue shows
+		tx, err := c.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if err := catalog.RecordCredentials(ctx, tx, id, salt, credstore.Fingerprint(next, salt), actor); err != nil {
+			return err
+		}
+		if err := s.recordHolders(ctx, tx, id, gen); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	})
 	if err != nil {
 		return task.Task{}, err

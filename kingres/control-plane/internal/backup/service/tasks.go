@@ -176,6 +176,12 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 			return err
 		}
 		repoID = chosen.ID
+		if req.Kind == string(engine.Incremental) {
+			// an incremental backup reads the manifest of the backup before it, which no server can read for a repository that is encrypted to a public key
+			if err := publicKeyRefusal(*chosen, "an incremental backup"); err != nil {
+				return err
+			}
+		}
 		paused, err := catalog.Paused(ctx, c)
 		if err != nil {
 			return err

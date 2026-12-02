@@ -215,10 +215,18 @@ func (t *Ticker) start(ctx context.Context, s catalog.Schedule, repos []catalog.
 	return task.Task{}, fmt.Errorf("the kind %q cannot be scheduled", s.Kind)
 }
 
+// Skip is the error of a starter that says that a time does not start a task for a reason that is not a failure: the schedule records the text and goes on.
+type Skip struct{ Reason string }
+
+func (s *Skip) Error() string { return s.Reason }
+
 // skipReason is the text recorded for a time that did not start a task.
 func skipReason(err error) string {
 	var ex *task.ExcludedError
+	var sk *Skip
 	switch {
+	case errors.As(err, &sk):
+		return sk.Reason
 	case errors.As(err, &ex):
 		return "excluded: a task of kind " + ex.Other + " is unfinished"
 	case errors.Is(err, task.ErrSubjectBusy):

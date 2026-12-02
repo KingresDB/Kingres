@@ -431,3 +431,13 @@ func TestAnIfAbsentWriteIsRefusedByTheStoreWhenTheObjectAppearedAfterTheCheck(t 
 		t.Fatalf("the first writer was overwritten: %q", got)
 	}
 }
+
+// N3 of the re-review: an object that is known to be over 5 GiB is refused before anything is read or sent.
+func TestAnObjectOverFiveGiBIsRefusedBeforeTheUpload(t *testing.T) {
+	f := newFakeS3(t)
+	s := newStore(t, f, nil)
+	_, err := s.Put(context.Background(), "huge", strings.NewReader("never read"), repo.PutOptions{Size: 6 << 30})
+	if err == nil || !strings.Contains(err.Error(), "5 GiB") || len(f.requests) != 0 {
+		t.Fatalf("%v, requests %v", err, f.requests)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -218,12 +219,20 @@ type ScheduleStarter struct{ S *Service }
 
 // StartRun starts a scheduled backup run into the repository.
 func (a ScheduleStarter) StartRun(ctx context.Context, kind string, repositoryID, scheduleID int64, fallbackToFull bool, actor string) (task.Task, error) {
-	return a.S.StartRun(ctx, RunRequest{Kind: kind, RepositoryID: &repositoryID, FallbackToFull: fallbackToFull, Trigger: "schedule", ScheduleID: scheduleID}, actor)
+	t, err := a.S.StartRun(ctx, RunRequest{Kind: kind, RepositoryID: &repositoryID, FallbackToFull: fallbackToFull, Trigger: "schedule", ScheduleID: scheduleID}, actor)
+	if kind == string(engine.Incremental) && errors.Is(err, ErrCredentialsMissing) {
+		return t, &schedule.Skip{Reason: "skipped: the repository is encrypted to a public key and an incremental backup cannot read the backup before it in this release"}
+	}
+	return t, err
 }
 
 // StartExpire starts a scheduled expiry.
 func (a ScheduleStarter) StartExpire(ctx context.Context, repositoryID int64, actor string) (task.Task, error) {
 	_, t, err := a.S.ExpireBackups(ctx, repositoryID, false, actor)
+	if errors.Is(err, ErrCredentialsMissing) {
+		// a repository that is encrypted to a public key cannot be expired by a task: the schedule skips it and says why, instead of failing at every time
+		return t, &schedule.Skip{Reason: "skipped: the repository is encrypted to a public key and its backups cannot be read by a task in this release"}
+	}
 	return t, err
 }
 
