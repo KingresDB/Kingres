@@ -15,6 +15,7 @@ Not landed. Choices 95 to 98 of the design. The review found the reload transact
 - **The hook after a failure** (medium): an unreadable marker or snapshot row is an unknown outcome: the kept state is left as it is.
 - **The columns** (medium-low): read again inside the transaction after the lock; a difference is `table_changed`.
 - **The cause of a failure** (low): `safeCause` gives the server's message and SQLSTATE and never its detail.
+- **The path out of an unknown outcome** (choice 99): the row of the kept state gets a note that says so and the delete of the snapshot settles it (tested). T18 also confirms that the extension makes no inheritance links (`Inherits` false for its tables).
 - **Console** (panel): the notice of an earlier going back is cleared when another snapshot is chosen, the plan on the screen stays while the next is read (the button waits), and the test waits for both before it clicks (the one-off failure of the full suite).
 
 ### How it was verified

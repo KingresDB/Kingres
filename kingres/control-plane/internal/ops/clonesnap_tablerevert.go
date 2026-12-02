@@ -1029,6 +1029,12 @@ func (o *Ops) trOnFail(ctx context.Context, t task.Task) {
 		if o.Log != nil {
 			o.Log.Error("the outcome of a going back of a table is not known: its kept state is left as it is", "task", t.ID, "database", in.Database)
 		}
+		// The remedy is said on the row, where the console shows it: the task is over, so the delete of the snapshot (confirmed with its label) settles it.
+		_ = o.asService(bg, sysdb.Database, func(tx pgx.Tx) error {
+			_, err := tx.Exec(bg, `UPDATE kingres_cp.table_snapshot SET note = $2 WHERE id = $1 AND state = 'creating'`, in.Before,
+				"The outcome of the going back that made this copy is not known (the task could not read it). The copy may hold the rows that were replaced: check the table, then delete this snapshot (it is not counted as finished and counts toward the limit until you do).")
+			return err
+		})
 		return
 	}
 	if committed {

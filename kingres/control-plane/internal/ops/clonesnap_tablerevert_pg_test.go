@@ -607,4 +607,23 @@ func TestIntegrationTableGoBackKeepsTheKeptStateWhenTheOutcomeIsUnknown(t *testi
 	if err := d.QueryRow(ctx, `SELECT to_regclass('kingres_snapshot.' || $1) IS NOT NULL`, tableSnapshotName(in.Before, in.BeforeNonce)).Scan(&there); err != nil || !there {
 		t.Errorf("the table of the kept state: %v %v", there, err)
 	}
+	// The row says what to do, and the administrator can settle it: the task is over, so the delete (confirmed with the label) drops the table and the row.
+	snap, err := o.GetTableSnapshot(ctx, "shop", "public", "orders", in.Before)
+	if err != nil || snap.State != "creating" || !strings.Contains(snap.Note, "outcome of the going back") || snap.CanGoBack {
+		t.Fatalf("the row of the unknown kept state: %+v %v", snap, err)
+	}
+	del, err := o.DeleteTableSnapshot(ctx, "shop", "public", "orders", in.Before, snap.Label, "su2")
+	if err != nil {
+		t.Fatalf("the delete of the unknown kept state: %v", err)
+	}
+	if got := c.wait(del.ID); got.State != task.Done {
+		t.Fatalf("the delete: %s %+v", got.State, got.Error)
+	}
+	o.wg.Wait()
+	if err := d.QueryRow(ctx, `SELECT to_regclass('kingres_snapshot.' || $1) IS NOT NULL`, tableSnapshotName(in.Before, in.BeforeNonce)).Scan(&there); err != nil || there {
+		t.Errorf("the table of the kept state is left after the delete: %v %v", there, err)
+	}
+	if _, err := o.GetTableSnapshot(ctx, "shop", "public", "orders", in.Before); problemCode(err) != problem.NotFound {
+		t.Errorf("the row is left after the delete: %v", err)
+	}
 }
