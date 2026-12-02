@@ -185,7 +185,22 @@ func (s *Service) adopt(ctx context.Context, r engine.Repository) error {
 	if err != nil {
 		return err
 	}
-	_, err = st.Put(ctx, repo.CanaryKey, bytes.NewReader(canaryText(r.ID)), repo.PutOptions{IfAbsent: true})
+	return writeCanary(ctx, st, r.ID)
+}
+
+// adoptWith is adopt through a store that was opened from keys that are not sealed anywhere yet: the identity file, and the key canary of an encrypted repository.
+func (s *Service) adoptWith(ctx context.Context, st repo.Store, r engine.Repository) error {
+	if _, err := repo.Adopt(ctx, st, s.ClusterID(), ""); err != nil {
+		return err
+	}
+	if r.Encryption == "" || r.Encryption == engine.EncryptionNone {
+		return nil
+	}
+	return writeCanary(ctx, st, r.ID)
+}
+
+func writeCanary(ctx context.Context, st repo.Store, id int64) error {
+	_, err := st.Put(ctx, repo.CanaryKey, bytes.NewReader(canaryText(id)), repo.PutOptions{IfAbsent: true})
 	if errors.Is(err, repo.ErrExist) {
 		return nil
 	}
@@ -401,7 +416,7 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 	secrets := []string{req.AccessKeyID, req.SecretAccessKey, req.SessionToken}
 	var gen int64
 	var row catalog.Repository
-	err := s.Sys(ctx, func(c *pgx.Conn) error {
+	err := s.Sys(ctx, func(c *pgx.Conn) (retErr error) {
 		var err error
 		row, err = catalog.GetRepository(ctx, c, id)
 		if errors.Is(err, catalog.ErrNotFound) {
@@ -425,6 +440,19 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 			}
 			next.SharedKey, next.PublicKey = cur.SharedKey, cur.PublicKey
 		}
+		// The new keys are tried before anything is sealed or counted: keys that the store refuses must not replace the keys that work (every server archives with the file).
+		eng, err := s.engineRepo(row)
+		if err != nil {
+			return err
+		}
+		if err := s.tryKeys(ctx, eng, next); err != nil {
+			if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
+				return err
+			}
+			return fmt.Errorf("%w: %w", ErrUnreachable, redact(err, secrets...))
+		}
+		prev, _, gerr := s.creds().Get(id)
+		hadPrev := gerr == nil
 		gen, err = catalog.ReserveGeneration(ctx, c, id)
 		if err != nil {
 			return err
@@ -432,6 +460,12 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 		if err := s.creds().Put(id, gen, next); err != nil {
 			return redact(err, secrets...)
 		}
+		// whatever fails from here on puts the keys that worked back, under the generation that was counted
+		defer func() {
+			if retErr != nil && hadPrev {
+				_ = s.creds().Put(id, gen, prev)
+			}
+		}()
 		salt := row.CredSalt
 		if len(salt) == 0 {
 			salt = make([]byte, 16)
@@ -445,10 +479,7 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 		if err := s.recordHolders(ctx, c, id, gen); err != nil {
 			return err
 		}
-		eng, err := s.engineRepo(row)
-		if err != nil {
-			return err
-		}
+		// the sealed file is read back the way every server reads it
 		if err := s.adopt(ctx, eng); err != nil {
 			if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
 				return err
@@ -461,6 +492,16 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 		return task.Task{}, err
 	}
 	return s.Tasks.Start(ctx, jobs.KindCredentials, jobs.SubjectCredentials, fmt.Sprint(id), jobs.CredentialsInput{RepositoryID: id, Generation: gen}, actor)
+}
+
+// tryKeys opens the store of the repository from keys that are held in memory only and makes the repository ready through it (the identity file, the key canary), so that a
+// key that the store refuses is found before it is sealed anywhere.
+func (s *Service) tryKeys(ctx context.Context, eng engine.Repository, c credstore.Credentials) error {
+	st, err := storeopen.Open(storeopen.Params{Kind: eng.Kind, Directory: eng.Directory, Base: eng.Base, S3: eng.S3, RepositoryID: eng.ID, Encryption: eng.Encryption, Override: &c})
+	if err != nil {
+		return err
+	}
+	return s.adoptWith(ctx, st, eng)
 }
 
 // modeOf reads the encryption mode of a repository row.

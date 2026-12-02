@@ -49,6 +49,8 @@ type Params struct {
 	// Encryption is none, shared-key or public-key. PrivateKey is the administrator's private key of a public-key repository, given by a restore that has it.
 	Encryption string
 	PrivateKey *ecdh.PrivateKey
+	// Override gives the credentials directly: keys that are held in memory and not sealed anywhere yet (a check of new keys before they replace the ones that work). Creds is not read then.
+	Override *credstore.Credentials
 	// Creds is where this server keeps the credentials.
 	Creds credstore.Store
 	// CallTimeout bounds the calls of a directory repository that do not stream (design 8.7).
@@ -62,7 +64,9 @@ type Params struct {
 func Open(p Params) (repo.Store, error) {
 	var creds credstore.Credentials
 	needCreds := p.Kind == "s3" || (p.Encryption != "" && p.Encryption != crypt.ModeNone)
-	if needCreds {
+	if needCreds && p.Override != nil {
+		creds = *p.Override
+	} else if needCreds {
 		c, _, err := p.Creds.Get(p.RepositoryID)
 		if err != nil {
 			return nil, fmt.Errorf("repository %d: %w", p.RepositoryID, err)

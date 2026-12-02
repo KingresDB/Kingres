@@ -429,3 +429,40 @@ func TestAFileThatIsAheadOfTheCatalogueIsNotWrittenOver(t *testing.T) {
 		t.Fatalf("the newer file was written over: %d", gen)
 	}
 }
+
+// H4 of the review: keys that the store refuses are found before anything is sealed or counted, so that a wrong key never replaces the keys that work (every server archives
+// with the sealed file).
+func TestWrongKeysDoNotReplaceTheKeysThatWork(t *testing.T) {
+	s, sys, dataDir := newService(t)
+	ctx := context.Background()
+	rec := withTasks(s)
+	fake := s3fake.New(t)
+	r, err := s.CreateRepository(ctx, s3Request(fake, "offsite", ""), "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	if _, err := s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: fake.Secret}, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	tasks := len(rec.got)
+	var before int64
+	if err := sys.QueryRow(ctx, `SELECT cred_generation FROM kingres_cp.backup_repository WHERE id = $1`, id).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	wrong := throwaway(t, "wrong-secret")
+	if _, err := s.SetCredentials(ctx, id, service.CredentialsRequest{AccessKeyID: fake.Access, SecretAccessKey: wrong}, "tester"); !errors.Is(err, service.ErrUnreachable) {
+		t.Fatalf("wrong keys: %v", err)
+	}
+	c, gen, err := (credstore.Store{Dir: dataDir}).Get(id)
+	if err != nil || gen != before || c.SecretAccessKey != fake.Secret {
+		t.Fatalf("the keys that work were replaced: generation %d (was %d), %v", gen, before, err)
+	}
+	var after int64
+	if err := sys.QueryRow(ctx, `SELECT cred_generation FROM kingres_cp.backup_repository WHERE id = $1`, id).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before || len(rec.got) != tasks {
+		t.Fatalf("a refused key was counted or sent: generation %d (was %d), tasks %d (was %d)", after, before, len(rec.got), tasks)
+	}
+}
