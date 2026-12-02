@@ -78,7 +78,8 @@ func TestTableRevertRefusals(t *testing.T) {
 			r.TableClass = tsClassReference
 			v.f.Class = tsClassReference
 		}, nil, "layout_changed"},
-		{"a user-partitioned table", func(_ *tableSnapshotRow, v *trView) { v.f.Kind = "p" }, nil, "table_not_supported"},
+		{"a distributed table that the user partitioned", func(_ *tableSnapshotRow, v *trView) { v.f.Kind, v.f.Class, v.f.Nested = "p", tsClassDistributed, true }, nil, "table_not_supported"},
+		{"a table that the user partitioned, on one node", func(_ *tableSnapshotRow, v *trView) { v.f.Kind = "p" }, nil, ""},
 	} {
 		row, v := readyRow(10), goodView()
 		tc.mod(&row, &v)

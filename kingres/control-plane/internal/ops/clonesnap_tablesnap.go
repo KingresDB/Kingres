@@ -131,6 +131,11 @@ type tsFacts struct {
 	Colocation int32
 	// Nested says that the bucket partitions of a distributed table are partitioned again by the user (a user-partitioned distributed table).
 	Nested bool
+	// ColumnarLeaves says that a leaf of a partitioned table is columnar (a columnar distributed table, or a table partitioned by the user with columnar partitions).
+	ColumnarLeaves bool
+	// PartDigest and PartCount describe the partitions of a partitioned table (name and bound of each, in name order): a going back says when they changed (14.1, 15.3).
+	PartDigest string
+	PartCount  int
 }
 
 // snapshotSchemaNames are the schemas whose tables are never snapshotted.
@@ -165,10 +170,14 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 			CASE WHEN c.relkind = 'p' THEN (SELECT coalesce(sum(pg_catalog.pg_relation_size(t.relid)), 0)::pg_catalog.int8 FROM pg_catalog.pg_partition_tree(c.oid) t WHERE t.isleaf)
 				ELSE pg_catalog.pg_relation_size(c.oid)::pg_catalog.int8 END,
 			CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::pg_catalog.int8 END, `+signatureSQL+`,
-			EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class ch ON ch.oid = i.inhrelid WHERE i.inhparent = c.oid AND ch.relkind = 'p')
+			EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class ch ON ch.oid = i.inhrelid WHERE i.inhparent = c.oid AND ch.relkind = 'p'),
+			CASE WHEN c.relkind = 'p' THEN EXISTS (SELECT 1 FROM pg_catalog.pg_partition_tree(c.oid) t JOIN pg_catalog.pg_class l ON l.oid = t.relid JOIN pg_catalog.pg_am a2 ON a2.oid = l.relam WHERE t.isleaf AND a2.amname = 'columnar') ELSE false END,
+			CASE WHEN c.relkind = 'p' THEN (SELECT coalesce(pg_catalog.md5(pg_catalog.string_agg(l.relname::pg_catalog.text || ' ' || coalesce(pg_catalog.pg_get_expr(l.relpartbound, l.oid), ''), ',' ORDER BY l.relname)), '')
+				FROM pg_catalog.pg_partition_tree(c.oid) t JOIN pg_catalog.pg_class l ON l.oid = t.relid WHERE t.level > 0) ELSE '' END,
+			CASE WHEN c.relkind = 'p' THEN (SELECT count(*) FROM pg_catalog.pg_partition_tree(c.oid) t WHERE t.level > 0)::pg_catalog.int4 ELSE 0 END
 		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam
 		WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text`, schema, table).
-		Scan(&f.Oid, &f.Kind, &f.Persistence, &f.IsPartition, &f.Method, &f.Extension, &f.Total, &f.Heap, &f.Rows, &f.Signature, &f.Nested)
+		Scan(&f.Oid, &f.Kind, &f.Persistence, &f.IsPartition, &f.Method, &f.Extension, &f.Total, &f.Heap, &f.Rows, &f.Signature, &f.Nested, &f.ColumnarLeaves, &f.PartDigest, &f.PartCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tsFacts{}, nil
 	}
@@ -212,22 +221,45 @@ func readTableFacts(ctx context.Context, q tsQuerier, schema, table string) (tsF
 // planClass is the class the plan names: other for a table that is no ordinary, reference or distributed table (a partition, a view, an unlogged or columnar table, a table of
 // the system or of an extension).
 func (f tsFacts) planClass(schema string) string {
-	if !f.Exists || !f.snapshotKind() || f.IsPartition || f.Persistence != "p" || f.Method == "columnar" || f.Extension || systemSnapshotSchema(schema) || f.userPartitioned() {
+	if !f.Exists || !f.snapshotKind() || f.IsPartition || f.Persistence != "p" || f.Extension || systemSnapshotSchema(schema) || f.clusterUnverified() {
 		return tsClassOther
 	}
 	return f.Class
 }
 
-// snapshotKind says that the relation is of a kind that a snapshot can be taken of: a table, or the parent of a hash-distributed table (which PostgreSQL knows as a partitioned
-// table: its partitions are the buckets).
+// snapshotKind says that the relation is of a kind that a snapshot can be taken of: a table, the parent of a hash-distributed table (which PostgreSQL knows as a partitioned
+// table: its partitions are the buckets), or the parent of a table that the user partitioned (an ordinary one, step 14).
 func (f tsFacts) snapshotKind() bool {
-	return f.Kind == "r" || (f.Kind == "p" && f.Class == tsClassDistributed)
+	return f.Kind == "r" || (f.Kind == "p" && (f.Class == tsClassDistributed || f.Class == tsClassOrdinary))
 }
 
-// userPartitioned says that the table is partitioned by the user: a partitioned table that is not a distributed one, or a distributed one whose bucket partitions are
-// partitioned again (14.1, built in step 14).
-func (f tsFacts) userPartitioned() bool {
-	return (f.Kind == "p" && f.Class != tsClassDistributed) || (f.Class == tsClassDistributed && f.Nested)
+// partitionedOrdinary says that the table is partitioned by the user and lives on one node (14.1): its snapshot is one plain table that holds the rows of every partition.
+func (f tsFacts) partitionedOrdinary() bool { return f.Kind == "p" && f.Class == tsClassOrdinary }
+
+// columnar says that the table keeps its rows in the columnar access method (an ordinary table, 14.1): its snapshot is a columnar table too.
+func (f tsFacts) columnar() bool { return f.Kind == "r" && f.Method == "columnar" }
+
+// clusterUnverified says that the table is a cluster table of a kind whose snapshot and going back only a cluster test can decide (T18, 14.1): a distributed table that the user
+// partitioned (its bucket partitions are partitioned again) or that is columnar, and a reference table that is columnar. They are refused with the reason until T18 passes.
+func (f tsFacts) clusterUnverified() bool {
+	switch f.Class {
+	case tsClassDistributed:
+		return f.Nested || f.ColumnarLeaves
+	case tsClassReference:
+		return f.Method == "columnar"
+	}
+	return false
+}
+
+// layout is what the snapshot of the table is: heap (a plain table), columnar (a columnar table) or partitioned (one plain table that holds every partition's rows).
+func (f tsFacts) layout() string {
+	switch {
+	case f.partitionedOrdinary():
+		return "partitioned"
+	case f.columnar():
+		return "columnar"
+	}
+	return "heap"
 }
 
 // refusals are the refusals of 14.1 for a table, in the order of the table of the design; each has the code of the problem list and says why.
@@ -243,16 +275,14 @@ func (f tsFacts) refusals(schema, table string) []api.GoBackNote {
 		return n(problem.TableNotSupported, name+" is a table of the system or of an extension.")
 	case f.Ledger:
 		return n(problem.TableIsLedger, name+" is under ledger control: a ledger table is never copied or reloaded.")
-	case f.userPartitioned():
-		return n(problem.TableNotSupported, name+" is a user-partitioned table; a snapshot of it is not built yet.")
+	case f.clusterUnverified():
+		return n(problem.TableNotSupported, name+" is a distributed or reference table that is partitioned by the user or columnar: a snapshot of it waits for the cluster test (T18) and is not supported in this release.")
 	case !f.snapshotKind():
 		return n(problem.TableNotSupported, name+" is not an ordinary, a reference or a distributed table (a view, a foreign table or a sequence).")
 	case f.IsPartition:
 		return n(problem.TableNotSupported, name+" is a partition; snapshot the partitioned table.")
 	case f.Persistence != "p":
 		return n(problem.TableNotSupported, name+" is an unlogged or a temporary table.")
-	case f.Method == "columnar":
-		return n(problem.TableNotSupported, name+" is a columnar table; a snapshot of it is not built yet.")
 	}
 	return nil
 }
@@ -317,6 +347,9 @@ func (o *Ops) tablePlanOf(ctx context.Context, db, schema, table string, s clone
 		return plan, f, err
 	}
 	plan.TableClass = f.planClass(schema)
+	if f.Exists {
+		plan.Layout = f.layout()
+	}
 	plan.Bytes, plan.Rows = f.Total, f.Rows
 	if plan.TableClass == tsClassDistributed {
 		plan.Cut = "barrier"
@@ -527,6 +560,25 @@ type snapshotComment struct {
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// ReloadedBy is the marker of a going back (15.4): the id of the reload whose transaction wrote it, so that a step that finds it knows the transaction committed.
 	ReloadedBy string `json:"reloadedBy,omitempty"`
+	// Layout, PartDigest and PartCount say what the table was when the snapshot was taken (14.1): heap, columnar or partitioned, and for a partitioned table the digest and the
+	// number of its partitions.
+	Layout     string `json:"layout,omitempty"`
+	PartDigest string `json:"partDigest,omitempty"`
+	PartCount  int    `json:"partCount,omitempty"`
+}
+
+// snapshotCommentOf reads the document of a snapshot table, so that a step that writes it again keeps what an earlier step recorded.
+func (o *Ops) snapshotCommentOf(ctx context.Context, db, name string) (snapshotComment, error) {
+	var comment string
+	err := o.asServiceRO(ctx, db, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT coalesce(pg_catalog.obj_description($1::pg_catalog.text::pg_catalog.regclass, 'pg_class'), '')`, snapshotTableName(name)).Scan(&comment)
+	})
+	var d snapshotComment
+	if err != nil {
+		return d, err
+	}
+	_ = json.Unmarshal([]byte(comment), &d)
+	return d, nil
 }
 
 // tsStepMake is "Make the snapshot table": the row first (state creating), then the table with the columns of the source and nothing else, owned by the service role, closed to
@@ -561,7 +613,8 @@ func (o *Ops) tsMake(ctx context.Context, in tableSnapInput, taskID int64) error
 	}); err != nil {
 		return err
 	}
-	doc, _ := json.Marshal(snapshotComment{ID: in.Snapshot, Schema: in.Schema, Table: in.Table, Label: in.Label, Note: in.Note, Class: in.TableClass, Signature: f.Signature, BoundOid: f.Oid, TakenBy: in.Actor, ExpiresAt: in.ExpiresAt})
+	doc, _ := json.Marshal(snapshotComment{ID: in.Snapshot, Schema: in.Schema, Table: in.Table, Label: in.Label, Note: in.Note, Class: in.TableClass, Signature: f.Signature, BoundOid: f.Oid, TakenBy: in.Actor, ExpiresAt: in.ExpiresAt,
+		Layout: f.layout(), PartDigest: f.PartDigest, PartCount: f.PartCount})
 	snap, src := snapshotTableName(phys), sourceTableName(in.Schema, in.Table)
 	if f.planClass(in.Schema) != in.TableClass {
 		return closureErr(problem.TableChanged, false, "the table %s.%s is a %s table now and was a %s table when the snapshot was asked for", in.Schema, in.Table, f.planClass(in.Schema), in.TableClass)
@@ -586,7 +639,11 @@ func (o *Ops) tsMake(ctx context.Context, in tableSnapInput, taskID int64) error
 			return err
 		}
 		if !there {
-			if _, err := tx.Exec(ctx, `CREATE TABLE `+snap+` (LIKE `+src+` EXCLUDING ALL)`); err != nil {
+			using := ""
+			if f.columnar() {
+				using = " USING columnar" // LIKE does not carry the access method: a copy of a columnar table is columnar too
+			}
+			if _, err := tx.Exec(ctx, `CREATE TABLE `+snap+` (LIKE `+src+` EXCLUDING ALL)`+using); err != nil {
 				return err
 			}
 		}
@@ -720,8 +777,12 @@ func (o *Ops) tsStepRecord(ctx context.Context, env *task.Env) error {
 		return nil
 	}
 	now := time.Now().UTC().Truncate(time.Second)
+	was, err := o.snapshotCommentOf(ctx, in.Database, in.physical())
+	if err != nil {
+		return err
+	}
 	doc, _ := json.Marshal(snapshotComment{ID: in.Snapshot, Schema: in.Schema, Table: in.Table, Label: in.Label, Note: in.Note, Class: in.TableClass, Signature: sig, BoundOid: oid,
-		TakenAt: &now, TakenBy: in.Actor, Rows: rows, Bytes: bytes, ExpiresAt: in.ExpiresAt})
+		TakenAt: &now, TakenBy: in.Actor, Rows: rows, Bytes: bytes, ExpiresAt: in.ExpiresAt, Layout: was.Layout, PartDigest: was.PartDigest, PartCount: was.PartCount})
 	if err := o.asService(ctx, in.Database, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `COMMENT ON TABLE `+snapshotTableName(in.physical())+` IS `+quoteLiteral(string(doc)))
 		return err

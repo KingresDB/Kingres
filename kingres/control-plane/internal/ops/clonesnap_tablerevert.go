@@ -418,6 +418,9 @@ func (o *Ops) tableRevertPlanOf(ctx context.Context, db, schema, table string, r
 	if class != tsClassOrdinary {
 		plan.Warnings = append(plan.Warnings, "the reload is one statement that every group runs on its own rows when the extension can ship it whole, and passes through the row router, which is slower, when it cannot (a column of a type that it does not know); the estimate of the lock uses the slower speed.")
 	}
+	if v.hasComment && v.f.Exists && v.comment.PartDigest != "" && v.f.PartDigest != v.comment.PartDigest {
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf("the partitions of the table have changed since the snapshot (it had %d, it has %d): the rows are loaded through the table, so each goes to the partition that takes it now, and a row for which no partition exists stops the going back with the table as it was (restore_violates_constraints).", v.comment.PartCount, v.f.PartCount))
+	}
 	if v.f.Exists && v.f.Total > 0 && v.f.Rows == nil {
 		plan.Warnings = append(plan.Warnings, "the table was not analyzed: its row count and its size are estimates.")
 	}
@@ -672,7 +675,8 @@ func reloadError(err error, holdOver bool, maxHold int) error {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		if strings.HasPrefix(pe.Code, "23") {
-			return closureErr(problem.RestoreViolatesConstraints, false, "the rows of the snapshot do not fit the table now, and nothing was changed: %s", firstSentence(err))
+			// the message of the server, never its detail (the detail names the values of the row)
+			return closureErr(problem.RestoreViolatesConstraints, false, "the rows of the snapshot do not fit the table now, and nothing was changed: %s", pe.Message)
 		}
 		if pe.Code == "57014" && holdOver {
 			return closureErr(problem.Unprocessable, false, "the reload ran longer than tableSnapshots.maxLockHoldSeconds (%d) and was stopped; the table is as it was", maxHold)
@@ -919,7 +923,12 @@ func (o *Ops) trFinalizeBefore(ctx context.Context, in tableRevertInput, taskID 
 		return err
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	doc, _ := json.Marshal(snapshotComment{ID: in.Before, Schema: in.Schema, Table: in.Table, Label: b.Label, Class: in.TableClass, Signature: sig, BoundOid: oid, TakenAt: &now, TakenBy: in.Actor, Rows: &rows, Bytes: &bytes})
+	was, err := o.snapshotCommentOf(ctx, in.Database, phys)
+	if err != nil {
+		return err
+	}
+	doc, _ := json.Marshal(snapshotComment{ID: in.Before, Schema: in.Schema, Table: in.Table, Label: b.Label, Class: in.TableClass, Signature: sig, BoundOid: oid, TakenAt: &now, TakenBy: in.Actor, Rows: &rows, Bytes: &bytes,
+		Layout: was.Layout, PartDigest: was.PartDigest, PartCount: was.PartCount})
 	if err := o.asService(ctx, in.Database, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `COMMENT ON TABLE `+snap+` IS `+quoteLiteral(string(doc)))
 		return err

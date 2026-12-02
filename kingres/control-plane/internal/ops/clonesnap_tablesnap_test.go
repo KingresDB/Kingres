@@ -31,11 +31,11 @@ func TestTableSnapshotRefusalsByClass(t *testing.T) {
 		{"a table of the catalog", "pg_catalog", func(*tsFacts) {}, problem.TableNotSupported, tsClassOther},
 		{"a member of an extension", "public", func(f *tsFacts) { f.Extension = true }, problem.TableNotSupported, tsClassOther},
 		{"a ledger table", "public", func(f *tsFacts) { f.Ledger = true }, problem.TableIsLedger, tsClassOrdinary},
-		{"a partitioned table", "public", func(f *tsFacts) { f.Kind = "p" }, problem.TableNotSupported, tsClassOther},
 		{"a view", "public", func(f *tsFacts) { f.Kind = "v" }, problem.TableNotSupported, tsClassOther},
 		{"a partition", "public", func(f *tsFacts) { f.IsPartition = true }, problem.TableNotSupported, tsClassOther},
 		{"an unlogged table", "public", func(f *tsFacts) { f.Persistence = "u" }, problem.TableNotSupported, tsClassOther},
-		{"a columnar table", "public", func(f *tsFacts) { f.Method = "columnar" }, problem.TableNotSupported, tsClassOther},
+		{"a distributed table with a columnar bucket", "public", func(f *tsFacts) { f.Kind, f.Class, f.ColumnarLeaves = "p", tsClassDistributed, true }, problem.TableNotSupported, tsClassOther},
+		{"a columnar reference table", "public", func(f *tsFacts) { f.Class, f.Method = tsClassReference, "columnar" }, problem.TableNotSupported, tsClassOther},
 		{"a user-partitioned distributed table", "public", func(f *tsFacts) { f.Kind, f.Class, f.Nested = "p", tsClassDistributed, true }, problem.TableNotSupported, tsClassOther},
 		{"a view of a distributed table's name", "public", func(f *tsFacts) { f.Kind, f.Class = "v", tsClassDistributed }, problem.TableNotSupported, tsClassOther},
 	} {
@@ -54,7 +54,7 @@ func TestTableSnapshotRefusalsByClass(t *testing.T) {
 }
 
 // The reference table and the hash-distributed table (a partitioned table whose partitions are the buckets) are accepted since step 12 is built for them; a distributed table whose
-// buckets are partitioned again is the user-partitioned class and waits for step 14.
+// buckets are partitioned again waits for the cluster test (T18).
 func TestTableSnapshotAcceptsTheClusterClasses(t *testing.T) {
 	ref := tsFacts{Exists: true, Kind: "r", Persistence: "p", Class: tsClassReference}
 	if got := ref.refusals("public", "countries"); len(got) != 0 || ref.planClass("public") != tsClassReference {
@@ -64,9 +64,21 @@ func TestTableSnapshotAcceptsTheClusterClasses(t *testing.T) {
 	if got := dist.refusals("public", "orders"); len(got) != 0 || dist.planClass("public") != tsClassDistributed {
 		t.Errorf("a distributed table: %v, class %s", got, dist.planClass("public"))
 	}
+	// a table that the user partitioned (on one node) and a columnar table are ordinary tables of the class, with a layout of their own (14.1, step 14)
 	plain := tsFacts{Exists: true, Kind: "p", Persistence: "p", Class: tsClassOrdinary}
-	if got := plain.refusals("public", "events"); len(got) != 1 || got[0].Code != string(problem.TableNotSupported) || plain.planClass("public") != tsClassOther {
-		t.Errorf("a table partitioned by the user: %v, class %s", got, plain.planClass("public"))
+	if got := plain.refusals("public", "events"); len(got) != 0 || plain.planClass("public") != tsClassOrdinary || plain.layout() != "partitioned" || !plain.partitionedOrdinary() {
+		t.Errorf("a table partitioned by the user: %v, class %s, layout %s", got, plain.planClass("public"), plain.layout())
+	}
+	col := tsFacts{Exists: true, Kind: "r", Persistence: "p", Class: tsClassOrdinary, Method: "columnar"}
+	if got := col.refusals("public", "facts"); len(got) != 0 || col.planClass("public") != tsClassOrdinary || col.layout() != "columnar" || !col.columnar() {
+		t.Errorf("a columnar table: %v, class %s, layout %s", got, col.planClass("public"), col.layout())
+	}
+	if (tsFacts{Kind: "r", Class: tsClassOrdinary}).layout() != "heap" || (tsFacts{Kind: "p", Class: tsClassDistributed}).layout() != "heap" {
+		t.Error("a heap table and a distributed table are heap")
+	}
+	// a columnar partition of a table that the user partitioned does not make the table columnar: the copy is one plain table
+	if (tsFacts{Kind: "p", Class: tsClassOrdinary, ColumnarLeaves: true}).columnar() {
+		t.Error("a partitioned table with columnar partitions is not a columnar table")
 	}
 }
 

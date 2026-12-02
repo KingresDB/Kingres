@@ -424,7 +424,7 @@ func TestIntegrationTableFactsOfPartitionedTable(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if f.Kind != "p" || f.Total <= 0 || f.Heap <= 0 || !f.Nested || !f.userPartitioned() || f.planClass("public") != tsClassOther {
+	if f.Kind != "p" || f.Total <= 0 || f.Heap <= 0 || !f.Nested || !f.clusterUnverified() || f.planClass("public") != tsClassOther {
 		t.Fatalf("the facts: %+v", f)
 	}
 	if got := f.refusals("public", "events"); len(got) != 1 || got[0].Code != string(problem.TableNotSupported) {

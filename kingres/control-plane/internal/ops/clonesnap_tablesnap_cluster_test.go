@@ -83,15 +83,15 @@ func TestCutError(t *testing.T) {
 // partitioned again is the user-partitioned class.
 func TestTableSnapshotKinds(t *testing.T) {
 	d := tsFacts{Exists: true, Kind: "p", Persistence: "p", Class: tsClassDistributed}
-	if !d.snapshotKind() || d.userPartitioned() {
+	if !d.snapshotKind() || d.clusterUnverified() {
 		t.Error("a distributed table is not user-partitioned")
 	}
 	d.Nested = true
-	if !d.userPartitioned() || d.planClass("public") != tsClassOther {
+	if !d.clusterUnverified() || d.planClass("public") != tsClassOther {
 		t.Error("a nested distributed table is user-partitioned")
 	}
-	if (tsFacts{Kind: "p", Class: tsClassOrdinary}).snapshotKind() {
-		t.Error("a partitioned ordinary table has no snapshot kind")
+	if !(tsFacts{Kind: "p", Class: tsClassOrdinary}).snapshotKind() {
+		t.Error("a table that the user partitioned has a snapshot kind (step 14)")
 	}
 	if !(tsFacts{Kind: "r", Class: tsClassReference}).snapshotKind() {
 		t.Error("a reference table has one")
