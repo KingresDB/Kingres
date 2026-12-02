@@ -65,6 +65,15 @@ A cluster runs one major: all its servers are installed from the same branch. Mo
 - **The images are on Docker Hub.** After the release pages exist, the images are pushed as `kingres/kingres:0.2.0-pg18` and `kingres/kingres:0.2.0-pg19`, and `latest-pg18` and `latest-pg19` are moved to them (the steps are under "Push the images to Docker Hub" below).
 - The verifier was not released again; its files stay on the page of `kingres-0.1.0-pg18`.
 
+## The patch release 0.2.2 (planned)
+
+Decided by the project owner on 2026-12-02 ([ADR 0060](../adr/0060-a-vanished-server-is-failed-over-like-a-crashed-one-and-the-fix-ships-in-0-2-2.md)). It is not made yet; this section says what it will be.
+
+- **Why.** In 0.2.1 and earlier, a group whose primary's host vanishes (packets dropped, no answer, as when a host loses power or a pod address stops answering) has no primary for many minutes: the automatic failover decides on time but starts about 14 minutes later, and then stops at "Choose the standby" for an operator. A server that crashes is failed over in about a minute. No data is at risk (the old primary is fenced by its lease); the group is unavailable.
+- **From maintenance branches.** The main branches already hold work of 0.3.0, so 0.2.2 is made from `kingres-18-0.2` and `kingres-19-0.2`, cut from the tags `kingres-0.2.1-pg18` and `kingres-0.2.1-pg19`, as `kingres-18-0.1` and `kingres-19-0.1` were cut for 0.1.1. The changes are taken from the main branch commit by commit; nothing of 0.3.0 goes in.
+- **What it carries.** The failover fix of ADR 0060 (a connect timeout for calls between servers, no waiting for a server the failover counts as lost, and the data-loss verdict of "Choose the standby" aged from the last heartbeat); the fixes on the main branch that matter to a running 0.2.1 cluster (the settings of a server that two writers changed at once, a port clash recognised from the log directory, the job count of the image build reaching the bundled extensions); the base image of the container build pinned to a snapshot in which its packages agree (a build on a clean cache fails with the snapshot of 0.2.1); and the version number.
+- **Its checks.** What these changes touch, on both majors: the failover cluster tests including a server that vanishes, the instance, standby and settings packages, the packages and the image built on a clean cache, an upgrade from the published 0.2.1 images, and the release script.
+
 ## The patch release 0.2.1 (2026-12-02)
 
 0.2.1 is the first patch release of the 0.2 line. It is made for both majors by the release script, like 0.2.0, with the tags `kingres-0.2.1-pg18` and `kingres-0.2.1-pg19` (they name the commits), and it carries the section `## [0.2.1] - 2026-12-02` of [../../CHANGELOG.md](../../CHANGELOG.md).
