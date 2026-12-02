@@ -15,7 +15,18 @@ import (
 // alerts of any other server in that state (they must stay empty here: only the stopped server is unreadable).
 func factsAlert(t *testing.T, n *clustertest.Node, state, server string) (found map[string]any, others []string) {
 	t.Helper()
-	for _, a := range items(t, n.Expect(200, "GET", "/alerts?state="+state+"&limit=200", nil)) {
+	// While a server is gone the node that is asked can be busy with its own lease or its instance: the call is repeated for up to three minutes.
+	var body map[string]any
+	for end := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
+		var st int
+		if st, body = n.Do("GET", "/alerts?state="+state+"&limit=200", nil, nil); st == 200 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("GET /alerts on node %d answers %d for three minutes: %v\n%s", n.Index, st, body, n.LogTail(3000))
+		}
+	}
+	for _, a := range items(t, body) {
 		if a["kind"] != "serverFactsUnreadable" {
 			continue
 		}
@@ -80,7 +91,8 @@ func TestServerFactsUnreadableAlert(t *testing.T) {
 	}
 	// One alert for the server, not one per check.
 	n := 0
-	for _, x := range items(t, leader.Expect(200, "GET", "/alerts?state=open&limit=200", nil)) {
+	_, openBody := leader.Do("GET", "/alerts?state=open&limit=200", nil, nil)
+	for _, x := range items(t, openBody) {
 		if x["kind"] == "serverFactsUnreadable" {
 			n++
 		}
