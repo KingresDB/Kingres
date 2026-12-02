@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package jobs
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+)
+
+// twoServers is the topology of two servers; every group runs on the server named by prim.
+type twoServers struct {
+	Peers
+	prim map[int]string
+}
+
+func (twoServers) Servers(context.Context) ([]string, error) { return []string{"a", "b"}, nil }
+func (t twoServers) Primaries(context.Context) (map[int]string, error) {
+	return t.prim, nil
+}
+
+// fakeRestore answers the steps and the fences of a restore.
+type fakeRestore struct {
+	promoted map[string]bool // the server that says its restored instance was promoted
+	fenceErr map[string]error
+	steps    []string
+	fences   []string
+}
+
+func (f *fakeRestore) Fence(_ context.Context, server string, req RestoreFenceRequest) (RestoreFenceReply, error) {
+	f.fences = append(f.fences, server)
+	return RestoreFenceReply{Server: server, Held: true}, f.fenceErr[server]
+}
+
+func (f *fakeRestore) RestoreStep(_ context.Context, server string, req RestoreStepRequest) (restoreinst.StepReply, error) {
+	f.steps = append(f.steps, req.Step+"@"+server)
+	return restoreinst.StepReply{Server: server, Promoted: req.Step == restoreinst.StepPromotedCheck && f.promoted[server]}, nil
+}
+
+// M9 of the review: before the rollback of a cluster moves a directory, every group is asked at its host whether the restored instance was promoted, so that a journal that is
+// behind (a mirror write that did not arrive) cannot make a rollback over a promoted instance; and the promotion mark is written everywhere before a group is promoted.
+func TestTheRollbackAsksEveryHostWhetherItsInstanceWasPromoted(t *testing.T) {
+	spec := RepoSpec{}
+	in := RestoreEndInput{RestoreID: 5, Cluster: true, Plan: restoreplan.Plan{Groups: []restoreplan.GroupPlan{
+		{GroupID: 0, Backups: []string{"b"}}, {GroupID: 1, Backups: []string{"b"}}}}}
+	fr := &fakeRestore{promoted: map[string]bool{}}
+	tk := &Tasks{Peers: twoServers{prim: map[int]string{0: "a", 1: "b"}}, Restore: fr}
+	if err := tk.checkPromotedOnHosts(context.Background(), in, spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(fr.steps) != 2 {
+		t.Fatalf("every group is asked: %v", fr.steps)
+	}
+	// group 1 was promoted at b: the journal here knew nothing of it
+	fr.promoted["b"] = true
+	err := tk.checkPromotedOnHosts(context.Background(), in, spec)
+	if err == nil || !strings.Contains(err.Error(), "restore_promoted") && !strings.Contains(err.Error(), "promoted") {
+		t.Fatalf("a promoted group anywhere stops the rollback: %v", err)
+	}
+	// a group that has no primary is not guessed
+	tk.Peers = twoServers{prim: map[int]string{0: "a"}}
+	if err := tk.checkPromotedOnHosts(context.Background(), in, spec); err == nil {
+		t.Fatal("a group without a primary was passed")
+	}
+}
+
+func TestThePromotionMarkMustBeTakenByEveryServerBeforeAGroupIsPromoted(t *testing.T) {
+	fr := &fakeRestore{fenceErr: map[string]error{"b": errors.New("the connection broke")}}
+	tk := &Tasks{Peers: twoServers{prim: map[int]string{0: "a"}}, Restore: fr, DataDir: t.TempDir(), Self: "a"}
+	r := &rcRun{t: tk, in: RestoreClusterInput{RestoreID: 5}, j: restorestate.Journal{RestoreID: 5, Kind: "cluster"}}
+	r.j.MarkPromoted(1)
+	err := r.saveStrict(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "b") {
+		t.Fatalf("a mirror that did not take the mark: %v", err)
+	}
+	fr.fenceErr = nil
+	if err := r.saveStrict(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// the journal on this server has the mark
+	if j, ok, err := restorestate.ReadJournal(tk.DataDir); err != nil || !ok || !j.IsPromoted(1) {
+		t.Fatalf("%+v %v %v", j, ok, err)
+	}
+}

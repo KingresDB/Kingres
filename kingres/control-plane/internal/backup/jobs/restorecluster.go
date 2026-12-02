@@ -196,6 +196,27 @@ func (r *rcRun) save(ctx context.Context, step, detail string) error {
 	return nil
 }
 
+// saveStrict writes the journal here and on every other server, and fails when one of them does not take it (see riRun.saveStrict).
+func (r *rcRun) saveStrict(ctx context.Context) error {
+	if err := restorestate.WriteJournal(r.t.DataDir, &r.j, r.t.now()); err != nil {
+		return fmt.Errorf("writing the journal: %w", err)
+	}
+	servers, err := r.t.Peers.Servers(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the servers to mirror the promotion mark to: %w", err)
+	}
+	cp := r.j
+	for _, s := range servers {
+		if s == r.t.Self {
+			continue
+		}
+		if _, err := r.t.Restore.Fence(ctx, s, RestoreFenceRequest{Op: FencePut, RestoreID: r.in.RestoreID, Marker: r.marker(), Journal: &cp}); err != nil {
+			return fmt.Errorf("the promotion mark was not taken by %s: %w", s, err)
+		}
+	}
+	return nil
+}
+
 // req makes the request of a step for one group: the chain, the named point on its timeline, and the LSN that the replay must reach.
 func (r *rcRun) req(g restoreplan.GroupPlan, step string, spec RepoSpec) RestoreStepRequest {
 	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: g.GroupID, Repo: spec, SystemIdentifier: g.SystemIdentifier, Label: g.Backups[len(g.Backups)-1],
@@ -453,7 +474,8 @@ func (t *Tasks) rcPromote(ctx context.Context, env *task.Env) error {
 	for _, g := range r.groups {
 		r.j.MarkPromoted(g.GroupID)
 	}
-	if err := r.save(ctx, "", ""); err != nil {
+	// every server must hold the mark before any group is promoted
+	if err := r.saveStrict(ctx); err != nil {
 		return err
 	}
 	var tl []string

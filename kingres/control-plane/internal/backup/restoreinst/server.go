@@ -35,6 +35,9 @@ const (
 	// StepAdopt makes the instance directory of a group whose directory is gone (a server that was reinstalled), so that the steps that follow find the instance and the restored
 	// data directory takes its place (design 14). A group that has an instance here already is left as it is: the step can be repeated.
 	StepAdopt = "adopt"
+	// StepPromotedCheck changes nothing: it answers whether the restored instance of the group was promoted, from the state that this server keeps (the dry run that a rollback of
+	// a cluster makes on every group before the first directory is moved).
+	StepPromotedCheck = "promoted-check"
 )
 
 // AdoptRequest is what StepAdopt makes the instance from: the instance directory id (the node id of the catalogue) and the managed settings of the instance, its port above all.
@@ -78,6 +81,8 @@ type StepReply struct {
 	Server string `json:"server,omitempty"`
 	// Instances are the instances of the group that the step acted on.
 	Instances []int `json:"instances,omitempty"`
+	// Promoted is the answer of StepPromotedCheck.
+	Promoted bool `json:"promoted,omitempty"`
 	// Made is true when StepAdopt made the instance directory (false: the group had its instance here already).
 	Made bool `json:"made,omitempty"`
 	// Reached is the replay LSN at the pause (StepStart); Timeline the timeline that the promotion made (StepPromote).
@@ -188,6 +193,14 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 			return rep, fmt.Errorf("making the instance directory of group %d: %w", req.Group, err)
 		}
 		rep.Instances, rep.Made = []int{req.Adopt.InstanceID}, true
+	case StepPromotedCheck:
+		// an instance that is not here has no state of this restore: it is not promoted here
+		if p, ok := primaryOf(all); ok {
+			rep.Instances = []int{p.ID}
+			if rep.Promoted, err = s.Restorer.WasPromoted(params(p)); err != nil {
+				return rep, err
+			}
+		}
 	case StepStop:
 		// every instance of the group on this server, the standbys first: marked, so that nothing starts them, then stopped
 		sort.SliceStable(all, func(i, j int) bool { return all[i].Role == instance.RoleStandby && all[j].Role != instance.RoleStandby })

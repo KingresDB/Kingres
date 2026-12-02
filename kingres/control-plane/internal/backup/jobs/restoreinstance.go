@@ -182,6 +182,28 @@ func (r *riRun) save(ctx context.Context, step, detail string) error {
 	return nil
 }
 
+// saveStrict writes the journal here and on every other server, and fails when one of them does not take it (the promotion mark: a rollback that asks a server that does not
+// know of the promotion would put an old directory back over a promoted instance).
+func (r *riRun) saveStrict(ctx context.Context) error {
+	if err := restorestate.WriteJournal(r.t.DataDir, &r.j, r.t.now()); err != nil {
+		return fmt.Errorf("writing the journal: %w", err)
+	}
+	servers, err := r.t.Peers.Servers(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the servers to mirror the promotion mark to: %w", err)
+	}
+	cp := r.j
+	for _, s := range servers {
+		if s == r.t.Self {
+			continue
+		}
+		if _, err := r.t.Restore.Fence(ctx, s, RestoreFenceRequest{Op: FencePut, RestoreID: r.in.RestoreID, Marker: r.marker(), Journal: &cp}); err != nil {
+			return fmt.Errorf("the promotion mark was not taken by %s: %w", s, err)
+		}
+	}
+	return nil
+}
+
 func (r *riRun) marker() *restorestate.Marker {
 	return &restorestate.Marker{RestoreID: r.in.RestoreID, Scope: restorestate.ScopeGroup, GroupID: r.in.GroupID}
 }
@@ -415,9 +437,10 @@ func (t *Tasks) riPromote(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	// the journal says the group is promoted before the call returns: a rollback is refused from the moment the call is made, not from the moment it is answered
+	// the journal says the group is promoted before the call returns: a rollback is refused from the moment the call is made, not from the moment it is answered, and on every
+	// server: a mark that a server did not take stops the promotion before it is made
 	r.j.MarkPromoted(r.in.GroupID)
-	if err := r.save(ctx, "", ""); err != nil {
+	if err := r.saveStrict(ctx); err != nil {
 		return err
 	}
 	rep, err := t.Restore.RestoreStep(ctx, server, r.stepReq(restoreinst.StepPromote, spec))
@@ -718,7 +741,7 @@ func endStepReq(in RestoreEndInput, g restoreplan.GroupPlan, step string, spec R
 }
 
 func (t *Tasks) rbCheck(ctx context.Context, env *task.Env) error {
-	in, _, err := t.endLoad(ctx, env)
+	in, spec, err := t.endLoad(ctx, env)
 	if err != nil {
 		return err
 	}
@@ -732,6 +755,29 @@ func (t *Tasks) rbCheck(ctx context.Context, env *task.Env) error {
 	for _, g := range in.groups() {
 		if j.IsPromoted(g.GroupID) {
 			return fail("restore_promoted", "the restored instance of group %d was promoted: the old data is an alternate history and a way back is a new restore", g.GroupID)
+		}
+	}
+	return t.checkPromotedOnHosts(ctx, in, spec)
+}
+
+// checkPromotedOnHosts is the dry run before the first directory is moved: the journal here may be behind (a mirror write that failed, a promotion that the executor made after
+// this copy), so every group is asked at the host that holds its restored instance, and one promoted group anywhere stops the rollback before it has changed anything.
+func (t *Tasks) checkPromotedOnHosts(ctx context.Context, in RestoreEndInput, spec RepoSpec) error {
+	prim, err := t.Peers.Primaries(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range in.groups() {
+		server, ok := prim[g.GroupID]
+		if !ok {
+			return fail("topology_changed", "the group %d has no primary in the catalogue", g.GroupID)
+		}
+		rep, err := t.Restore.RestoreStep(ctx, server, endStepReq(in, g, restoreinst.StepPromotedCheck, spec))
+		if err != nil {
+			return fmt.Errorf("asking %s whether the restored instance of group %d was promoted: %w", server, g.GroupID, err)
+		}
+		if rep.Promoted {
+			return fail("restore_promoted", "the restored instance of group %d was promoted (%s says so): the old data is an alternate history and a way back is a new restore", g.GroupID, server)
 		}
 	}
 	return nil
