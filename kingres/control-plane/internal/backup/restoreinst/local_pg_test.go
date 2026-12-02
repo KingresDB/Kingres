@@ -19,16 +19,23 @@ import (
 )
 
 // writeClusterJournal writes what the task of a cluster restore keeps on a server: the journal with the plan of group 0 and the marker.
-func (r *rig) writeClusterJournal(restoreID int64) {
+func (r *rig) writeClusterJournal(restoreID int64) { r.writeJournalOf(restoreID, "cluster") }
+
+// writeJournalOf writes the journal of a restore of the given kind ("cluster" or "instance", which has the marker of the scope group) for group 0.
+func (r *rig) writeJournalOf(restoreID int64, kind string) {
 	r.t.Helper()
 	plan := restoreplan.Plan{Kind: restoreplan.KindCluster, Groups: []restoreplan.GroupPlan{{GroupID: 0, SystemIdentifier: r.lin.SystemIdentifier, Backups: []string{"b1"}}}}
 	in, _ := json.Marshal(map[string]any{"restoreId": restoreID, "plan": plan})
-	j := restorestate.Journal{RestoreID: restoreID, Kind: "cluster", Executor: "s1", Input: in}
+	j := restorestate.Journal{RestoreID: restoreID, Kind: kind, Executor: "s1", Input: in}
 	j.Mark("stop", "", time.Now())
 	if err := restorestate.WriteJournal(r.stateDr, &j, time.Now()); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := restorestate.WriteMarker(r.stateDr, restorestate.Marker{RestoreID: restoreID, Scope: restorestate.ScopeCluster}); err != nil {
+	mk := restorestate.Marker{RestoreID: restoreID, Scope: restorestate.ScopeCluster}
+	if kind == "instance" {
+		mk = restorestate.Marker{RestoreID: restoreID, Scope: restorestate.ScopeGroup, GroupID: 0}
+	}
+	if err := restorestate.WriteMarker(r.stateDr, mk); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -47,6 +54,12 @@ func (r *rig) localRollback(restoreID int64) (restoreinst.LocalRollbackReport, e
 // The restore replays and pauses (the state of a cluster restore that failed at its replay or after it, before the promotion); the system database is not asked: the journal and
 // the marker of the server are all the rollback reads.
 func TestLocalRollbackOfARestoreThatPausedBeforeThePromotion(t *testing.T) {
+	for _, kind := range []string{"cluster", "instance"} {
+		t.Run(kind, func(t *testing.T) { localRollbackOfAPausedRestore(t, kind) })
+	}
+}
+
+func localRollbackOfAPausedRestore(t *testing.T, kind string) {
 	r := newRig(t)
 	ctx := context.Background()
 	ref, point, _, _, _, _ := r.fill()
@@ -70,7 +83,7 @@ func TestLocalRollbackOfARestoreThatPausedBeforeThePromotion(t *testing.T) {
 	if _, err := r.rs.StartPaused(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	r.writeClusterJournal(7)
+	r.writeJournalOf(7, kind)
 	// a wrong word changes nothing: the restored instance keeps running
 	if _, err := restoreinst.LocalRollback(ctx, r.stateDr, r.rs, r.in.Manager, func(int) ([]restoreinst.Located, error) { return nil, nil }, restoreinst.LocalRollbackRequest{RestoreID: 7, Confirm: "7 abandon", Reason: "x"}, time.Now()); !errors.Is(err, restoreinst.ErrLocalConfirmation) {
 		t.Fatalf("a wrong confirmation: %v", err)

@@ -18,11 +18,13 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 )
 
-// The local rollback of a restore of a cluster (phase 22, design 13.2; decided by the coordinator on 2026-12-02). A restore of a cluster that fails before the map group is
+// The local rollback of a restore of a cluster or of an instance (phase 22, design 13.2 and 14; decided by the coordinator on 2026-12-02). A restore of a cluster that fails before the map group is
 // promoted is rolled back by the task backup.restore.rollback, but that task lives in the system database, and the system database is the map group, which the restore stopped
 // (a failure at the replay of a group is exactly there). This is the way out that needs no system database and no control plane: on each server, from the journal and the
 // marker of the restore, it puts the old data directories back, starts the old instances, lifts the restoring marks and the marker, and records what it did in the journal.
-// Like the local abandon of the archive it is run by the operator as the service user, with a typed confirmation and a reason.
+// Like the local abandon of the archive it is run by the operator as the service user, with a typed confirmation and a reason. The restore of one instance is the same case with
+// one group (and the marker of the scope group): its journal holds the plan in the same place, so the same steps end it, whichever group it is, the map group included, where the
+// task that would roll it back lives in the database that the restore stopped.
 
 // LocalRollbackStep is the step that the local rollback writes in the journal of the server.
 const LocalRollbackStep = "rolled-back-locally"
@@ -31,9 +33,9 @@ const LocalRollbackStep = "rolled-back-locally"
 var (
 	ErrLocalConfirmation = errors.New("restore rollback: the typed confirmation is not the restore id and the word rollback")
 	ErrLocalReason       = errors.New("restore rollback: a reason is required")
-	ErrLocalNoRestore    = errors.New("restore rollback: no restore of a cluster is under way on this server (it has no marker and no journal that the rollback could end)")
+	ErrLocalNoRestore    = errors.New("restore rollback: no restore of a cluster or of an instance is under way on this server (it has no marker and no journal that the rollback could end)")
 	ErrLocalOtherRestore = errors.New("restore rollback: the marker or the journal of this server belongs to another restore")
-	ErrLocalKind         = errors.New("restore rollback: the restore of this server is not the restore of a cluster: end it with the operation rollbackRestore")
+	ErrLocalKind         = errors.New("restore rollback: the restore of this server is not the restore of a cluster or of an instance: end it with the operation rollbackRestore")
 	// ErrLocalPromoted is the refusal after a promotion: the old data is an alternate history and nothing is changed.
 	ErrLocalPromoted = errors.New("restore rollback: a restored instance was promoted: the old data is an alternate history and a way back is a new restore")
 )
@@ -100,11 +102,32 @@ func (r *Restorer) WasPromoted(p Params) (bool, error) {
 
 // Swapped says whether the data directory of the instance was swapped for the restored one, so that the old one waits beside it as pgdata.before-restore-<id>.
 func (r *Restorer) Swapped(p Params) (bool, error) {
-	_, _, before, _, err := r.paths(p)
+	data, _, before, sp, err := r.paths(p)
 	if err != nil {
 		return false, err
 	}
 	if _, err := os.Stat(before); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		// a swap that found no old directory: the state says so and the restored one is the data directory (until a rollback moves it aside)
+		if st, serr := readState(sp); serr == nil && st.NoOld {
+			if _, derr := os.Stat(data); derr == nil {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+// HasData says whether the instance has a data directory: an instance directory that a rollback left after it moved the restored directory aside has none, and nothing starts it.
+func (r *Restorer) HasData(id int) (bool, error) {
+	data, err := r.Host.DataDir(id)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(data); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
@@ -159,7 +182,7 @@ func LocalRollback(ctx context.Context, dataDir string, rs *Restorer, inst Local
 		}
 		return rep, ErrLocalNoRestore
 	}
-	if j.Kind != "cluster" {
+	if j.Kind != "cluster" && j.Kind != "instance" {
 		return rep, ErrLocalKind
 	}
 	// the journal of this server says it, and so does every state file beside a restored directory: one promoted group is enough to refuse, before anything is changed
@@ -242,7 +265,9 @@ func LocalRollback(ctx context.Context, dataDir string, rs *Restorer, inst Local
 			}
 			if up, err := rs.Host.Running(ctx, l.ID); err != nil {
 				return rep, err
-			} else if !up {
+			} else if has, herr := rs.HasData(l.ID); herr != nil {
+				return rep, herr
+			} else if has && !up {
 				if err := rs.Host.Start(ctx, l.ID, nil); err != nil {
 					return rep, fmt.Errorf("starting instance %d: %w", l.ID, err)
 				}

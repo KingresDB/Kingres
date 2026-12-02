@@ -12,6 +12,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 )
@@ -130,4 +131,65 @@ func TestRestoreIntoAnInstanceDirectoryThatIsGone(t *testing.T) {
 		t.Fatalf("after the restart %d rows, want 1600", n)
 	}
 	_ = c.Close(ctx)
+}
+
+// The restore into an instance directory that was made again fails at the replay (before the promotion) and is rolled back locally: there is no old data directory, so the
+// restored one is moved aside, the instance is left with no data directory and is not started, and the marks and the marker are lifted.
+func TestLocalRollbackOfARestoreIntoAnInstanceDirectoryThatIsGone(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	ref, point, _, _, _, _ := r.fill()
+	saved, err := r.in.Manager.Settings(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.stop()
+	dir, _ := r.in.Manager.Dir(1)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.in.Manager.Adopt(ctx, instance.AdoptSpec{ID: 1, Group: 0, Role: instance.RolePrimary, Settings: saved}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := r.host.DataDir(1)
+	p := r.params(ref, engine.RecoveryTarget{Kind: engine.TargetName, Value: "rp1", Timeline: 1}, point)
+	if err := r.rs.Prepare(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.in.Manager.SetRestoring(1, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.rs.Swap(ctx, p, r.lin.Ref()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rs.StartPaused(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	r.writeJournalOf(7, "instance")
+	rep, err := r.localRollback(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.PutBack) != 1 || len(rep.Instances) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the restored directory is still the data directory: %v", err)
+	}
+	if _, err := os.Stat(data + ".failed-restore-7"); err != nil {
+		t.Fatalf("the restored directory was not kept for the inspection: %v", err)
+	}
+	if up, err := r.host.Running(ctx, 1); err != nil || up {
+		t.Fatalf("an instance with no data directory runs: %v %v", up, err)
+	}
+	if _, ok := r.in.Manager.Restoring(1); ok {
+		t.Fatal("the restoring mark is still on the instance")
+	}
+	if _, ok, _ := restorestate.ReadMarker(r.stateDr); ok {
+		t.Fatal("the marker is still there")
+	}
+	// a run after the end changes nothing
+	if rep, err := r.localRollback(7); err != nil || !rep.AlreadyDone {
+		t.Fatalf("a run after the end: %+v %v", rep, err)
+	}
 }

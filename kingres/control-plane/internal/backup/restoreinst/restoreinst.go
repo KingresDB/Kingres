@@ -93,6 +93,9 @@ type state struct {
 	Promoted bool     `json:"promoted,omitempty"`
 	// NewTimeline is the timeline that the promotion made.
 	NewTimeline uint32 `json:"newTimeline,omitempty"`
+	// NoOld is true when the swap found no old data directory (an instance directory that was made again for the restore, or a lost data directory): the restored directory is
+	// the only one, and a rollback has nothing to put back, so it moves the restored one aside and leaves the instance with no data directory.
+	NoOld bool `json:"noOld,omitempty"`
 }
 
 func (r *Restorer) paths(p Params) (data, restoring, before, statePath string, err error) {
@@ -162,7 +165,7 @@ func (r *Restorer) Prepare(ctx context.Context, p Params) error {
 // Swap is step 7: the data directory becomes pgdata.before-restore-<id> and the restored one the data directory; then the archive of the instance is staged held. The
 // instance must be stopped. A swap that already happened is recognised by the directories and only the staging is repeated.
 func (r *Restorer) Swap(ctx context.Context, p Params, lin repo.Lineage) error {
-	data, restoring, before, _, err := r.paths(p)
+	data, restoring, before, sp, err := r.paths(p)
 	if err != nil {
 		return err
 	}
@@ -175,6 +178,7 @@ func (r *Restorer) Swap(ctx context.Context, p Params, lin repo.Lineage) error {
 	}
 	_, restErr := os.Stat(restoring)
 	_, beforeErr := os.Stat(before)
+	noOld := false
 	switch {
 	case restErr == nil && beforeErr == nil:
 		return fmt.Errorf("both %s and %s exist: a swap that was cut short is not repeated by guess", filepath.Base(restoring), filepath.Base(before))
@@ -183,6 +187,8 @@ func (r *Restorer) Swap(ctx context.Context, p Params, lin repo.Lineage) error {
 			if err := os.Rename(data, before); err != nil {
 				return err
 			}
+		} else {
+			noOld = true
 		}
 		if err := os.Rename(restoring, data); err != nil {
 			return err
@@ -195,6 +201,15 @@ func (r *Restorer) Swap(ctx context.Context, p Params, lin repo.Lineage) error {
 			break
 		}
 		return ErrNotPrepared
+	}
+	if noOld {
+		// written before the staging, so that a rollback after a failure of the staging knows there is no old directory to put back
+		if st, rerr := readState(sp); rerr == nil && !st.NoOld {
+			st.NoOld = true
+			if err := writeState(sp, st); err != nil {
+				return err
+			}
+		}
 	}
 	return r.Host.StageArchive(ctx, p.InstanceID, lin, archive.StateHold, false)
 }
@@ -355,7 +370,8 @@ func (r *Restorer) Rollback(ctx context.Context, p Params, lin repo.Lineage, sum
 	if err != nil {
 		return err
 	}
-	if st, err := readState(sp); err == nil && st.Promoted {
+	st, stErr := readState(sp)
+	if stErr == nil && st.Promoted {
 		return ErrPromoted
 	}
 	if err := r.Host.Stop(ctx, p.InstanceID); err != nil {
@@ -365,6 +381,16 @@ func (r *Restorer) Rollback(ctx context.Context, p Params, lin repo.Lineage, sum
 		return err
 	} else if up {
 		return ErrNotStopped
+	}
+	if stErr == nil && st.NoOld {
+		// the instance directory was made for the restore: there is no old data directory to put back, so the restored one is moved aside and the instance has none, as it had
+		// none before the swap
+		if _, err := os.Stat(data); err == nil {
+			if err := os.Rename(data, data+".failed-restore-"+strconv.Itoa(p.RestoreID)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if _, err := os.Stat(before); err != nil {
 		// nothing was swapped: the data directory is the old one

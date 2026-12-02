@@ -125,3 +125,28 @@ func (d *Dispatcher) Standbys(ctx context.Context) (map[int][]string, error) {
 	}
 	return nil, nil
 }
+
+// Node is where the instance of a node of the catalogue (kingres.node) lives on its server: the id of its instance directory and the port it listens on. The directory id is
+// not the node id: a server's first instance is directory 1 and the instance of any other group is directory 100 plus the group (instance.StandbyDirID), however it came to be
+// the primary.
+type Node struct {
+	ID   int
+	Port int
+}
+
+// NodeTopology is implemented by a Peers that reads the nodes of the catalogue (the restore of an instance onto a server whose instance directory is gone, design 14).
+type NodeTopology interface {
+	// PrimaryNode reads the active primary node of a group.
+	PrimaryNode(ctx context.Context, group int) (Node, error)
+}
+
+// PrimaryNode implements NodeTopology when the topology of the dispatcher does.
+func (d *Dispatcher) PrimaryNode(ctx context.Context, group int) (Node, error) {
+	if nt, ok := d.Topology.(NodeTopology); ok {
+		return nt.PrimaryNode(ctx, group)
+	}
+	return Node{}, ErrNoNodeTopology
+}
+
+// ErrNoNodeTopology means this server cannot read the nodes of the catalogue.
+var ErrNoNodeTopology = errors.New("this server cannot read the nodes of the catalogue")

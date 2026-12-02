@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +32,11 @@ import (
 )
 
 // soloServer is a cluster of one server that runs the primary of group 1; with extra set it has a second server that no call reaches.
-type soloServer struct{ extra string }
+type soloServer struct {
+	extra string
+	// node answers the catalogue's node of the group (nil: the server cannot read the nodes).
+	node func() (Node, error)
+}
 
 func (s soloServer) Servers(context.Context) ([]string, error) {
 	if s.extra != "" {
@@ -41,6 +46,13 @@ func (s soloServer) Servers(context.Context) ([]string, error) {
 }
 func (soloServer) Primaries(context.Context) (map[int]string, error) {
 	return map[int]string{1: "a"}, nil
+}
+
+func (s soloServer) PrimaryNode(context.Context, int) (Node, error) {
+	if s.node == nil {
+		return Node{}, ErrNoNodeTopology
+	}
+	return s.node()
 }
 
 // recordingHooks stands for the catalogue, the standby service and the starter of the backup of a cluster.
@@ -88,6 +100,9 @@ type riFixture struct {
 	sysid   string
 	// pointLSN is the LSN of the restore point rp1, taken after the backup and 1500 rows.
 	pointLSN string
+	// nodeFn answers the node of the catalogue; adopted counts the settings that the server was asked to complete (the calls of the step adopt that made a directory).
+	nodeFn  func() (Node, error)
+	adopted atomic.Int32
 }
 
 func newRIFixture(t *testing.T) *riFixture { return newRIFixtureWith(t, "") }
@@ -117,6 +132,7 @@ func newRIFixtureWith(t *testing.T, extra string) *riFixture {
 	in := pgtest.StartNoCleanup(t, nil)
 	t.Cleanup(in.Stop)
 	f := &riFixture{t: t, in: in, sys: sys, dataDir: filepath.Join(in.Root, "kingresd"), hooks: &recordingHooks{}}
+	f.nodeFn = func() (Node, error) { return Node{ID: 1, Port: in.Port}, nil }
 	f.repoDir = filepath.Join(f.dataDir, "repo")
 	for _, d := range []string{f.dataDir, f.repoDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -161,13 +177,20 @@ func newRIFixtureWith(t *testing.T, extra string) *riFixture {
 
 	srv := &restoreinst.Server{Restorer: &restoreinst.Restorer{Engine: f.eng, Host: host}, Manager: in.Manager, DataDir: f.dataDir, Name: "a", BinDir: pgtest.BinDir(),
 		Locate: func(group int) ([]restoreinst.Located, error) {
-			if group != 1 {
-				return nil, nil
+			// the role file says which group an instance serves: an instance directory that is gone has none
+			role, exists, err := in.Manager.RoleOf(1)
+			if err != nil || !exists || int(role.Group) != group {
+				return nil, err
 			}
-			return []restoreinst.Located{{ID: 1, Role: instance.RolePrimary}}, nil
+			return []restoreinst.Located{{ID: 1, Role: role.Role}}, nil
+		},
+		AdoptDefaults: func(m instance.ManagedSettings) (instance.ManagedSettings, error) {
+			f.adopted.Add(1)
+			m.ListenAddresses, m.MaxConnections = "127.0.0.1", 50
+			return m, nil
 		}}
 	w := &Worker{Self: "a", Engine: f.eng, Instances: fakeInstances{}, DataDir: f.dataDir, Restore: srv}
-	disp := &Dispatcher{Self: "a", Worker: w, Topology: soloServer{extra: extra}, Call: func(_ context.Context, server, _, _ string, _, _ any) error {
+	disp := &Dispatcher{Self: "a", Worker: w, Topology: soloServer{extra: extra, node: func() (Node, error) { return f.nodeFn() }}, Call: func(_ context.Context, server, _, _ string, _, _ any) error {
 		return errors.New("the connection to " + server + " broke")
 	}}
 	f.tasks = &Tasks{Sys: func(ctx context.Context, fn func(c *pgx.Conn) error) error {
@@ -303,6 +326,9 @@ func TestRestoreOfAnInstanceThroughTheTask(t *testing.T) {
 	}
 	if got := f.hooks.list(); got != "claim a,resolve,standbys,first backup" {
 		t.Fatalf("the cluster hooks were called as %q", got)
+	}
+	if f.adopted.Load() != 0 {
+		t.Fatal("the instance directory was made again although the instance was there")
 	}
 	if _, held := f.in.Manager.Restoring(1); held {
 		t.Fatal("the restoring mark stayed on the instance")
@@ -444,6 +470,83 @@ func TestARestoreIsRefusedWhenAServerCannotBeFenced(t *testing.T) {
 		if _, err := os.Stat(d); err == nil {
 			t.Fatalf("%s exists: nothing may be made before every server holds the marker", d)
 		}
+	}
+	row, _ := catalog.GetRestore(context.Background(), f.sys, restoreID)
+	if row.State != "failed" {
+		t.Fatalf("the restore row is %q", row.State)
+	}
+}
+
+// Design 14, the instance directory that is gone: the server was reinstalled, the whole directory of the instance is removed, and the task makes it again from the node of the
+// catalogue (the node id and the port) and the server's defaults before the check of the server, then restores as for any instance. There is no old directory to keep.
+func TestRestoreOfAnInstanceOntoAServerWhoseInstanceDirectoryIsGone(t *testing.T) {
+	f := newRIFixture(t)
+	ctx := context.Background()
+	f.fill()
+	port := f.in.Port
+	dir, _ := f.in.Manager.Dir(1)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if f.in.Manager.Exists(1) {
+		t.Fatal("the instance still exists")
+	}
+	data, _ := f.in.Manager.DataDir(1)
+
+	tk, restoreID := f.start(restoreplan.GroupTarget{Kind: "latest"})
+	if tk.State != task.Done {
+		t.Fatalf("the restore: %s %+v (%s)", tk.State, tk.Error, tk.Detail)
+	}
+	if f.adopted.Load() != 1 {
+		t.Fatalf("the settings of the server were asked for %d times, want once", f.adopted.Load())
+	}
+	if n := f.count(); n != 2200 {
+		t.Fatalf("the restored group has %d rows, want the 2200 that were archived", n)
+	}
+	st, err := f.in.Manager.Settings(1)
+	if err != nil || st.Port != port || st.ListenAddresses != "127.0.0.1" {
+		t.Fatalf("the settings of the made instance: %+v %v", st, err)
+	}
+	if role, ok, _ := f.in.Manager.RoleOf(1); !ok || role.Role != instance.RolePrimary || role.Group != 1 || role.Origin != instance.OriginCopy {
+		t.Fatalf("the role file: %+v", role)
+	}
+	j, ok, _ := restorestate.ReadJournal(f.dataDir)
+	if !ok || !j.Done("adopt") || !strings.Contains(j.StepDetail("adopt"), "made") || !j.IsPromoted(1) {
+		t.Fatalf("the journal: %+v", j)
+	}
+	if _, err := os.Stat(data + ".before-restore-" + itoa(restoreID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an old directory that never was: %v", err)
+	}
+	if up, err := f.in.Manager.Running(ctx, 1); err != nil || !up {
+		t.Fatalf("the restored instance does not run: %v %v", up, err)
+	}
+	if got := f.hooks.list(); got != "claim a,resolve,standbys,first backup" {
+		t.Fatalf("the cluster hooks were called as %q", got)
+	}
+	row, err := catalog.GetRestore(ctx, f.sys, restoreID)
+	if err != nil || row.State != "completed" {
+		t.Fatalf("%+v %v", row, err)
+	}
+}
+
+// A catalogue that cannot say which node the group has stops the restore before the marker is relied on and before anything is stopped.
+func TestARestoreOntoAMissingInstanceDirectoryStopsWhenTheCatalogueCannotBeRead(t *testing.T) {
+	f := newRIFixture(t)
+	f.fill()
+	dir, _ := f.in.Manager.Dir(1)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	f.nodeFn = func() (Node, error) { return Node{}, errors.New("the catalogue does not answer") }
+	tk, restoreID := f.start(restoreplan.GroupTarget{Kind: "latest"})
+	if tk.State != task.Failed || tk.Mark == MarkCommitted || f.adopted.Load() != 0 {
+		t.Fatalf("%s %+v mark %q adopted %d", tk.State, tk.Error, tk.Mark, f.adopted.Load())
+	}
+	if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
+		t.Fatal("the marker stayed")
+	}
+	if f.in.Manager.Exists(1) {
+		t.Fatal("a directory was made although the node could not be read")
 	}
 	row, _ := catalog.GetRestore(context.Background(), f.sys, restoreID)
 	if row.State != "failed" {

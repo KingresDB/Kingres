@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
@@ -76,6 +78,8 @@ type StepReply struct {
 	Server string `json:"server,omitempty"`
 	// Instances are the instances of the group that the step acted on.
 	Instances []int `json:"instances,omitempty"`
+	// Made is true when StepAdopt made the instance directory (false: the group had its instance here already).
+	Made bool `json:"made,omitempty"`
 	// Reached is the replay LSN at the pause (StepStart); Timeline the timeline that the promotion made (StepPromote).
 	Reached  string `json:"reached,omitempty"`
 	Timeline uint32 `json:"timeline,omitempty"`
@@ -100,6 +104,9 @@ type Server struct {
 	Name    string
 	// BinDir holds the programs of the PostgreSQL major of this server.
 	BinDir string
+	// AdoptDefaults completes the managed settings that StepAdopt makes an instance from (the task knows the port of the node in the catalogue; the listen address, the
+	// name of the cluster and the certificates are this server's): nil leaves the settings as the request has them.
+	AdoptDefaults func(instance.ManagedSettings) (instance.ManagedSettings, error)
 }
 
 func (s *Server) group(req StepRequest) ([]Located, error) {
@@ -150,6 +157,10 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		if err != nil {
 			return rep, err
 		}
+		if _, serr := os.Stat(dir); errors.Is(serr, os.ErrNotExist) {
+			// an instance directory that was made again (StepAdopt) has no data directory yet: the room is that of the file system it will be made on
+			dir = filepath.Dir(dir)
+		}
 		fi, err := repo.StatFS(dir)
 		if err != nil {
 			return rep, fmt.Errorf("reading the free space of %s: %w", dir, err)
@@ -167,10 +178,16 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		if req.Adopt == nil {
 			return rep, fmt.Errorf("%w (group %d): the step needs the instance to make", ErrNoInstance, req.Group)
 		}
-		if err := s.Manager.Adopt(ctx, instance.AdoptSpec{ID: req.Adopt.InstanceID, Group: int32(req.Group), Role: instance.RolePrimary, Settings: req.Adopt.Settings}); err != nil { //nolint:gosec // a group is small
+		settings := req.Adopt.Settings
+		if s.AdoptDefaults != nil {
+			if settings, err = s.AdoptDefaults(settings); err != nil {
+				return rep, fmt.Errorf("the settings of the instance of group %d: %w", req.Group, err)
+			}
+		}
+		if err := s.Manager.Adopt(ctx, instance.AdoptSpec{ID: req.Adopt.InstanceID, Group: int32(req.Group), Role: instance.RolePrimary, Settings: settings}); err != nil { //nolint:gosec // a group is small
 			return rep, fmt.Errorf("making the instance directory of group %d: %w", req.Group, err)
 		}
-		rep.Instances = []int{req.Adopt.InstanceID}
+		rep.Instances, rep.Made = []int{req.Adopt.InstanceID}, true
 	case StepStop:
 		// every instance of the group on this server, the standbys first: marked, so that nothing starts them, then stopped
 		sort.SliceStable(all, func(i, j int) bool { return all[i].Role == instance.RoleStandby && all[j].Role != instance.RoleStandby })
@@ -224,6 +241,12 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		}
 		if req.Start {
 			for _, id := range rep.Instances {
+				if has, err := s.Restorer.HasData(id); err != nil {
+					return rep, err
+				} else if !has {
+					// an instance directory that the rollback left with no data directory (it was made for the restore): nothing to start
+					continue
+				}
 				if err := s.Manager.Start(ctx, id); err != nil {
 					return rep, fmt.Errorf("starting instance %d: %w", id, err)
 				}

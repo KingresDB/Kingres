@@ -37,7 +37,7 @@ func (p *backupParts) wireRestore(svc *cluster.Service, eng *native.Engine, serv
 		return svc.ServiceConnAt(ctx, id, mk.Port, "postgres")
 	}}
 	p.worker.Restore = &restoreinst.Server{Restorer: &restoreinst.Restorer{Engine: eng, Host: host}, Manager: mgr, DataDir: dataDir, Name: serverHost, BinDir: binDir,
-		Locate: func(group int) ([]restoreinst.Located, error) { return locateGroup(mgr, group) }}
+		Locate: func(group int) ([]restoreinst.Located, error) { return locateGroup(mgr, group) }, AdoptDefaults: svc.AdoptSettings}
 	p.tasks.Restore, p.tasks.Self = p.dispatcher, serverHost
 	p.tasks.Hooks = &restoreHooks{svc: svc, parts: p}
 	p.tasks.CancelTask = func(ctx context.Context, id int64) error {

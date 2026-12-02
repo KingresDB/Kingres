@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -96,6 +97,7 @@ func (t *Tasks) restoreInstanceDefinition() task.Definition {
 	return task.Definition{Kind: KindRestoreInstance, OnFail: t.restoreInstanceOnFail, Committed: restoreCommitted, CanceledNote: restoreCanceledNote,
 		Steps: []task.Step{
 			{Name: "Check the plan and put the marker on every server", Interruptible: true, Run: t.riFence},
+			{Name: "Make the instance directory if the server lost it", Interruptible: true, Run: t.riAdopt},
 			{Name: "Check every server", Interruptible: true, Run: t.riPreflight},
 			{Name: "Stop the instances of the group (point of no return)", Irreversible: true, Run: t.riStop},
 			{Name: "Restore the chain beside the old data directory", Run: t.riStepOn(restoreinst.StepPrepare)},
@@ -259,6 +261,45 @@ func (t *Tasks) unfence(ctx context.Context, restoreID int64, servers []string) 
 	for _, s := range servers {
 		_, _ = t.Restore.Fence(context.WithoutCancel(ctx), s, RestoreFenceRequest{Op: FenceDelete, RestoreID: restoreID})
 	}
+}
+
+// riAdopt makes the instance directory of the group on its server when the server was reinstalled and the directory is gone (design 14): the node id and the port are
+// those of the catalogue, the rest of the managed settings are the server's own defaults (the server completes them). A group whose instance is there is left as it is. It
+// comes before the check of the server, so that the check finds the instance, and before the point of no return, so that a failure here changes nothing but a directory
+// that holds no data.
+func (t *Tasks) riAdopt(ctx context.Context, env *task.Env) error {
+	r, err := t.riLoad(ctx, env)
+	if err != nil {
+		return err
+	}
+	spec, err := r.spec(ctx)
+	if err != nil {
+		return err
+	}
+	server, err := r.server(ctx)
+	if err != nil {
+		return err
+	}
+	nt, ok := t.Peers.(NodeTopology)
+	if !ok {
+		return r.save(ctx, "adopt", "left out: this server cannot read the nodes of the catalogue")
+	}
+	node, err := nt.PrimaryNode(ctx, r.in.GroupID)
+	if err != nil {
+		return fmt.Errorf("reading the node of group %d in the catalogue: %w", r.in.GroupID, err)
+	}
+	req := r.stepReq(restoreinst.StepAdopt, spec)
+	req.Adopt = &restoreinst.AdoptRequest{InstanceID: node.ID, Settings: instance.ManagedSettings{Port: node.Port}}
+	rep, err := t.Restore.RestoreStep(ctx, server, req)
+	if err != nil {
+		return fail("server_requirement_missing", "server %s has no instance of group %d and could not make its directory: %s", server, r.in.GroupID, err.Error())
+	}
+	detail := "the instance is on " + server
+	if rep.Made {
+		detail = fmt.Sprintf("instance directory %d made on %s (port %d)", node.ID, server, node.Port)
+		_ = env.SetDetail(ctx, detail)
+	}
+	return r.save(ctx, "adopt", detail)
 }
 
 func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {

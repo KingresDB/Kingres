@@ -145,7 +145,11 @@ func (f *fakeServer) journal(id int64, kind string, groups ...int) {
 	if err := restorestate.WriteJournal(f.dataDir, &j, time.Now()); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := restorestate.WriteMarker(f.dataDir, restorestate.Marker{RestoreID: id, Scope: restorestate.ScopeCluster}); err != nil {
+	mk := restorestate.Marker{RestoreID: id, Scope: restorestate.ScopeCluster}
+	if kind == "instance" {
+		mk = restorestate.Marker{RestoreID: id, Scope: restorestate.ScopeGroup, GroupID: groups[0]}
+	}
+	if err := restorestate.WriteMarker(f.dataDir, mk); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -285,9 +289,9 @@ func TestLocalRollbackNeedsTheJournalAndTheRightRestore(t *testing.T) {
 	if _, err := f.run(ok9()); !errors.Is(err, restoreinst.ErrLocalNoRestore) {
 		t.Fatalf("no journal: %v", err)
 	}
-	// the restore of an instance has its own operation
+	// a journal of any other kind of restore is not ended here
 	f.add(1, 0, "primary", true, 9)
-	f.journal(9, "instance", 0)
+	f.journal(9, "table", 0)
 	if _, err := f.run(ok9()); !errors.Is(err, restoreinst.ErrLocalKind) {
 		t.Fatalf("a restore of an instance: %v", err)
 	}
@@ -347,5 +351,80 @@ func TestLocalRollbackCanBeRunAgainAfterAStartFailed(t *testing.T) {
 	}
 	if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
 		t.Fatal("the marker is still there after the repeat")
+	}
+}
+
+// The restore of one instance is ended the same way, whichever group it is (the map group included: the task that would roll it back lives in the database that the restore
+// stopped). The marker has the scope group, the journal one group, and a server that holds no instance of the group only lifts the marker.
+func TestLocalRollbackOfTheRestoreOfAnInstance(t *testing.T) {
+	for _, group := range []int{0, 2} {
+		f := newFakeServer(t)
+		f.add(1, 0, "primary", false, 0) // another group on this server: never touched
+		f.running[1] = true
+		f.add(5, group, "primary", true, 9)
+		if group == 0 {
+			delete(f.groupOf, 1)
+			f.groupOf[1] = 3
+		}
+		f.add(6, group, "standby", false, 9)
+		f.hold[5] = true
+		f.journal(9, "instance", group)
+		rep, err := f.run(ok9())
+		if err != nil {
+			t.Fatalf("group %d: %v", group, err)
+		}
+		if got := f.read(filepath.Join(f.pgdata(5), "which")); got != "old" {
+			t.Errorf("group %d: the old directory is not back: %q", group, got)
+		}
+		if fmt.Sprint(f.started) != "[5 6]" || f.hold[5] || len(f.marks) != 0 || !f.running[1] || len(rep.Groups) != 1 || rep.Groups[0] != group {
+			t.Errorf("group %d: started %v hold %v marks %v report %+v", group, f.started, f.hold, f.marks, rep)
+		}
+		if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
+			t.Errorf("group %d: the marker is still there", group)
+		}
+		// after a promotion it is refused, as for a cluster
+		g := newFakeServer(t)
+		g.add(5, group, "primary", true, 9)
+		g.write(filepath.Join(g.root, "i5", "restore-9.json"), `{"promoted":true,"newTimeline":2}`)
+		g.journal(9, "instance", group)
+		if _, err := g.run(ok9()); !errors.Is(err, restoreinst.ErrLocalPromoted) || len(g.started) != 0 || len(g.stopped) != 0 {
+			t.Errorf("group %d: after the promotion: %v", group, err)
+		}
+	}
+	// a server that holds no instance of the group lifts the marker and starts nothing
+	f := newFakeServer(t)
+	f.add(1, 3, "primary", false, 0)
+	f.running[1] = true
+	f.journal(9, "instance", 2)
+	if _, err := f.run(ok9()); err != nil || len(f.stopped) != 0 || len(f.started) != 0 {
+		t.Fatalf("a server with no instance of the group: %v %v %v", err, f.stopped, f.started)
+	}
+	if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
+		t.Fatal("the marker is still there")
+	}
+}
+
+// An instance directory that was made again for the restore has no old data directory: the rollback moves the restored one aside, leaves the instance with no data directory,
+// starts nothing there, and a second run changes nothing more.
+func TestLocalRollbackOfAnInstanceThatHadNoOldDirectory(t *testing.T) {
+	f := newFakeServer(t)
+	f.add(5, 2, "primary", false, 9)
+	f.write(filepath.Join(f.root, "i5", "restore-9.json"), `{"noOld":true}`)
+	f.journal(9, "instance", 2)
+	rep, err := f.run(ok9())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.pgdata(5)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the restored directory is still the data directory: %v", err)
+	}
+	if got := f.read(filepath.Join(f.pgdata(5)+".failed-restore-9", "which")); got != "old" {
+		t.Fatalf("the restored directory was not kept for the inspection: %q", got)
+	}
+	if len(f.started) != 0 || len(f.marks) != 0 || len(rep.PutBack) != 1 {
+		t.Fatalf("started %v marks %v report %+v", f.started, f.marks, rep)
+	}
+	if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
+		t.Fatal("the marker is still there")
 	}
 }
