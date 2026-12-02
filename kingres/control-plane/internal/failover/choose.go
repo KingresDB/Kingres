@@ -4,9 +4,11 @@
 package failover
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -226,13 +228,15 @@ func Accepts(verdict string, allowDataLoss bool) bool {
 }
 
 // UnobservedAge is the age of the leader's last check of a group, corrected for a primary that the leader did not hear
-// (F3-03). The leader's own silence is not the server's death: a leader that is cut off from a server that still serves
-// its clients would then say "no loss" for a window in which the primary ran unobserved. The age is lowered only by what
-// a MAJORITY of the members agree they have not heard from the server (silences are the silence each member that answered
-// reports, the leader's own included; members is the number of members), and then only by what exceeds the lease: a
-// primary that lost the lease with the majority stops acting within lease+margin of the last renewal, so the window in
-// which it can have acknowledged commits unobserved is at most that long. Without a majority of answers, or when the
-// majority's silence does not exceed the lease, the age is the plain age.
+// (F3-03; decided by the owner on 2026-12-02 that a vanished server is judged like a crashed one, with the guard as strict as
+// before). The leader's own silence is not the server's death: a leader that is cut off from a server that still serves its
+// clients would then say "no loss" for a window in which the primary ran unobserved. The age is lowered only by what a MAJORITY of
+// the members agree they have not heard from the server (silences are the silence each member that answered reports, the leader's
+// own included; members is the number of members), and then only by what exceeds the lease and its margin: a primary that lost
+// the lease with the majority stops acting within lease+margin of the last renewal, so the window in which it can have
+// acknowledged commits unobserved ends there, and the check is aged to that moment, not to the last heartbeat. Without a majority
+// of answers (a cluster of two servers has none once one of them is dead), or when the majority's silence does not exceed the
+// lease and its margin, or exceeds the age itself, the age is the plain age.
 func UnobservedAge(plain time.Duration, silences []time.Duration, members int, lease, margin time.Duration) time.Duration {
 	need := members/2 + 1
 	if members <= 0 || len(silences) < need {
@@ -246,4 +250,28 @@ func UnobservedAge(plain time.Duration, silences []time.Duration, members int, l
 		return plain
 	}
 	return plain - cut
+}
+
+// GatherSilences asks every member in parallel, under one shared deadline, for its silence of the primary's server (ask returns false
+// when the member did not answer or does not know the server). A member that does not answer costs the deadline once for all of
+// them, not once each in series.
+func GatherSilences(ctx context.Context, members []string, deadline time.Duration, ask func(ctx context.Context, member string) (time.Duration, bool)) []time.Duration {
+	cctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	var mu sync.Mutex
+	var out []time.Duration
+	var wg sync.WaitGroup
+	for _, m := range members {
+		wg.Add(1)
+		go func(m string) {
+			defer wg.Done()
+			if s, ok := ask(cctx, m); ok {
+				mu.Lock()
+				out = append(out, s)
+				mu.Unlock()
+			}
+		}(m)
+	}
+	wg.Wait()
+	return out
 }

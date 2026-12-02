@@ -7,6 +7,23 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: the life of a maintenance branch, and the Docker Hub overview as a release step
+
+### What was done
+
+- The owner asked why `kingres-18-0.1` and `kingres-19-0.1` are still on GitHub although they were never merged. They are the maintenance branches of the line 0.1 (0.1.1 was released from them); fixes flow from the main branch to them and never back, so they are never merged. The owner agreed to the rule now written in [dev/releases.md](dev/releases.md) ("How long a maintenance branch lives"): GitHub keeps the maintenance branches of the current and the previous minor line, and those of the line two back are deleted when a new minor line is published. `kingres-18-0.1` and `kingres-19-0.1` are therefore deleted when 0.3.0 is published; the tags `kingres-0.1.1-pg18` and `kingres-0.1.1-pg19` stay.
+- The Docker Hub overview still named 0.2.0 after the release of 0.2.1 (the images and tags were right). It was updated through the Hub API: the 0.2.1 rows with their tag commits, `latest-pgNN` on 0.2.1, the paragraph on which version to use, the quick start, and the known issue of the failover of a vanished server (fixed in 0.2.2). It was read back without a login and is equal to the text sent. Updating the overview is now step 6 of "Push the images to Docker Hub" in [dev/releases.md](dev/releases.md).
+
+### How it was verified
+
+- The overview was read back anonymously (`GET /v2/repositories/kingres/kingres/`) and compared byte for byte with the text sent.
+- Documents only; no code or test is touched.
+
+### Still open
+
+- Delete `kingres-18-0.1` and `kingres-19-0.1` from GitHub when 0.3.0 is published.
+
+---
 ## 2026-12-02: a vanished server is failed over slowly; the owner's decisions and the plan of 0.2.2
 
 ### What was done
@@ -29,6 +46,26 @@ in [dev/documentation.md](dev/documentation.md).
 
 - The fix (branch `ha-vanish`), its review and its cluster tests on both majors; the base image snapshot; the maintenance
   branches and the release of 0.2.2.
+
+---
+## 2026-12-02 (branch ha-vanish): the failover of a server that vanished
+
+### What was done
+
+- **The finding (released 0.2.1 and earlier).** When the server of a group's primary vanishes (its host drops every packet, no reset comes back) the automatic failover decided after about 35 s and then waited: the task started 14 min 22 s after the decision, and no new primary was there after 20 min (PostgreSQL 18, measured with a socket of listen backlog 0 that fills its accept queue, so the kernel drops every SYN). A plain kill (reset) was not affected: writes were back after about 52 s. Two causes: (1) the HTTP transport of the peer client had no dial timeout, so a dial waited for the kernel (about 134 s), and a call that may be repeated (a GET, or any call of a fenced step) ran three times, because a dial timeout is not excluded from the repeat; (2) the request, the check step, the freeze and the stop of the old primary call the dead server: its state, the standby names of its primary, the lease settings of every member, the freeze, the state again.
+- **Cause 1: `internal/peerclient/peerclient.go`.** `Config.DialTimeout` (default `DefaultDialTimeout`, 5 s) is the timeout of the `net.Dialer` of the transport. `Config.Lost` (a function of the server id; the failover client of `kingresd` sets it to "the liveness tracker of this server says dead", `cmd/kingresd/main.go`) makes a dial timeout against such a server end the call at once instead of being repeated: the three tries of 5 s become one. Against any other server a dial timeout is repeated as before (3 x 5 s at most).
+- **Cause 2: `internal/failover/steps.go`.** `Runner.deadServer` is true only when this server's liveness view calls the server `dead` (the verdict that the automatic decision rests on, where a majority of the members agreed); a server that is suspect, unknown or slow is asked as before. `Preflight` does not read the state of a dead old primary (`stateOfOld` answers "unreachable" without a call), not the standby names of its primary (`primaryNamesOf`), and not the lease settings of a dead member (it could not answer; it was skipped on error before). `ensureFrozen` returns at once for a dead server, and `stopOld` reaches "the server does not answer; its lease fences it" through the same helper. The rules that keep the failover safe are unchanged: the fence of the old primary is its lease (the next step waits for it), the refusal of a failover without proof that the old primary knew of a standby is decided from the leader's own record (`Facts`) exactly as for an unreachable server, and the quorum check is unchanged. The calls after the promotion (the last-resort check that the old primary does not run, lifting the freeze) are not skipped: the server may be back, and the dial timeout bounds them.
+- **Cause 3, the data-loss verdict (decided by the owner on 2026-12-02).** The verdict of "Choose the standby" was `possible` when the last check row of the group was older than `MaxCheckAge` (30 s) after the correction for the silence of the server, so a vanished (or merely long-silent) server could pause the task for an operator, depending on the phase of the 10 s check round. `failover.UnobservedAge` (`internal/failover/choose.go`) lowers the age by the longest silence that a majority of the members share minus the lease and its margin (the check is aged to the last moment the old primary could have acted while cut off; a leader that alone lost the server does not conclude "none"; the guard is as strict as before). The review of the branch found that a first version, which dropped lease and margin, was less strict; it was put back. The age is taken after the silences are in (the questions took time that an earlier age would miss) and the silences are gathered in parallel under one 5 s deadline (`failover.GatherSilences`). In a cluster of two servers there is no majority once one is dead, so the age is not corrected there and a vanished server pauses for an operator. A server that the tracker calls dead but that is still reachable is no longer frozen or stopped: an old holder that keeps renewing makes the task wait and stop with `lease_still_held` (availability, not safety). Everything else of the verdict is unchanged: a group that did not stream a synchronous standby at its last check, a standby that cannot be read, a target that is behind and a check over 30 s old at the last contact are still `unknown` or `possible`. The design (`design/ha-phase5-part2.md`, 2.6, the timing and F3-03) says so.
+
+### Verification
+
+- Unit tests (Windows): `internal/failover` and `internal/peerclient` pass. New: `TestThePreflightDoesNotAskADeadServer`, `TestNoStepWaitsForADeadServer` (a fake whose calls to a server the tracker calls dead block), `TestTheFreezeAndTheStateOfAServerThatIsNotDeadAreStillAsked` (suspect, unknown and live are still asked), and in Linux `internal/peerclient` (run in WSL through the integration runner) `TestACallToAHostThatDropsPacketsEndsAtTheDialTimeout`, `TestADialTimeoutIsRepeatedWithinTheBudget`, `TestADialTimeoutIsNotRepeatedAgainstALostServer`, `TestTheLostHookIsAskedPerServer`, and `TestTheDialHasATimeoutByDefault`. Two older tests that asked an old primary that answers while the tracker called it dead (`TestPreflightRefusals`: FO-15 and F2-13) now make the tracker call it suspect, which is the case they mean.
+- Mutants, each failing a test: the whole verdict ignored (both failover tests), the state read of the old primary in the check, the standby names, the lease settings of a dead member, the freeze, and the state read in the stop step, each separately; suspect treated as dead (`TestTheFreezeAndTheStateOfAServerThatIsNotDeadAreStillAsked`); the dial timeout ignored (20 s instead of 5; `TestACallToAHostThatDropsPacketsEndsAtTheDialTimeout`); the `Lost` hook ignored (`TestADialTimeoutIsNotRepeatedAgainstALostServer`). At cluster level, with only the verdict of `deadServer` removed (the dial timeout kept) the task starts 15.2 s after the decision and `TestAutomaticFailoverOfAServerThatVanished` fails.
+- Cluster tests (`internal/clustertest/failover_vanish_linux_test.go`): `TestAutomaticFailoverOfAServerThatVanished` (the investigation's test as a regression test: kill, every address of the server dropped by the kernel) and `TestAutomaticFailoverOfAServerThatWasKilled` (the control). Final tip, kill = 0, vanished server: PostgreSQL 18 decision +34.6 s, task start +34.7 s, Choose +34.6 s, no pause, writes again +72.8 s, 1619 acknowledged rows and none missing; PostgreSQL 19 decision +37.1 s, task start +37.2 s, Choose +35.1 s, no pause, writes again +72.9 s, 1363 rows, none missing. Control (plain kill): PostgreSQL 18 decision +34.3 s, writes +39.7 s (862 rows, none missing); PostgreSQL 19 decision +34.8 s, writes +39.3 s (1046 rows, none missing). The regression test requires: task start within 10 s of the decision, Choose within 90 s of the kill, no pause, writes within 100 s, no acknowledged row missing. Before the fix the task started 14 min 22 s after the decision. Suites: `TestFailover*`, `TestAutomatic*`, `TestSwitchover*` (43 tests) passed 43 of 43 on both majors on the tip of the first three fixes (c69f32cb4a); after the review fixes the reruns `TestAutomaticFailover*` and `TestFailoverVerdict*` (5 tests, including the leader-only silence test `TestFailoverVerdictIsNotNoneWhenOnlyTheLeaderLostTheServer`) passed on both majors.
+
+### Still open
+
+- The calls after the promotion to a dead old server cost one dial timeout each (5 s); they could be skipped too, but the last-resort check is a safety net and was left as it is.
 
 ---
 ## 2026-12-02: release 0.2.1
