@@ -659,7 +659,8 @@ func primaryServers(nodes []Node, except string) []string {
 // off, and its lease fences it.
 func (sc *stepCtx) ensureFrozen(ctx context.Context) error {
 	r := sc.r
-	// A server that the tracker calls dead needs no freeze, and its dial is not waited for: its lease fences it.
+	// A server that the tracker calls dead needs no freeze, and its dial is not waited for: its lease fences it (a dead server that is still
+	// reachable is not frozen: see deadServer for what that costs).
 	if r.deadServer(ctx, sc.old()) {
 		return nil
 	}
@@ -2038,6 +2039,13 @@ func (sc *stepCtx) oldUnfreeze(ctx context.Context) error {
 // suspect, unknown or slow is not dead: it is asked as before, and the lease fence of the old primary still decides what is
 // safe. Asking a dead server costs the whole dial (a host that drops packets holds the connection until the kernel gives up),
 // and every step of the task would pay it again; the answer is known ("it does not answer").
+//
+// The cost of this: a server that the tracker calls dead but that is still reachable (for example one that only the leader and the majority stopped hearing, while its
+// host answers somebody) is neither frozen nor stopped by the task. Its primary is then fenced by the lease only, and a
+// holder that still renews the lease keeps takeFence from getting it: the failover waits (bounded, then stops with lease_still_held) instead of
+// moving the group. That is a loss of availability, not of safety: nothing is promoted while the old holder holds the lease. The calls to such a
+// server that are not skipped here (Demote of the last-resort check, Unfreeze, State after the promotion, LeaseSettings of a member that is not
+// dead for every other member) cost at most one dial timeout each and are not repeated against a server the tracker calls dead.
 func (r *Runner) deadServer(ctx context.Context, server string) bool {
 	return server != r.Plan.Self() && r.Plan.Live(ctx, server) == "dead"
 }

@@ -271,6 +271,14 @@ connection that is not made after 5 s (`peerclient` dial timeout), and the prefl
 at once as for a server that does not answer (fix of 2026-12-02; before it a vanished server held every call for the kernel's connect
 timeout, three times over, and the task began about 14 min after the decision). The lease of OLD still decides when F3 may take it.
 
+The cost, stated: a server that the liveness view calls `dead` but that is still reachable is neither frozen nor stopped by the task
+(F1 and F2 skip it), so its primary is fenced by the lease alone, and an old holder that still renews its lease keeps F3 from getting it:
+the task then waits and stops with `lease_still_held` (section F3) instead of moving the group. That is a loss of availability, never of
+safety: nothing is promoted while the old holder holds the lease. The calls that are not skipped (the last-resort demote, the unfreeze,
+the state after the promotion) cost at most one dial timeout of 5 s each and are not repeated against a dead server.
+
+A cluster of two servers has no majority of silences once one of them is dead, so the age of the check is not corrected there (section
+2.6, F3-03): a vanished server of a two-server cluster still pauses the task for an operator, as before this change.
 ### 2.6 Asynchronous durability and a standby that is behind
 
 What can be lost. A primary acknowledges a commit to a client after its own flush when the database's
@@ -1020,7 +1028,7 @@ last is F4's rule).
    pure function of its inputs (unit test).
 
 **Verdict** (section 2.6): `none` when every ready standby was read, the best is NEW, and the group streamed a
-synchronous standby at a check younger than 30 s or every database of the group is `async` (the age of the check is its age at the last contact of a majority of the members with OLD's server, not its age now: decided by the owner on 2026-12-02, so that a server that vanished is judged like one that crashed; see F3-03); `asyncOnly` when
+synchronous standby at a check younger than 30 s or every database of the group is `async` (the age of the check is lowered by what a majority of the members have not heard of OLD's server beyond the lease and its margin, so that a server that vanished is judged like one that crashed: decided by the owner on 2026-12-02; see F3-03); `asyncOnly` when
 the same holds but some database of the group is not `async` and the loss is therefore only of the
 asynchronous commits; `possible` when the group ran without its synchronous standby or the target is behind
 the best; `unknown` when a ready standby could not be read. The databases of the group and their durability
@@ -2428,10 +2436,11 @@ not built.
 **The verdict about lost writes (F3-03).** The time in which the old primary was not observed is
 is taken only from the silence that a majority of the members share; the leader asks the other members. A leader
 that alone lost the old server no longer concludes "none". Decided by the owner on 2026-12-02: the age of the last
-check that the verdict reads is its age at the last contact of that majority with the old primary's server (the age now minus
-that silence), without the lease and its margin that the first version added back; the guard is otherwise as strict as before (a
+check that the verdict reads is lowered by what that majority has not heard of the old primary's server beyond the lease and its
+margin (the check is aged to the last moment the old primary could have acted while cut off: about 7 s for its own fence and 13 s for
+the lease), so the guard is as strict as before (a
 group that did not stream a synchronous standby at its last check is still `possible`). A server that vanished is judged like
-one that crashed, and the automatic failover completes without an operator when the check was current at the last contact.
+one that crashed, and the automatic failover completes without an operator when the check was current when the server went quiet. The silences are asked of the other members in parallel under one deadline of 5 s, and the age is taken after the answers are in, so the time the questions took is never missing from it.
 
 **A failover and a change of the databases exclude each other (F3-04).** The preflight checks that
 the old primary is in the catalog of every database. A failover is refused while a database is
