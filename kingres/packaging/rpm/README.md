@@ -89,7 +89,7 @@ extensions (`-std=gnu17` in `extbuild/abi.go`: the debug information names `bool
 | Provides | `kingres`, `kingres-pg-major = 18` | `kingres`, `kingres-pg-major = 19` |
 | Conflicts with | `kingres-pg19` | `kingres-pg18` |
 
-`<version>` is `kingres_version` of `meson.build` (`0.2.2`; a `-` in it becomes `~`, so `0.2.2-rc1` is
+`<version>` is `kingres_version` of `meson.build` (set in the commit that is tagged, for example `0.2.2`; a `-` in it becomes `~`, so `0.2.2-rc1` is
 `0.2.2~rc1` and sorts before `0.2.2`); `<revision>` is the RPM release number (1 for the first build of a
 version, `--revision N`), followed by the dist tag of the target (`.el9`, `.el10`, `.fc44`, `.fc45`). The package of one target is
 not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.2.2-1.el9` and `kingres-pg18-0.2.2-1.fc45` are

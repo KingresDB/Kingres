@@ -58,7 +58,6 @@ flow_init_cluster() {
     esac
 }
 
-
 # The sleep of flow_login between two tries (a function so that a test can replace it).
 flow_sleep() { sleep "$1"; }
 
@@ -95,6 +94,7 @@ flow_login() {
         return 1
     fi
 }
+
 # wait_for DESCRIPTION SECONDS COMMAND...
 wait_for() {
     local what="$1" secs="$2"

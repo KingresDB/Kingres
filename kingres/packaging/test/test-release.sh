@@ -484,7 +484,7 @@ tg reset -q --hard "${c18}"
 note "the date and the marker of an unreleased version"
 release "${good_args[@]}" --out "${run}/o16a" --dry-run
 if [ "${rc}" -eq 0 ] && has "PASS  kingres-18: the CHANGELOG heading of ${version} is '## \[${version}\] - ${today}'" && has "PASS  kingres-19: the CHANGELOG heading of ${version} is"; then pass "a dated heading equal to the date passes on both commits"; else fail "dated heading: rc ${rc}"; fi
-if has "PASS  kingres-18: no README file or install page says 'not released yet'" && has "PASS  kingres-19: no README file or install page says 'not released yet'"; then pass "no marker passes on both commits"; else fail "no marker: rc ${rc}"; fi
+if has "PASS  kingres-18: no README file, install page or release notes heading says ${version} is 'not released yet'" && has "PASS  kingres-19: no README file, install page or release notes heading says ${version} is 'not released yet'"; then pass "no marker passes on both commits"; else fail "no marker: rc ${rc}"; fi
 refuses "a --date that is not the date of the CHANGELOG heading" "kingres-18: the CHANGELOG heading of ${version} is '## \[${version}\] - ${today}', expected '## \[${version}\] - 2026-11-30'" "${good_args[@]}" --date 2026-11-30 --out "${run}/o16b" --dry-run
 sed -i "s/^## \[${version}\] - ${today}\$/## [${version}] - not released/" "${repo}/kingres/CHANGELOG.md"
 tg commit -q -a -m "kingres-18 with an undated heading"
@@ -498,6 +498,7 @@ tg commit -q -m "kingres-19 with a README that says not released yet"
 c19_readme="$(tg rev-parse HEAD)"
 tg checkout -q kingres-18
 refuses "a README.md that says not released yet (kingres-19)" "kingres-19: README.md still says 'not released yet'" --version "${version}" --commit18 "${c18}" --commit19 "${c19_readme}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16d" --dry-run
+if ! has "PASS  kingres-19: no README file"; then pass "no PASS line for the marker check of kingres-19 after its README was refused"; else fail "a PASS line for the marker check follows the FAIL of kingres-19"; fi
 tg checkout -q kingres-19
 tg reset -q --hard "${c19}"
 tg checkout -q kingres-18
@@ -507,6 +508,23 @@ tg add kingres/docs/guide/install.md
 tg commit -q -m "kingres-18 with an install page that says not released yet"
 c18_install="$(tg rev-parse HEAD)"
 refuses "an install page that says not released yet (kingres-18)" "kingres-18: kingres/docs/guide/install.md still says 'not released yet'" --version "${version}" --commit18 "${c18_install}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16e" --dry-run
+if ! has "PASS  kingres-18: no README file"; then pass "no PASS line for the marker check of kingres-18 after its install page was refused"; else fail "a PASS line for the marker check follows the FAIL of kingres-18"; fi
+tg reset -q --hard "${c18}"
+mkdir -p "${repo}/kingres/docs/dev"
+printf '## The patch release 0.1.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md"
+tg add kingres/docs/dev/releases.md
+tg commit -q -m "kingres-18 with a releases.md heading that says not released"
+c18_rel="$(tg rev-parse HEAD)"
+refuses "a heading of releases.md that says the version is not released (kingres-18)" "kingres-18: a heading of kingres/docs/dev/releases.md still says '(not released)' of ${version}" --version "${version}" --commit18 "${c18_rel}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16f" --dry-run
+if ! has "PASS  kingres-18: no README file"; then pass "no PASS line for the marker check of kingres-18 after the releases.md heading was refused"; else fail "a PASS line follows the FAIL of the releases.md heading"; fi
+tg reset -q --hard "${c18}"
+printf 'The pgvector support of 0.9.0 is not released yet; this is 0.1.0 (2026-12-01).\n' >"${repo}/README.md"
+printf '## The patch release 0.9.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md" 2>/dev/null || { mkdir -p "${repo}/kingres/docs/dev"; printf '## The patch release 0.9.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md"; }
+tg add README.md kingres/docs/dev/releases.md
+tg commit -q -m "kingres-18 where another version is not released yet"
+c18_other="$(tg rev-parse HEAD)"
+release --version "${version}" --commit18 "${c18_other}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16g" --dry-run
+if has "PASS  kingres-18: no README file, install page or release notes heading says ${version} is 'not released yet'"; then pass "another version that is not released yet does not stop the marker check"; else fail "another version stopped the marker check"; fi
 tg reset -q --hard "${c18}"
 note "identity, key and date"
 # no committer identity: neither in the environment nor in any configuration

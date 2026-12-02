@@ -390,7 +390,7 @@ fi
 # ---- gate 6c: the date and the "not released yet" marker of each tagged commit ---------------------------------
 # The date of a release is set by hand in the commit that is tagged (releases.md); 0.2.2 was tagged with the heading and the README files
 # still "not released". Both commits are checked: the heading of the version in the CHANGELOG must be exactly "## [<version>] - <--date>"
-# (a heading without a date, or with another date, is refused), and the README files and the install page must not say "not released yet".
+# (a heading without a date, or with another date, is refused), and the README files and the install page must not say "<version> ... not released yet" on one line.
 for m in 18 19; do
     actual="actual${m}"
     sha="${!actual}"
@@ -404,13 +404,25 @@ for m in 18 19; do
     else
         gate_fail "kingres-${m}: the CHANGELOG heading of ${version} is '${heading:-missing}', expected '${expected_heading}' (--date): set the date by hand in the commit that is tagged"
     fi
+    # a line that names this version and says "not released yet" (another version, or a feature, may be unreleased); a heading of
+    # the developer release notes of this version that says "(not released)"
+    bad=0
+    vre="${version//./\.}"
     for f in README.md kingres/README.md kingres/docs/guide/README.md kingres/docs/guide/install.md; do
         f_text="$(g show "${sha}:${f}" 2>/dev/null || true)"
-        if grep -qi 'not released yet' <<<"${f_text}"; then
-            gate_fail "kingres-${m}: ${f} still says 'not released yet': set the date by hand in the commit that is tagged"
+        if grep -qi "${vre}.*not released yet" <<<"${f_text}"; then
+            gate_fail "kingres-${m}: ${f} still says 'not released yet' of ${version}: set the date by hand in the commit that is tagged"
+            bad=1
         fi
     done
-    gate_pass "kingres-${m}: no README file or install page says 'not released yet'"
+    f_text="$(g show "${sha}:kingres/docs/dev/releases.md" 2>/dev/null || true)"
+    if grep -qE "^#+ .*${vre}.*\(not released" <<<"${f_text}"; then
+        gate_fail "kingres-${m}: a heading of kingres/docs/dev/releases.md still says '(not released)' of ${version}: set the date by hand in the commit that is tagged"
+        bad=1
+    fi
+    if [ "${bad}" -eq 0 ]; then
+        gate_pass "kingres-${m}: no README file, install page or release notes heading says ${version} is 'not released yet'"
+    fi
 done
 
 # ---- gate 6b: the targets of the RPM -------------------------------------------
