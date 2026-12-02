@@ -303,9 +303,11 @@ func (f *riFixture) end(kind string, in RestoreEndInput) task.Task {
 	f.t.Helper()
 	ctx := context.Background()
 	if kind == KindRestoreRollback && in.RestoreTaskID != 0 {
-		// as the service does: the paused restore is ended first, which frees the subject
-		if err := f.starter.CancelPaused(ctx, in.RestoreTaskID); err != nil {
-			f.t.Fatal(err)
+		// as the service does: the paused restore is ended first, which frees the subject (a task that an earlier rollback ended is left)
+		if cur, err := f.starter.TaskOf(ctx, in.RestoreTaskID); err == nil && cur.State == task.Paused {
+			if err := f.starter.CancelPaused(ctx, in.RestoreTaskID); err != nil {
+				f.t.Fatal(err)
+			}
 		}
 	}
 	tk, err := f.starter.Start(ctx, kind, SubjectRestoreType, SubjectRestoreID, in, "alice")

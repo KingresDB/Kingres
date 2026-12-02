@@ -99,7 +99,7 @@ func TestABucketTakesItsKeysAndIsAdoptedWithThem(t *testing.T) {
 		t.Fatalf("%+v %v", tk, err)
 	}
 	in := rec.got[0].input.(jobs.CredentialsInput)
-	if in.RepositoryID != id || in.Generation != 2 {
+	if in.RepositoryID != id || in.Generation != 1 {
 		t.Fatalf("the task input: %+v", in)
 	}
 	if !fake.Has(repo.IdentityKey) {
@@ -111,7 +111,7 @@ func TestABucketTakesItsKeysAndIsAdoptedWithThem(t *testing.T) {
 	}
 	creds := got["credentials"].(map[string]any)
 	servers := creds["servers"].([]map[string]any)
-	if creds["generation"] != int64(2) || creds["fingerprint"] == "" || creds["changedBy"] != "tester" || len(servers) != 2 || servers[0]["state"] != "ok" || servers[1]["state"] != "missing" || got["credentialsMissing"] != true {
+	if creds["generation"] != int64(1) || creds["fingerprint"] == "" || creds["changedBy"] != "tester" || len(servers) != 2 || servers[0]["state"] != "ok" || servers[1]["state"] != "missing" || got["credentialsMissing"] != true {
 		t.Fatalf("what the repository shows of its keys: %v", got["credentials"])
 	}
 
@@ -132,7 +132,7 @@ func TestABucketTakesItsKeysAndIsAdoptedWithThem(t *testing.T) {
 	}
 	// the sealed file opens on this server and holds what was given
 	c, gen, err := (credstore.Store{Dir: dataDir}).Get(id)
-	if err != nil || gen != 2 || c.SecretAccessKey != fake.Secret {
+	if err != nil || gen != 1 || c.SecretAccessKey != fake.Secret {
 		t.Fatalf("%d %v", gen, err)
 	}
 	// a repository that is a directory has no keys, and one that does not exist is not found
@@ -497,10 +497,11 @@ func TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups(t *testing.T
 	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.backup_repository SET state = 'ready', cluster_default = true`); err != nil {
 		t.Fatal(err)
 	}
+	before := len(rec.got) // the creation sent the public key to the servers
 	if _, _, err := s.ExpireBackups(ctx, id, true, "t"); !errors.Is(err, service.ErrCredentialsMissing) {
 		t.Errorf("the plan of an expiry: %v", err)
 	}
-	if _, _, err := s.ExpireBackups(ctx, id, false, "t"); !errors.Is(err, service.ErrCredentialsMissing) || len(rec.got) != 0 {
+	if _, _, err := s.ExpireBackups(ctx, id, false, "t"); !errors.Is(err, service.ErrCredentialsMissing) || len(rec.got) != before {
 		t.Errorf("an expiry: %v (tasks %d)", err, len(rec.got))
 	}
 	g := 0

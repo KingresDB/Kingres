@@ -8,7 +8,13 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Fixed
+
+- **Phase 22 (backup and restore), the findings of the independent review of 2026-12-02** (nothing of the phase is released, so the format of an encrypted object, migrations 0090 and 0091 and the contract 0.42.0 changed in place): every object of a shared-key repository has a key of its own (HKDF of the repository key with a random salt, the repository and the path), so that two objects never meet under one key and one nonce; a rollback, a resume and a takeover of a restore act only on a paused task, and the rollback ends it first and shares its subject; `backup.restore.rollback` is in the exclusion matrix; an object of an S3 repository that went by parts has its digest too (verification and the check at the read work on a real store); new access keys are tried through a store before they are sealed, so a wrong key no longer replaces the keys that work; a restore of a cluster holds the clients out of the restored instances until it ends; a rollback of a cluster asks every host whether its instance was promoted before it moves a directory, and the promotion mark must reach every server; a rollback that is repeated releases the archive that it left held; a swap that stopped between its two renames is finished; sequences are raised in their own direction and inside their limits and the sequences of the database `postgres` are raised too; a restore to a time or to the end of the archive starts from a backup on the path to the newest timeline; the key of a server and the state of a restore are written through a synced file of their own; the segments that an abandoned archive drops are counted in a file that is only appended to; a fetch of the archive is bounded by the size it recorded; the directories of a backup record are cleaned.
+
+### Changed
+
+- **`expireBackups` needs `kingres_admin`** (REST contract 0.42.0, `kingres-cli backup expire`, the console): it deletes backups and WAL for good. A table or a database is restored by a person who is not `kingres_admin` only when the role can read the object now. A repository that is encrypted to a public key refuses the expiry, the verification and the planning of a restore with 409 `credentials_missing` (no server holds the private key; a known limit, see the limitations).
 
 ## [0.2.1] - not released
 

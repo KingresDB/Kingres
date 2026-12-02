@@ -977,7 +977,7 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
         c,
         'backup.restore.rollback',
         'cluster',
-        'backup-restore-end',
+        'backup-restore',
         ['Put the old data directories back and start the old instances'],
         () => {
           r.state = 'rolledBack'
@@ -998,7 +998,7 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
         c,
         'backup.restore.cleanup',
         'cluster',
-        'backup-restore-end',
+        'backup-restore',
         ['Remove the old data directories'],
         () => {
           r.report = { ...(r.report ?? {}), oldDirectories: [] }
