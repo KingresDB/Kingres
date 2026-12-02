@@ -6,6 +6,24 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
+## 2026-12-02 (branch kingres-18-0.2): the preparation of release 0.2.2
+
+### What was done
+
+- **The maintenance branches.** `kingres-18-0.2` was cut from the tag `kingres-0.2.1-pg18` and carries the 13 commits of the main line that matter to a running 0.2.1 cluster (the writer lock of the managed settings, the port-clash detection from the log directory, `pg_read_server_logs`, the job count of the image and package builds, the clean-cache fix of the image build, test-only changes), the version commit, and now the failover fix of a vanished server taken from `kingres-18` commit by commit with `-x`: the dial timeout of the peer client and the Lost hook, the skip of a dead server in the check, the freeze and the stop, the age of the verdict, the cluster tests of a vanished server, and the review fix (lease and margin kept, the age taken after the silences, the silences gathered in parallel). The code and test parts of the commit that states the cost of skipping a dead server came with a hand merge; the design text of `ha-phase5-part2.md` is the text of `kingres-18`, and ADR 0060 with its line in the ADR index is added (the tag of 0.2.1 had neither). `kingres-19-0.2` is the version line plus a sync from `kingres-18-0.2` made as the project does (remove the KingresDB paths, then check them out, so deletions carry over; the per-path diff against the source is empty).
+- **The texts.** CHANGELOG `[0.2.2]` has the failover item under Fixed (with the two-server limit and the cost of a server that is called dead but still reachable); the limitations page says the same in its high-availability part; the upgrade guide has the step for the failover fix in "From 0.2.1 to 0.2.2"; `docs/dev/releases.md` names the fix in "The patch release 0.2.2". The known issue of the vanished server is not on these branches (it was written on `kingres-18` after the cut), so there is nothing to remove here.
+- **Released files.** `git diff kingres-0.2.1-pg18 -- '*.sql'` is empty (no released SQL script or migration file changed), and the sections `[0.2.1]` and below of the CHANGELOG are byte-identical to the tag.
+
+### How it was verified
+
+- The gate of 0.2.2 ran on both majors on the commits that the record of the final checks names (the failover cluster suites with the two vanish tests, the instance, standby and settings packages, the packages of every target and the image on a clean cache, the rolling upgrade from the published 0.2.1 images, `test-release.sh` and `test-modes.sh`); the record and its counts are kept with the release record.
+
+### Needs-verification items
+
+- The date of 0.2.2 is not set: it is set by hand in the commit that is tagged.
+- The tags are made by the release script; nothing is pushed or tagged by this preparation.
+
+---
 ---
 ## 2026-12-02: release 0.2.1
 
