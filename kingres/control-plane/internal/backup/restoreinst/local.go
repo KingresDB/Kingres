@@ -249,6 +249,9 @@ func LocalRollback(ctx context.Context, dataDir string, rs *Restorer, inst Local
 				if err := rs.DropRestored(p); err != nil {
 					return rep, err
 				}
+				if err := rs.ReleaseHeldArchive(ctx, p, lin, true); err != nil {
+					return rep, fmt.Errorf("releasing the archive of instance %d: %w", l.ID, err)
+				}
 				continue
 			}
 			if err := rs.Rollback(ctx, p, lin, true); err != nil {

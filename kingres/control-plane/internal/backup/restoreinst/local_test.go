@@ -37,11 +37,17 @@ type fakeServer struct {
 	hold    map[int]bool
 	staged  []string
 	failOn  int // an instance whose start fails once
+	// archHeld is the instances whose archive is staged held; failStage is an instance whose next staging fails
+	archHeld  map[int]bool
+	failStage int
 }
+
+// ArchiveHeld implements the optional part of the Host that says whether the archive of an instance is held.
+func (f *fakeServer) ArchiveHeld(id int) (bool, error) { return f.archHeld[id], nil }
 
 func newFakeServer(t *testing.T) *fakeServer {
 	root := t.TempDir()
-	f := &fakeServer{t: t, root: root, dataDir: filepath.Join(root, "kingresd"), roles: map[int]string{}, groupOf: map[int]int{}, marks: map[int]int64{}, running: map[int]bool{}, hold: map[int]bool{}}
+	f := &fakeServer{t: t, root: root, dataDir: filepath.Join(root, "kingresd"), roles: map[int]string{}, groupOf: map[int]int{}, marks: map[int]int64{}, running: map[int]bool{}, hold: map[int]bool{}, archHeld: map[int]bool{}}
 	if err := os.MkdirAll(f.dataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +111,11 @@ func (f *fakeServer) Conn(context.Context, int) (*pgx.Conn, error) {
 	return nil, errors.New("no session in this test")
 }
 func (f *fakeServer) StageArchive(_ context.Context, id int, lin repo.Lineage, state string, _ bool) error {
+	if f.failStage == id {
+		f.failStage = 0
+		return errors.New("the state file could not be written")
+	}
+	f.archHeld[id] = state == "hold"
 	f.staged = append(f.staged, fmt.Sprintf("%d:%d/%s:%s", id, lin.GroupID, lin.SystemIdentifier, state))
 	return nil
 }
@@ -426,5 +437,70 @@ func TestLocalRollbackOfAnInstanceThatHadNoOldDirectory(t *testing.T) {
 	}
 	if _, ok, _ := restorestate.ReadMarker(f.dataDir); ok {
 		t.Fatal("the marker is still there")
+	}
+}
+
+// M2 of the review: a rollback that was cut short after the old directory was back, before the archive was released, is run again on a data directory that is the old one
+// already; the archive that the swap held is released then.
+func TestLocalRollbackReleasesTheArchiveThatAnEarlierRunLeftHeld(t *testing.T) {
+	f := swappedServer(t)
+	f.archHeld[2] = true // the swap staged it held
+	f.failStage = 2
+	if _, err := f.run(ok9()); err == nil {
+		t.Fatal("a staging that fails must fail the run")
+	}
+	if got := f.read(filepath.Join(f.pgdata(2), "which")); got != "old" || !f.archHeld[2] {
+		t.Fatalf("after the cut run: directory %q, archive held %v", got, f.archHeld[2])
+	}
+	if _, err := f.run(ok9()); err != nil {
+		t.Fatal(err)
+	}
+	if f.archHeld[2] {
+		t.Fatal("the archive of instance 2 is still held after the run was repeated")
+	}
+}
+
+// M3 of the review: a swap that stopped between its two renames (the old directory aside, the restored one not in place) is finished by a repeat, and the state that says there
+// was no old directory is written before the restored one is moved in.
+func TestSwapFinishesARenameThatWasCutShort(t *testing.T) {
+	f := newFakeServer(t)
+	f.roles[4], f.groupOf[4] = "primary", 0
+	f.write(filepath.Join(f.pgdata(4)+".before-restore-9", "which"), "old")
+	f.write(filepath.Join(f.pgdata(4)+".restore-9", "which"), "new")
+	f.write(filepath.Join(f.root, "i4", "restore-9.json"), "{}")
+	p := restoreinst.Params{InstanceID: 4, RestoreID: 9}
+	if err := f.restorer().Swap(context.Background(), p, repo.Lineage{GroupID: 0, SystemIdentifier: "sys0"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.read(filepath.Join(f.pgdata(4), "which")); got != "new" {
+		t.Fatalf("the restored directory is not in place: %q", got)
+	}
+	if got := f.read(filepath.Join(f.pgdata(4)+".before-restore-9", "which")); got != "old" {
+		t.Fatalf("the old directory is not kept: %q", got)
+	}
+	if !f.archHeld[4] {
+		t.Fatal("the archive was not staged held")
+	}
+	// all three at once is not repeated by guess
+	f.write(filepath.Join(f.pgdata(4)+".restore-9", "which"), "again")
+	if err := f.restorer().Swap(context.Background(), p, repo.Lineage{}); err == nil {
+		t.Fatal("a swap with three directories was repeated by guess")
+	}
+}
+
+func TestSwapOfAnInstanceWithoutADataDirectoryRecordsItBeforeTheRename(t *testing.T) {
+	f := newFakeServer(t)
+	f.roles[6], f.groupOf[6] = "primary", 0
+	f.write(filepath.Join(f.pgdata(6)+".restore-9", "which"), "new")
+	sp := filepath.Join(f.root, "i6", "restore-9.json")
+	f.write(sp, "{}")
+	if err := f.restorer().Swap(context.Background(), restoreinst.Params{InstanceID: 6, RestoreID: 9}, repo.Lineage{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.read(sp); !strings.Contains(got, "noOld") {
+		t.Fatalf("the state does not say that there was no old directory: %s", got)
+	}
+	if got := f.read(filepath.Join(f.pgdata(6), "which")); got != "new" {
+		t.Fatalf("%q", got)
 	}
 }

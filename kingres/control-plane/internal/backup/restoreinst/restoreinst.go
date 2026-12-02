@@ -118,11 +118,24 @@ func readState(path string) (state, error) {
 
 func writeState(path string, s state) error {
 	b, _ := json.MarshalIndent(s, "", "  ")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// a temporary file of its own name, synced before it is renamed: two writers never share one, and a crash leaves the old state or the new, never a cut one
+	tf, err := os.CreateTemp(filepath.Dir(path), ".restore-state-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer func() { _ = os.Remove(tf.Name()) }()
+	if _, err := tf.Write(b); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if err := tf.Sync(); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if err := tf.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tf.Name(), path)
 }
 
 var lsnOption = regexp.MustCompile(`^recovery_target_lsn=([0-9A-Fa-f]+/[0-9A-Fa-f]+)$`)
@@ -181,7 +194,13 @@ func (r *Restorer) Swap(ctx context.Context, p Params, lin repo.Lineage) error {
 	noOld := false
 	switch {
 	case restErr == nil && beforeErr == nil:
-		return fmt.Errorf("both %s and %s exist: a swap that was cut short is not repeated by guess", filepath.Base(restoring), filepath.Base(before))
+		if _, derr := os.Stat(data); derr == nil {
+			return fmt.Errorf("%s, %s and the data directory all exist: a swap that was cut short is not repeated by guess", filepath.Base(restoring), filepath.Base(before))
+		}
+		// the old directory was moved aside and the restored one was not moved in yet: the swap is finished
+		if err := os.Rename(restoring, data); err != nil {
+			return err
+		}
 	case restErr == nil:
 		if _, derr := os.Stat(data); derr == nil {
 			if err := os.Rename(data, before); err != nil {
@@ -189,6 +208,10 @@ func (r *Restorer) Swap(ctx context.Context, p Params, lin repo.Lineage) error {
 			}
 		} else {
 			noOld = true
+			// written before the restored directory is moved in, so that a rollback after a stop at any point knows there is no old directory to put back
+			if err := markNoOld(sp); err != nil {
+				return err
+			}
 		}
 		if err := os.Rename(restoring, data); err != nil {
 			return err
@@ -202,15 +225,7 @@ func (r *Restorer) Swap(ctx context.Context, p Params, lin repo.Lineage) error {
 		}
 		return ErrNotPrepared
 	}
-	if noOld {
-		// written before the staging, so that a rollback after a failure of the staging knows there is no old directory to put back
-		if st, rerr := readState(sp); rerr == nil && !st.NoOld {
-			st.NoOld = true
-			if err := writeState(sp, st); err != nil {
-				return err
-			}
-		}
-	}
+	_ = noOld
 	return r.Host.StageArchive(ctx, p.InstanceID, lin, archive.StateHold, false)
 }
 
@@ -393,9 +408,9 @@ func (r *Restorer) Rollback(ctx context.Context, p Params, lin repo.Lineage, sum
 		return nil
 	}
 	if _, err := os.Stat(before); err != nil {
-		// nothing was swapped: the data directory is the old one
+		// nothing was swapped, or an earlier run put the old directory back: the data directory is the old one
 		_ = os.RemoveAll(restoring)
-		return nil
+		return r.ReleaseHeldArchive(ctx, p, lin, summarize)
 	}
 	if _, err := os.Stat(data); err == nil {
 		if err := os.Rename(data, data+".failed-restore-"+strconv.Itoa(p.RestoreID)); err != nil {
@@ -406,6 +421,25 @@ func (r *Restorer) Rollback(ctx context.Context, p Params, lin repo.Lineage, sum
 		return err
 	}
 	// the archive of the old instance is what it was before the swap held it
+	return r.Host.StageArchive(ctx, p.InstanceID, lin, archive.StateActive, summarize)
+}
+
+// archiveHolder is a Host that can say whether the archive of an instance is held (the state file says hold).
+type archiveHolder interface {
+	ArchiveHeld(id int) (bool, error)
+}
+
+// ReleaseHeldArchive stages the archive of an instance active again when its state file says hold. A rollback that was cut short after the old directory was back but before the
+// archive was released is run again on a data directory that is the old one already, and without this the archive of the instance would stay held for ever.
+func (r *Restorer) ReleaseHeldArchive(ctx context.Context, p Params, lin repo.Lineage, summarize bool) error {
+	h, ok := r.Host.(archiveHolder)
+	if !ok {
+		return nil
+	}
+	held, err := h.ArchiveHeld(p.InstanceID)
+	if err != nil || !held {
+		return err
+	}
 	return r.Host.StageArchive(ctx, p.InstanceID, lin, archive.StateActive, summarize)
 }
 
@@ -452,4 +486,17 @@ func (r *Restorer) OldSize(p Params) (int64, error) {
 		return 0, nil
 	}
 	return n, err
+}
+
+// markNoOld records in the state of the restore that the instance had no data directory before it, once.
+func markNoOld(sp string) error {
+	st, err := readState(sp)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || st.NoOld {
+		return err
+	}
+	st.NoOld = true
+	return writeState(sp, st)
 }

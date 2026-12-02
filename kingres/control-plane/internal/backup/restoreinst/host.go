@@ -78,5 +78,17 @@ func (h *ManagerHost) StageArchive(ctx context.Context, id int, lin repo.Lineage
 	return h.Manager.SetBackupAccess(id, true)
 }
 
+// ArchiveHeld says whether the state file of the archive of the instance says hold.
+func (h *ManagerHost) ArchiveHeld(id int) (bool, error) {
+	st, err := archive.ReadState(archive.StatePath(h.StateDir, false, id))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return st.State == archive.StateHold, nil
+}
+
 // RestoreStatePath is where the restore command's state file of restore id lies (the engine writes it; Cleanup of the task removes it).
 func RestoreStatePath(dataDir string, id int) string { return archive.StatePath(dataDir, true, id) }
