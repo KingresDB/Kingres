@@ -463,7 +463,7 @@ func (a *Agent) provedStandby(ctx context.Context, id int, unfinished bool) erro
 	if !exists || !r.IsStandby() {
 		return fmt.Errorf("%w: its role file does not say standby", ErrNotProvedStandby)
 	}
-	up, err := a.mgr().Running(ctx, id)
+	up, err := a.mgr().RunningOrUnfinishedCopy(ctx, id)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotProvedStandby, err)
 	}

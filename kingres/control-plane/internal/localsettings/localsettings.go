@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -63,7 +64,8 @@ const (
 // Instances is what the settings need from the instance manager.
 type Instances interface {
 	Settings(id int) (instance.ManagedSettings, error)
-	WriteManaged(id int, s instance.ManagedSettings) error
+	// Modify changes the fields it names under the lock of the managed settings, so that a field that another writer set meanwhile is kept.
+	Modify(id int, f func(*instance.ManagedSettings) error) error
 	PostmasterToken(id int) string
 }
 
@@ -369,17 +371,10 @@ func (m *Manager) Update(ctx context.Context, body []byte) (api.LocalSettings, e
 	if perr2 != nil {
 		return api.LocalSettings{}, perr2
 	}
-	var next instance.ManagedSettings
-	changed := false
-	if plan == nil {
-		next = quotaPlain(p, cur, &changed)
-	} else {
-		next = cur
-	}
-	if p.logDir != nil && *p.logDir != cur.LogDirectory {
-		next = withLogDirectory(next, *p.logDir)
-		changed = true
-	}
+	// A change that the settings already show is not written at all. On the plain path the quota is written here; on the staged path the quota went
+	// to the stage and only the log directory is written.
+	quotaPlainChange := plan == nil && p.quota != nil && *p.quota != Quota(cur)
+	changed := quotaPlainChange || (p.logDir != nil && *p.logDir != cur.LogDirectory)
 	if plan != nil {
 		if err := m.stage(plan); err != nil {
 			return api.LocalSettings{}, err
@@ -387,7 +382,22 @@ func (m *Manager) Update(ctx context.Context, body []byte) (api.LocalSettings, e
 	}
 	newSt := m.st
 	if changed {
-		if err := m.o.Instances.WriteManaged(m.o.InstanceID, next); err != nil {
+		// Only the fields this change names are written, on the settings as they are now: a field that another writer set meanwhile stays.
+		err := m.o.Instances.Modify(m.o.InstanceID, func(s *instance.ManagedSettings) error {
+			if quotaPlainChange && *p.quota != Quota(*s) {
+				s.MemoryMegabytes = *p.quota
+				s.Extra = maps.Clone(s.Extra)
+				// The derived settings replace the ones the setup wrote into Extra.
+				for k := range instance.MemorySettings(*p.quota) {
+					delete(s.Extra, k)
+				}
+			}
+			if p.logDir != nil && *p.logDir != s.LogDirectory {
+				s.LogDirectory = *p.logDir
+			}
+			return nil
+		})
+		if err != nil {
 			_ = m.unstage(plan)
 			return api.LocalSettings{}, fmt.Errorf("writing the managed configuration: %w", err)
 		}

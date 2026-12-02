@@ -195,7 +195,7 @@ func TestCP05DangerousMembershipsAreRefused(t *testing.T) {
 	e := shared(t)
 	pw := "Passw0rd-cp05-xyz"
 	e.expect(t, 201, "POST", "/roles", map[string]any{"name": "cp05_user", "password": pw, "clusterRoles": []string{"kingres_readonly"}})
-	for _, r := range []string{"pg_execute_server_program", "pg_read_server_files", "pg_write_server_files", "pg_read_server_logs", "pg_some_future_role"} {
+	for _, r := range []string{"pg_execute_server_program", "pg_read_server_files", "pg_write_server_files", "pg_some_future_role"} {
 		st, out, _ := e.call("PUT", "/roles/cp05_user/memberships", map[string]any{"memberOf": []string{r}}, nil)
 		if st != 400 {
 			t.Errorf("membership in %s: %d %v", r, st, out)

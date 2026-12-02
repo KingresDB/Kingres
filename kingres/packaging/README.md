@@ -283,8 +283,10 @@ data directory of one major does not start under the other.
 
 The image build compiles with every CPU of the machine. On a machine that is shared,
 `KINGRES_IMAGE_JOBS=8 kingres/packaging/docker/build-image.sh --rev kingres-18` holds it to 8 jobs (the build
-argument `JOBS` of `docker/Dockerfile`, the same as `KINGRES_RPM_JOBS` for `rpm/build-rpm.sh`); a plain
-`docker build` without it uses every CPU, as before.
+argument `JOBS` of `docker/Dockerfile`, the same as `KINGRES_RPM_JOBS` for `rpm/build-rpm.sh`). The value reaches the
+compile of PostgreSQL and KingresDB and the build of the bundled extensions (pgvector, pg_cron, pgaudit: `build.sh --jobs`
+gives it to `extensions/build-all.sh --jobs`, which gives it to every `build-extension.sh`); a plain `docker build`
+without it uses every CPU, as before.
 
 - Labels: `org.opencontainers.image.version` (`0.1.0-pg18`),
   `org.opencontainers.image.licenses` (`AGPL-3.0-only AND PostgreSQL`),

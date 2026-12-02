@@ -254,30 +254,6 @@ func (m *Manager) unstage(plan *stagePlan) error {
 	return errors.Join(errs...)
 }
 
-// quotaPlain is the plain path of a quota change (as in 0.2.0): the managed settings with the new quota, the lines the setup wrote for the memory
-// settings dropped so that the derived values apply. It changes only MemoryMegabytes and the memory keys of Extra; changed says whether it did.
-func quotaPlain(p parsed, cur instance.ManagedSettings, changed *bool) instance.ManagedSettings {
-	next := cur
-	next.Extra = map[string]string{}
-	for k, v := range cur.Extra {
-		next.Extra[k] = v
-	}
-	if p.quota != nil && *p.quota != Quota(cur) {
-		next.MemoryMegabytes = *p.quota
-		for k := range instance.MemorySettings(*p.quota) {
-			delete(next.Extra, k)
-		}
-		*changed = true
-	}
-	return next
-}
-
-// withLogDirectory is the managed settings with another log directory; it changes only LogDirectory.
-func withLogDirectory(s instance.ManagedSettings, dir string) instance.ManagedSettings {
-	s.LogDirectory = dir
-	return s
-}
-
 func norm(p instance.Profile) instance.Profile {
 	if p == instance.ProfileBalanced {
 		return ""

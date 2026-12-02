@@ -438,6 +438,136 @@ Phase 20 (memory warm-up of tables from the console) is built on its own branch 
 - The scheduler has no Warm-up job and the term hook of the moves does not exist yet; the table `warm_instance`, `warm_observed` and the run tables are written by the keeper and by the runs, which are not built.
 - The contract schemas of the report, the advice, the calculator, the automatic prewarm, the host report and the WAL are as complete as the design allows; each is refined when its operation is built, as an additive change of the same placeholder revision.
 
+## 2026-12-02: a standby that stays creating after a restart in the middle of its copy (a known issue of 0.2.1)
+
+### What was done
+
+- The phase 19 cluster tests showed, about once in six runs on PostgreSQL 18, a group 0 standby that stayed `creating` with no slot and no `pg_basebackup` running, a `standby.reconcile` task reported `running`, and `pg_basebackup: context canceled` in the log of the standby's server. The first idea (a task that is never reclaimed after the restart of the leader, so that `StartTask` answers `subject_busy` for ever) was tested and is not the cause: stopping or killing the leader, or the server of the copy, in the middle of a copy (four variants, PostgreSQL 18) always ended with the standby streaming, the engine claimed the task again after its lease, as designed. The "empty step" of the old capture was no evidence either: the capture read `progress->>'currentStep'` and a `detail` column, which the task row does not have.
+- The log of the phase 19 run that stuck did hold the cause: the tasks did not hang, they failed every few seconds with `internal API answered 409 not_a_standby: The instance is not proved to be a standby, so it is neither deleted nor rebuilt` on the standby's server, so every repeat of the copy was refused. A copy that was cut off leaves the directory of the instance with its marks and no data directory (`pg_basebackup` removes its own target on SIGTERM), `pg_ctl status` answers exit 4 ("not a database cluster directory") for it, `Manager.Running` returned that as an error, and the agent reads "cannot be asked" as "not proved". A new cluster test makes exactly that state (it kills the server of the copy and deletes the data directory of the unfinished copy, as `pg_basebackup` does), and on the code of 0.2.1 the standby stayed `creating` and the task failed every few seconds with the same 409 for 7 minutes.
+- The fix (narrowed after the review) is the new `Manager.RunningOrUnfinishedCopy`, used by the stop of an instance and by `provedStandby` only: exit 4 without a `postmaster.pid` means "not running" when, and only when, the instance directory carries the mark `kingres-copy-unfinished`. `Manager.Running` is unchanged, so a primary whose data directory is missing or empty (an unmounted volume at boot, the old primary of a failover) still gets the error. The unfinished copy (it carries the mark of one) is then removed and made again by the next repeat. Nothing else changed: a directory that is not proved (no mark, a broken role file, a role file that says primary) is still never deleted.
+
+### How it was verified
+
+- Unit test `TestAnUnfinishedCopyWithoutAUsableDataDirectoryIsThrownAway` (standby package; the fake `pg_ctl` now answers 4 for a missing data directory, as the real one does, checked with the real `pg_ctl` of both installations): passes with the fix, fails with the fix disabled (mutant `ExitCode() == 44`: the helper answers the exit 4 error and the removal and the create are refused with ErrNotProvedStandby).
+- Cluster test `TestAStandbyCopyIsTakenOverWhenAServerRestartsMidCopy` with five variants (leader stopped, leader killed, server of the copy stopped, killed, killed with its data directory deleted) on a three-server cluster, replica count raised to 2: all five pass on PostgreSQL 18 and 19; the variant with the data directory deleted passed 10 of 10 runs on each major, and fails with the fix disabled (the same 409 on every repeat for the whole wait of 6 minutes).
+- Unit tests of `internal/instance` and `internal/standby` on PostgreSQL 18 and 19 (private installs), on Windows the three touched packages; the six existing standby cluster tests (create, replica count, synchronous commit, restarts and certificate renewal, removing a server, slot retention) pass on both majors.
+
+### Still open
+
+- The trigger in the field is not proved: no run reproduced the cut off copy by timing alone (the variants that stop or kill at a copy all passed, because the server's own cleanup removes the directory in time). The cluster test makes the state by hand. What is proved is that this state is permanent in 0.2.1 and that it matches the logs of the stuck run (409 every few seconds, a standby `creating`, no `pg_basebackup`).
+- The older text of the known issue, a failing `connecting to the primary of group G: the primary cannot be reached` on PostgreSQL 19, was one run whose log was not kept; it was not shown to have this cause.
+- A server that is already in this state keeps it until the directory is deleted by hand (steps on the limitations page) or the fixed version runs: the fixed version removes it on the next repeat.
+- Whether the fix goes to 0.2.2 is for the owner; the change is eight lines in one function and a test file (see the report).
+- The second intermittent issue of the phase 19 tests (an old map group primary that stays "held back for a switchover that nothing owns" after a hard failover of group 0 and the restart of its kingresd, with the standby on the other server promoted) was not reproduced on this code: a new test (`TestHardFailoverOfTheMapGroupThenTheOldLeaderRestartsAtOnce`, hard failover of the live leader, its kingresd restarted at once) passed 6 of 6 on PostgreSQL 18; PostgreSQL 19 was not run. That hold ends only when the old primary is rebuilt as a standby (`BecameStandby`), which is a create of the standby reconcile on the old leader's server, and the reconcile skips every group that a non-final failover task names (`busyGroups`): a failover task row that is never claimed again would keep the group busy and the hold in place. This is a reading of the code, not a proof.
+
+---
+## 2026-12-02: the life of a maintenance branch, and the Docker Hub overview as a release step
+
+### What was done
+
+- The owner asked why `kingres-18-0.1` and `kingres-19-0.1` are still on GitHub although they were never merged. They are the maintenance branches of the line 0.1 (0.1.1 was released from them); fixes flow from the main branch to them and never back, so they are never merged. The owner agreed to the rule now written in [dev/releases.md](dev/releases.md) ("How long a maintenance branch lives"): GitHub keeps the maintenance branches of the current and the previous minor line, and those of the line two back are deleted when a new minor line is published. `kingres-18-0.1` and `kingres-19-0.1` are therefore deleted when 0.3.0 is published; the tags `kingres-0.1.1-pg18` and `kingres-0.1.1-pg19` stay.
+- The Docker Hub overview still named 0.2.0 after the release of 0.2.1 (the images and tags were right). It was updated through the Hub API: the 0.2.1 rows with their tag commits, `latest-pgNN` on 0.2.1, the paragraph on which version to use, the quick start, and the known issue of the failover of a vanished server (fixed in 0.2.2). It was read back without a login and is equal to the text sent. Updating the overview is now step 6 of "Push the images to Docker Hub" in [dev/releases.md](dev/releases.md).
+
+### How it was verified
+
+- The overview was read back anonymously (`GET /v2/repositories/kingres/kingres/`) and compared byte for byte with the text sent.
+- Documents only; no code or test is touched.
+
+### Still open
+
+- Delete `kingres-18-0.1` and `kingres-19-0.1` from GitHub when 0.3.0 is published.
+
+---
+## 2026-12-02: a vanished server is failed over slowly; the owner's decisions and the plan of 0.2.2
+
+### What was done
+
+- The run of the phase 21 chart on kind showed an automatic failover that started minutes after its decision when a node was
+  stopped. An investigation reproduced it outside Kubernetes with a cluster test that makes every address of the lost server drop
+  its connections (no root needed), on PostgreSQL 18 and 19 with the code of 0.2.1: the decision about 34 s after the loss, the
+  task started about 14 minutes later, no new primary after 20 minutes; the old primary was fenced by its lease, so no data was at
+  risk. Two causes: no connect timeout in the client between servers (each call to the lost server waits about 134 s, three
+  tries), and the data-loss verdict of "Choose the standby" aged from the time of the last check row instead of the last heartbeat.
+- The project owner decided on 2026-12-02 (ADR 0060): the verdict ages from the last heartbeat (the guard stays as strict), the
+  fix ships in a patch release 0.2.2 from maintenance branches cut from the 0.2.1 tags, with the fixes on the main branch that
+  matter to a running 0.2.1 cluster and a base image snapshot in which the packages agree (a build on a clean cache fails with the
+  snapshot of 0.2.1).
+- Documented before the implementation: ADR 0060, the section "The patch release 0.2.2 (planned)" of the developer release
+  notes, the known issue on the limitations page, the README state line, the ADR numbering of the integration plan (next free
+  0061).
+
+### Still open
+
+- The fix (branch `ha-vanish`), its review and its cluster tests on both majors; the base image snapshot; the maintenance
+  branches and the release of 0.2.2.
+
+---
+## 2026-12-02 (branch ha-vanish): the failover of a server that vanished
+
+### What was done
+
+- **The finding (released 0.2.1 and earlier).** When the server of a group's primary vanishes (its host drops every packet, no reset comes back) the automatic failover decided after about 35 s and then waited: the task started 14 min 22 s after the decision, and no new primary was there after 20 min (PostgreSQL 18, measured with a socket of listen backlog 0 that fills its accept queue, so the kernel drops every SYN). A plain kill (reset) was not affected: writes were back after about 52 s. Two causes: (1) the HTTP transport of the peer client had no dial timeout, so a dial waited for the kernel (about 134 s), and a call that may be repeated (a GET, or any call of a fenced step) ran three times, because a dial timeout is not excluded from the repeat; (2) the request, the check step, the freeze and the stop of the old primary call the dead server: its state, the standby names of its primary, the lease settings of every member, the freeze, the state again.
+- **Cause 1: `internal/peerclient/peerclient.go`.** `Config.DialTimeout` (default `DefaultDialTimeout`, 5 s) is the timeout of the `net.Dialer` of the transport. `Config.Lost` (a function of the server id; the failover client of `kingresd` sets it to "the liveness tracker of this server says dead", `cmd/kingresd/main.go`) makes a dial timeout against such a server end the call at once instead of being repeated: the three tries of 5 s become one. Against any other server a dial timeout is repeated as before (3 x 5 s at most).
+- **Cause 2: `internal/failover/steps.go`.** `Runner.deadServer` is true only when this server's liveness view calls the server `dead` (the verdict that the automatic decision rests on, where a majority of the members agreed); a server that is suspect, unknown or slow is asked as before. `Preflight` does not read the state of a dead old primary (`stateOfOld` answers "unreachable" without a call), not the standby names of its primary (`primaryNamesOf`), and not the lease settings of a dead member (it could not answer; it was skipped on error before). `ensureFrozen` returns at once for a dead server, and `stopOld` reaches "the server does not answer; its lease fences it" through the same helper. The rules that keep the failover safe are unchanged: the fence of the old primary is its lease (the next step waits for it), the refusal of a failover without proof that the old primary knew of a standby is decided from the leader's own record (`Facts`) exactly as for an unreachable server, and the quorum check is unchanged. The calls after the promotion (the last-resort check that the old primary does not run, lifting the freeze) are not skipped: the server may be back, and the dial timeout bounds them.
+- **Cause 3, the data-loss verdict (decided by the owner on 2026-12-02).** The verdict of "Choose the standby" was `possible` when the last check row of the group was older than `MaxCheckAge` (30 s) after the correction for the silence of the server, so a vanished (or merely long-silent) server could pause the task for an operator, depending on the phase of the 10 s check round. `failover.UnobservedAge` (`internal/failover/choose.go`) lowers the age by the longest silence that a majority of the members share minus the lease and its margin (the check is aged to the last moment the old primary could have acted while cut off; a leader that alone lost the server does not conclude "none"; the guard is as strict as before). The review of the branch found that a first version, which dropped lease and margin, was less strict; it was put back. The age is taken after the silences are in (the questions took time that an earlier age would miss) and the silences are gathered in parallel under one 5 s deadline (`failover.GatherSilences`). In a cluster of two servers there is no majority once one is dead, so the age is not corrected there and a vanished server pauses for an operator. A server that the tracker calls dead but that is still reachable is no longer frozen or stopped: an old holder that keeps renewing makes the task wait and stop with `lease_still_held` (availability, not safety). Everything else of the verdict is unchanged: a group that did not stream a synchronous standby at its last check, a standby that cannot be read, a target that is behind and a check over 30 s old at the last contact are still `unknown` or `possible`. The design (`design/ha-phase5-part2.md`, 2.6, the timing and F3-03) says so.
+
+### Verification
+
+- Unit tests (Windows): `internal/failover` and `internal/peerclient` pass. New: `TestThePreflightDoesNotAskADeadServer`, `TestNoStepWaitsForADeadServer` (a fake whose calls to a server the tracker calls dead block), `TestTheFreezeAndTheStateOfAServerThatIsNotDeadAreStillAsked` (suspect, unknown and live are still asked), and in Linux `internal/peerclient` (run in WSL through the integration runner) `TestACallToAHostThatDropsPacketsEndsAtTheDialTimeout`, `TestADialTimeoutIsRepeatedWithinTheBudget`, `TestADialTimeoutIsNotRepeatedAgainstALostServer`, `TestTheLostHookIsAskedPerServer`, and `TestTheDialHasATimeoutByDefault`. Two older tests that asked an old primary that answers while the tracker called it dead (`TestPreflightRefusals`: FO-15 and F2-13) now make the tracker call it suspect, which is the case they mean.
+- Mutants, each failing a test: the whole verdict ignored (both failover tests), the state read of the old primary in the check, the standby names, the lease settings of a dead member, the freeze, and the state read in the stop step, each separately; suspect treated as dead (`TestTheFreezeAndTheStateOfAServerThatIsNotDeadAreStillAsked`); the dial timeout ignored (20 s instead of 5; `TestACallToAHostThatDropsPacketsEndsAtTheDialTimeout`); the `Lost` hook ignored (`TestADialTimeoutIsNotRepeatedAgainstALostServer`). At cluster level, with only the verdict of `deadServer` removed (the dial timeout kept) the task starts 15.2 s after the decision and `TestAutomaticFailoverOfAServerThatVanished` fails.
+- Cluster tests (`internal/clustertest/failover_vanish_linux_test.go`): `TestAutomaticFailoverOfAServerThatVanished` (the investigation's test as a regression test: kill, every address of the server dropped by the kernel) and `TestAutomaticFailoverOfAServerThatWasKilled` (the control). Final tip, kill = 0, vanished server: PostgreSQL 18 decision +34.6 s, task start +34.7 s, Choose +34.6 s, no pause, writes again +72.8 s, 1619 acknowledged rows and none missing; PostgreSQL 19 decision +37.1 s, task start +37.2 s, Choose +35.1 s, no pause, writes again +72.9 s, 1363 rows, none missing. Control (plain kill): PostgreSQL 18 decision +34.3 s, writes +39.7 s (862 rows, none missing); PostgreSQL 19 decision +34.8 s, writes +39.3 s (1046 rows, none missing). The regression test requires: task start within 10 s of the decision, Choose within 90 s of the kill, no pause, writes within 100 s, no acknowledged row missing. Before the fix the task started 14 min 22 s after the decision. Suites: `TestFailover*`, `TestAutomatic*`, `TestSwitchover*` (43 tests) passed 43 of 43 on both majors on the tip of the first three fixes (c69f32cb4a); after the review fixes the reruns `TestAutomaticFailover*` and `TestFailoverVerdict*` (5 tests, including the leader-only silence test `TestFailoverVerdictIsNotNoneWhenOnlyTheLeaderLostTheServer`) passed on both majors.
+
+### Still open
+
+- The calls after the promotion to a dead old server cost one dial timeout each (5 s); they could be skipped too, but the last-resort check is a safety net and was left as it is.
+
+---
+## 2026-12-02: release 0.2.1
+
+### What was done
+
+- The release check of 0.2.1 ran on 2026-12-01 on the candidate commits of both branches: the tree of each major (build with
+  assertions, core regress, the five extension suites in tree, the console, the Go checks), the packages (Debian, the RPMs of el9,
+  el10, fc44 and fc45 with their SELinux analysis, the image and compose), the one-server preload checks with pgaudit and pg_cron,
+  the rolling upgrade from the published 0.2.0 images on both majors, the import of a database archive of the other major, and
+  the whole integration suite of each major with the real extension files (76 packages, 3215 tests passed, 33 allowed skips each).
+- One cluster test failed in each full integration run: `TestLedgerPublicationOfADatabaseOnTwoGroups` on PostgreSQL 18 and
+  `TestRebalance` on PostgreSQL 19. Both were timing faults of the tests (the aggregate read before the collector's round; the
+  rebalance started while the standbys were still being registered). The tests were fixed and ran three times each alone on both
+  majors: 12 of 12 passed. The product side of the second, a pre-move check that stops the run on a passing `catalog_differs`, is
+  a known issue of 0.2.1 (CHANGELOG, limitations).
+- The release texts were corrected where the check showed they were not exact: a preload change during a rolling upgrade is
+  decided by the leader, and `KINGRES_IMAGE_JOBS` does not reach the build of the bundled extensions yet.
+- The date 2026-12-02 is set in the CHANGELOG heading, the README files, the guide and the install page, and the section "The
+  patch release 0.2.1" of the developer release notes.
+
+### Still open
+
+- The check before a bucket move repeats `check_cluster()` before it stops (the known issue above).
+- `KINGRES_IMAGE_JOBS` reaches the build of the bundled extensions (fixed on a branch, after the release).
+
+---
+## 2026-12-01 (branch writer-lock): one lock for every writer of the managed settings
+
+### What was done
+
+- **`Manager.UpdateManaged`, `Manager.Modify` and `Manager.ModifyOrCreate`** (the last starts from a base when the settings file is absent, which replaces the one `WriteManaged` exception of the cluster trust; the guard test now allows nothing) (new file `internal/instance/settings_lock.go`) read the managed settings of an instance, let a function change them and write them, all under one lock per data directory. `WriteManaged` takes the same lock for its own write (`writeManagedLocked` is the unlocked body).
+- **The seven callers that read the settings and wrote their copy back now use `Modify`:** the quota and the log directory of the local settings, `EmptySyncNames` and the repoint of a standby, the synchronous standby names of the primary agent, the rebuild of an old primary, `EnsureConfig`, and the certificate paths of a cluster change. Each changes only the fields it names. No production code outside the instance package calls `WriteManaged` any more.
+- **The rebuild of an old primary** (both branches; `StandbySpec.Edit` carries the edit into `RebaseStandby`, which applies it after `pg_basebackup` under the settings lock) no longer writes a copy of the settings: it applies the standby fields (`standbyEdit`) to the settings as they are when it runs, so a change made during the rewind stays. The settings are read before the base-backup branch only. `setStandbyPort` and `reconcileStandbyPort` take the settings lock around their read and write.
+- The fakes of the local settings and of the HTTP API got `Modify`. `TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile` makes another writer change the listen addresses and `Extra` between the read and the write of a quota change; `TestNoWriterOutsideThePackageWritesBackWhatItRead` fails when production code outside the instance package calls `WriteManaged`.
+
+### Why
+
+The race exists on the main branch: a change made by another writer between the read and the write of a caller was silently lost. This is cut out as a small branch so that it can land before 0.3.0.
+
+### A writer that runs while the base backup copies
+
+A `Modify` that runs during `pg_basebackup` writes `kingres-managed.conf` into the target data directory. This cannot make the copy fail or leave a wrong file, from the PostgreSQL source in this tree. `pg_basebackup` checks that the target is absent or empty only once, before the copy (`verify_dir_is_empty_or_create`, `src/bin/pg_basebackup/pg_basebackup.c`: absent is created with `pg_mkdir_p`, empty is accepted). The plain format extracts every regular file with `fopen(filename, "wb")` (`create_file_for_extract`, `src/fe_utils/astreamer_file.c`, called from the member loop of the same file): no `O_EXCL`, an existing file is truncated and overwritten, and only an existing directory of another name than the allowed ones is an error (`extract_directory`), which a file written by a writer is not. The writer's file is made by `writeAtomic` (a `.tmp` file renamed over the name), so it is whole at every moment: either `pg_basebackup` opens the name after the rename and replaces its content with the primary's copy, or it opened it before and writes into the replaced file while the writer's whole file stays. Either way the rebuild writes `kingres-managed.conf` again after the copy, under the settings lock (`RebaseStandby`), and that is the file that remains; a stray file cannot be left because the `.tmp` is renamed or removed. What a writer can meet is an error, not a loss: between the removal of the old data directory and the creation of the new one by `pg_basebackup` the directory does not exist, the write of the conf fails, and the settings record is written after the conf, so it is unchanged and the writer is told.
+
+### Verification
+
+Windows host, with the race detector: instance 70 passed (12 skipped), localsettings 7, standby 43 (8 skipped), cluster 18 (2 skipped), httpapi 140 (4 skipped); no failure. PostgreSQL 18 (private copy of the install): instance 101 passed and 2 failed, standby 66 passed; the 2 failures (`TestEnsureConfigBringsThePreloadUpToDate`, `TestLifecycle`) are the ones the PG18 install without kingres_columnar and kingres_timepart gives at the base too. PostgreSQL 19: instance 103 passed, standby 66 passed (including `TestAChangeMadeDuringTheRewindSurvivesTheRebuild` and `TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild`). Mutants, each failing its test: a moved caller that writes back what it read (`TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile`), a `WriteManaged` call or method value added in standby (`TestNoWriterOutsideThePackageWritesBackWhatItRead`), the lock removed in `settings_lock.go` (`TestConcurrentModifyKeepsEveryWritersChange`), the rebuild of an old primary writing a copy read before the rewind (`TestAChangeMadeDuringTheRewindSurvivesTheRebuild`), `RebaseStandby` ignoring the edit and writing the copy read before the base backup (`TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild`).
+
 ---
 ## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
 
