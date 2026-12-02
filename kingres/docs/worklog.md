@@ -7,6 +7,34 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, increment 3: the connections of the live transfer (address rule, secrets, records)
+
+### What was done
+
+- `internal/transferconn` (new package). The **address rule** (R3): a loopback, link-local, unspecified or multicast address is refused whether typed or resolved, so is any address of a server or an instance of the cluster and of an interface of this machine; a name is resolved once and every address must pass; the dial function connects to the address that was checked (the host name stays the name for the certificate check) and a refused address is never dialed; an unreadable catalog refuses instead of passing; the refusal carries a reason and never the text of a resolver.
+- **The connection record and its checks** (`Input.Validate`): name, purpose (`source` or `target`), host, port, database, user, `sslmode` (only `verify-full` and `verify-ca`), the password or a client certificate with its key, root and client certificates as PEM (an encrypted key is refused, not decrypted), the sha-256 pin of the root certificate.
+- **Secrets** (R4): `Secrets` prints as `[redacted]` with every verb of fmt and as JSON, and `Redact` removes a secret, and each line of a PEM value, from any text before it is stored, logged or shown.
+- **The service** over `SecretStore` (the interface to the shared credential store of phase 16, which is not in this tree; `NoStore` seals nothing): create (validation, then the address, then the seal, then the secret, then the row; a failure removes the secret again), get, list, update (given secrets replace, others stay; the purpose cannot change; a new host is checked like a new address), delete (refused for an active transfer by the foreign key, an ended transfer loses the name, the secret is removed), record of a test. Migration 0053 gains `has_password` and `has_client_cert`.
+
+### How it was verified
+
+- Host: 10 unit tests (every class of address as a literal, a name with two addresses of which one is refused, the single lookup, the unreadable inputs, the dial, the validation table, no verb prints a secret, the redaction of a message that carries a password and a key line, the root pin).
+- PostgreSQL 18 and 19 (single node, private installs): 4 tests (the record holds no secret in any column; every refusal leaves no row and no secret; update; delete with an active and with an ended transfer).
+- Mutants, each failing its tests and restored: the cluster-address check removed (two unit tests), the removal of the secret after a failed insert removed (the PostgreSQL test of refusals).
+
+### Decisions and deviations
+
+- Choices B7 to B10 of section 26 of the design. Migration 0053 was amended in this branch (it is not applied anywhere else).
+
+### Still open
+
+- The REST operations of the connections, the test of a connection against a real server (TLS, login, version), the CLI and the console for them (next increment); the real credential store.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, increment 2: the settings of the live transfer (contract 0.44.0, console, kingres-cli)
 
 ### What was done

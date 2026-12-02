@@ -28,6 +28,9 @@ CREATE TABLE kingres_cp.transfer_connection (
     -- The id of the sealed file of the shared credential store, and its generation.
     secret_id         text,
     secret_generation bigint NOT NULL DEFAULT 0 CHECK (secret_generation >= 0),
+    -- Which secrets the sealed file holds (the record never holds a secret, only whether one exists).
+    has_password      boolean NOT NULL DEFAULT false,
+    has_client_cert   boolean NOT NULL DEFAULT false,
     created_by        text   NOT NULL,
     created_by_oid    bigint NOT NULL,
     created_at        timestamptz NOT NULL DEFAULT now(),
