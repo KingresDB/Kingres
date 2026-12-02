@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
@@ -97,4 +99,67 @@ func TestOnlyTheSwapOfAClusterRestoreAsksForTheHold(t *testing.T) {
 			t.Errorf("step %s asks for the hold: %v", step, got)
 		}
 	}
+}
+
+type fakeRow struct {
+	ok  *bool
+	err error
+}
+
+func (r fakeRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*(dest[0].(**bool)) = r.ok
+	return nil
+}
+
+type fakeReader struct {
+	row  fakeRow
+	asks []string
+}
+
+func (f *fakeReader) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	f.asks = append(f.asks, sql)
+	return f.row
+}
+
+// M8 of the review: a restore of a table or a database gives back old data, so a person who is not an administrator may restore only what the role may read now.
+func TestARestoreOfATableOrDatabaseNeedsTheRightToReadWhatIsRestored(t *testing.T) {
+	yes, no := true, false
+	table := restoreplan.Request{Kind: restoreplan.KindTable, Database: "shop", Table: "public.orders", NewName: "orders_old"}
+	db := restoreplan.Request{Kind: restoreplan.KindDatabase, Database: "shop", NewName: "shop2"}
+	for name, c := range map[string]struct {
+		req  restoreplan.Request
+		row  fakeRow
+		want bool
+	}{
+		"a table the role can read":    {table, fakeRow{ok: &yes}, true},
+		"a table the role cannot read": {table, fakeRow{ok: &no}, false},
+		"a table that is gone":         {table, fakeRow{}, false},
+		"a database the role owns":     {db, fakeRow{ok: &yes}, true},
+		"a database of another owner":  {db, fakeRow{ok: &no}, false},
+		"a database that is gone":      {db, fakeRow{err: pgx.ErrNoRows}, false},
+	} {
+		err := MayReadSource(context.Background(), &fakeReader{row: c.row}, c.req)
+		if c.want && err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if !c.want && !isForbidden(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// a failure of the query is not a refusal of the right
+	if err := MayReadSource(context.Background(), &fakeReader{row: fakeRow{err: errors.New("the connection broke")}}, table); err == nil || strings.Contains(err.Error(), "forbidden") {
+		t.Errorf("a broken session: %v", err)
+	}
+	// the kinds that are not a table or a database are not asked
+	if err := MayReadSource(context.Background(), &fakeReader{}, restoreplan.Request{Kind: restoreplan.KindInstance}); err != nil {
+		t.Error(err)
+	}
+}
+
+func isForbidden(err error) bool {
+	var f *failure
+	return errors.As(err, &f) && f.code == "forbidden"
 }

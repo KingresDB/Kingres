@@ -54,6 +54,41 @@ type RestoreInput struct {
 	Plan         restoreplan.Plan `json:"plan"`
 	// Role is the database role of the person who asked: the load runs as it.
 	Role string `json:"role"`
+	// Admin says that the person holds kingres_admin: a restore reads the old data of a table or a database from the backup, so any other person may restore only what the role
+	// may read now (MayReadSource).
+	Admin bool `json:"admin,omitempty"`
+}
+
+// sourceReader is what the check of the right to read the source needs of a session of the role (a pgx connection).
+type sourceReader interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// MayReadSource is the rule (review M8 of phase 22) for who may restore a table or a database: a restore brings back data of the past, so the person who asks must be able to read the
+// object now, or hold kingres_admin. For a table it is the SELECT privilege on the table in the live database (a table that was dropped since, or one the role cannot see, is for
+// the administrator); for a database it is the ownership of the live database, directly or through a role that it is a member of (and the right to connect, which the session that
+// runs this proves). The session is that of the role of the person who asked.
+func MayReadSource(ctx context.Context, c sourceReader, req restoreplan.Request) error {
+	switch req.Kind {
+	case restoreplan.KindTable:
+		sch, tab, _ := restoreplan.SplitName(req.Table)
+		var ok *bool
+		if err := c.QueryRow(ctx, `SELECT has_table_privilege(current_user, to_regclass($1), 'SELECT')`, pgx.Identifier{sch, tab}.Sanitize()).Scan(&ok); err != nil {
+			return fmt.Errorf("checking the right to read %s.%s: %w", sch, tab, err)
+		}
+		if ok == nil || !*ok {
+			return fail("forbidden", "the role of the person who asked cannot read the table %s.%s now (or the table is gone): a restore of a table needs the SELECT privilege on it, or the role kingres_admin", sch, tab)
+		}
+	case restoreplan.KindDatabase:
+		var ok *bool
+		if err := c.QueryRow(ctx, `SELECT pg_has_role(current_user, datdba, 'USAGE') FROM pg_database WHERE datname = $1`, req.Database).Scan(&ok); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("checking the right to restore the database %s: %w", req.Database, err)
+		}
+		if ok == nil || !*ok {
+			return fail("forbidden", "the role of the person who asked does not own the database %s: a restore of a database needs its ownership, or the role kingres_admin", req.Database)
+		}
+	}
+	return nil
 }
 
 func (t *Tasks) restoreDefinitions() []task.Definition {
@@ -115,6 +150,18 @@ func (t *Tasks) restoreObjectStep(ctx context.Context, env *task.Env) error {
 	}
 	if err != nil {
 		return err
+	}
+	if !in.Admin {
+		// before the backup is read: what the role may not read now is not given back from the past
+		pc, err := t.RoleConn(ctx, in.Plan.Request.Database, in.Role)
+		if err != nil {
+			return fail("forbidden", "%s", err.Error())
+		}
+		cerr := MayReadSource(ctx, pc, in.Plan.Request)
+		_ = pc.Close(context.WithoutCancel(ctx))
+		if cerr != nil {
+			return cerr
+		}
 	}
 	lin := engine.Lineage{Repository: t.local(spec), GroupID: g.GroupID, SystemIdentifier: g.SystemIdentifier}
 	ref := engine.BackupRef{Lineage: lin, Label: g.Backups[len(g.Backups)-1]}

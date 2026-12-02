@@ -268,6 +268,9 @@ type RestoreRequest struct {
 	AcknowledgeSequences bool `json:"acknowledgeSequences,omitempty"`
 	AcknowledgeStandbys  bool `json:"acknowledgeStandbys,omitempty"`
 	EndTransfers         bool `json:"endTransfers,omitempty"`
+	// Admin says that the caller holds kingres_admin; the handler sets it, a body never does. A table or a database is restored for a person who is not an administrator only
+	// when the role of the person may read the object now (jobs.MayReadSource).
+	Admin bool `json:"-"`
 }
 
 // checkClusterConfirm checks the typed confirmation of a cluster restore against the plan: the word, the name of the cluster, the name of the restore point, and the
@@ -383,7 +386,7 @@ func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor st
 		return task.Task{}, 0, err
 	}
 	kind := jobs.KindRestoreTable
-	var input any = jobs.RestoreInput{RestoreID: row.ID, RepositoryID: rep.ID, Plan: plan, Role: actor}
+	var input any = jobs.RestoreInput{RestoreID: row.ID, RepositoryID: rep.ID, Plan: plan, Role: actor, Admin: req.Admin}
 	switch req.Kind {
 	case restoreplan.KindDatabase:
 		kind = jobs.KindRestoreDatabase

@@ -68,6 +68,7 @@ func (s *Server) startRestore(c *call, w http.ResponseWriter, r *http.Request) e
 	if (req.Kind == restoreplan.KindCluster || req.Kind == restoreplan.KindInstance) && !auth.Allows(c.session.ClusterRoles, auth.RoleAdmin) {
 		return problem.New(problem.Forbidden, "The restore of an instance or of a cluster needs the role kingres_admin.")
 	}
+	req.Admin = auth.Allows(c.session.ClusterRoles, auth.RoleAdmin)
 	t, id, err := b.StartRestore(r.Context(), req, c.session.Username)
 	if err != nil {
 		return backupProblem(err)
