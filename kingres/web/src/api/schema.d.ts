@@ -1086,7 +1086,7 @@ export interface paths {
          *     `sslmode` is `verify-full` or `verify-ca`: every connection carries a password, and a mode that does not check who answers would give it to whoever stands in
          *     between. 422 `address_refused`: the address is a loopback, link-local, site-local, unspecified or multicast address, a metadata address, or an address of this
          *     cluster, whether typed or resolved. 422 `credential_seal_unavailable`: a server of the cluster holds no passphrase file, so the secret would be stored in clear
-         *     there. 409 `already_exists`: the name is taken. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+         *     there (and until the sealed credential store is wired in a build, no server seals, so this is the answer to every create). 409 `already_exists`: the name is taken. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
          */
         post: operations["createTransferConnection"];
         delete?: never;

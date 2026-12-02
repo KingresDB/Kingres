@@ -181,6 +181,8 @@ func TestIPv6FormsThatCarryIPv4(t *testing.T) {
 		"feff::1":            ReasonSiteLocal, // the end of fec0::/10
 		"fd00:ec2::254":      ReasonMetadata,  // the IPv6 metadata address of a cloud
 		"100.100.100.200":    ReasonMetadata,  // another cloud's
+		"168.63.129.16":      ReasonMetadata,  // the virtual public address of Azure (the wire server)
+		"64:ff9b::a83f:8110": ReasonMetadata,  // NAT64 of it
 		"169.254.169.254":    ReasonMetadata,  // the first, now named
 		"64:ff9b::ffff:ffff": ReasonMulticast, // NAT64 of the broadcast address
 	} {

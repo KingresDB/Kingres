@@ -5,7 +5,7 @@
 // incoming transfer, a target is written to by an outgoing push. A password is typed here, goes to the server once over TLS and is never
 // shown again: the list says only whether one is held. The test answers with a code and the checks it made, never the text of the other
 // server.
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import TableWrap from '@/components/TableWrap.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -58,6 +58,13 @@ const form = ref({
   singleUse: false,
   password: '',
   rootCertificate: '',
+})
+// A password that was typed does not stay in the page: it is dropped when the dialog closes, however it closes.
+watch(creating, (open) => {
+  if (!open) {
+    form.value.password = ''
+    form.value.rootCertificate = ''
+  }
 })
 const nameError = computed(() =>
   NAME_RE.test(form.value.name)
@@ -118,8 +125,6 @@ function openCreate(): void {
     host: '',
     databaseName: '',
     userName: '',
-    password: '',
-    rootCertificate: '',
     singleUse: false,
   }
   creating.value = true

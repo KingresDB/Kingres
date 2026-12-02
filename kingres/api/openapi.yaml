@@ -98,7 +98,7 @@ tags:
   - name: Data transfer
     description: Export a table to a CSV file and import a CSV file into a table (0.19.0). Files are staged on the manager leader, encrypted at rest and kept for a limited time; every operation needs `kingres_admin` and the cluster setting `dataTransfer.enabled`.
   - name: LiveTransfer
-    description: Added in 0.44.0. The live transfer of a database, in and out (phase 24). Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. This revision has the connections to other servers.
+    description: "Added in 0.44.0. The live transfer of a database, in and out (phase 24). Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. This revision has the connections to other servers. **Until the sealed credential store is wired in this build, the six operations cannot be reached: `liveTransfer.enabled` cannot be switched on (422 `credential_seal_unavailable`), and while it is off every operation of the tag answers 403 `live_transfer_disabled`.** The store (phase 16) keeps each login sealed on every server; this tree has the interface and no store."
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
 paths:
@@ -1495,7 +1495,7 @@ paths:
         `sslmode` is `verify-full` or `verify-ca`: every connection carries a password, and a mode that does not check who answers would give it to whoever stands in
         between. 422 `address_refused`: the address is a loopback, link-local, site-local, unspecified or multicast address, a metadata address, or an address of this
         cluster, whether typed or resolved. 422 `credential_seal_unavailable`: a server of the cluster holds no passphrase file, so the secret would be stored in clear
-        there. 409 `already_exists`: the name is taken. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+        there (and until the sealed credential store is wired in a build, no server seals, so this is the answer to every create). 409 `already_exists`: the name is taken. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
       tags: [LiveTransfer]
       x-required-role: kingres_admin
       requestBody:

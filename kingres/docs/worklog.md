@@ -7,6 +7,29 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: phase 24, fixes after the review of the connection REST increment
+
+### What was done
+
+- Four commits and this one: the CLI (an update never reads the password from the environment, `--data @-` and `--password-file -` are refused together, a parse error of `--data` carries none of the document); the service (one lock on the row across the store for update, delete and test, the old secret put back, a test that writes only into the row it read, 404 for a row that went, the update of nothing, certificates checked against the stored key, the audit names members); the settings rows (logged once for each change, an unknown row called unknown); the console (the typed password dropped when the dialog closes); and `168.63.129.16` refused by the address rule. The limit of this build (no sealed credential store, so the switch cannot go on) is in the contract text, the CHANGELOG and the limits page. Choice B21.
+
+### How it was verified
+
+- Host: the CLI (the environment, the standard input, the fixed message), the guard (the Azure address, also inside NAT64), the settings. PostgreSQL 18 and 19: the whole transferconn package, with 6 new tests (a delete that waits for an update and leaves no secret, two updates that both keep their rotation, a failed row that keeps the old password, the update of nothing and of a certificate, a test that writes only into the row it read), and the settings log (damaged twice, unknown once, nothing on a second read). Console: the whole file of 7 tests. Mutants: the row lock removed, the restore removed, the condition of the test result removed, the watch of the dialog removed: each fails its test.
+
+### Merge checklist (phase 24, connections)
+
+- Wire the sealed credential store of phase 16 into `Deps.LiveSecrets` (`cmd/kingresd`) and into `livetransfer.RecordsGate.Sealed`; run the six operations on a cluster (a follower forwards to the leader, the audit events, a test from the leader); renumber contract 0.44.0, migration 0053 and the codes `KX020` and `KX021` at the merge.
+
+### Still open
+
+- The outgoing push and everything after it.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-02: phase 24, increment 7: the REST operations of the connections (contract, handlers, CLI, console)
 
 ### What was done

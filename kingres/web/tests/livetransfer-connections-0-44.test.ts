@@ -121,6 +121,19 @@ describe('the connections to other servers in the console', () => {
     await waitFor(() => expect(screen.getByTestId('tc-code-push-1')).toHaveTextContent('ok'))
   })
 
+  it('drops the typed password when the dialog is closed, and a second dialog starts empty', async () => {
+    on()
+    const user = userEvent.setup()
+    await renderApp('/settings')
+    await user.click((await panel()).getByTestId('tc-add'))
+    const d = await fill(user)
+    await user.click(d.getByRole('button', { name: /cancel/i }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await user.click((await panel()).getByTestId('tc-add'))
+    const again = within(await screen.findByRole('dialog'))
+    expect(again.getByLabelText(/^password/i)).toHaveValue('')
+  })
+
   it('deletes after a confirmation', async () => {
     on()
     const user = userEvent.setup()

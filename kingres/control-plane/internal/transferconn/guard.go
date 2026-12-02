@@ -83,7 +83,7 @@ type Checked struct {
 }
 
 // The addresses of the metadata services of the clouds: refused by name of the address, whatever else is true of it.
-var metadataAddrs = []netip.Addr{netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("fd00:ec2::254"), netip.MustParseAddr("100.100.100.200")}
+var metadataAddrs = []netip.Addr{netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("fd00:ec2::254"), netip.MustParseAddr("100.100.100.200"), netip.MustParseAddr("168.63.129.16")}
 
 // ReasonMetadata and ReasonSiteLocal are the reasons of the two classes that are named apart.
 const (
