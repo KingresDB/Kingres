@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "c21a58e7f2fe6749"
+const GeneratedRevision = "e31f652d91719b70"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -42,7 +42,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "vector", Summary: "Vector types, distance operators and the HNSW and IVFFlat index methods (pgvector).", Status: "supported", Placement: "everywhere",
-		Description: "pgvector: the vector type (and the halfvec, sparsevec and bit types), the distance operators (Euclidean, inner product, cosine, taxicab) and the approximate nearest-neighbour index methods HNSW and IVFFlat. It stores embeddings of a model next to the rows they describe, for semantic search, recommendations and retrieval for language models. It is not trusted: creating it needs a superuser. It is installed on every node. A distributed or reference table may use the hnsw and ivfflat indexes, and the indexes serve the statements that go to one group; a nearest-neighbour query on a distributed table is answered by the complete scan, which is exact and slow on a large table, until the pushdown of pgvector is built. The recall settings (hnsw.ef_search, ivfflat.probes and the others) are applied by the sender on the session of the group. The vector types cannot be the distribution column. Like every extension it needs sharding on in the database.",
+		Description: "pgvector: the vector, halfvec and sparsevec types, and binary vectors stored in the built-in bit type, with the distances L2, inner product, cosine, L1, and Hamming and Jaccard for binary vectors, and the approximate nearest-neighbour index methods HNSW and IVFFlat. It stores embeddings of a model next to the rows they describe, for semantic search, recommendations and retrieval for language models. It is not trusted: creating it needs a superuser. It is installed on every node. A distributed or reference table may use the hnsw and ivfflat indexes, and the indexes serve the statements that go to one group; a nearest-neighbour query on a distributed table is answered by the complete scan, which is exact and slow on a large table, until the pushdown of pgvector is built. The recall settings (hnsw.ef_search, ivfflat.probes and the others) are applied by the sender on the session of the group. The vector types cannot be the distribution column. Like every extension it needs sharding on in the database.",
 		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"0.8.7"}, Default: "0.8.7"},
@@ -294,7 +294,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Description: "TimescaleDB: a time-series extension. It turns a table into a hypertable that is cut into time chunks automatically, with compression, continuous aggregates, retention policies and its own background workers. KingresDB refuses it: it duplicates the time partitioning of KingresDB (kingres_timepart), so two creators of partitions would race, it replaces planner and utility paths with its own chunk catalogue, and a hypertable could not be distributed, referenced or moved. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with timescaledb_ are refused with it.",
 		ExtensionConflicts: []ExtensionConflict{
 			{Name: "citus", Text: "Both install planner and utility hooks and must be loaded through shared_preload_libraries; Citus must be the first library, so where both are used citus has to come before timescaledb. Both are refused by KingresDB."},
-			{Name: "pg_partman", Text: "Both create and drop the time partitions of a table with a retention rule (hypertable chunks and native partitions); only one of them should manage a table. Both are refused by KingresDB, which has kingres_timepart for this."},
+			{Name: "pg_partman", Text: "Both create and drop time partitions of a table by a retention rule (TimescaleDB as hypertable chunks, pg_partman as native partitions). KingresDB refuses both and offers kingres_timepart."},
 		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
@@ -310,7 +310,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Name: "pg_partman", Summary: "Partition creation and retention by function and background worker.", Status: "refused", Placement: "everywhere",
 		Description: "pg_partman: creates and maintains sets of time-based or serial-based partitions of native PostgreSQL partitioning, with functions (create_parent, run_maintenance) and an optional background worker that makes the next partitions ahead of time and drops or archives old ones by a retention rule. KingresDB refuses it: it duplicates the time partitioning of KingresDB (kingres_timepart), and two creators of partitions of one table would race. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with pg_partman_ (such as its background worker) are refused with it.",
 		ExtensionConflicts: []ExtensionConflict{
-			{Name: "timescaledb", Text: "Both create and drop the time partitions of a table with a retention rule (native partitions and hypertable chunks); only one of them should manage a table. Both are refused by KingresDB, which has kingres_timepart for this."},
+			{Name: "timescaledb", Text: "Both create and drop time partitions of a table by a retention rule (TimescaleDB as hypertable chunks, pg_partman as native partitions). KingresDB refuses both and offers kingres_timepart."},
 		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
@@ -373,7 +373,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "citext", Summary: "Case-insensitive text type.", Status: "supported", Placement: "everywhere",
-		Description: "A case-insensitive character string type: comparisons, sorting, unique indexes and = treat abc and ABC as the same value, as if both sides were lower-cased. The typical uses are e-mail addresses and user names. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database. A citext column can be the distribution column of a distributed table only when its collation is deterministic, because the hash of the value must be the same on every node.",
+		Description: "A case-insensitive character string type: comparisons, sorting, unique indexes and = treat abc and ABC as the same value, as if both sides were lower-cased. The typical uses are e-mail addresses and user names. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database. A citext column is a distribution column only when its collation is deterministic.",
 		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.8"}, Default: "1.8"},
@@ -675,7 +675,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_prewarm", Summary: "Loads relation data into the buffers of a node.", Status: "supported", Placement: "perNode",
-		Description: "Loads the data of a table or an index into the operating-system cache or the shared buffers with pg_prewarm(), for example after a restart, so that the first queries are not slow. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy reads or acts on the node it runs on, so run it on each node that is to be examined. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database. The automatic prewarm of its library (autoprewarm) is not part of this entry, because the library is not preloaded.",
+		Description: "Loads the data of a table or an index into the operating-system cache or the shared buffers with pg_prewarm(), for example after a restart, so that the first queries are not slow. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy acts on the node it runs on. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database. The automatic prewarm of its library (autoprewarm) is not part of this entry, because the library is not preloaded.",
 		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},

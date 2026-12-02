@@ -174,7 +174,8 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
         <span aria-hidden="true">&#9650;</span>
         <span>
           Extensions need sharding on in this database: they are switched on, updated and off
-          through the sharding extension, on every node. Turn sharding on to add one.
+          through the sharding extension of the database, on every node, and a sharding extension
+          too old to do that blocks them in the same way (update it). Turn sharding on to add one.
         </span>
         <GateButton
           op="updateDatabase"

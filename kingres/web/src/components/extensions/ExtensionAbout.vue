@@ -37,7 +37,7 @@ const lines = computed(() => splitConflicts(props.conflicts, props.installed).ot
       :data-testid="`about-toggle-${name}`"
       @click="open = !open"
     >
-      {{ open ? 'Hide the description' : 'What it is' }}
+      What it is
     </button>
     <p v-if="description" v-show="open" :id="bodyId" class="body" :data-testid="`about-${name}`">
       <SafeName :value="description" kind="text" :max="2000" multiline />
