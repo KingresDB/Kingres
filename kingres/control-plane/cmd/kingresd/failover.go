@@ -1332,7 +1332,7 @@ func dbOrSystem(db string) string {
 }
 
 // unobservedAge corrects the age of the last check of a group for a primary's server that this leader did not hear (F3-03,
-// failover.UnobservedAge): the silences are asked of the other members, because the silence of the leader alone says
+// failover.UnobservedAge, decided by the owner on 2026-12-02: the age of the check at the last contact of a majority): the silences are asked of the other members, because the silence of the leader alone says
 // nothing about the server.
 func (p *foPlanner) unobservedAge(ctx context.Context, primary string, plain time.Duration) time.Duration {
 	if primary == p.self {
@@ -1363,12 +1363,7 @@ func (p *foPlanner) unobservedAge(ctx context.Context, primary string, plain tim
 			}
 		}
 	}
-	peers := &foPeers{self: p.self, calls: p.calls, client: p.client}
-	ls, err := peers.LeaseSettings(ctx, p.self)
-	if err != nil {
-		return plain
-	}
-	return failover.UnobservedAge(plain, silences, len(members), time.Duration(ls.DurationMs)*time.Millisecond, time.Duration(ls.MarginMs)*time.Millisecond)
+	return failover.UnobservedAge(plain, silences, len(members))
 }
 
 // What the promote call does for an instance, from its state and its role file.
