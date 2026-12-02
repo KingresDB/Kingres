@@ -6,6 +6,25 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
+## 2026-12-02 (branch kingres-18-0.2): release 0.2.2 published
+
+### What was done
+
+- Release 0.2.2 was made by `release.sh` in a clean clone from `kingres-18-0.2` at 4c7f8dc9c82ad450038ebfd31a5c6ef6f1e68e78 and `kingres-19-0.2` at 10ff44579a89a0bc01bd6137bac3db4761f3c2c1, with the record of the final checks of the gate and the date 2026-12-02. It signed the checksums with the release key and made the annotated tags `kingres-0.2.2-pg18` and `kingres-0.2.2-pg19`.
+- The two maintenance branches and the two tags were pushed by explicit refspec; the GitHub releases of both tags carry the Debian package, the four RPM packages, the image archive and the signed checksums of their major, and `kingres-0.2.2-pg19` is marked latest.
+- The files were downloaded again from the release pages and checked with `kingres-verify release verify` and the published public key: 12 files match the signed checksums, and the checksums and the note are the same on both pages.
+- The images `kingres/kingres:0.2.2-pg18` and `0.2.2-pg19` were loaded from the published archives (checked against the signed checksums; revision labels 4c7f8dc9c8 and 10ff44579a), pushed to Docker Hub, and `latest-pg18` and `latest-pg19` moved to them. The overview of the repository on Docker Hub was updated in the same sitting and read back without logging in.
+- The date: the step that sets the date in the commit that is tagged was missed, so the tagged commits still read "not released" in the CHANGELOG heading and in the README files, the guide and the developer release notes. This commit sets the date; the tags were not moved (see the section of 0.2.2 in [dev/releases.md](dev/releases.md)).
+
+### How it was verified
+
+- `release.sh` exit 0; `kingres-verify release verify` exit 0 on the output and on the downloaded files; `git ls-remote` shows the branches and the tags at the commits above.
+
+### Still open
+
+- A check in the release script on the main branches that refuses a version whose CHANGELOG heading carries no date.
+- The rolling upgrade test of the gate counted a few failed checks after the first replacement: the login rate limit (10 per minute per server) answered 429 and the test script used the empty token without saying so. It is a fault of the test script, to be fixed on the main branches.
+
 ## 2026-12-02 (branch kingres-18-0.2): the preparation of release 0.2.2
 
 ### What was done
