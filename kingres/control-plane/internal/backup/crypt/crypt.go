@@ -10,7 +10,10 @@
 //
 // The format of an object, all numbers big-endian:
 //
-//	"KBE1" | mode (1 shared, 2 public) | chunk size (4) | nonce prefix (4)  [| public mode: ephemeral key (32) | nonce (12) | wrapped data key (48)]  | chunks
+//	"KBE1" | mode (1 shared, 2 public) | chunk size (4) | nonce prefix (4)  [| shared mode: salt (16)]  [| public mode: ephemeral key (32) | nonce (12) | wrapped data key (48)]  | chunks
+//
+// In shared mode the chunks are sealed with a key of the object: HKDF-SHA256 of the repository key, the random salt of the header, and the repository and the path of the object. So
+// two objects never meet under one key and one nonce, however many there are (the nonce prefix is only 4 random bytes).
 //
 // A chunk is the AES-GCM seal of up to chunk size bytes of the plaintext, with the nonce prefix and the number of the chunk (8 bytes) as nonce. Every object has a last chunk
 // (the only chunk of an empty object is empty), which is the one that nothing follows, and only the last may be shorter than the others.
@@ -44,6 +47,7 @@ const (
 const ChunkSize = 64 << 10
 
 const (
+	saltSize    = 16
 	magic       = "KBE1"
 	modeShared  = 1
 	modePublic  = 2
@@ -76,7 +80,7 @@ func NewKeyPair() (*ecdh.PrivateKey, error) { return ecdh.X25519().GenerateKey(r
 // NewSharedKey makes a 32-byte key for the shared-key mode.
 func NewSharedKey() ([]byte, error) {
 	k := make([]byte, 32)
-	_, err := io.ReadFull(rand.Reader, k)
+	_, err := io.ReadFull(random, k)
 	return k, err
 }
 
@@ -124,6 +128,14 @@ func nonceOf(prefix []byte, n uint64) []byte {
 	return nn
 }
 
+// random is the source of every random value of this package (a test replaces it).
+var random io.Reader = rand.Reader
+
+// objectKey is the key of one object of the shared-key mode.
+func objectKey(shared, salt []byte, c Context) ([]byte, error) {
+	return hkdf.Key(sha256.New, shared, salt, "kingres-backup-object-key-v1"+string(c.bytes()), 32)
+}
+
 func wrapKey(shared, ephPub, adminPub []byte) ([]byte, error) {
 	return hkdf.Key(sha256.New, shared, append(append([]byte{}, ephPub...), adminPub...), "kingres-backup-key-wrap-v1", 32)
 }
@@ -131,7 +143,7 @@ func wrapKey(shared, ephPub, adminPub []byte) ([]byte, error) {
 // header returns the header of a new object and the key its chunks are sealed with.
 func newHeader(mode string, k Keys, c Context) (hdr, dataKey, prefix []byte, err error) {
 	prefix = make([]byte, 4)
-	if _, err := io.ReadFull(rand.Reader, prefix); err != nil {
+	if _, err := io.ReadFull(random, prefix); err != nil {
 		return nil, nil, nil, err
 	}
 	var b bytes.Buffer
@@ -144,7 +156,16 @@ func newHeader(mode string, k Keys, c Context) (hdr, dataKey, prefix []byte, err
 		b.WriteByte(modeShared)
 		_ = binary.Write(&b, binary.BigEndian, uint32(ChunkSize))
 		b.Write(prefix)
-		return b.Bytes(), k.Shared, prefix, nil
+		salt := make([]byte, saltSize)
+		if _, err := io.ReadFull(random, salt); err != nil {
+			return nil, nil, nil, err
+		}
+		b.Write(salt)
+		dataKey, err = objectKey(k.Shared, salt, c)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return b.Bytes(), dataKey, prefix, nil
 	case ModePublicKey:
 		if k.Public == nil {
 			return nil, nil, nil, errors.New("the public key is not set")
@@ -152,7 +173,7 @@ func newHeader(mode string, k Keys, c Context) (hdr, dataKey, prefix []byte, err
 		b.WriteByte(modePublic)
 		_ = binary.Write(&b, binary.BigEndian, uint32(ChunkSize))
 		b.Write(prefix)
-		eph, err := ecdh.X25519().GenerateKey(rand.Reader)
+		eph, err := ecdh.X25519().GenerateKey(random)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -165,7 +186,7 @@ func newHeader(mode string, k Keys, c Context) (hdr, dataKey, prefix []byte, err
 			return nil, nil, nil, err
 		}
 		dataKey = make([]byte, 32)
-		if _, err := io.ReadFull(rand.Reader, dataKey); err != nil {
+		if _, err := io.ReadFull(random, dataKey); err != nil {
 			return nil, nil, nil, err
 		}
 		wa, err := gcm(wk)
@@ -173,7 +194,7 @@ func newHeader(mode string, k Keys, c Context) (hdr, dataKey, prefix []byte, err
 			return nil, nil, nil, err
 		}
 		nonce := make([]byte, 12)
-		if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		if _, err := io.ReadFull(random, nonce); err != nil {
 			return nil, nil, nil, err
 		}
 		b.Write(eph.PublicKey().Bytes())
@@ -306,7 +327,15 @@ func Decrypt(src io.Reader, mode string, k Keys, c Context) (io.Reader, error) {
 		if len(k.Shared) != 32 {
 			return nil, ErrKeyNeeded
 		}
-		dataKey = k.Shared
+		var salt [saltSize]byte
+		if _, err := io.ReadFull(src, salt[:]); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrNotSealed, err)
+		}
+		hdr = append(hdr, salt[:]...)
+		var kerr error
+		if dataKey, kerr = objectKey(k.Shared, salt[:], c); kerr != nil {
+			return nil, kerr
+		}
 	case modePublic:
 		if mode != ModePublicKey {
 			return nil, fmt.Errorf("%w: the object is sealed to a public key, the repository says %s", ErrNotSealed, mode)
@@ -465,6 +494,8 @@ func PlainSize(mode string, sealed int64) int64 {
 	head := int64(4 + 1 + 4 + 4)
 	if mode == ModePublicKey {
 		head += 32 + 12 + wrappedSize
+	} else {
+		head += saltSize
 	}
 	body := sealed - head
 	if body < tagSize {

@@ -6,6 +6,7 @@ package crypt
 import (
 	"bytes"
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -105,7 +106,8 @@ func TestAnythingThatIsChangedIsRefused(t *testing.T) {
 	plain := data(3*ChunkSize + 500)
 	sealed := seal(t, ModeSharedKey, shared, where, plain)
 	chunkLen := ChunkSize + tagSize
-	head := 4 + 1 + 4 + 4
+	phead := 4 + 1 + 4 + 4
+	head := phead + saltSize
 	flip := func(off int) []byte { b := bytes.Clone(sealed); b[off] ^= 1; return b }
 	cases := map[string][]byte{
 		"a byte of the first chunk":     flip(head + 10),
@@ -149,7 +151,7 @@ func TestAnythingThatIsChangedIsRefused(t *testing.T) {
 	if _, err := open(ModePublicKey, stranger, where, psealed); !errors.Is(err, ErrOpen) {
 		t.Errorf("another private key: %v", err)
 	}
-	for _, off := range []int{head + 3, head + 40, head + 60} {
+	for _, off := range []int{phead + 3, phead + 40, phead + 60} {
 		b := bytes.Clone(psealed)
 		b[off] ^= 1
 		if _, err := open(ModePublicKey, both, where, b); err == nil {
@@ -248,5 +250,42 @@ func TestPlainSizeIsTheSizeOfWhatWasSealed(t *testing.T) {
 	}
 	if PlainSize(ModeSharedKey, 5) != -1 {
 		t.Error("a size that no object has")
+	}
+}
+
+// samePrefix gives every 4-byte read the same bytes, as a lucky draw of the nonce prefix would, and real random bytes for everything else.
+type samePrefix struct{}
+
+func (samePrefix) Read(p []byte) (int, error) {
+	if len(p) == 4 {
+		copy(p, []byte{1, 2, 3, 4})
+		return 4, nil
+	}
+	return io.ReadFull(crand.Reader, p)
+}
+
+func TestTwoObjectsWithTheSamePrefixDoNotShareAKey(t *testing.T) {
+	shared, _, _ := keys(t)
+	old := random
+	random = samePrefix{}
+	defer func() { random = old }()
+	plain := []byte("the same plaintext in two objects")
+	a := seal(t, ModeSharedKey, shared, where, plain)
+	b := seal(t, ModeSharedKey, shared, where, plain)
+	head := 4 + 1 + 4 + 4 + saltSize
+	if !bytes.Equal(a[9:13], b[9:13]) {
+		t.Fatal("the test did not force an equal prefix")
+	}
+	if bytes.Equal(a[head:], b[head:]) {
+		t.Fatal("two objects with one nonce prefix are sealed with one key and one nonce")
+	}
+	if got, err := open(ModeSharedKey, shared, where, a); err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("the object does not open: %v", err)
+	}
+	// the salt is part of what authenticates the header: another salt does not open
+	c := bytes.Clone(a)
+	c[13] ^= 1
+	if _, err := open(ModeSharedKey, shared, where, c); err == nil {
+		t.Fatal("an object with another salt opened")
 	}
 }
