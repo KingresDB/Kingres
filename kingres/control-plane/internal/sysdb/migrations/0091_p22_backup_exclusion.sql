@@ -10,16 +10,16 @@
 --   KX013  a task of kind backup.enable, backup.disable, backup.run, backup.restorepoint, backup.expire, backup.verify, backup.restore.table or
 --          backup.restore.database is refused while a task of kind server.add, server.remove, server.leave, server.failover,
 --          replication.restorePreferredPrimaries, config.restart, config.apply, preload.update, preload.check, rebalance, bucket.split, schema.move, wal.move,
---          cluster.upgrade, backup.restore.cluster or backup.restore.instance is pending, running or paused. A backup never refuses one of them (the
+--          cluster.upgrade, backup.restore.cluster, backup.restore.instance or backup.restore.rollback is pending, running or paused. A backup never refuses one of them (the
 --          other direction is KX014 and only for a restore, and for wal.move below).
 --   KX014  a task of kind server.add, server.remove, server.leave, config.restart, config.apply, preload.update, preload.check, rebalance, bucket.split,
---          schema.move or wal.move is refused while a backup.restore.cluster or a backup.restore.instance is pending, running or paused; wal.move is also refused
+--          schema.move or wal.move is refused while a backup.restore.cluster, a backup.restore.instance or a backup.restore.rollback is pending, running or paused; wal.move is also refused
 --          while a backup.run, backup.verify, backup.restore.table or backup.restore.database is pending or running (a move stops the instance that a backup
 --          reads). A stuck or paused backup never refuses a server operation, a configuration task or a rebalance.
---   KX015  a task of kind backup.restore.cluster, backup.restore.instance or backup.restore.cleanup is refused while any other task of this phase except
+--   KX015  a task of kind backup.restore.cluster, backup.restore.instance, backup.restore.rollback or backup.restore.cleanup is refused while any other task of this phase except
 --          backup.archive.abandon, backup.repository.probe, backup.repository.credentials and backup.catalog.rebuild, or of the kinds of KX013 except cluster.upgrade,
 --          is pending, running or paused (a restore of a cluster is the exit of a failed upgrade, so an unfinished cluster.upgrade does not refuse it).
---   KX016  server.failover and replication.restorePreferredPrimaries are refused while a backup.restore.cluster is pending or running, or a backup.restore.instance
+--   KX016  server.failover and replication.restorePreferredPrimaries are refused while a backup.restore.cluster or a backup.restore.rollback is pending or running, or a backup.restore.instance
 --          is pending or running whose group is one the failover concerns (the input of the failover names its groups; none named means every group). A failover of
 --          another group is never refused by an instance restore, and a failover is never refused for a backup, expire, verification or restore-point task.
 --
@@ -43,19 +43,19 @@ BEGIN
         SELECT kind INTO other FROM kingres_cp.task
             WHERE kind IN ('server.add', 'server.remove', 'server.leave', 'server.failover', 'replication.restorePreferredPrimaries', 'config.restart', 'config.apply',
                            'preload.update', 'preload.check', 'rebalance', 'bucket.split', 'schema.move', 'wal.move', 'cluster.upgrade',
-                           'backup.restore.cluster', 'backup.restore.instance')
+                           'backup.restore.cluster', 'backup.restore.instance', 'backup.restore.rollback')
               AND state IN ('pending', 'running', 'paused') AND id <> NEW.id LIMIT 1;
         IF FOUND THEN
             RAISE EXCEPTION 'a task of kind % cannot start while a task of kind % is unfinished', NEW.kind, other
                 USING ERRCODE = 'KX013', DETAIL = other;
         END IF;
-    ELSIF NEW.kind IN ('backup.restore.cluster', 'backup.restore.instance', 'backup.restore.cleanup') THEN
+    ELSIF NEW.kind IN ('backup.restore.cluster', 'backup.restore.instance', 'backup.restore.rollback', 'backup.restore.cleanup') THEN
         PERFORM kingres_cp.lock_operations();
         SELECT kind INTO other FROM kingres_cp.task
             WHERE kind IN ('server.add', 'server.remove', 'server.leave', 'server.failover', 'replication.restorePreferredPrimaries', 'config.restart', 'config.apply',
                            'preload.update', 'preload.check', 'rebalance', 'bucket.split', 'schema.move', 'wal.move',
                            'backup.enable', 'backup.disable', 'backup.run', 'backup.restorepoint', 'backup.expire', 'backup.verify', 'backup.restore.table',
-                           'backup.restore.database', 'backup.restore.cluster', 'backup.restore.instance', 'backup.restore.cleanup')
+                           'backup.restore.database', 'backup.restore.cluster', 'backup.restore.instance', 'backup.restore.rollback', 'backup.restore.cleanup')
               AND state IN ('pending', 'running', 'paused') AND id <> NEW.id LIMIT 1;
         IF FOUND THEN
             RAISE EXCEPTION 'a task of kind % cannot start while a task of kind % is unfinished', NEW.kind, other
@@ -65,7 +65,7 @@ BEGIN
                        'schema.move', 'wal.move') THEN
         PERFORM kingres_cp.lock_operations();
         SELECT kind INTO other FROM kingres_cp.task
-            WHERE ((kind IN ('backup.restore.cluster', 'backup.restore.instance') AND state IN ('pending', 'running', 'paused'))
+            WHERE ((kind IN ('backup.restore.cluster', 'backup.restore.instance', 'backup.restore.rollback') AND state IN ('pending', 'running', 'paused'))
                 OR (NEW.kind = 'wal.move' AND kind IN ('backup.run', 'backup.verify', 'backup.restore.table', 'backup.restore.database') AND state IN ('pending', 'running')))
               AND id <> NEW.id LIMIT 1;
         IF FOUND THEN
@@ -78,7 +78,7 @@ BEGIN
         -- that names no group, is read as "every group": the refusal errs on the side of the restore.
         SELECT t.kind INTO other FROM kingres_cp.task t
             WHERE t.state IN ('pending', 'running') AND t.id <> NEW.id
-              AND (t.kind = 'backup.restore.cluster'
+              AND (t.kind IN ('backup.restore.cluster', 'backup.restore.rollback')
                 OR (t.kind = 'backup.restore.instance'
                     AND (jsonb_typeof(NEW.input -> 'groups') IS DISTINCT FROM 'array'
                          OR jsonb_array_length(NEW.input -> 'groups') = 0

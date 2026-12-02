@@ -14,7 +14,7 @@ import (
 var (
 	backupFirstRow  = []string{"backup.enable", "backup.disable", "backup.run", "backup.restorepoint", "backup.expire", "backup.verify", "backup.restore.table", "backup.restore.database"}
 	backupGiveWayTo = []string{"server.add", "server.remove", "server.leave", "server.failover", "replication.restorePreferredPrimaries", "config.restart", "config.apply",
-		"preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move", "cluster.upgrade", "backup.restore.cluster", "backup.restore.instance"}
+		"preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move", "cluster.upgrade", "backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback"}
 	neverRefused = []string{"backup.archive.abandon", "backup.repository.probe", "backup.repository.credentials", "backup.catalog.rebuild"}
 )
 
@@ -83,7 +83,7 @@ func TestNothingIsRefusedForABackupTask(t *testing.T) {
 }
 
 func TestARestoreIsAlone(t *testing.T) {
-	for _, k := range []string{"backup.restore.cluster", "backup.restore.instance", "backup.restore.cleanup"} {
+	for _, k := range []string{"backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback", "backup.restore.cleanup"} {
 		for _, o := range append(append([]string{}, backupFirstRow...), "backup.restore.cleanup") {
 			for _, st := range []State{Pending, Running, Paused} {
 				if got := code(k, `{}`, tk(o, st, `{}`)); got != "KX015" {
@@ -111,7 +111,7 @@ func TestARestoreIsAlone(t *testing.T) {
 func TestOperationsAreRefusedWhileARestoreIsUnfinished(t *testing.T) {
 	fenced := []string{"server.add", "server.remove", "server.leave", "config.restart", "config.apply", "preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move"}
 	for _, k := range fenced {
-		for _, o := range []string{"backup.restore.cluster", "backup.restore.instance"} {
+		for _, o := range []string{"backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback"} {
 			for _, st := range []State{Pending, Running, Paused} {
 				if got := code(k, `{}`, tk(o, st, `{"groupId":1}`)); got != "KX014" {
 					t.Errorf("%s while %s is %s: %q, want KX014", k, o, st, got)
@@ -219,5 +219,23 @@ func TestExclusionCodesOfTheBackupFeatureAreRecognised(t *testing.T) {
 		if IsExclusionCode(c) {
 			t.Errorf("%s belongs to another phase and is not claimed here", c)
 		}
+	}
+}
+
+func TestARollbackIsRefusedBesideAnyOtherTaskButIsAloneInItsOwnKind(t *testing.T) {
+	// a rollback refuses the tasks that a cluster restore refuses (KX013, KX014, KX016) and is refused beside a running restore (H2 of the review of phase 22)
+	for _, st := range []State{Pending, Running} {
+		if got := code("backup.restore.instance", `{}`, tk("backup.restore.rollback", st, `{}`)); got != "KX015" {
+			t.Errorf("a restore while a rollback is %s: %q", st, got)
+		}
+		if got := code("server.failover", `{"groups":[1]}`, tk("backup.restore.rollback", st, `{}`)); got != "KX016" {
+			t.Errorf("a failover while a rollback is %s: %q", st, got)
+		}
+	}
+	if got := code("backup.restore.rollback", `{}`, tk("backup.restore.instance", Running, `{}`)); got != "KX015" {
+		t.Errorf("a rollback while a restore runs: %q", got)
+	}
+	if got := code("backup.restore.rollback", `{}`, tk("backup.restore.instance", Failed, `{}`)); got != "" {
+		t.Errorf("a rollback after the restore task was cancelled: %q", got)
 	}
 }

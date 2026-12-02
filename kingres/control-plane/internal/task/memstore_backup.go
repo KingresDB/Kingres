@@ -15,10 +15,10 @@ var backupGiveWay = map[string]bool{"backup.enable": true, "backup.disable": tru
 // backupRefusers are the kinds that a task of backupGiveWay is refused beside (KX013).
 var backupRefusers = map[string]bool{"server.add": true, "server.remove": true, "server.leave": true, "server.failover": true, "replication.restorePreferredPrimaries": true,
 	"config.restart": true, "config.apply": true, "preload.update": true, "preload.check": true, "rebalance": true, "bucket.split": true, "schema.move": true,
-	"wal.move": true, "cluster.upgrade": true, "backup.restore.cluster": true, "backup.restore.instance": true}
+	"wal.move": true, "cluster.upgrade": true, "backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true}
 
 // backupRestores are the kinds of a restore that is alone (KX015).
-var backupRestores = map[string]bool{"backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.cleanup": true}
+var backupRestores = map[string]bool{"backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true, "backup.restore.cleanup": true}
 
 // operationsFenced are the kinds that a cluster restore and an instance restore refuse (KX014).
 var operationsFenced = map[string]bool{"server.add": true, "server.remove": true, "server.leave": true, "config.restart": true, "config.apply": true,
@@ -36,12 +36,12 @@ func BackupExclusion(kind string, input json.RawMessage, others []Task) (code, o
 			return "KX013", o.Kind
 		case backupRestores[kind] && (o.State.Active()) && (backupRefusers[o.Kind] && o.Kind != "cluster.upgrade" || backupGiveWay[o.Kind] || backupRestores[o.Kind]):
 			return "KX015", o.Kind
-		case operationsFenced[kind] && (o.Kind == "backup.restore.cluster" || o.Kind == "backup.restore.instance") && o.State.Active():
+		case operationsFenced[kind] && (o.Kind == "backup.restore.cluster" || o.Kind == "backup.restore.instance" || o.Kind == "backup.restore.rollback") && o.State.Active():
 			return "KX014", o.Kind
 		case kind == "wal.move" && (o.Kind == "backup.run" || o.Kind == "backup.verify" || o.Kind == "backup.restore.table" || o.Kind == "backup.restore.database") &&
 			(o.State == Pending || o.State == Running):
 			return "KX014", o.Kind
-		case failoversFenced[kind] && (o.State == Pending || o.State == Running) && (o.Kind == "backup.restore.cluster" ||
+		case failoversFenced[kind] && (o.State == Pending || o.State == Running) && (o.Kind == "backup.restore.cluster" || o.Kind == "backup.restore.rollback" ||
 			o.Kind == "backup.restore.instance" && failoverTouchesRestore(input, o.Input)):
 			return "KX016", o.Kind
 		}

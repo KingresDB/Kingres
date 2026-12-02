@@ -372,7 +372,7 @@ func TestExclusionTriggersAgreeWithTheMirrorForEveryPair(t *testing.T) {
 	ctx := context.Background()
 	kinds := []string{
 		"backup.enable", "backup.disable", "backup.run", "backup.restorepoint", "backup.expire", "backup.verify", "backup.restore.table", "backup.restore.database",
-		"backup.restore.cluster", "backup.restore.instance", "backup.restore.cleanup", "backup.repository.probe", "backup.repository.credentials", "backup.catalog.rebuild",
+		"backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback", "backup.restore.cleanup", "backup.repository.probe", "backup.repository.credentials", "backup.catalog.rebuild",
 		"backup.archive.abandon", "server.add", "server.remove", "server.leave", "server.failover", "replication.restorePreferredPrimaries", "config.restart", "config.apply",
 		"preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move", "cluster.upgrade", "database.create",
 	}

@@ -26,6 +26,41 @@ type RestoreResumer interface {
 	Resume(ctx context.Context, id int64) error
 }
 
+// RestoreTasks lets the operations that end a restore see the task of a restore and end a paused one (jobs.Starter). A rollback, a resume and a takeover act only on a task
+// that is paused: the state of the row of the catalogue is "running" while the executor works too.
+type RestoreTasks interface {
+	TaskOf(ctx context.Context, id int64) (task.Task, error)
+	CancelPaused(ctx context.Context, id int64) error
+}
+
+// restoreTaskOf reads the task of a restore. It is ErrNotPaused when the restore has no task.
+func (s *Service) restoreTaskOf(ctx context.Context, row catalog.Restore) (task.Task, error) {
+	if row.TaskID == nil {
+		return task.Task{}, ErrNotPaused
+	}
+	rt, ok := s.Tasks.(RestoreTasks)
+	if !ok {
+		return task.Task{}, fmt.Errorf("%w: this server cannot read the task of a restore", ErrUnsupported)
+	}
+	t, err := rt.TaskOf(ctx, *row.TaskID)
+	if err != nil {
+		return task.Task{}, fmt.Errorf("%w: %v", ErrNotPaused, err)
+	}
+	return t, nil
+}
+
+// needPaused says that the task of the restore is paused (a resume and a takeover).
+func (s *Service) needPaused(ctx context.Context, row catalog.Restore) error {
+	t, err := s.restoreTaskOf(ctx, row)
+	if err != nil {
+		return err
+	}
+	if t.State != task.Paused {
+		return fmt.Errorf("%w: the task of the restore is %s", ErrNotPaused, t.State)
+	}
+	return nil
+}
+
 func timeNow() time.Time { return time.Now().UTC() }
 
 // ErrNotPaused is 409 restore_in_progress for a resume or a takeover of a restore that is not paused.
@@ -80,8 +115,8 @@ func (s *Service) ResumeRestore(ctx context.Context, id int64, actor string) err
 	if err := s.needEndable(row); err != nil {
 		return err
 	}
-	if row.TaskID == nil {
-		return ErrNotPaused
+	if err := s.needPaused(ctx, row); err != nil {
+		return err
 	}
 	r, ok := s.Tasks.(RestoreResumer)
 	if !ok {
@@ -142,6 +177,15 @@ func (s *Service) RollbackRestore(ctx context.Context, id int64, confirm, actor 
 	if row.State != "running" {
 		return task.Task{}, fmt.Errorf("%w: the restore is %s", ErrNotPaused, row.State)
 	}
+	// The restore is paused: a task that works (the row says running then too) is not rolled back under its feet. A task that an earlier rollback cancelled may be rolled back again.
+	rt, err := s.restoreTaskOf(ctx, row)
+	if err != nil {
+		return task.Task{}, err
+	}
+	cancelled := rt.State == task.Failed && rt.Error != nil && rt.Error.Code == task.CodeCanceled
+	if rt.State != task.Paused && !cancelled {
+		return task.Task{}, fmt.Errorf("%w: the task of the restore is %s", ErrNotPaused, rt.State)
+	}
 	in, err := s.endInput(ctx, row, plan, actor)
 	if err != nil {
 		return task.Task{}, err
@@ -153,7 +197,13 @@ func (s *Service) RollbackRestore(ctx context.Context, id int64, confirm, actor 
 			}
 		}
 	}
-	return s.Tasks.Start(ctx, jobs.KindRestoreRollback, jobs.SubjectRestoreType, jobs.SubjectRestoreID+"-end", in, actor)
+	if rt.State == task.Paused {
+		// The paused task is ended first, and only while it is paused: nothing can resume it between the check and the rollback, and the subject is free for the rollback.
+		if err := s.Tasks.(RestoreTasks).CancelPaused(ctx, rt.ID); err != nil {
+			return task.Task{}, fmt.Errorf("%w: %v", ErrNotPaused, err)
+		}
+	}
+	return s.Tasks.Start(ctx, jobs.KindRestoreRollback, jobs.SubjectRestoreType, jobs.SubjectRestoreID, in, actor)
 }
 
 // CleanupRestore starts the removal of the old data directories of a restore that finished.
@@ -178,7 +228,7 @@ func (s *Service) CleanupRestore(ctx context.Context, id int64, confirm, actor s
 	if err != nil {
 		return task.Task{}, err
 	}
-	return s.Tasks.Start(ctx, jobs.KindRestoreCleanup, jobs.SubjectRestoreType, jobs.SubjectRestoreID+"-end", in, actor)
+	return s.Tasks.Start(ctx, jobs.KindRestoreCleanup, jobs.SubjectRestoreType, jobs.SubjectRestoreID, in, actor)
 }
 
 // TakeOverRestore makes this server the executor of a paused restore whose executor is lost: the journal that this server holds must be the newest that any server that
@@ -192,6 +242,9 @@ func (s *Service) TakeOverRestore(ctx context.Context, id int64, confirm, actor 
 		return err
 	}
 	if err := s.needEndable(row); err != nil {
+		return err
+	}
+	if err := s.needPaused(ctx, row); err != nil {
 		return err
 	}
 	j, ok, err := restorestate.ReadJournal(s.DataDir)

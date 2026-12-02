@@ -6,6 +6,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -104,6 +105,41 @@ func (s *Starter) Resume(ctx context.Context, id int64) error {
 			s.log().Error("a resumed backup task ended with an error", "task", id, "error", err)
 		}
 	}()
+	return nil
+}
+
+// TaskOf reads a task (the operations that end a restore look at the state of its task).
+func (s *Starter) TaskOf(ctx context.Context, id int64) (task.Task, error) {
+	eng := s.Engine()
+	if eng == nil {
+		return task.Task{}, ErrEngineNotRunning
+	}
+	return eng.Get(ctx, id)
+}
+
+// CancelPaused ends a task that is paused, and only while it is paused: a task that was resumed meanwhile is not touched (a cancel of a running task is a request, and
+// this one is not asked for). It is an error when the task is not ended afterwards.
+func (s *Starter) CancelPaused(ctx context.Context, id int64) error {
+	eng := s.Engine()
+	if eng == nil {
+		return ErrEngineNotRunning
+	}
+	t, err := eng.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if t.State != task.Paused {
+		return fmt.Errorf("the task is %s, not paused", t.State)
+	}
+	if err := eng.Cancel(ctx, id); err != nil {
+		return err
+	}
+	if t, err = eng.Get(ctx, id); err != nil {
+		return err
+	}
+	if t.State.Active() {
+		return fmt.Errorf("the task is %s: it was resumed while it was ended", t.State)
+	}
 	return nil
 }
 

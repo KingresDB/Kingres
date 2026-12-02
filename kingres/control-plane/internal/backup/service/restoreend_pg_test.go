@@ -14,6 +14,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // The operations that end a restore (resume, roll back, clean up, take over) are for the restore of an instance and of a cluster. For a cluster the rollback is about every
@@ -21,7 +22,7 @@ import (
 func TestTheOperationsThatEndARestoreAreForAnInstanceAndForACluster(t *testing.T) {
 	s, sys, dataDir := newService(t)
 	ctx := context.Background()
-	rec := &recorder{}
+	rec := &endTasks{state: task.Paused}
 	s.Tasks, s.Topology = rec, topo{0: "a", 2: "b"}
 	if err := catalog.SetEnabled(ctx, sys, true); err != nil {
 		t.Fatal(err)
@@ -72,13 +73,16 @@ func TestTheOperationsThatEndARestoreAreForAnInstanceAndForACluster(t *testing.T
 		t.Errorf("the word: %v", err)
 	}
 
+	if err := catalog.SetRestoreTask(ctx, sys, cluster, 5); err != nil {
+		t.Fatal(err)
+	}
 	// the rollback names every group, and is for the cluster
 	tk, err := s.RollbackRestore(ctx, cluster, "rollback", "alice")
 	if err != nil || tk.Kind != jobs.KindRestoreRollback || len(rec.got) != 1 {
 		t.Fatalf("%+v %v", tk, err)
 	}
 	in := rec.got[0].input.(jobs.RestoreEndInput)
-	if !in.Cluster || in.RestoreID != cluster || len(in.Plan.Groups) != 2 || rec.got[0].subjID != jobs.SubjectRestoreID+"-end" {
+	if !in.Cluster || in.RestoreID != cluster || len(in.Plan.Groups) != 2 || rec.got[0].subjID != jobs.SubjectRestoreID {
 		t.Fatalf("%+v %+v", in, rec.got[0])
 	}
 
@@ -102,5 +106,91 @@ func TestTheOperationsThatEndARestoreAreForAnInstanceAndForACluster(t *testing.T
 	}
 	if in := rec.got[1].input.(jobs.RestoreEndInput); !in.Cluster || len(in.Plan.Groups) != 2 {
 		t.Fatalf("%+v", in)
+	}
+}
+
+// endTasks is a starter that knows the state of the task of the restore.
+type endTasks struct {
+	recorder
+	state     task.State
+	cancelErr *task.Error
+	cancelled []int64
+	resumed   []int64
+}
+
+func (e *endTasks) TaskOf(_ context.Context, id int64) (task.Task, error) {
+	return task.Task{ID: id, Kind: jobs.KindRestoreInstance, State: e.state, Error: e.cancelErr}, nil
+}
+
+func (e *endTasks) CancelPaused(_ context.Context, id int64) error {
+	if e.state != task.Paused {
+		return errors.New("the task is not paused")
+	}
+	e.cancelled = append(e.cancelled, id)
+	e.state, e.cancelErr = task.Failed, &task.Error{Code: task.CodeCanceled}
+	return nil
+}
+
+func (e *endTasks) Resume(_ context.Context, id int64) error {
+	e.resumed = append(e.resumed, id)
+	return nil
+}
+
+// H2 of the review: the row of the catalogue says "running" while the executor works too, so a rollback, a resume and a takeover look at the state of the task. A running
+// task is never rolled back under its feet; a paused one is ended first, so that nothing resumes it afterwards; one that an earlier rollback ended is rolled back again.
+func TestARollbackResumeAndTakeoverActOnlyOnAPausedTask(t *testing.T) {
+	s, sys, dataDir := newService(t)
+	ctx := context.Background()
+	rec := &endTasks{state: task.Running}
+	s.Tasks, s.Topology, s.ServerID = rec, topo{0: "a"}, "a"
+	if err := catalog.SetEnabled(ctx, sys, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.CreateRepository(ctx, sys, "main", "directory", []byte(`{"path":"/x"}`), []byte(`{"mode":"none"}`), "id-1", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.backup_repository SET state = 'ready', cluster_default = true`); err != nil {
+		t.Fatal(err)
+	}
+	g := 0
+	plan := restoreplan.Plan{Kind: "instance", Groups: []restoreplan.GroupPlan{{GroupID: 0, SystemIdentifier: "s0", Backups: []string{"b0"}}}, Request: restoreplan.Request{Kind: "instance", GroupID: &g}}
+	r, err := catalog.CreateRestore(ctx, sys, "instance", plan.Request, plan, "d", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.backup_restore SET state = 'running' WHERE id = $1`, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.SetRestoreTask(ctx, sys, r.ID, 9); err != nil {
+		t.Fatal(err)
+	}
+	j := restorestate.Journal{RestoreID: r.ID, Kind: "instance"}
+	if err := restorestate.WriteJournal(dataDir, &j, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// the task works: nothing is rolled back, resumed or taken over
+	if _, err := s.RollbackRestore(ctx, r.ID, "rollback", "alice"); !errors.Is(err, service.ErrNotPaused) || len(rec.got) != 0 || len(rec.cancelled) != 0 {
+		t.Fatalf("a rollback of a running task: %v %d %d", err, len(rec.got), len(rec.cancelled))
+	}
+	if err := s.ResumeRestore(ctx, r.ID, "alice"); !errors.Is(err, service.ErrNotPaused) || len(rec.resumed) != 0 {
+		t.Fatalf("a resume of a running task: %v", err)
+	}
+	if err := s.TakeOverRestore(ctx, r.ID, "takeover", "alice"); !errors.Is(err, service.ErrNotPaused) || len(rec.resumed) != 0 {
+		t.Fatalf("a takeover of a running task: %v", err)
+	}
+	// paused: the rollback ends the task first and starts under the subject of the restore
+	rec.state = task.Paused
+	tk, err := s.RollbackRestore(ctx, r.ID, "rollback", "alice")
+	if err != nil || tk.Kind != jobs.KindRestoreRollback || len(rec.cancelled) != 1 || rec.cancelled[0] != 9 || rec.got[0].subjID != jobs.SubjectRestoreID || rec.got[0].subjType != jobs.SubjectRestoreType {
+		t.Fatalf("%+v %v %v %+v", tk, err, rec.cancelled, rec.got)
+	}
+	// a rollback that did not finish is started again on the task that it cancelled, and cancels nothing more
+	if _, err := s.RollbackRestore(ctx, r.ID, "rollback", "alice"); err != nil || len(rec.cancelled) != 1 || len(rec.got) != 2 {
+		t.Fatalf("the second rollback: %v", err)
+	}
+	// a task that finished some other way is not rolled back
+	rec.state, rec.cancelErr = task.Done, nil
+	if _, err := s.RollbackRestore(ctx, r.ID, "rollback", "alice"); !errors.Is(err, service.ErrNotPaused) || len(rec.got) != 2 {
+		t.Fatalf("a rollback of a finished task: %v", err)
 	}
 }
