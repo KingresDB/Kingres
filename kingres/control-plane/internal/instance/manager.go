@@ -352,6 +352,26 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 	return false, fmt.Errorf("instance: pg_ctl status: %w", err)
 }
 
+// RunningOrUnfinishedCopy is Running for the one case where a data directory that is missing or empty is not an error: the directory of an instance that carries
+// the positive mark of an unfinished copy (CopyUnfinishedMarker). A copy that was cut off (pg_basebackup removes its own target when it ends on SIGTERM, or it
+// was cut off before its first file) is like that: pg_ctl status answers exit 4 ("not a database cluster directory"), and nothing runs in a directory that has no
+// postmaster.pid, so the answer is "not running" and the copy can be thrown away. Without the mark the answer of Running stands, an error: a primary whose
+// data directory is missing or empty (an unmounted volume) must stay an error for the callers that decide on it (the start at boot, the failover, the rebuild).
+func (m *Manager) RunningOrUnfinishedCopy(ctx context.Context, id int) (bool, error) {
+	up, err := m.Running(ctx, id)
+	if err == nil || !m.CopyUnfinished(id) {
+		return up, err
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 4 {
+		data, _ := m.DataDir(id)
+		if _, serr := os.Stat(filepath.Join(data, "postmaster.pid")); errors.Is(serr, os.ErrNotExist) {
+			return false, nil
+		}
+	}
+	return false, err
+}
+
 // Start starts the instance and waits until it accepts connections. Starting
 // a running instance is not an error.
 func (m *Manager) Start(ctx context.Context, id int) error {
@@ -421,7 +441,10 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	logPath := filepath.Join(data, "kingres-startup.log")
 	// The startup log is appended to by every start: the reason of this start is what comes after the size it had before it.
 	var logFrom int64
+	var logDirBefore map[string]int64
+	logDir, _ := m.LogDir(id)
 	pgStart := func() (string, error) {
+		logDirBefore = logDirSizes(logDir)
 		if st, serr := os.Stat(logPath); serr == nil {
 			logFrom = st.Size()
 		} else {
@@ -445,6 +468,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			// pg_ctl only says that the postmaster stopped; the reason (a port that is taken, a recovery that
 			// failed) is in the startup log, so the end of it goes into the error, which the log of kingresd keeps.
 			tail, bind := startupLogSince(logPath, logFrom)
+			// With the logging collector on the reason of a bind failure is in the log directory, not in the startup log.
+			if collected := logDirSince(logDir, logDirBefore); collected != "" {
+				bind = bind || bindFailure(collected)
+				tail = strings.TrimPrefix(tail+" | log directory: "+foldTail(collected), " | ")
+			}
 			if tail != "" {
 				out += "\nstartup log: " + tail
 			}
@@ -482,7 +510,7 @@ func (m *Manager) Stop(ctx context.Context, id int) error {
 }
 
 func (m *Manager) stop(ctx context.Context, id int) error {
-	if up, err := m.Running(ctx, id); err != nil || !up {
+	if up, err := m.RunningOrUnfinishedCopy(ctx, id); err != nil || !up {
 		return err
 	}
 	data, _ := m.DataDir(id)
@@ -628,6 +656,18 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 // WriteManaged replaces kingres-managed.conf atomically; changes of port,
 // listen addresses and preloaded libraries need a restart, others a reload.
 func (m *Manager) WriteManaged(id int, s ManagedSettings) error {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
+	return m.writeManagedLocked(id, s)
+}
+
+// writeManagedLocked is WriteManaged for a caller that holds the lock of the settings.
+func (m *Manager) writeManagedLocked(id int, s ManagedSettings) error {
 	mk, err := m.Managed(id)
 	if err != nil {
 		return err

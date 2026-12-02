@@ -144,6 +144,10 @@ func TestRebalance(t *testing.T) {
 		}
 	})
 	leader := c.Leader()
+	// The standbys of every group are made in the background after the formation and registered with add_node, which syncs the
+	// catalog to the other primaries: a pre-move check_cluster that lands in that moment can see a passing catalog_differs and stop
+	// the run with the safety rule (seen in the release check of 0.2.1). Wait for them first, as the other cluster tests do.
+	waitStandbys(t, c, 1)
 	wantSum := int64(rbRows) * int64(rbRows+1) / 2
 	allRowsEqual(t, c, rbRows, wantSum)
 	mkRole(t, leader, "rb_ro", "Readonly-Password-1234", "kingres_readonly")

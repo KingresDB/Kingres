@@ -37,10 +37,16 @@ ARG UBUNTU_SNAPSHOT=20261128T000000Z
 RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
  && retry apt-get -o Acquire::Retries=5 update && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
  && printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "${UBUNTU_SNAPSHOT}" >/etc/apt/sources.list.d/ubuntu.sources \
- && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' >/etc/apt/apt.conf.d/99snapshot
+ && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' >/etc/apt/apt.conf.d/99snapshot \
+ && printf 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: 1001\n' >/etc/apt/preferences.d/99snapshot
+# The first step installs ca-certificates from the archive of the day (the snapshot is reached over https, which needs them), and that archive can be newer than the snapshot:
+# it brought libssl3t64 in at a newer version than the snapshot has, and libssl-dev, which depends on the exact version of the snapshot, then could not be installed on a clean
+# cache ("held broken packages"; apt never lowers an installed package on its own, even to the version of a repository with a higher priority, unless that priority is above 1000).
+# The pin of 1001 on the snapshot (above) together with --allow-downgrades (below) takes such packages back to the version of the snapshot, so every package of the build stage is
+# the one of the snapshot and no other (the date stays, and with it the bytes of the compiler and the digests of the extensions).
 RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
  && retry apt-get -o Acquire::Retries=5 update \
- && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends --allow-downgrades \
         build-essential meson ninja-build pkg-config bison flex perl python3 \
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \

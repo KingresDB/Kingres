@@ -362,15 +362,17 @@ section=""
 template=""
 if [ -n "${actual18}" ]; then
     changelog_text="$(g show "${actual18}:kingres/CHANGELOG.md" 2>/dev/null || true)"
+    # awk reads to the end (no exit): an early exit closes the pipe while printf still writes a changelog larger than the pipe
+    # buffer, and printf then dies of SIGPIPE, which pipefail turns into the end of this script (seen in the release run of 0.2.1).
     section="$(printf '%s\n' "${changelog_text}" | awk -v v="${version}" '
-        /^## \[/ { if (on) exit; if (index($0, "## [" v "]") == 1) { on = 1; next } }
+        /^## \[/ { if (on) { on = 0; done = 1 } else if (!done && index($0, "## [" v "]") == 1) { on = 1; next } }
         on { print }')"
     if [ -n "$(printf '%s' "${section}" | tr -d '[:space:]')" ]; then
         gate_pass "kingres/CHANGELOG.md has a section for ${version}"
     else
         gate_fail "kingres/CHANGELOG.md has no section '## [${version}]' with content"
     fi
-    if printf '%s\n' "${section}" | grep -q '^### Pending'; then
+    if grep -q '^### Pending' <<<"${section}"; then
         gate_fail "the changelog section of ${version} still has a '### Pending' part: check it, move or remove it, and commit"
     fi
     template="$(g show "${actual18}:kingres/docs/release-notes-template.md" 2>/dev/null || true)"
