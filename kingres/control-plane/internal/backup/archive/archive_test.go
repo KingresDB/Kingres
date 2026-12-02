@@ -5,12 +5,15 @@ package archive
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 )
@@ -247,6 +250,37 @@ func TestFetchExitCodes(t *testing.T) {
 			t.Fatalf("%v", err)
 		}
 	})
+	t.Run("a compressed object that unpacks into more than was recorded", func(t *testing.T) {
+		st, a := mk()
+		o, _ := st.Stat(ctx, key)
+		var z bytes.Buffer
+		zw := gzip.NewWriter(&z)
+		_, _ = zw.Write(make([]byte, 8<<20))
+		_ = zw.Close()
+		meta := map[string]string{}
+		for k, v := range o.Meta {
+			meta[k] = v
+		}
+		meta[metaCompress], meta[metaPlainLen] = Gzip, "100"
+		_, _ = st.Put(ctx, key, bytes.NewReader(z.Bytes()), repo.PutOptions{Meta: meta})
+		err := a.Fetch(ctx, seg1, dest)
+		if !errors.Is(err, ErrCorrupt) || !strings.Contains(err.Error(), "more than") {
+			t.Fatalf("%v", err)
+		}
+		// and the unpacking stops at the recorded size: an object that never ends is not read to its end
+		o2, _ := st.Stat(ctx, key)
+		a.Store = endlessStore{Store: st, key: key, meta: meta, size: o2.Size}
+		done := make(chan error, 1)
+		go func() { done <- a.Fetch(ctx, seg1, dest) }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("%v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the unpacking of an endless object was not stopped")
+		}
+	})
 	t.Run("no half file is left", func(t *testing.T) {
 		st, a := mk()
 		st.Corrupt(key)
@@ -256,4 +290,29 @@ func TestFetchExitCodes(t *testing.T) {
 			t.Fatalf("a failed fetch left %v", es)
 		}
 	})
+}
+
+// endlessStore answers the key with a gzip stream that never ends (zeros).
+type endlessStore struct {
+	repo.Store
+	key  string
+	meta map[string]string
+	size int64
+}
+
+func (e endlessStore) Get(ctx context.Context, key string) (io.ReadCloser, repo.ObjectInfo, error) {
+	if key != e.key {
+		return e.Store.Get(ctx, key)
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		zw := gzip.NewWriter(pw)
+		buf := make([]byte, 1<<20)
+		for {
+			if _, err := zw.Write(buf); err != nil {
+				return
+			}
+		}
+	}()
+	return pr, repo.ObjectInfo{Key: key, Size: e.size, Meta: e.meta}, nil
 }

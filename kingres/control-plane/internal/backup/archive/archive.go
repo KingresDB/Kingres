@@ -230,8 +230,16 @@ func (a Archive) Fetch(ctx context.Context, name, destPath string) error {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
+	// no more is read than the archive recorded (a segment is at most 1 GiB when none was): a compressed object that unpacks into more is damaged, and is not unpacked to the end
+	limit := int64(maxSegmentBytes)
+	if l, perr := strconv.ParseInt(info.Meta[metaPlainLen], 10, 64); perr == nil && l >= 0 {
+		limit = l
+	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), src)
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(src, limit+1))
+	if err == nil && n > limit {
+		err = fmt.Errorf("%w: %s holds more than the %d bytes that the archive recorded", ErrCorrupt, name, limit)
+	}
 	if err == nil {
 		err = tmp.Sync()
 	}
@@ -249,6 +257,9 @@ func (a Archive) Fetch(ctx context.Context, name, destPath string) error {
 	}
 	return os.Rename(tmp.Name(), destPath)
 }
+
+// maxSegmentBytes is the largest WAL segment PostgreSQL has (1 GiB).
+const maxSegmentBytes = 1 << 30
 
 // Exit statuses of the helper (design 9.2, P14). PostgreSQL treats a status above 125 or a signal as FATAL for the restore_command, and every other non-zero status
 // as "the file is not available", which ends the recovery as if the archive were at its end.
