@@ -30,7 +30,17 @@ const (
 	StepCleanup = "cleanup"
 	// StepSize reads the size of the old data directory.
 	StepSize = "size"
+	// StepAdopt makes the instance directory of a group whose directory is gone (a server that was reinstalled), so that the steps that follow find the instance and the restored
+	// data directory takes its place (design 14). A group that has an instance here already is left as it is: the step can be repeated.
+	StepAdopt = "adopt"
 )
+
+// AdoptRequest is what StepAdopt makes the instance from: the instance directory id (the node id of the catalogue) and the managed settings of the instance, its port above all.
+// The role is the primary: only a primary is restored.
+type AdoptRequest struct {
+	InstanceID int                      `json:"instanceId"`
+	Settings   instance.ManagedSettings `json:"settings"`
+}
 
 // Located is an instance of a group that runs on this server.
 type Located struct {
@@ -57,6 +67,8 @@ type StepRequest struct {
 	StandbysOnly bool
 	Start        bool
 	ExtraOptions []string
+	// Adopt is the instance that StepAdopt makes.
+	Adopt *AdoptRequest
 }
 
 // StepReply is what a step answers.
@@ -147,6 +159,18 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		if req.NeedBytes > 0 && rep.FreeBytes < req.NeedBytes {
 			return rep, fmt.Errorf("%w: the plan counted %d bytes and %d are free", ErrNoRoom, req.NeedBytes, rep.FreeBytes)
 		}
+	case StepAdopt:
+		if p, ok := primaryOf(all); ok {
+			rep.Instances = []int{p.ID}
+			break
+		}
+		if req.Adopt == nil {
+			return rep, fmt.Errorf("%w (group %d): the step needs the instance to make", ErrNoInstance, req.Group)
+		}
+		if err := s.Manager.Adopt(ctx, instance.AdoptSpec{ID: req.Adopt.InstanceID, Group: int32(req.Group), Role: instance.RolePrimary, Settings: req.Adopt.Settings}); err != nil { //nolint:gosec // a group is small
+			return rep, fmt.Errorf("making the instance directory of group %d: %w", req.Group, err)
+		}
+		rep.Instances = []int{req.Adopt.InstanceID}
 	case StepStop:
 		// every instance of the group on this server, the standbys first: marked, so that nothing starts them, then stopped
 		sort.SliceStable(all, func(i, j int) bool { return all[i].Role == instance.RoleStandby && all[j].Role != instance.RoleStandby })

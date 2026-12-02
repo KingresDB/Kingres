@@ -72,6 +72,8 @@ type RestoreStepRequest struct {
 	StandbysOnly     bool          `json:"standbysOnly,omitempty"`
 	Start            bool          `json:"start,omitempty"`
 	ExtraOptions     []string      `json:"extraOptions,omitempty"`
+	// Adopt is what the step adopt makes the instance directory of a group from (a server that was reinstalled, design 14).
+	Adopt *restoreinst.AdoptRequest `json:"adopt,omitempty"`
 }
 
 // ErrNoRestorer is returned by a Worker that was made without the restore of instances.
@@ -129,7 +131,7 @@ func (w *Worker) RestoreStep(ctx context.Context, req RestoreStepRequest) (resto
 	lin := engine.Lineage{Repository: w.repository(req.Repo), GroupID: req.Group, SystemIdentifier: req.SystemIdentifier}
 	return w.Restore.Run(ctx, restoreinst.StepRequest{Step: req.Step, RestoreID: req.RestoreID, Group: req.Group, Lineage: lin, Label: req.Label,
 		Target: engine.RecoveryTarget{Kind: req.Target.Kind, Value: req.Target.Value, Timeline: req.Target.Timeline}, WantLSN: req.WantLSN, NeedBytes: req.NeedBytes,
-		StandbysOnly: req.StandbysOnly, Start: req.Start, ExtraOptions: req.ExtraOptions})
+		StandbysOnly: req.StandbysOnly, Start: req.Start, ExtraOptions: req.ExtraOptions, Adopt: req.Adopt})
 }
 
 func (w *Worker) handleRestore(ctx context.Context, key string, body []byte) (any, error) {
