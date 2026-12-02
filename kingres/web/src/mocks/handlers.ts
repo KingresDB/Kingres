@@ -12,6 +12,7 @@ import { analyticsHandlers, describePartitions, describeTable, explainPlan } fro
 import { transferHandlers } from './transfer'
 import { cloneSnapshotHandlers } from './clonesnap'
 import { snapshotHandlers } from './snapshots'
+import { tableSnapshotHandlers } from './tablesnaps'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
@@ -1430,6 +1431,7 @@ export function createHandlers(): HttpHandler[] {
     ...extensionHandlers(),
     ...cloneSnapshotHandlers(),
     ...snapshotHandlers(),
+    ...tableSnapshotHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),

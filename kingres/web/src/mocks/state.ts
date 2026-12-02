@@ -372,6 +372,8 @@ export interface MockState {
   /** Phase 23 (0.43.0): the snapshots of each database, newest first, and the next id; see mocks/clonesnap.ts. */
   databaseSnapshots?: Record<string, components['schemas']['DatabaseSnapshot'][]>
   nextSnapshotId?: number
+  tableSnapshots?: Record<string, components['schemas']['TableSnapshot'][]>
+  nextTableSnapshotId?: number
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]

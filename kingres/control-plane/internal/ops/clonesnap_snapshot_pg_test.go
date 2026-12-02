@@ -86,7 +86,7 @@ func newSnapCluster(t *testing.T) *snapCluster {
 		}
 		return out, nil
 	}
-	defs := []task.Definition{o.snapshotCreateDefinition(), o.snapshotDeleteDefinition(), o.snapshotRevertDefinition(), o.reopenDefinition(), o.cloneDefinition()}
+	defs := []task.Definition{o.snapshotCreateDefinition(), o.snapshotDeleteDefinition(), o.snapshotRevertDefinition(), o.reopenDefinition(), o.cloneDefinition(), o.tableSnapshotCreateDefinition(), o.tableSnapshotDeleteDefinition()}
 	eng, err := task.NewEngine(task.NewMemStore(), defs, task.Options{Holder: "h", Lease: time.Minute, StoreTries: 1})
 	if err != nil {
 		t.Fatal(err)

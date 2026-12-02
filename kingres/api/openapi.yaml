@@ -2464,6 +2464,155 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    get:
+      operationId: listTableSnapshots
+      summary: List the snapshots of a table
+      description: |
+        Added in 0.43.0 (phase 23). The snapshots of the table, the newest first, at most 50, with the limits against what the table holds. A snapshot is a copy of the rows of the table kept in the schema `kingres_snapshot` of the same database (it is never shown by `listTables` or `listSchemas`); it is not a backup. Allowed while `tableSnapshots.enabled` is off. A snapshot whose table was dropped or changed is listed with the state `sourceMissing` or `sourceChanged` (read from the catalog now) and can only be deleted. 404 when the database does not exist.
+      tags: [Tables]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The snapshots.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableSnapshotList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: createTableSnapshot
+      summary: Take a snapshot of a table
+      description: |
+        Added in 0.43.0 (phase 23). Copies the rows of the table into a table of its own in the schema `kingres_snapshot` of the same database, in one statement that sees both tables (`INSERT INTO <snapshot> SELECT ... FROM <table>`, `READ COMMITTED`: a state the table really had). **The writers of the table do not wait.** The copy has the columns of the table and nothing else (no default, constraint, index, identity or generation) and costs the bytes of the rows once; it is not a backup and it stays until someone deletes it, or until the date given in `expireAfterDays`. In this revision only an ordinary table (one node, the map group primary of a sharded database) is supported; the other classes answer 409 `table_not_supported` with the reason.
+        Starts the task `table.snapshot.create` (subject type `table`, id `<database>/<schema>.<table>`; one unfinished table task per table). 403 `clone_snapshot_disabled` while `tableSnapshots.enabled` is off. 404 when the table does not exist. 409 `table_not_supported` (a class that is not built, a partition, a foreign, unlogged or temporary table, a table of an extension, a table with code of a role that is not a superuser), `table_is_ledger`, `snapshot_limit` (`tableSnapshots.maxPerTable`, or the table is larger than `tableSnapshots.maxBytes`), `operation_in_progress`, `database_closed`. Needs `kingres_admin`.
+      tags: [Tables]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TableSnapshotRequest' }
+            examples:
+              manual: { value: { label: before-import } }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/plan:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    get:
+      operationId: getTableSnapshotPlan
+      summary: Plan a snapshot of a table
+      description: |
+        Added in 0.43.0 (phase 23). What a snapshot of the table would do, before anything is made: the class of the table, its rows and bytes now, the cut that would be used, the space it needs, the snapshots it has against the limits, and the refusals (the codes of `createTableSnapshot`). A plan with a refusal cannot be started. Reads the catalog only: nothing is written and no file is probed. 403 `clone_snapshot_disabled` while `tableSnapshots.enabled` is off. 404 when the table does not exist.
+      tags: [Tables]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The plan.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableSnapshotPlan' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+      - $ref: '#/components/parameters/SnapshotId'
+    get:
+      operationId: getTableSnapshot
+      summary: Get a snapshot of a table
+      description: |
+        Added in 0.43.0 (phase 23). One snapshot of the table, with its state read from the catalog now. 404 `not_found`.
+      tags: [Tables]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The snapshot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableSnapshot' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    patch:
+      operationId: updateTableSnapshot
+      summary: Change the label, the note or the expiry of a snapshot of a table
+      description: |
+        Added in 0.43.0 (phase 23). Changes `label`, `note` and `expiresAt` only (null clears the date: the snapshot is then kept until it is deleted by hand). Allowed while `tableSnapshots.enabled` is off. 404 `not_found`.
+      tags: [Tables]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TableSnapshotUpdate' }
+      responses:
+        '200':
+          description: The snapshot after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TableSnapshot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteTableSnapshot
+      summary: Delete a snapshot of a table
+      description: |
+        Added in 0.43.0 (phase 23). Drops the table of the snapshot and removes its record. Irreversible. `confirm` must be the label of the snapshot, or its id when it has no label (400 `validation_failed` otherwise). Starts the task `table.snapshot.delete` (subject type `snapshot`, id `table:<snapshot id>`). **Allowed while `tableSnapshots.enabled` is off**; a snapshot whose table is gone or changed can only be deleted. 404 `not_found`.
+      tags: [Tables]
+      x-required-role: kingres_admin
+      parameters:
+        - name: confirm
+          in: query
+          required: true
+          description: The label of the snapshot, or its id when it has none.
+          schema: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/related-tables:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -12201,6 +12350,8 @@ components:
         - database.snapshot.create
         - database.snapshot.delete
         - database.snapshot.revert
+        - table.snapshot.create
+        - table.snapshot.delete
     TaskStep:
       type: object
       description: One step of a task.
@@ -13552,6 +13703,9 @@ components:
         - deleteDatabaseSnapshot
         - revertDatabaseToSnapshot
         - cloneDatabaseFromSnapshot
+        - createTableSnapshot
+        - updateTableSnapshot
+        - deleteTableSnapshot
     CloneDatabaseRequest:
       type: object
       description: The request of `cloneDatabase` (phase 23). Closed.
@@ -13580,6 +13734,78 @@ components:
         copySettings: { type: boolean, default: true, description: "Copy the settings of the live database and of the roles in it." }
         connectionLimit: { type: integer, minimum: -1, description: "The connection limit of the clone (default the live database's)." }
         strategy: { type: string, enum: [auto, fileCopy, walLog], default: auto }
+    TableSnapshot:
+      type: object
+      description: Added in 0.43.0 (phase 23). A snapshot of a table, kept in the schema `kingres_snapshot` of the same database. It is not a backup.
+      required: [id, databaseName, schema, table, label, note, state, tableClass, snapshotTable, rows, bytes, takenAt, takenBy, expiresAt, taskId, canGoBack, cannotGoBackBecause, createdAt]
+      properties:
+        id: { type: integer, format: int64 }
+        databaseName: { type: string }
+        schema: { type: string, description: The schema of the table it is a snapshot of, by the name it had when it was taken. }
+        table: { type: string, description: The name of the table it is a snapshot of, by the name it had when it was taken. }
+        label: { type: string }
+        note: { type: string }
+        state: { type: string, enum: [creating, ready, failed, deleting, sourceMissing, sourceChanged], description: '`failed` is kept for the console to show why (the task) and can only be deleted; `sourceMissing` (the table is gone) and `sourceChanged` (its columns differ from what the snapshot has) are read from the catalog when the snapshot is listed, and can only be deleted.' }
+        tableClass: { type: string, enum: [ordinary, reference, distributed] }
+        snapshotTable: { type: string, description: The name of the table that holds the rows, in the schema `kingres_snapshot`. }
+        rows: { type: [integer, 'null'], format: int64 }
+        bytes: { type: [integer, 'null'], format: int64, description: The size of the copy on the node that holds it. }
+        takenAt: { type: [string, 'null'], format: date-time }
+        takenBy: { type: string }
+        expiresAt: { type: [string, 'null'], format: date-time }
+        taskId: { type: [integer, 'null'], format: int64 }
+        canGoBack: { type: boolean, description: 'False in this revision: going back to a snapshot of a table is added later in the revision.' }
+        cannotGoBackBecause: { type: array, items: { type: string } }
+        createdAt: { type: string, format: date-time }
+    TableSnapshotLimits:
+      type: object
+      description: The limits of the snapshots of a table against what it holds.
+      required: [maxPerTable, count, maxBytes, totalBytes]
+      properties:
+        maxPerTable: { type: integer }
+        count: { type: integer, description: The snapshots in any state but `failed`. }
+        maxBytes: { type: integer, format: int64, description: The largest table that is snapshotted (`tableSnapshots.maxBytes`). }
+        totalBytes: { type: integer, format: int64 }
+    TableSnapshotList:
+      type: object
+      description: Added in 0.43.0. The snapshots of a table, the newest first, at most 50.
+      required: [items, limits]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/TableSnapshot' } }
+        limits: { $ref: '#/components/schemas/TableSnapshotLimits' }
+    TableSnapshotRequest:
+      type: object
+      description: The request of `createTableSnapshot` (phase 23). Closed.
+      additionalProperties: false
+      properties:
+        label: { type: string, maxLength: 80, description: A short name; the confirmation of a delete is the label (or the id when there is none). }
+        note: { type: string, maxLength: 500 }
+        expireAfterDays: { type: integer, minimum: 0, maximum: 3650, description: 'Days until the snapshot is deleted by the expiry job; 0 is never. Absent: never.' }
+    TableSnapshotUpdate:
+      type: object
+      description: The request of `updateTableSnapshot`. Closed; at least one member.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        label: { type: string, maxLength: 80 }
+        note: { type: string, maxLength: 500 }
+        expiresAt: { type: [string, 'null'], format: date-time, description: 'When the expiry job deletes the snapshot; null clears it.' }
+    TableSnapshotPlan:
+      type: object
+      description: Added in 0.43.0 (phase 23). What a snapshot of a table would do. A plan whose `refusals` is not empty cannot be started.
+      required: [database, schema, table, tableClass, rows, bytes, cut, snapshots, limits, warnings, refusals]
+      properties:
+        database: { type: string }
+        schema: { type: string }
+        table: { type: string }
+        tableClass: { type: string, enum: [ordinary, reference, distributed, other], description: '`other` is a table that cannot be snapshotted (a partition, a foreign, unlogged or temporary table, a table of an extension, a user-partitioned or columnar table in this revision).' }
+        rows: { type: [integer, 'null'], format: int64, description: The estimate of the catalog; null until the table was analyzed. }
+        bytes: { type: integer, format: int64, description: 'The size of the table with its indexes now; the copy has no index, so it is smaller.' }
+        cut: { type: string, enum: [statement], description: 'How the copy is consistent: one statement at `READ COMMITTED` (the only cut of an ordinary table).' }
+        snapshots: { type: integer, description: The snapshots the table has now. }
+        limits: { $ref: '#/components/schemas/TableSnapshotLimits' }
+        warnings: { type: array, items: { type: string } }
+        refusals: { type: array, items: { $ref: '#/components/schemas/GoBackNote' } }
     DatabaseSnapshotRequest:
       type: object
       description: The request of `createDatabaseSnapshot` (phase 23). Closed.
@@ -16433,7 +16659,7 @@ components:
     AlertKind:
       type: string
       description: |
-        Alert type. Clients must tolerate kinds they do not know. Added in 0.43.0 (phase 23): `snapshotIncomplete` (a snapshot of a database exists on some groups and could not be removed from the others; subject `databaseName`, `aspect` `snapshot:<id>`; `warning`; deleting the snapshot finishes it), `snapshotExpiring` (a snapshot that an administrator gave a date will be deleted within 14 days; subject `databaseName`, `aspect` `snapshot:<id>`; `info`), `snapshotSpaceHigh` (the snapshots of a shard group hold at least 80 percent of `databaseSnapshots.maxBytesPercent` of the data disk; subject `group:<n>`; `warning`), `snapshotKeptStateOld` (a state kept before a going back is older than 90 days and still holds a full copy; subject `databaseName`, `aspect` `snapshot:<id>`; `info`; nothing is deleted), `databaseClosedStale` (a database that a clone or a snapshot closed and that no task is putting back: a closure whose task ended, or a closure stamp with no record; subject `database:<name>`; `warning`; the manager leader scans at its start and raises or clears it; `reopenDatabase` puts the database back). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+        Alert type. Clients must tolerate kinds they do not know. Added in 0.43.0 (phase 23): `cloneOverDeadline` (a closure of a database by a clone, a snapshot or a going back is past 80 percent of `clone.maxClosedSeconds` and the task is still running; subject `database:<name>`; `warning`; the manager leader scans every few minutes and clears it when the database is open; the engine cancels the copy and reopens the database at the limit), `snapshotIncomplete` (a snapshot of a database exists on some groups and could not be removed from the others; subject `databaseName`, `aspect` `snapshot:<id>`; `warning`; deleting the snapshot finishes it), `snapshotExpiring` (a snapshot that an administrator gave a date will be deleted within 14 days; subject `databaseName`, `aspect` `snapshot:<id>`; `info`), `snapshotSpaceHigh` (the snapshots of a shard group hold at least 80 percent of `databaseSnapshots.maxBytesPercent` of the data disk; subject `group:<n>`; `warning`), `snapshotKeptStateOld` (a state kept before a going back is older than 90 days and still holds a full copy; subject `databaseName`, `aspect` `snapshot:<id>`; `info`; nothing is deleted), `databaseClosedStale` (a database that a clone or a snapshot closed and that no task is putting back: a closure whose task ended, or a closure stamp with no record; subject `database:<name>`; `warning`; the manager leader scans at its start and raises or clears it; `reopenDatabase` puts the database back). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
         runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
         instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
         `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -16501,6 +16727,7 @@ components:
         - snapshotExpiring
         - snapshotSpaceHigh
         - snapshotKeptStateOld
+        - cloneOverDeadline
     Alert:
       type: object
       description: An alert.

@@ -984,6 +984,22 @@ func (o *Ops) ScanClosures(ctx context.Context) (ClosureScan, error) {
 // AlertDatabaseClosedStale is the alert of a database that a closure left closed and that no task is putting back (phase 23, 9.1).
 const AlertDatabaseClosedStale = "databaseClosedStale"
 
+// AlertCloneOverDeadline is the alert of a closure that is past 80 percent of its time limit (clone.maxClosedSeconds, design 22): the task is still alive and the database is
+// still closed, and the engine cancels the copy and reopens the database at the limit. It is raised for a clone, a snapshot and a going back alike.
+const AlertCloneOverDeadline = "cloneOverDeadline"
+
+// closureOverDeadlineShare is the part of the time limit after which the alert is raised.
+const closureOverDeadlineShare = 0.8
+
+// closureOverDeadline tells whether a closure that began at closedAt and must end by deadlineAt is past 80 percent of its time at now.
+func closureOverDeadline(closedAt, deadlineAt, now time.Time) bool {
+	total := deadlineAt.Sub(closedAt)
+	if total <= 0 {
+		return true
+	}
+	return float64(now.Sub(closedAt)) >= closureOverDeadlineShare*float64(total)
+}
+
 // CheckClosureAlerts is the startup scan of a leader (ScanClosures) followed by the alert: databaseClosedStale (warning, subject database:<name>) for each database that carries
 // a stamp and has no record, and for each record whose task ended (the reopen task that the scan started clears it when it succeeds). It clears the alerts of databases that
 // are open. It costs one read of the closure table when there is nothing to do.
@@ -993,6 +1009,7 @@ func (o *Ops) CheckClosureAlerts(ctx context.Context, sink partsched.Alerts) err
 		return fmt.Errorf("the scan of the closures: %w", err)
 	}
 	want := map[string]string{}
+	over := map[string]string{}
 	for _, n := range scan.Stale {
 		want[n] = "The database carries a closure stamp and no record: it was closed by a task whose record is lost. Reopen it (reopenDatabase)."
 	}
@@ -1007,9 +1024,42 @@ func (o *Ops) CheckClosureAlerts(ctx context.Context, sink partsched.Alerts) err
 		}
 		if !active {
 			want[r.Database] = fmt.Sprintf("The database is closed and task %d, which closed it, has ended. A task database.reopen puts it back; reopenDatabase does the same on request.", r.Task)
+		} else if closureOverDeadline(r.ClosedAt, r.DeadlineAt, time.Now()) {
+			over[r.Database] = fmt.Sprintf("The database has been closed for %s by task %d and the limit is %s (clone.maxClosedSeconds): the copy is cancelled and the database reopened at the limit.",
+				time.Since(r.ClosedAt).Round(time.Second), r.Task, r.DeadlineAt.Sub(r.ClosedAt).Round(time.Second))
 		}
 	}
+	first := o.syncClosureAlerts(ctx, sink, AlertCloneOverDeadline, over)
 	open, err := sink.Open(ctx, []string{AlertDatabaseClosedStale})
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(want))
+	for n := range want {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if err := sink.Raise(ctx, AlertDatabaseClosedStale, "warning", "database:"+api.SubjectEscape(n), want[n]); err != nil && first == nil {
+			first = err
+		}
+	}
+	for _, a := range open {
+		name := api.SubjectUnescape(strings.TrimPrefix(a.Subject, "database:"))
+		if _, ok := want[name]; ok {
+			continue
+		}
+		if err := sink.Clear(ctx, a.Kind, a.Subject); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// syncClosureAlerts raises the alert of a kind for every database in want and clears the ones of that kind that are open for a database that is not in it. It returns the first
+// error and goes on.
+func (o *Ops) syncClosureAlerts(ctx context.Context, sink partsched.Alerts, kind string, want map[string]string) error {
+	open, err := sink.Open(ctx, []string{kind})
 	if err != nil {
 		return err
 	}
@@ -1020,7 +1070,7 @@ func (o *Ops) CheckClosureAlerts(ctx context.Context, sink partsched.Alerts) err
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		if err := sink.Raise(ctx, AlertDatabaseClosedStale, "warning", "database:"+api.SubjectEscape(n), want[n]); err != nil && first == nil {
+		if err := sink.Raise(ctx, kind, "warning", "database:"+api.SubjectEscape(n), want[n]); err != nil && first == nil {
 			first = err
 		}
 	}

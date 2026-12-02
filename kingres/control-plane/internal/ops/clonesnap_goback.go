@@ -764,6 +764,10 @@ func (o *Ops) gbForwardOnce(ctx context.Context, env *task.Env, in goBackInput) 
 		return err
 	}
 	if rec != nil && rec.Task == env.Task.ID {
+		// The table snapshots of the database are those of the database that took the name: the registry is rebuilt from what it holds (13.3 step 10, 14.2).
+		if _, _, _, err := o.ReconcileTableSnapshots(ctx, in.Database); err != nil {
+			return err
+		}
 		fp, _ := json.Marshal(rec.FP.Stored())
 		ms := int(time.Since(rec.ClosedAt) / time.Millisecond)
 		if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {

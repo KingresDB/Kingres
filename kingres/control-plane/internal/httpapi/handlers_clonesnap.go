@@ -35,10 +35,17 @@ type CloneSnapshotSettings interface {
 	// Going back to a snapshot (design 13): the plan, and the task database.snapshot.revert after the checks of 13.2.
 	DatabaseSnapshotGoBackPlan(ctx context.Context, db string, id int64) (api.GoBackPlan, error)
 	RevertDatabaseToSnapshot(ctx context.Context, req clonesnap.GoBackRequest, actor string) (task.Task, error)
+	// The snapshots of a table (design 14): the reads and the update are allowed with the part off, a delete too.
+	ListTableSnapshots(ctx context.Context, db, schema, table string) (api.TableSnapshotList, error)
+	TableSnapshotPlan(ctx context.Context, db, schema, table string) (api.TableSnapshotPlan, error)
+	CreateTableSnapshot(ctx context.Context, req clonesnap.TableSnapshotRequest, actor string) (task.Task, error)
+	GetTableSnapshot(ctx context.Context, db, schema, table string, id int64) (api.TableSnapshot, error)
+	UpdateTableSnapshot(ctx context.Context, db, schema, table string, id int64, u clonesnap.SnapshotUpdate) (api.TableSnapshot, error)
+	DeleteTableSnapshot(ctx context.Context, db, schema, table string, id int64, confirm, actor string) (task.Task, error)
 }
 
 func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
-	return map[string]handlerFunc{
+	m := map[string]handlerFunc{
 		"getCloneSnapshotSettings":      s.getCloneSnapshotSettings,
 		"updateCloneSnapshotSettings":   s.updateCloneSnapshotSettings,
 		"getDatabaseClonePlan":          s.getDatabaseClonePlan,
@@ -54,6 +61,10 @@ func (s *Server) cloneSnapshotHandlers() map[string]handlerFunc {
 		"listOrphanDatabaseSnapshots":   s.listOrphanDatabaseSnapshots,
 		"revertDatabaseToSnapshot":      s.revertDatabaseToSnapshot,
 	}
+	for k, v := range s.tableSnapshotHandlers() {
+		m[k] = v
+	}
+	return m
 }
 
 func (s *Server) needCloneSnapshot() (CloneSnapshotSettings, error) {

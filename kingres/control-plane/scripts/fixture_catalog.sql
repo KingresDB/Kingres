@@ -98,6 +98,9 @@ CREATE TABLE public.settings (k text PRIMARY KEY, v text);
 CREATE TABLE public.audit_log (id bigint PRIMARY KEY, note text);
 CREATE SCHEMA shop;
 CREATE TABLE shop.items (id int PRIMARY KEY, label text);
+-- A table snapshot of phase 23 lives in this schema; no list of tables shows it (the tests count the tables and expect it to be absent).
+CREATE SCHEMA kingres_snapshot;
+CREATE TABLE kingres_snapshot.t1_0123456789ab (id int, label text);
 INSERT INTO public.settings VALUES ('a', '1'), ('b', '2');
 ANALYZE public.settings;
 INSERT INTO public.events SELECT g, repeat('x', 100) FROM generate_series(1, 50) g;

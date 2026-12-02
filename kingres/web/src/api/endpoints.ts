@@ -757,6 +757,73 @@ export const endpoints = {
         params: { path: { databaseName, snapshotId }, query: { confirm } },
       }),
     ),
+  listTableSnapshots: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  getTableSnapshotPlan: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/plan', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  createTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['TableSnapshotRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots', {
+        params: { path: { databaseName, schemaName, tableName } },
+        body,
+      }),
+    ),
+  getTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+  ) =>
+    j(
+      api.GET(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } } },
+      ),
+    ),
+  updateTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    body: S['TableSnapshotUpdate'],
+  ) =>
+    j(
+      api.PATCH(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } }, body },
+      ),
+    ),
+  deleteTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    confirm: string,
+  ) =>
+    j(
+      api.DELETE(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        {
+          params: {
+            path: { databaseName, schemaName, tableName, snapshotId },
+            query: { confirm },
+          },
+        },
+      ),
+    ),
   cloneDatabaseFromSnapshot: (
     databaseName: string,
     snapshotId: number,

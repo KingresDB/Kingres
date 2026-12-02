@@ -46,6 +46,16 @@ type CloneFromSnapshotRequest struct {
 	Strategy        string `json:"strategy,omitempty"`
 }
 
+// TableSnapshotRequest is the body of createTableSnapshot (design 14.3); Database, Schema and Table are those of the path.
+type TableSnapshotRequest struct {
+	Database        string `json:"-"`
+	Schema          string `json:"-"`
+	Table           string `json:"-"`
+	Label           string `json:"label,omitempty"`
+	Note            string `json:"note,omitempty"`
+	ExpireAfterDays *int   `json:"expireAfterDays,omitempty"`
+}
+
 // SnapshotRequest is the body of createDatabaseSnapshot (design 12.1 and 12.4); Database is the database of the path.
 type SnapshotRequest struct {
 	Database                 string `json:"-"`

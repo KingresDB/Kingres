@@ -137,6 +137,8 @@ export const keys = {
   ledgerSettings: ['ledgerSettings'] as const,
   cloneSnapshotSettings: ['cloneSnapshotSettings'] as const,
   databaseSnapshots: (name: string) => ['databaseSnapshots', name] as const,
+  tableSnapshots: (db: string, schema: string, table: string) =>
+    ['tableSnapshots', db, schema, table] as const,
   orphanSnapshots: ['orphanSnapshots'] as const,
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
@@ -242,6 +244,19 @@ export const useDatabaseSnapshots = (name: MaybeRefOrGetter<string>) =>
     queryKey: computed(() => keys.databaseSnapshots(toValue(name))),
     queryFn: () => endpoints.listDatabaseSnapshots(toValue(name)),
     // A snapshot is made and deleted by a task that the tab does not follow: the list is read again every few seconds while the tab is open.
+    refetchInterval: 3000,
+  })
+
+/** 0.43.0: the snapshots of a table, with the limits against what it holds. */
+export const useTableSnapshots = (
+  db: MaybeRefOrGetter<string>,
+  schema: MaybeRefOrGetter<string>,
+  table: MaybeRefOrGetter<string>,
+) =>
+  useQuery({
+    queryKey: computed(() => keys.tableSnapshots(toValue(db), toValue(schema), toValue(table))),
+    queryFn: () => endpoints.listTableSnapshots(toValue(db), toValue(schema), toValue(table)),
+    // A snapshot is made and deleted by a task that the panel does not follow: the list is read again every few seconds while the panel is open.
     refetchInterval: 3000,
   })
 

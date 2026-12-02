@@ -90,6 +90,8 @@ func (o *Ops) baseDefinitions() []task.Definition {
 		o.snapshotCreateDefinition(),
 		o.snapshotDeleteDefinition(),
 		o.snapshotRevertDefinition(),
+		o.tableSnapshotCreateDefinition(),
+		o.tableSnapshotDeleteDefinition(),
 		{Kind: KindDatabaseCreate, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[createParams](in)
 			if err != nil {
@@ -155,6 +157,10 @@ func (o *Ops) StartTask(ctx context.Context, kind, subjType, subjID string, inpu
 	eng := o.Engine()
 	if eng == nil {
 		return task.Task{}, problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
+	}
+	// A task that changes the structure or the distribution of a table is refused while the table has snapshots (phase 23, 14.5).
+	if err := o.refuseWhileTableSnapshots(ctx, kind, subjType, subjID); err != nil {
+		return task.Task{}, err
 	}
 	// A table task waits while a database export runs in its database (the catalog, the schema and the data must not be taken at different structural states).
 	if tableTaskKind(kind) {
@@ -535,7 +541,11 @@ func (o *Ops) stepDropSettings(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	return o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.database_setting WHERE database_name = $1", p.Name)
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.database_setting WHERE database_name = $1", p.Name); err != nil {
+			return err
+		}
+		// The snapshots of its tables were in the database that is gone (phase 23): a later database of the same name must not find their rows.
+		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name)
 		return err
 	})
 }

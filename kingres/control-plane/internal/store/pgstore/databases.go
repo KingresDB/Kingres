@@ -81,7 +81,7 @@ func (s *Store) probeDatabase(ctx context.Context, db string) dbProbe {
 	err = p.QueryRow(ctx, `
 SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'kingres', 'kingres_cp')
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'kingres', 'kingres_cp', 'kingres_snapshot')
           AND n.nspname !~ '^pg_(toast|temp)')`).Scan(&probe.tableCount)
 	if err != nil {
 		s.opts.Logger.Debug("cannot probe database", "database", db, "error", err)

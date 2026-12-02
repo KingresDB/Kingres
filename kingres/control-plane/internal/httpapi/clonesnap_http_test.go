@@ -30,11 +30,12 @@ type fakeCloneSnapshot struct {
 	cloneActor string
 	cloneFail  error
 	// The snapshots: the last calls and what they answer instead of a result.
-	snapReq    *clonesnap.SnapshotRequest
-	snapUpdate *clonesnap.SnapshotUpdate
-	snapArgs   []string
-	snapFail   error
-	goBack     *clonesnap.GoBackRequest
+	snapReq      *clonesnap.SnapshotRequest
+	tableSnapReq *clonesnap.TableSnapshotRequest
+	snapUpdate   *clonesnap.SnapshotUpdate
+	snapArgs     []string
+	snapFail     error
+	goBack       *clonesnap.GoBackRequest
 }
 
 func (f *fakeCloneSnapshot) CloneSnapshotSettings(context.Context) (clonesnap.Settings, error) {

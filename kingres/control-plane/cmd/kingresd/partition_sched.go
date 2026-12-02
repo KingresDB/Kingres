@@ -131,7 +131,12 @@ func addSnapshotJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx contex
 		return nil
 	}
 	if err := sched.Add(scheduler.Job{Name: "snapshot-expiry", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
-		_, err := o.ExpireSnapshots(ctx, time.Now())
+		// One snapshot per tick: a database snapshot first, a table snapshot when no database snapshot was due.
+		id, err := o.ExpireSnapshots(ctx, time.Now())
+		if err != nil || id != 0 {
+			return err
+		}
+		_, err = o.ExpireTableSnapshots(ctx, time.Now())
 		return err
 	}}); err != nil {
 		return err
