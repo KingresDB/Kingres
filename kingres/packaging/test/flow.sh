@@ -58,15 +58,41 @@ flow_init_cluster() {
     esac
 }
 
+# The sleep of flow_login between two tries (a function so that a test can replace it).
+flow_sleep() { sleep "$1"; }
+
+# flow_login: sign in as the administrator and keep the token in FLOW_TOKEN. Logins are limited per client address and user name
+# (10 per minute by default, KINGRES_LOGIN_RATE_LIMIT) and a refused one answers 429 with Retry-After: the call waits that long and
+# tries again, three times at most. Any other answer, or no token in a 200, is a failure that prints the HTTP code and returns 1, so
+# that the caller stops instead of going on without a token (every later call would answer 401).
 flow_login() {
-    local out
+    local out code retry tries=0
     FLOW_TOKEN=""
-    out="$("${API_CURL[@]}" -s -X POST -w $'\n%{http_code}' -H 'Content-Type: application/json' \
-        -d "{\"username\":\"${FLOW_ADMIN}\",\"password\":\"${FLOW_PASSWORD}\",\"issueToken\":true}" "${API_BASE}/auth/login" || true)"
-    if [ "$(api_code "${out}")" = 200 ]; then
+    while :; do
+        out="$("${API_CURL[@]}" -s -D - -X POST -w $'\n%{http_code}' -H 'Content-Type: application/json' \
+            -d "{\"username\":\"${FLOW_ADMIN}\",\"password\":\"${FLOW_PASSWORD}\",\"issueToken\":true}" "${API_BASE}/auth/login" || true)"
+        code="$(api_code "${out}")"
+        if [ "${code}" = 429 ] && [ "${tries}" -lt 3 ]; then
+            retry="$(printf '%s' "${out}" | tr -d '\r' | sed -n 's/^[Rr]etry-[Aa]fter: *\([0-9][0-9]*\).*/\1/p' | head -1)"
+            case "${retry}" in ''|*[!0-9]*) retry=5 ;; esac
+            [ "${retry}" -ge 1 ] || retry=1
+            [ "${retry}" -le 65 ] || retry=65
+            echo "info: sign in as ${FLOW_ADMIN}: HTTP 429, waiting ${retry} s (Retry-After)"
+            flow_sleep "${retry}"
+            tries=$((tries + 1))
+            continue
+        fi
+        break
+    done
+    if [ "${code}" = 200 ]; then
         FLOW_TOKEN="$(api_body "${out}" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
     fi
-    check "sign in as ${FLOW_ADMIN}" test -n "${FLOW_TOKEN}"
+    if [ -n "${FLOW_TOKEN}" ]; then
+        pass "sign in as ${FLOW_ADMIN}"
+    else
+        fail "sign in as ${FLOW_ADMIN}: HTTP ${code:-none}, no token ($(api_body "${out}" | tr -d '\r' | tail -c 200))"
+        return 1
+    fi
 }
 
 # wait_for DESCRIPTION SECONDS COMMAND...
@@ -121,7 +147,7 @@ flow_check_data() {
 
 flow_check_api() { # flow_check_api PREFIX: sign in again, read what the API knows
     local p="$1" out
-    flow_login
+    flow_login || exit 1
     out="$(api GET /databases/shop)"
     check_eq "${p}: GET /databases/shop" 200 "$(api_code "${out}")"
     out="$(api GET /databases/shop/ledger/digests)"

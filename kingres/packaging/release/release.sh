@@ -73,6 +73,10 @@
 #   - neither tag exists yet
 #   - kingres/CHANGELOG.md has a section for the version that no longer has a
 #     "### Pending" part (the draft marker), and the release-notes template exists
+#   - the heading of the version in kingres/CHANGELOG.md is "## [<version>] - <date>" with
+#     the date of --date, and README.md, kingres/README.md, kingres/docs/guide/README.md and
+#     kingres/docs/guide/install.md do not say "not released yet", on both commits (the date
+#     is set by hand in the commit that is tagged)
 #   - the record of checks says every required check passed on the expected commit
 #   - a git committer identity is set (user.name and user.email in the git configuration of
 #     the repository, or GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL), because the tags are
@@ -382,6 +386,44 @@ if [ -n "${actual18}" ]; then
         gate_fail "kingres/docs/release-notes-template.md does not exist on kingres-18"
     fi
 fi
+
+# ---- gate 6c: the date and the "not released yet" marker of each tagged commit ---------------------------------
+# The date of a release is set by hand in the commit that is tagged (releases.md); 0.2.2 was tagged with the heading and the README files
+# still "not released". Both commits are checked: the heading of the version in the CHANGELOG must be exactly "## [<version>] - <--date>"
+# (a heading without a date, or with another date, is refused), and the README files and the install page must not say "<version> ... not released yet" on one line.
+for m in 18 19; do
+    actual="actual${m}"
+    sha="${!actual}"
+    if [ -z "${sha}" ]; then continue; fi
+    cl_text="$(g show "${sha}:kingres/CHANGELOG.md" 2>/dev/null || true)"
+    # no early exit of awk (see gate 6)
+    heading="$(printf '%s\n' "${cl_text}" | awk -v v="${version}" '!done && index($0, "## [" v "]") == 1 { print; done = 1 }')"
+    expected_heading="## [${version}] - ${release_date}"
+    if [ "${heading}" = "${expected_heading}" ]; then
+        gate_pass "kingres-${m}: the CHANGELOG heading of ${version} is '${expected_heading}'"
+    else
+        gate_fail "kingres-${m}: the CHANGELOG heading of ${version} is '${heading:-missing}', expected '${expected_heading}' (--date): set the date by hand in the commit that is tagged"
+    fi
+    # a line that names this version and says "not released yet" (another version, or a feature, may be unreleased); a heading of
+    # the developer release notes of this version that says "(not released)"
+    bad=0
+    vre="${version//./\.}"
+    for f in README.md kingres/README.md kingres/docs/guide/README.md kingres/docs/guide/install.md; do
+        f_text="$(g show "${sha}:${f}" 2>/dev/null || true)"
+        if grep -qi "${vre}.*not released yet" <<<"${f_text}"; then
+            gate_fail "kingres-${m}: ${f} still says 'not released yet' of ${version}: set the date by hand in the commit that is tagged"
+            bad=1
+        fi
+    done
+    f_text="$(g show "${sha}:kingres/docs/dev/releases.md" 2>/dev/null || true)"
+    if grep -qE "^#+ .*${vre}.*\(not released" <<<"${f_text}"; then
+        gate_fail "kingres-${m}: a heading of kingres/docs/dev/releases.md still says '(not released)' of ${version}: set the date by hand in the commit that is tagged"
+        bad=1
+    fi
+    if [ "${bad}" -eq 0 ]; then
+        gate_pass "kingres-${m}: no README file, install page or release notes heading says ${version} is 'not released yet'"
+    fi
+done
 
 # ---- gate 6b: the targets of the RPM -------------------------------------------
 # The RPMs are built for every line of kingres/packaging/rpm/targets.txt of the commit of kingres-18 (gate 4 makes the file the same on

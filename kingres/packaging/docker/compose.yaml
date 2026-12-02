@@ -30,6 +30,8 @@
 #   KINGRES_IMAGE           image to run, REQUIRED (for example kingres:0.1.0-pg19)
 #   KINGRES_PANEL_PORT_1/2/3  host ports of the panels, default 8091/8092/8093
 #   KINGRES_PG_PORT_1/2/3     host ports of the databases, default 5432/5433/5434
+#   KINGRES_LOGIN_RATE_LIMIT  sign-in attempts per minute per address and user name on each node,
+#                           default 10 (the default of kingresd; the compose test raises it)
 #                           (stop a local PostgreSQL or change them)
 #   KINGRES_PANEL_BIND      host address the ports are bound to, default
 #                           127.0.0.1 (the setup token protects an
@@ -45,6 +47,8 @@ x-node-environment: &node-environment
   # address and its internal API is looked up at the next port.  It is not
   # published to the host.
   KINGRES_INTERNAL_LISTEN: "0.0.0.0:8092"
+  # The limit of sign-in attempts per window (the window is one minute). 10 is the default of kingresd.
+  KINGRES_LOGIN_RATE_LIMIT: "${KINGRES_LOGIN_RATE_LIMIT:-10}"
 
 x-node: &node
   image: ${KINGRES_IMAGE:?set KINGRES_IMAGE to the image of one PostgreSQL major, for example kingres:0.1.0-pg18 (build it with ./build-image.sh)}
