@@ -13,7 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 )
 
-// The bundled third-party extensions (pgvector, pgaudit; pg_cron is withheld from 0.2.0) through kingresd with the REAL files: the package check against the SHA-256 of the registry, the
+// The bundled third-party extensions (pgvector, pg_cron, pgaudit) through kingresd with the REAL files: the package check against the SHA-256 of the registry, the
 // install as a task on three servers, a distributed table with a vector column, the preload of pgaudit with the restart order, and the required setting of pgaudit.
 // It needs an installation that has the files of a release build (the extension tree of an image, put into the installation with
 // kingres/packaging/extensions/stage-prebuilt.sh); the files of a developer build do not have the digests of the registry. KINGRES_TEST_REAL_EXTENSIONS=1 says so.
@@ -36,6 +36,7 @@ func TestBundledExtensionsWithTheRealFiles(t *testing.T) {
 		leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
 	})
 	leader := c.Leader()
+	waitStandbys(t, c, 1) // a change of the preload list is refused (409) while a standby is being copied
 	everywhere := func(name string) string {
 		var got []string
 		for _, n := range c.Nodes {

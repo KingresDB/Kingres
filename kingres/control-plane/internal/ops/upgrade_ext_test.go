@@ -132,6 +132,7 @@ func (r *recordingClusterExt) SwitchOn(context.Context, string, string, string, 
 }
 func (r *recordingClusterExt) Update(context.Context, string, string, string) error { return nil }
 func (r *recordingClusterExt) SwitchOff(context.Context, string, string) error      { return nil }
+func (r *recordingClusterExt) EnsureGrants(context.Context, string, string) error   { return nil }
 func (r *recordingClusterExt) RestorePoint(_ context.Context, name string) (string, error) {
 	r.name = name
 	return name, nil

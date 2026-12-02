@@ -62,6 +62,7 @@ describe('contract 0.4.0', () => {
       '0.34.0',
       '0.35.0',
       '0.36.0',
+      '0.37.0', // resumeTask and the instances of the preload list
       '0.38.0',
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
@@ -97,7 +98,8 @@ describe('contract 0.4.0', () => {
       '0.34.0': 178,
       '0.35.0': 192,
       '0.36.0': 198,
-      '0.38.0': 218,
+      '0.37.0': 199,
+      '0.38.0': 219,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

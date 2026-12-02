@@ -7,6 +7,110 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-02: a vanished server is failed over slowly; the owner's decisions and the plan of 0.2.2
+
+### What was done
+
+- The run of the phase 21 chart on kind showed an automatic failover that started minutes after its decision when a node was
+  stopped. An investigation reproduced it outside Kubernetes with a cluster test that makes every address of the lost server drop
+  its connections (no root needed), on PostgreSQL 18 and 19 with the code of 0.2.1: the decision about 34 s after the loss, the
+  task started about 14 minutes later, no new primary after 20 minutes; the old primary was fenced by its lease, so no data was at
+  risk. Two causes: no connect timeout in the client between servers (each call to the lost server waits about 134 s, three
+  tries), and the data-loss verdict of "Choose the standby" aged from the time of the last check row instead of the last heartbeat.
+- The project owner decided on 2026-12-02 (ADR 0060): the verdict ages from the last heartbeat (the guard stays as strict), the
+  fix ships in a patch release 0.2.2 from maintenance branches cut from the 0.2.1 tags, with the fixes on the main branch that
+  matter to a running 0.2.1 cluster and a base image snapshot in which the packages agree (a build on a clean cache fails with the
+  snapshot of 0.2.1).
+- Documented before the implementation: ADR 0060, the section "The patch release 0.2.2 (planned)" of the developer release
+  notes, the known issue on the limitations page, the README state line, the ADR numbering of the integration plan (next free
+  0061).
+
+### Still open
+
+- The fix (branch `ha-vanish`), its review and its cluster tests on both majors; the base image snapshot; the maintenance
+  branches and the release of 0.2.2.
+
+---
+## 2026-12-02: release 0.2.1
+
+### What was done
+
+- The release check of 0.2.1 ran on 2026-12-01 on the candidate commits of both branches: the tree of each major (build with
+  assertions, core regress, the five extension suites in tree, the console, the Go checks), the packages (Debian, the RPMs of el9,
+  el10, fc44 and fc45 with their SELinux analysis, the image and compose), the one-server preload checks with pgaudit and pg_cron,
+  the rolling upgrade from the published 0.2.0 images on both majors, the import of a database archive of the other major, and
+  the whole integration suite of each major with the real extension files (76 packages, 3215 tests passed, 33 allowed skips each).
+- One cluster test failed in each full integration run: `TestLedgerPublicationOfADatabaseOnTwoGroups` on PostgreSQL 18 and
+  `TestRebalance` on PostgreSQL 19. Both were timing faults of the tests (the aggregate read before the collector's round; the
+  rebalance started while the standbys were still being registered). The tests were fixed and ran three times each alone on both
+  majors: 12 of 12 passed. The product side of the second, a pre-move check that stops the run on a passing `catalog_differs`, is
+  a known issue of 0.2.1 (CHANGELOG, limitations).
+- The release texts were corrected where the check showed they were not exact: a preload change during a rolling upgrade is
+  decided by the leader, and `KINGRES_IMAGE_JOBS` does not reach the build of the bundled extensions yet.
+- The date 2026-12-02 is set in the CHANGELOG heading, the README files, the guide and the install page, and the section "The
+  patch release 0.2.1" of the developer release notes.
+
+### Still open
+
+- The check before a bucket move repeats `check_cluster()` before it stops (the known issue above).
+- `KINGRES_IMAGE_JOBS` reaches the build of the bundled extensions (fixed on a branch, after the release).
+
+---
+## 2026-12-01 (branch writer-lock): one lock for every writer of the managed settings
+
+### What was done
+
+- **`Manager.UpdateManaged`, `Manager.Modify` and `Manager.ModifyOrCreate`** (the last starts from a base when the settings file is absent, which replaces the one `WriteManaged` exception of the cluster trust; the guard test now allows nothing) (new file `internal/instance/settings_lock.go`) read the managed settings of an instance, let a function change them and write them, all under one lock per data directory. `WriteManaged` takes the same lock for its own write (`writeManagedLocked` is the unlocked body).
+- **The seven callers that read the settings and wrote their copy back now use `Modify`:** the quota and the log directory of the local settings, `EmptySyncNames` and the repoint of a standby, the synchronous standby names of the primary agent, the rebuild of an old primary, `EnsureConfig`, and the certificate paths of a cluster change. Each changes only the fields it names. No production code outside the instance package calls `WriteManaged` any more.
+- **The rebuild of an old primary** (both branches; `StandbySpec.Edit` carries the edit into `RebaseStandby`, which applies it after `pg_basebackup` under the settings lock) no longer writes a copy of the settings: it applies the standby fields (`standbyEdit`) to the settings as they are when it runs, so a change made during the rewind stays. The settings are read before the base-backup branch only. `setStandbyPort` and `reconcileStandbyPort` take the settings lock around their read and write.
+- The fakes of the local settings and of the HTTP API got `Modify`. `TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile` makes another writer change the listen addresses and `Extra` between the read and the write of a quota change; `TestNoWriterOutsideThePackageWritesBackWhatItRead` fails when production code outside the instance package calls `WriteManaged`.
+
+### Why
+
+The race exists on the main branch: a change made by another writer between the read and the write of a caller was silently lost. This is cut out as a small branch so that it can land before 0.3.0.
+
+### A writer that runs while the base backup copies
+
+A `Modify` that runs during `pg_basebackup` writes `kingres-managed.conf` into the target data directory. This cannot make the copy fail or leave a wrong file, from the PostgreSQL source in this tree. `pg_basebackup` checks that the target is absent or empty only once, before the copy (`verify_dir_is_empty_or_create`, `src/bin/pg_basebackup/pg_basebackup.c`: absent is created with `pg_mkdir_p`, empty is accepted). The plain format extracts every regular file with `fopen(filename, "wb")` (`create_file_for_extract`, `src/fe_utils/astreamer_file.c`, called from the member loop of the same file): no `O_EXCL`, an existing file is truncated and overwritten, and only an existing directory of another name than the allowed ones is an error (`extract_directory`), which a file written by a writer is not. The writer's file is made by `writeAtomic` (a `.tmp` file renamed over the name), so it is whole at every moment: either `pg_basebackup` opens the name after the rename and replaces its content with the primary's copy, or it opened it before and writes into the replaced file while the writer's whole file stays. Either way the rebuild writes `kingres-managed.conf` again after the copy, under the settings lock (`RebaseStandby`), and that is the file that remains; a stray file cannot be left because the `.tmp` is renamed or removed. What a writer can meet is an error, not a loss: between the removal of the old data directory and the creation of the new one by `pg_basebackup` the directory does not exist, the write of the conf fails, and the settings record is written after the conf, so it is unchanged and the writer is told.
+
+### Verification
+
+Windows host, with the race detector: instance 70 passed (12 skipped), localsettings 7, standby 43 (8 skipped), cluster 18 (2 skipped), httpapi 140 (4 skipped); no failure. PostgreSQL 18 (private copy of the install): instance 101 passed and 2 failed, standby 66 passed; the 2 failures (`TestEnsureConfigBringsThePreloadUpToDate`, `TestLifecycle`) are the ones the PG18 install without kingres_columnar and kingres_timepart gives at the base too. PostgreSQL 19: instance 103 passed, standby 66 passed (including `TestAChangeMadeDuringTheRewindSurvivesTheRebuild` and `TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild`). Mutants, each failing its test: a moved caller that writes back what it read (`TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile`), a `WriteManaged` call or method value added in standby (`TestNoWriterOutsideThePackageWritesBackWhatItRead`), the lock removed in `settings_lock.go` (`TestConcurrentModifyKeepsEveryWritersChange`), the rebuild of an old primary writing a copy read before the rewind (`TestAChangeMadeDuringTheRewindSurvivesTheRebuild`), `RebaseStandby` ignoring the edit and writing the copy read before the base backup (`TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild`).
+
+---
+## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1
+
+### What was done
+
+- **`kingres_version` is 0.2.1** in the top-level `meson.build` (the packages, the images, the tags and what the server reports take it from there). On `kingres-19` the same line is a commit of its own.
+- **The CHANGELOG**: the entries of `[Unreleased]` are the section `## [0.2.1] - not released` (an opening paragraph, then Added, Changed, Fixed, Known issues and a new Upgrade), and a new `[Unreleased]` says "Nothing yet." The sections of 0.2.0 and below are byte-identical to the tag `kingres-0.2.0-pg18`.
+- **The status texts** say 0.2.1 and contract 0.37.0: the top README, `kingres/README.md`, the guide (README, install, quickstart, limitations, operator guide chapter 15), getting started, building extensions, the packaging and RPM READMEs. Text about 0.2.0 as the past stays.
+- **`docs/guide/upgrade.md`** has the section "From 0.2.0 to 0.2.1" and `docs/dev/releases.md` the section "The patch release 0.2.1" (released from the main branches; a maintenance line only if a later 0.2.x is needed after 0.3.0 work lands; what the tagged commit sets).
+
+### How it was verified
+
+- `packaging/test/test-release.sh` 185 passed, 0 failed (in WSL, with the tools built from `kingres/verifier`); `packaging/test/test-modes.sh` 44 scripts executable. The release notes template already says that the checksums are signed.
+- No code, no test and no contract file was changed; no stale "0.2.0 is the current release" text is left in the changed files.
+
+### Needs-verification items
+
+- The date of 0.2.1 is not set: it is set by hand in the commit that is tagged, in the CHANGELOG heading and in the places that say "not released yet".
+
+---
+## 2026-12-01 (branch cron-enable): pg_cron back for 0.2.1, the digests proved again, the findings of the second review
+
+### What was done
+
+- **pg_cron is bundled again** (the recipe folder, the registry entry without `withheld`, the packaging scripts and tests, the documents). The changes that make it switchable are in the CHANGELOG, [Unreleased].
+- **The second review** (0 critical, 1 high, 3 medium, 7 low) is answered: the drop guard also looks at the value that a server runs and at a drop task of the same database (and the step looks again before `DROP DATABASE`); the map group primary is determined or the read-back and the list say so (fail closed); the install read-back checks `USAGE` on the schema `cron` and makes the grant again when it is missing (`switch_extension_on` on an extension that exists at the same version is a no-op that makes the other nodes follow, so a retried install also runs the grant again); the removal guard of a preload library reads every level; the dead `withheld` machinery is removed; the registry validator ties the prefix of a setting to its extension; the smoke test of pgaudit in `check-bundled.sh` writes to a table that the job does not write; the licence lines of the new files have the comma.
+
+### How it was verified
+
+- **The digests of pg_cron, pgvector and pgaudit were proved again on 2026-12-01 with the pinned builders.** Discovery builds (`KINGRES_EXT_ALLOW_UNPINNED=1`) of all three extensions: the Ubuntu image of PostgreSQL 18 and 19 (the `build` stage of `docker/Dockerfile`, with the apt retry of repro-021) and the RPMs of el9, el10, fc44 and fc45 for both majors (`rpm/build-rpm.sh`, the builder packages pinned by `rpm/pins/<target>.txt`): **ten digest sets of each extension; every one equals the set that the registry holds** (compared line by line; `extbuild registry` for the three extensions left `extensions/extensions.yaml` unchanged). The logs of the builds are kept with the release record. Proof builds without the variable and without the Docker cache for el9 (PostgreSQL 18), fc45 (19) and el10 (18): they passed (the registry check of the build), each with one install transaction of the pinned list ("the installed packages are exactly the 496, 555 and 482 pinned ones"). `test-rpm.sh` on the proof RPMs of el9 PostgreSQL 18 and fc45 PostgreSQL 19: 394 passed, 0 failed (not run: SELinux enforcing, the upgrade steps). Both Ubuntu images (PostgreSQL 18 and 19) were built from the final trees WITHOUT the discovery variable (the registry check of the build held) and `check-bundled.sh --image` ran on each: **64 passed, 0 failed** on both (files and digests of the three extensions, links, licences, SBOM, and a throw-away server that creates each extension, runs a vector query with the HNSW index, a pg_cron job and an audited write).
+- **Cluster tests with the real files** (`KINGRES_TEST_REAL_EXTENSIONS=1`, lanes ce1 and ce2): `TestPgCronAndPgauditSwitchOnThroughTheAPIOnThreeServers` and `...OnAOneServerInstall` on both majors. TAP `t/300` and `t/350` (178 tests) and the `kingres_shard` regress on both majors. Unit tests of `ops`, `pgconfig`, `extregistry`.
+- Placeholders: none (the contract text changed in descriptions only; no migration).
+
+---
 ## 2026-11-30 (branch p18-anchors): the real numbers are assigned for the landing in release 0.2.1
 
 ### What was done

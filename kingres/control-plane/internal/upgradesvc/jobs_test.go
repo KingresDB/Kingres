@@ -255,7 +255,7 @@ func TestTheJanitorOfTheUploadsRemovesTheOnesThatReceivedNothing(t *testing.T) {
 	if _, err := s.Uploads.Get(up.UploadID); err != nil {
 		t.Fatalf("a young upload was removed: %v", err)
 	}
-	old := time.Now().Add(-49 * time.Hour)
+	old := now.Add(-49 * time.Hour) // the clock of the service is fixed, so the age is read from it, not from the real clock
 	if err := os.Chtimes(s.Uploads.dir(up.UploadID)+"/data", old, old); err != nil {
 		t.Fatal(err)
 	}

@@ -64,6 +64,7 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 	}
 	replicas := l.st.setting(ctx, "replica.default", 1)
 	seen := map[string]bool{}
+	var shardedDBs map[string]bool // read when a value that names a database is checked
 	for i, c := range req.Changes {
 		bad := func(field, code, msg string) { out.problems = append(out.problems, prob(i, field, code, msg)) }
 		name := strings.ToLower(strings.TrimSpace(c.Name))
@@ -137,6 +138,22 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 				bad("/value", "config_value_invalid", strings.TrimPrefix(err.Error(), "invalid value: "))
 				continue
 			}
+			// A hidden parameter that the registry opens takes the value that the registry allows, and nothing else.
+			if cl.Rule != nil {
+				if msg := registryRuleProblem(ctx, meta, cl, r.Text, l.st.dropping, func() (map[string]bool, error) {
+					if shardedDBs == nil {
+						m, err := l.st.shardedDatabases(ctx)
+						if err != nil {
+							return nil, err
+						}
+						shardedDBs = m
+					}
+					return shardedDBs, nil
+				}); msg != "" {
+					bad("/value", "config_value_invalid", msg)
+					continue
+				}
+			}
 			if f, why, ok := Floor(name, replicas); ok && r.BaseOK {
 				if min, _ := new(big.Rat).SetString(strconv.FormatInt(f, 10)); r.Base.Cmp(min) < 0 {
 					bad("/value", "config_value_below_floor", meta.Name+" must be at least "+strconv.FormatInt(f, 10)+": "+why+".")
@@ -161,6 +178,33 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 		out.changes = append(out.changes, ch)
 	}
 	return out, nil
+}
+
+// registryRuleProblem checks a value of a hidden parameter that the registry opens against the rule of the registry. A rule that names a database also needs the
+// database to exist (dbSet is checked by the caller for a scope, not for a value, so it is read here) and to have sharding on, because the extension can be
+// switched on only in such a database. It returns the sentence of the refusal, "" when the value is allowed.
+func registryRuleProblem(ctx context.Context, meta Setting, cl Class, value string, dropping func(context.Context, string) (bool, error), sharded func() (map[string]bool, error)) string {
+	rs := cl.Rule
+	if rs == nil {
+		return ""
+	}
+	if !rs.Holds(value) {
+		return fmt.Sprintf("%s must be %s (%s): %s", meta.Name, rs.Want(), trunc(value), rs.Why)
+	}
+	if !rs.DatabaseName {
+		return ""
+	}
+	m, err := sharded()
+	if err != nil {
+		return fmt.Sprintf("%s cannot be checked now: the databases of the cluster could not be read", meta.Name)
+	}
+	if d, derr := dropping(ctx, value); derr != nil || d {
+		return fmt.Sprintf("%s cannot name %s now: a task that drops that database is unfinished (or could not be looked up)", meta.Name, trunc(value))
+	}
+	if !m[value] {
+		return fmt.Sprintf("%s must name a user database of the cluster that has sharding on, and %s is not one: %s", meta.Name, trunc(value), rs.Why)
+	}
+	return ""
 }
 
 func hasStored(rows []valueRow, name, level, scope string) bool {

@@ -466,10 +466,11 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.36.0** of the contract (198 operations, 158
+The server implements revision **0.37.0** of the contract (199 operations, 159
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **218 of 218 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **219 of 219 operations are real; 0 answer "not yet".**
+
 | Tag | Real | Not yet |
 |---|---|---|
 | Alerts | `listAlerts`, `acknowledgeAlert` |  |
@@ -498,7 +499,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
 | Upgrade (0.38.0, placeholder) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
-| Tasks | `listTasks`, `getTask`, `cancelTask` |  |
+| Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |
 
 ### How the catalog maps to the contract
@@ -1141,7 +1142,7 @@ finding has a test that fails on the reviewed code.
 | CP-02 (critical) sessions keep the roles of sign-in | `TestSessionsFollowTheCurrentStateOfTheRole`, `TestRoleChangedEndsItsSessionsAtOnce`, `TestLeaderChecksForwardedIdentityAgainstTheRole` (unit); `TestCP02SessionsFollowTheCurrentRole` (WSL: the review's scenario, a role disabled in SQL, a dropped role, a password change) | every request re-derives the role's cluster roles from `pg_roles` and `pg_auth_members` (`auth.Revalidator`): a role that no longer exists, cannot log in, has expired or has no cluster role gets 401 and loses its sessions. The answer is cached for **3 seconds** per role, so a change made directly in SQL is seen within 3 s. A change through the API (create, update, delete, memberships, cluster roles) ends the role's sessions at once on this server and, through the internal call `POST /apply` with kind `role.changed`, on every other server, and removes the role's entry of the acting-as map. A backend that cannot be asked fails closed (503) |
 | CP-03 (high) statement text in PostgreSQL's log, served by `/logs` | `TestCP03FailedStatementTextIsNotLogged` (WSL) | the managed configuration sets `log_min_error_statement = panic`, `log_statement = none`, `log_min_duration_statement = -1` and no parameter logging, and local settings cannot override them; `listLogs` and `listThisServerLogs` need **kingres_ops** (contract 0.4.0, breaking) |
 | CP-04 (high) no size cap on workbench results | `TestCP04WorkbenchResultsAreBounded` (WSL; shows the allocation of the review's statement) | result budget 16 MiB (then `truncated: true`), one value at most 1 MiB (422 otherwise), at most 4 statements at once per server (503 with `Retry-After` otherwise); the internal `exec` call has the same caps. Peak memory is the budget plus one row as PostgreSQL sends it |
-| CP-05 (medium) dangerous predefined roles can be granted | `TestCP05DangerousMembershipsAreRefused` (WSL) | memberships in any `pg_*` role except the harmless monitoring ones, and in roles with SUPERUSER, REPLICATION or BYPASSRLS (or that lead to a dangerous predefined role), are refused with 400; the workbench answers 403 for a role that has such an attribute or a membership in `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files` or `pg_read_server_logs`. A superuser can still grant these in SQL; that is outside the panel's model |
+| CP-05 (medium) dangerous predefined roles can be granted | `TestCP05DangerousMembershipsAreRefused` (WSL) | memberships in any `pg_*` role except the harmless monitoring ones, and in roles with SUPERUSER, REPLICATION or BYPASSRLS (or that lead to a dangerous predefined role), are refused with 400; the workbench answers 403 for a role that has such an attribute or a membership in `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files`. A superuser can still grant these in SQL; that is outside the panel's model |
 | CP-06 (low) control characters in user names | `TestLoginRefusesControlCharactersInTheUserName`, `TestCleanReplacesControlCharacters` | `login` refuses control characters (400) before PostgreSQL and the audit log; the audit sink replaces control characters in actor and resource id |
 | CP-07 (medium) the leader trusts a forwarded identity | `TestLeaderChecksForwardedIdentityAgainstTheRole` | the leader derives the claimed role's cluster roles itself (the check of CP-02) and refuses an identity that does not hold the claimed roles; a forwarding server must be in the peer directory (its certificate is already checked against the CA and the revocation list). The stated trust model is unchanged: every server of a cluster is fully trusted |
 

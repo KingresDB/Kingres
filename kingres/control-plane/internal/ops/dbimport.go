@@ -298,7 +298,7 @@ func (o *Ops) StartDatabaseImport(ctx context.Context, actor string, req api.Imp
 		if exists, e = dbExists(ctx, tx, name); e != nil {
 			return e
 		}
-		if e = tx.QueryRow(ctx, dangerousRolesSQL, DangerousPredefinedRoles, actor).Scan(&bad); e != nil {
+		if e = tx.QueryRow(ctx, dangerousActorSQL, DangerousPredefinedRoles, actor).Scan(&bad); e != nil {
 			return e
 		}
 		why, e = importerRefusal(ctx, tx, actor)
@@ -546,7 +546,7 @@ func (o *Ops) loadImport(ctx context.Context, env *task.Env) (dbImportParams, tr
 func (o *Ops) refuseDangerousImporter(ctx context.Context, role string) error {
 	var bad bool
 	if err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, dangerousRolesSQL, DangerousPredefinedRoles, role).Scan(&bad)
+		return tx.QueryRow(ctx, dangerousActorSQL, DangerousPredefinedRoles, role).Scan(&bad)
 	}); err != nil {
 		return transfer.Errorf(transfer.CodeSessionLost, true, "the check of the role could not be made now; repeat the operation")
 	}

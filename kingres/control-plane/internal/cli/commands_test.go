@@ -189,6 +189,8 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"upgrade key retire", []string{"upgrade", "key", "retire", strings.Repeat("ab", 32), "--statement-file", "-"}, "/api/v1/upgrade/keys/" + strings.Repeat("ab", 32) + "/retire", `{"statement":"retire text\n"}`, "retire text\n"},
 		{"upgrade key retire needs the statement", []string{"upgrade", "key", "retire", strings.Repeat("ab", 32)}, "", "", ""},
 		{"preload show", []string{"preload", "show"}, "/api/v1/cluster/preload", "", ""},
+		{"preload servers", []string{"preload", "servers"}, "/api/v1/cluster/preload", "", ""},
+		{"task resume", []string{"task", "resume", "7"}, "/api/v1/tasks/7/resume", "", ""},
 		{"preload plan", []string{"preload", "plan", "--libraries", "auto_explain,pg_prewarm"}, "/api/v1/cluster/preload/plan", `{"libraries":["auto_explain","pg_prewarm"]}`, ""},
 		{"preload plan empty list", []string{"preload", "plan", "--libraries", ""}, "/api/v1/cluster/preload/plan", `{"libraries":[]}`, ""},
 		{"preload check", []string{"preload", "check", "--libraries", "auto_explain"}, "/api/v1/cluster/preload/check", `{"libraries":["auto_explain"]}`, ""},

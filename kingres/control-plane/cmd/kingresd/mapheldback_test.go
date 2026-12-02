@@ -185,10 +185,15 @@ func TestTheAbandonAnswersThatItMustBeRepeatedWhileTheLifecycleLockIsHeldLong(t 
 type resolveRig struct {
 	m       *mapFailover
 	answers map[string]any // mapBootstrapStatus, or an error
-	ended   int
-	endErr  error
-	cand    string // the server that the hold was made for ("": no record)
+	// mu guards ended: the loop of a watch ends the hold on its own goroutine while the test reads the count
+	mu     sync.Mutex
+	ended  int
+	endErr error
+	cand   string // the server that the hold was made for ("": no record)
 }
+
+// endedNow reads the count of ended holds while a loop may still run.
+func (r *resolveRig) endedNow() int { r.mu.Lock(); defer r.mu.Unlock(); return r.ended }
 
 func newResolveRig(t *testing.T, answers map[string]any) *resolveRig {
 	t.Helper()
@@ -212,7 +217,7 @@ func newResolveRig(t *testing.T, answers map[string]any) *resolveRig {
 		}
 		return errors.New("no answer")
 	}
-	m.endHold = func(context.Context) error { r.ended++; return r.endErr }
+	m.endHold = func(context.Context) error { r.mu.Lock(); defer r.mu.Unlock(); r.ended++; return r.endErr }
 	return r
 }
 
@@ -276,14 +281,14 @@ func TestTheOldLeadersLoopEndsAHoldThatNothingOwns(t *testing.T) {
 	go func() { r.m.WatchHeldBack(ctx); close(done) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if r.ended > 0 {
+		if r.endedNow() > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
 	<-done
-	if r.ended == 0 {
+	if r.endedNow() == 0 {
 		t.Fatal("the loop did not end the hold")
 	}
 }
@@ -299,7 +304,7 @@ func TestTheOldLeadersLoopLeavesAHoldThatHasAnOwner(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	cancel()
 	<-done
-	if r.ended != 0 {
+	if r.endedNow() != 0 {
 		t.Fatal("the loop ended a hold that an active bootstrap owns")
 	}
 }

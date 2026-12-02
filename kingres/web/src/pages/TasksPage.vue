@@ -28,6 +28,10 @@ const { query, items } = usePagedQuery(
   (cursor) => endpoints.listTasks({ cursor, limit: 50, state: state.value || undefined }),
   3000,
 )
+const resume = useMutation({
+  mutationFn: (id: number) => endpoints.resumeTask(id),
+  onSettled: () => client.invalidateQueries({ queryKey: keys.tasks }),
+})
 const cancel = useMutation({
   mutationFn: (id: number) => endpoints.cancelTask(id),
   onSettled: () => client.invalidateQueries({ queryKey: keys.tasks }),
@@ -63,6 +67,7 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
     </select>
   </div>
   <ProblemNotice v-if="cancel.error.value" :error="cancel.error.value" />
+  <ProblemNotice v-if="resume.error.value" :error="resume.error.value" />
   <QueryBoundary
     :loading="query.isPending.value"
     :error="query.error.value"
@@ -130,6 +135,14 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
                 >
                   Report
                 </button>
+                <GateButton
+                  v-if="t.state === 'paused' && t.kind === 'preload.update'"
+                  op="resumeTask"
+                  small
+                  data-testid="resume-task"
+                  @click="resume.mutate(t.id)"
+                  >Resume</GateButton
+                >
                 <GateButton v-if="t.cancellable" op="cancelTask" small @click="cancel.mutate(t.id)"
                   >Cancel</GateButton
                 >

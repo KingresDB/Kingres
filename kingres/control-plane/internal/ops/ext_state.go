@@ -182,7 +182,11 @@ func (p pgExtReader) ServerState(ctx context.Context, server, db string, paths [
 	if v.Configured != nil {
 		st.PreloadConfigured = splitLibraries(*v.Configured)
 	}
-	st.Settings = p.settings(ctx, server, db)
+	st.Settings, err = p.settings(ctx, server, db)
+	if err != nil {
+		// a server whose settings cannot be read is a server that cannot be read: nothing may be taken for "it does not run the value" (the guards of pg_cron read these)
+		return extServerState{Server: server}, fmt.Errorf("the settings of server %s cannot be read: %w", server, err)
+	}
 	st.Digests = map[string]string{}
 	if len(paths) > 0 {
 		st.Digests, st.DigestsErr = p.digests(ctx, server, db, paths)
@@ -191,7 +195,7 @@ func (p pgExtReader) ServerState(ctx context.Context, server, db string, paths [
 }
 
 // settings reads the settings that the registry requires of an extension (the names are checked against a pattern before they are put into the query).
-func (p pgExtReader) settings(ctx context.Context, server, db string) map[string]string {
+func (p pgExtReader) settings(ctx context.Context, server, db string) (map[string]string, error) {
 	names := p.o.registry().SettingNames()
 	out := map[string]string{}
 	var quoted []string
@@ -201,14 +205,16 @@ func (p pgExtReader) settings(ctx context.Context, server, db string) map[string
 		}
 	}
 	if len(quoted) == 0 {
-		return out
+		return out, nil
 	}
 	raw, err := p.one(ctx, server, db, "SELECT coalesce(jsonb_object_agg(name, setting), '{}'::jsonb)::text FROM pg_catalog.pg_settings WHERE name IN ("+strings.Join(quoted, ", ")+")")
 	if err != nil {
-		return out
+		return nil, err
 	}
-	_ = json.Unmarshal([]byte(raw), &out)
-	return out
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 var settingNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]*[.][a-z][a-z0-9_]*$`)

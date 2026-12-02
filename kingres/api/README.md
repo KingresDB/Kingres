@@ -409,7 +409,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 - **Preload.** `getPreloadLibraries`, `setPreloadLibraries` (task `preload.update`) and `checkPreloadLibraries` (task `preload.check`) edit the cluster-wide ordered list. The fixed head (`kingres_shard`, `kingres_ledger`, `kingres_columnar`, and the
   first release's `pg_stat_statements` once it is part of the fixed list) is always present and first; the rest follows the registry's rank. Standbys restart first when a library is added, primaries first when one is removed.
 - **Delivery is bundled.** Only tested versions ship inside the KingresDB package and image, in the extensions directory of the installed layout; there is no download and no URL anywhere in the registry. `ExtensionCatalogEntry.bundled` and `testedVersion` say what ships; `DatabaseExtensionCatalogueEntry.bundled` and `digestState` (per server in `ExtensionServerState`) say whether the files are there and equal the registry's SHA-256 (`match`, `mismatch`, `missing`, `notApplicable` for contrib and for what is not bundled, `unknown`). Before an extension is switched on the task checks the files on every server: a missing file is 409 `server_requirement_missing` (`KE004`), another digest 409 `extension_version_mismatch` (`KE003`).
-- **Refused entries.** The class `refused` marks an extension that duplicates a function of KingresDB (sharding, time partitioning, ledger, columnar storage, sketches, failover): Citus, TimescaleDB, pg_partman, a second columnar engine, pglogical. `overlaps` names the component, `reason` says so, the entry is visible in the catalogue and never switchable. Until the project owner approves a list, the registry has only the first release's `plpgsql` and `pg_stat_statements` and the refused entries.
+- **Refused entries.** The class `refused` marks an extension that is never installed. It duplicates a function of KingresDB (sharding, time partitioning, ledger, columnar storage, sketches, failover): Citus, TimescaleDB, pg_partman, a second columnar engine, pglogical; then `overlaps` names the component and `reason` says so. The entry is visible in the catalogue and never switchable. Until the project owner approves a list, the registry has only the first release's `plpgsql` and `pg_stat_statements` and the refused entries.
 - **Escape hatch (provisional).** An extension that the registry does not list can be accepted only when the configuration file of `kingresd` has `extensions-allow-unlisted` (off by default; a restart changes it). Every use is audited with the flag `unsupported`, `ClusterOverview.unsupported` is true while it is on, and it never overrides a refused entry, a locked feature or a ledger lock. No operation of this API sets it.
 - **Problem.reasons** has the shape of `blockers` (`code`, `object`, `message`), one entry for each object. **Refused entries** are shown with a disabled switch and their reason (the catalogue entry carries `reason`, `sqlState`, `overlaps` and `preloadLibraries`). `planPreloadLibraries` plans a change of the preload list without a database. `ExtensionSwitchPlan.restartPlan` is set only for state on, with allowed false and the blocker `libraryNotPreloaded`; `libraryPresent` is null for an entry that lists no library file and `ExtensionPackageFiles.digestState` is typed. `AuditEvent.taskId` is filled for every operation that starts a task. In `FeatureState` `locked` wins over `inUse`. `FeatureState.state` is also `unknown` when the use of the feature could not be read on every server (`known` false, `inUseCount` null): nothing is shown as free that was not seen. The blocker `notChecked` says that a check could not be made; it blocks, so `canTurnOn`, `canTurnOff` and `allowed` are false. An update of an extension is not refused for its dependents (only the removal is).
 - **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
@@ -419,8 +419,8 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ### 0.38.0
 
-Placeholder revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). The number is a placeholder: 0.36.0 and 0.37.0 belong to other lines of work and the
-number is renumbered when this revision merges. Summary for the panel: 20 operations added (218 operations, 174 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
+Placeholder revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). The number is a placeholder: 0.37.0 is the revision of the main branch (it added `resumeTask`) and the
+number is renumbered when this revision merges. Summary for the panel: 20 operations added (219 operations, 175 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
 The four operations of the chunked upload of release files (for a cluster that cannot reach GitHub) are in this revision: `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk` (`x-streams: upload`, the third streaming operation) and `deleteUpgradeUpload`; the problem code `upgrade_upload_order` says that the sums and the note must be uploaded first.
 
 #### Breaking
@@ -442,6 +442,25 @@ None.
 
 - Validation of the Upgrade operations answers 400 `validation_failed` as everywhere; 422 is `unsupported_operation`, `statement_invalid` and `use_cancel_upgrade`. The text of the operations names the audit action (the operation id), and `operation_in_progress` is the answer of a pause of a run that is not going and of a resume of one that is not paused.
 - The task table has the two new kinds and the frozen step list of `cluster.upgrade`. While the cluster state is `mixed` the operations that the state refuses answer 409 `cluster_upgrade_in_progress` (the allow-list is in section 9 of the design).
+
+### 0.37.0
+
+Full fix of the standby/preload race: the preload list is read and shown for every instance, not only the primary instance of each server. Summary for the panel:
+1 operation added (199 operations, 159 paths): `resumeTask`; one schema added, one member added to an existing schema; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Tasks` has `resumeTask` (`POST /tasks/{taskId}/resume`, `kingres_ops`, audit action `resumeTask`): a paused `preload.update` goes on (409 `operation_in_progress`, 422 `unsupported_operation` for another kind).
+- `PreloadServerState.instances` (always present, may be empty): `PreloadInstanceState` for every instance of the server (`instanceId`, `role`, `shardGroupId`, `state` of `running`, `stopped`, `copying`, `unknown`, `configured`, `running` (null when the instance does not run), `pendingRestart`), the ones that are behind first. `PreloadServerState.differs` is true when ANY instance of the server has or runs another list than the cluster's.
+- `setPreloadLibraries` answers 409 `operation_in_progress` while a standby is being created or rebuilt, and its step `Read back` covers every instance (it restarts an instance that runs another list, waits for a copy, and pauses the task naming the instance when the wait is over). The alert `preloadDiffers` is raised for an instance (subject `server:<id>|aspect:instance:<n>`) whose file or running list differs from the record.
+
+#### Documentation
+
+The description of `setPreloadLibraries` and of the schemas says so; the console shows the instances of a server in the table of the preload list.
 
 ### 0.36.0
 
@@ -494,7 +513,7 @@ None.
 - The section "Extension management" says what is served from the registry and the catalogues, what waits for the sharding extension (the install, update and drop steps, `kingres.feature_set`), and that an unlisted extension is
   `extension_not_listed` for the tasks and a blocker, not an error, for the plan. The task table has the new kinds. `unsupported_operation` is the answer of the three extension tasks until the extension side exists; it is additive:
   no earlier operation changes.
-- Description text only, in the revision of release 0.2.0 (no schema, no operation, no enum changes): the blocker `unsupportedHere` of `planDatabaseExtensionSwitch` now says that the database cannot take a cluster-wide install because the install, update and removal of an extension go through the sharding extension of the database (a database with sharding off has none), and the `PlanCheck` subject `sharding` is named in the description of its `check` values. The registry also lists `pg_cron` as a refused entry for 0.2.0 only (`status: refused`, no `overlaps`, its reason says it is not part of the release); the contract text of `refused` ("the class of an extension that duplicates a function of KingresDB") describes the refusals of principle, and `overlaps` stays null for this one.
+- Description text only, in the revision of release 0.2.0 (no schema, no operation, no enum changes): the blocker `unsupportedHere` of `planDatabaseExtensionSwitch` now says that the database cannot take a cluster-wide install because the install, update and removal of an extension go through the sharding extension of the database (a database with sharding off has none), and the `PlanCheck` subject `sharding` is named in the description of its `check` values. The registry also lists `pg_cron` as a refused entry for 0.2.0 only (`status: refused`, no `overlaps`, its reason says it is not part of the release); the contract text of `refused` ("the class of an extension that duplicates a function of KingresDB") describes the refusals of principle, and `overlaps` stays null for this one. Corrected after the release gate of 0.2.0 (description text only, no schema, operation or enum changes, so the contract version stays 0.35.0): the descriptions of `ExtensionStatus`, `ExtensionClass` and `overlaps` (in `ExtensionCatalogEntry` and `DatabaseExtensionCatalogueEntry`) now say that a refused entry either duplicates a component (with `overlaps`) or is withheld from the release (no `overlaps`, the reason says why).
 
 ### 0.34.0
 

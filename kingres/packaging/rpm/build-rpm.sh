@@ -34,7 +34,9 @@
 #
 # Needs docker with BuildKit (docker build --output).  Environment: KINGRES_REPO, the git
 # repository that holds the commit of a --context (default: the one this script is in).  KINGRES_RPM_NO_CACHE=1
-# builds without the Docker cache (check-reproducible.sh).
+# builds without the Docker cache (check-reproducible.sh).  The source archives of the extensions are fetched and checked on the host before Docker runs
+# (extensions/fetch-sources.sh; KINGRES_EXT_CACHE is the cache, KINGRES_EXT_FETCH=0 lets the build download them as before).  KINGRES_RPM_UNPINNED_BUILDER=1
+# builds in a builder with the packages of the day, for a discovery build when the target has no pin file (rpm/pins/<target>.txt); never a release.
 
 set -euo pipefail
 
@@ -65,7 +67,8 @@ done
 case "${revision}" in ''|*[!0-9]*) echo "build-rpm.sh: --revision must be a number" >&2; exit 2 ;; esac
 
 tmp=""
-cleanup() { if [ -n "${tmp}" ]; then rm -rf "${tmp}"; fi; }
+ext_ctx=""
+cleanup() { if [ -n "${ext_ctx}" ]; then rm -rf "${ext_ctx}"; fi; if [ -n "${tmp}" ]; then rm -rf "${tmp}"; fi; }
 trap cleanup EXIT
 if [ -z "${context}" ]; then
     tmp="$(mktemp -d)"
@@ -94,6 +97,17 @@ if [ "${print_name}" -eq 1 ]; then
     exit 0
 fi
 [ -n "${out}" ] || { echo "build-rpm.sh: --out DIR is required" >&2; exit 2; }
+# The packages of the builder are pinned (rpm/pins/<target>.txt of the commit built).  A target without a pin file is refused here, before Docker starts, unless
+# KINGRES_RPM_UNPINNED_BUILDER=1 asks for a discovery build with the packages of the day (never a release: release.sh refuses the variable).
+builder_pins=enforce
+pins_file="${context}/kingres/packaging/rpm/pins/${target}.txt"
+if [ "${KINGRES_RPM_UNPINNED_BUILDER:-}" = 1 ]; then
+    builder_pins=off
+    [ -f "${pins_file}" ] || { mkdir -p "$(dirname "${pins_file}")"; : >"${pins_file}"; }
+elif ! grep -qv -E '^[[:space:]]*(#|$)' "${pins_file}" 2>/dev/null; then
+    echo "build-rpm.sh: ${target} has no builder pin file in this commit (kingres/packaging/rpm/pins/${target}.txt missing or empty). Make it with kingres/packaging/rpm/pin-builder.sh --target ${target} and commit it (docs/dev/building-extensions.md, \"Pinning the builder packages\"); KINGRES_RPM_UNPINNED_BUILDER=1 builds with the packages of the day for a discovery build, never for a release." >&2
+    exit 1
+fi
 mkdir -p "${out}"
 if ls "${out}"/*.rpm >/dev/null 2>&1; then echo "build-rpm.sh: ${out} holds a package already" >&2; exit 1; fi
 
@@ -108,11 +122,26 @@ if [ "${commit}" != unknown ]; then
 fi
 [ -n "${epoch}" ] || { echo "build-rpm.sh: cannot read the time of commit ${commit} (the context must be a snapshot of a commit of this repository)" >&2; exit 1; }
 
+# The source archives of the bundled third-party extensions are fetched here, on the host, once and BEFORE the build (extensions/fetch-sources.sh:
+# the URL and the SHA-256 of each come from kingres/extensions/<project>/source.yaml of the context; the cache is KINGRES_EXT_CACHE, default
+# ${XDG_CACHE_HOME:-$HOME/.cache}/kingres/ext-sources), checked, and put into the context as .kingres-ext-cache/<sha256>.tar.gz.  The Docker build
+# downloads nothing for them (EXT_SOURCES=cache) and checks each again.  KINGRES_EXT_FETCH=0 keeps the old behaviour: the build downloads them.
+ext_sources=download
+if [ "${KINGRES_EXT_FETCH:-1}" != 0 ]; then
+    ext_ctx="${context}/.kingres-ext-cache"
+    rm -rf "${ext_ctx}"
+    "${here}/../extensions/fetch-sources.sh" --ext-root "${context}/kingres/extensions" --major "${pg_major}" --stage-to "${ext_ctx}" --quiet >/dev/null ||
+        { echo "$(basename "$0"): the source archives of the bundled extensions could not be fetched and checked; nothing was built (see the message above; KINGRES_EXT_FETCH=0 lets the Docker build download them)" >&2; exit 1; }
+    mkdir -p "${ext_ctx}"
+    ext_sources=cache
+fi
+
+
 echo "building ${name}: KingresDB ${version} on PostgreSQL ${pg_version} from ${commit_line}, on ${target} (${base_image})"
 args=(--file "${context}/kingres/packaging/rpm/Dockerfile" --target out
     --build-arg "BASE_IMAGE=${base_image}" --build-arg "TARGET=${target}"
     --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" --build-arg "PG_MAJOR=${pg_major}"
-    --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}"
+    --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}" --build-arg "EXT_SOURCES=${ext_sources}" --build-arg "BUILDER_PINS=${builder_pins}"
     --output "type=local,dest=${out}")
 [ -z "${KINGRES_RPM_NO_CACHE:-}" ] || args+=(--no-cache)
 [ -z "${KINGRES_EXT_ALLOW_UNPINNED:-}" ] || args+=(--build-arg "KINGRES_EXT_ALLOW_UNPINNED=${KINGRES_EXT_ALLOW_UNPINNED}")
@@ -123,6 +152,6 @@ if [ -n "${tag}" ]; then
     docker build --file "${context}/kingres/packaging/rpm/Dockerfile" --target build \
         --build-arg "BASE_IMAGE=${base_image}" --build-arg "TARGET=${target}" \
         --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" --build-arg "PG_MAJOR=${pg_major}" \
-        --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}" --tag "${tag}" "${context}"
+        --build-arg "REVISION=${revision}" --build-arg "SOURCE_DATE_EPOCH=${epoch}" --build-arg "EXT_SOURCES=${ext_sources}" --build-arg "BUILDER_PINS=${builder_pins}" --tag "${tag}" "${context}"
 fi
 echo "built ${out}/${name}"

@@ -258,6 +258,21 @@ type PreloadServerState struct {
 	Running        []string `json:"running"`
 	PendingRestart bool     `json:"pendingRestart"`
 	Differs        bool     `json:"differs"`
+	// Instances are the instances of the server (contract 0.37.0): the ones that are behind first.
+	Instances []PreloadInstanceState `json:"instances"`
+}
+
+// PreloadInstanceState is the preload list of one instance of a server (contract 0.37.0).
+type PreloadInstanceState struct {
+	InstanceID   int32  `json:"instanceId"`
+	Role         string `json:"role"`
+	ShardGroupID int32  `json:"shardGroupId"`
+	State        string `json:"state"`
+	// Configured is the list in the managed file of the instance (empty while it is being copied).
+	Configured []string `json:"configured"`
+	// Running is shared_preload_libraries as the instance runs it; null when it does not run or cannot be read.
+	Running        []string `json:"running"`
+	PendingRestart bool     `json:"pendingRestart"`
 }
 
 // PreloadLibraries is the cluster-wide preload list.

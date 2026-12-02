@@ -2482,6 +2482,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/{taskId}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume a paused task
+         * @description Added in 0.37.0. Resumes a `paused` task of kind `preload.update`: it runs again from the step where it paused (every step of it can be run again). That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated). A paused task can also be ended with `cancelTask` and the same request made again.
+         */
+        post: operations["resumeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cluster-roles": {
         parameters: {
             query?: never;
@@ -2884,7 +2907,7 @@ export interface paths {
          *     `validation_failed` (a value that is not valid for its parameter; `errors[]` names the change) and 422
          *     `config_parameter_managed`, `config_parameter_refused`, `config_level_not_allowed` and `config_value_below_floor`;
          *     404 `not_found` for an unknown server group, server or database; 409 `config_change_superseded` when `expectedRevision` is older than a change of a value the request changes (0.16.0); 409 `operation_in_progress` while another
-         *     configuration task runs. Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
+         *     configuration task runs. **Settings of an extension that PostgreSQL hides from ordinary users** (pg_cron marks `cron.use_background_workers`, `cron.max_running_jobs` and `cron.database_name` superuser-only) are refused (`config_parameter_refused`) like every hidden parameter, except those that a supported, bundled entry of the extension registry names in its required settings (`listExtensionCatalog`): those can be set at the cluster level only (any other level is `config_level_not_allowed`), only to a value that the rule of the entry accepts (`validation_failed` otherwise: `cron.use_background_workers` on, `cron.max_running_jobs` at most 4, `cron.database_name` a user database that has sharding on), and they need a restart (`pendingRestart`). A parameter of a library exists only after the library is preloaded and the servers were restarted for it (404 `config_parameter_unknown` before). Nothing is written before every change has passed. A stored value can always be removed (`value: null`), also when its parameter has become managed or refused since it was set (0.16.0). The audit event has the checked changes with the old and the normalized new value, the servers and the task id; a refused request is audited with the names and levels only, never a value.
          */
         post: operations["applyConfigChange"];
         delete?: never;
@@ -3240,7 +3263,7 @@ export interface paths {
         get: operations["getPreloadLibraries"];
         /**
          * Set the extra preload libraries of the cluster
-         * @description Added in 0.35.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic; the list is the same when it is written again, and a write that fails puts the previous list back on every server with `preload_rolled_back`), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back (a standby must stream again, a primary must have its standbys back) gets the previous list and the task ends with the code `preload_rolled_back` naming it; an instance whose role changed since the task was made (a failover) is not restarted, the task rolls back. A server that joins the cluster gets the cluster's list before its instance is created. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` has one entry for each extension and database, with the extension and the databases as the `object`); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs.
+         * @description Added in 0.35.0. Starts the task `preload.update` (subject type `cluster`, id `preload`). `libraries` is the complete list of extra libraries (the fixed head is never sent). Steps: `Check the libraries on server <id>` (the file in `pkglibdir`, its digest against the registry, a scratch instance started with the new list, the settings the library needs), `Write the list on server <id>` (atomic; the list is the same when it is written again, and a write that fails puts the previous list back on every server with `preload_rolled_back`), `Record the list`, then with `restart` true `Restart instance <n> (<role>) on server <id>` in the safe order, and `Read back`. Nothing is written until every server answers ok. The order of a restart is **standbys first, then primaries, the map group last** when a library is added, and **primaries first, then standbys** when one is removed; one server at a time per group; an instance that does not come back (a standby must stream again, a primary must have its standbys back) gets the previous list and the task ends with the code `preload_rolled_back` naming it; an instance whose role changed since the task was made (a failover) is not restarted, the task rolls back. A server that joins the cluster gets the cluster's list before its instance is created. `restart` false writes the lists and leaves the restart to `restartPendingInstances` or to a later call; `acknowledgeDowntime` must be true with `restart` true. 400 `validation_failed` for a name that is not a registry library, a duplicate or a fixed library; 409 `extension_has_dependents` when a removed library is needed by an extension installed in any database (`reasons` has one entry for each extension and database, with the extension and the databases as the `object`); 409 `server_requirement_missing` with the server when a check fails; 409 `operation_in_progress` while a configuration or preload task runs, and (0.37.0) while a standby is being created or rebuilt (the problem names the instance, the group and the server: change the list when it streams). The step `Read back` (0.37.0) covers EVERY instance of every server, the catalogue and the standby records included, not only the primary instance: an instance that runs another list than the new one is restarted (standbys first when a library is added), a standby that is still being copied is waited for (up to 30 minutes), and when the wait is over the task is paused naming the instance (the list is written and recorded everywhere; when the copy has finished, resume the task with `resumeTask` or cancel it and send the same request again). A server whose instance directory has no managed configuration yet (a copy in progress) is skipped by the write, never an error.
          */
         put: operations["setPreloadLibraries"];
         post?: never;
@@ -8060,14 +8083,14 @@ export interface components {
         FeatureName: "sharding" | "moves" | "timepart" | "columnar" | "ledger" | "sketch" | "pushdown";
         /**
          * @description Added in 0.35.0. `supported`: allowed on local, reference and distributed tables as its classes say. `localOnly`: allowed for local tables only.
-         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE).
+         *     `refused`: never installed by `kingresd` or by the sharding extension (the entry carries the reason and the SQLSTATE). An entry is refused because it duplicates a function of KingresDB (`overlaps` names the component).
          * @enum {string}
          */
         ExtensionStatus: "supported" | "localOnly" | "refused";
         /**
          * @description Added in 0.35.0. How the extension interacts with sharding (the classes A to G of the design): `pureTypes` (types and functions only), `indexMethods` (index access methods),
          *     `preload` (needs `shared_preload_libraries`), `hooks` (planner, executor or utility hooks), `logicalDecoding`, `conflicting` (takes over ground that KingresDB uses), `workers` (background workers).
-         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that duplicates a function of KingresDB; such an entry has no other class and its `reason` names the component it overlaps (`overlaps`).
+         *     The strictest rule of an entry's classes applies to each use. `refused` (the registry policy of the project owner) is the class of an extension that is never installed: it duplicates a function of KingresDB, and its `reason` names the component it overlaps (`overlaps`). Such an entry has no other class.
          * @enum {string}
          */
         ExtensionClass: "pureTypes" | "indexMethods" | "preload" | "hooks" | "logicalDecoding" | "conflicting" | "workers" | "refused";
@@ -8124,7 +8147,7 @@ export interface components {
             /** @description Further text for the page of the extension, optional. */
             notes?: string[];
             /**
-             * @description For a refused entry, the component of KingresDB that the extension duplicates (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
+             * @description For a refused entry that duplicates a component of KingresDB, that component (sharding, time partitioning, ledger, columnar storage, sketches, failover); null otherwise. An extension that duplicates a component is never added as supported.
              * @enum {string|null}
              */
             overlaps: "sharding" | "timePartitioning" | "ledger" | "columnar" | "sketches" | "failover" | null;
@@ -8419,7 +8442,7 @@ export interface components {
             partial?: boolean;
             missingServers?: components["schemas"]["MissingServer"][];
         };
-        /** @description Added in 0.35.0. The preload list of one server. */
+        /** @description Added in 0.35.0; `instances` and the wider meaning of `differs` are 0.37.0. The preload list of one server. */
         PreloadServerState: {
             serverId: components["schemas"]["ServerId"];
             /** @description The list in the managed file of the server's primary instance. */
@@ -8428,8 +8451,33 @@ export interface components {
             running: string[];
             /** @description True when an instance of the server runs another list than the one in its file. */
             pendingRestart: boolean;
-            /** @description True when the configured list is not the cluster's effective list. */
+            /** @description True when the configured list of the server's primary instance is not the cluster's effective list, or (0.37.0) when ANY instance of the server, standbys and the instances of the other groups included, has or runs another list. */
             differs: boolean;
+            /** @description Added in 0.37.0. Every instance of the server, the ones that are behind first. A standby that is being copied is listed with the state `copying`. */
+            instances: components["schemas"]["PreloadInstanceState"][];
+        };
+        /** @description Added in 0.37.0. The preload list of one instance of a server. */
+        PreloadInstanceState: {
+            /**
+             * Format: int32
+             * @description The directory id of the instance on its server.
+             */
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            /** Format: int32 */
+            shardGroupId: number;
+            /**
+             * @description `copying` is a standby that is being created or rebuilt (or has no postmaster.pid yet); `unknown` is an instance of a server that cannot be read.
+             * @enum {string}
+             */
+            state: "running" | "stopped" | "copying" | "unknown";
+            /** @description The list in the managed file of the instance (empty while it is being copied). */
+            configured: string[];
+            /** @description `shared_preload_libraries` as the instance runs it; null when it does not run or cannot be read. */
+            running: string[] | null;
+            /** @description True when the list it runs is not the one in its file. */
+            pendingRestart: boolean;
         };
         /** @description Added in 0.35.0. The cluster-wide preload list. */
         PreloadLibraries: {
@@ -8774,7 +8822,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -14759,6 +14807,36 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description The task after the cancellation request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resumeTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The task after the resume request. */
             200: {
                 headers: {
                     [name: string]: unknown;

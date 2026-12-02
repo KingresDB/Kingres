@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026 RooyeKhat Media Co
--- kingres_cp 70 (a placeholder number, renumbered when the branch is merged): the reports of the checks of a ledger verification (anchors) and of
+-- kingres_cp 47: the reports of the checks of a ledger verification (anchors) and of
 -- the scheduled audit of the publication, the settings and the progress of that audit (contract 0.36.0, phase 18 task 1).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 

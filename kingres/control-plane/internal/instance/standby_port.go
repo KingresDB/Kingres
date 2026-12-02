@@ -97,6 +97,14 @@ func (m *Manager) setStandbyPort(id, port int) error {
 		}
 		return errors.New("instance: the port of a running instance cannot be changed")
 	}
+	// The settings are read, changed and written under the lock that every writer of them takes.
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
 	s, err := m.Settings(id)
 	if err != nil {
 		return err
@@ -160,11 +168,17 @@ func (m *Manager) reconcileStandbyPort(id int) error {
 	if err != nil || mk.Port == 0 {
 		return nil
 	}
+	data, derr := m.DataDir(id)
+	if derr != nil {
+		return nil
+	}
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
 	s, err := m.Settings(id)
 	if err != nil {
 		return nil // no settings, no copy to start: the start itself reports it
 	}
-	data, _ := m.DataDir(id)
 	conf, cerr := os.ReadFile(filepath.Join(data, "kingres-managed.conf")) //nolint:gosec // fixed name below the manager root
 	confOK := false
 	if cerr == nil {

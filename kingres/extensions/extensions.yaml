@@ -14,9 +14,7 @@
 # downloaded. Each supported entry has a directory next to this file with its recipe (recipe.yaml: the pinned source, its sha256 and the build steps); no
 # binary is kept in git.
 #
-# pg_cron is listed as refused for release 0.2.0 only so that a user finds why it is missing (KE002 with the reason): the release gate showed that its required settings
-# (cron.use_background_workers, cron.max_running_jobs, cron.database_name) cannot be set through the configuration API, so it cannot be switched on through the control
-# plane. This is a refusal of this release only (not one of principle like Citus or TimescaleDB): it is planned to return as a supported entry, and the recipe is in the git history (removed so that nothing builds or ships it).
+# pg_cron was refused in release 0.2.0 (its required settings could not be set through the configuration API) and is supported again from 0.2.1.
 #
 # Fields of an entry:
 #   name         the extension name as pg_extension spells it
@@ -26,8 +24,6 @@
 #                has the class refused and only that class
 #   alsoRefuses  for a refused entry: further names that it refuses, an exact name or a prefix with a trailing * (a part of the extension, such as
 #                pg_partman_bgw); the escape hatch for unlisted extensions never lets such a name through
-#   withheld     true for a refused entry that duplicates no component of KingresDB but is not part of this release (pg_cron in 0.2.0): it names no overlap, and
-#                its reason says why and that it is planned to return; it is refused everywhere (KE002) like any refused entry
 #   overlaps     for a refused entry: the component of KingresDB it duplicates (sharding timePartitioning ledger columnar sketches failover); the
 #                reason must name it
 #   placement    everywhere | mapGroup | perNode
@@ -43,6 +39,12 @@
 #   needsWalLevel, workerSlots, requires   requirements of the install
 #   locks        features that are locked in a database while the extension is installed in it
 #   needsFree    features that must not be in use when it is switched on
+#   settings     settings of the extension that must hold on every server before it is switched on (a blocker, requirementMissing): name and exactly one rule
+#                (value, notValue, atMost, auditList, databaseName) and a reason. THE SAME LIST IS WHAT THE CONFIGURATION API MAY SET OF WHAT PostgreSQL HIDES
+#                from ordinary users: a setting that the extension marks superuser-only (cron.use_background_workers, cron.max_running_jobs, cron.database_name)
+#                is refused by the configuration policy unless it is named here, by a supported and bundled entry; then it can be set at the cluster level only, and
+#                only to a value that the rule accepts (the rule is checked at the preview and at the apply). Adding a name here is therefore a decision about what
+#                an administrator may set on every server: review it as such. A setting has one rule: no two entries list the same name.
 #   conflicts    lines of the conflict matrix: feature and text (each gives the entry the colour red)
 #   limits       lines of text, one per limit (each gives the entry the colour amber)
 #   reason, sqlState   for a refused or local-only entry: why, and the KE code (KE001 not verified, KE002 refused, KE005 refused use)
@@ -136,14 +138,131 @@ entries:
       - {major: 19, path: "$extdir/pgvector/vector--0.8.7.sql", sha256: "a4ceca5931cb614b40bec09ce6994a57058513d9af612c15b1458a338134609d", platform: "fc45"}
       - {major: 19, path: "$extdir/pgvector/vector.control", sha256: "9f7d0fcada5e68aa41adf9d5b3ab3fd43c83f2edd462c391a0f715d72a9941ec", platform: "fc45"}
       - {major: 19, path: "$extdir/pgvector/vector.so", sha256: "e90d411dea6b9b0d1f5a1642d9003f8b6e9823f6d2521e7ee0c1e122578061a2", platform: "fc45"}
+  # The digest sets of this entry (the Ubuntu image and el9, el10, fc44, fc45, both majors) were re-proved on 2026-12-01 by builds in the pinned builders (work log).
   - name: pg_cron
-    summary: Job scheduler of PostgreSQL with cron syntax (pg_cron). Not part of release 0.2.0.
-    status: refused
-    classes: [refused]
-    withheld: true
+    summary: Job scheduler of PostgreSQL with cron syntax (pg_cron).
+    status: supported
+    bundled: true
+    testedVersion: "1.6"
+    classes: [preload, workers]
     placement: mapGroup
-    reason: "Not part of 0.2.0: it cannot be switched on through the control plane yet; planned for a later release."
-    sqlState: KE002
+    preload: [pg_cron]
+    preloadRank: 30
+    needsPreload: true
+    workerSlots: 5
+    settings:
+      - {name: cron.use_background_workers, value: "on", why: "With the managed pg_hba.conf a job that connects over TCP as its role is refused (only the service role is admitted on localhost); as background workers the jobs need no login."}
+      - {name: cron.max_running_jobs, atMost: 4, why: "Each running job is a background worker: the launcher and four jobs at once are the five slots of this entry; raise the setting only together with max_worker_processes."}
+      - {name: cron.database_name, databaseName: true, why: "pg_cron works in one database and can be created in that one only (its default is postgres, where kingresd installs nothing): name the user database that has sharding on and in which the extension is switched on."}
+    schema: pg_catalog
+    versions: [{major: 18, versions: ["1.5", "1.6"], default: "1.6"}, {major: 19, versions: ["1.5", "1.6"], default: "1.6"}]
+    limits:
+      - "One scheduler for the cluster: the extension exists on the primary of the map group only, the scheduler runs there, and every job runs on that node. After a failover the scheduler runs on the promoted primary of the map group."
+      - "The scheduler works in one database, the one named by cron.database_name (its default, postgres, cannot be used: kingresd installs no extension there). Set it on the configuration page, at the cluster level, to a user database that has sharding on, and switch pg_cron on in that database; the plan refuses any other. The three settings of this entry (cron.use_background_workers, cron.max_running_jobs, cron.database_name) need a restart of every server, and they can be set only after the library is preloaded and the servers were restarted for it, so a first switch-on takes two restarts."
+      - "A job is a session of the role that scheduled it. A statement of a job that touches a distributed table is routed like the statement of any session; the job itself is not distributed."
+      - "A job runs as a background worker, as the role that scheduled it (cron.use_background_workers = on is required before the extension is switched on): the rules of pg_hba.conf and the password checks of that role (VALID UNTIL) do not apply to it, because it does not log in over the network (pg_cron itself refuses to schedule a job for a role that cannot log in, but a job that exists keeps running for a role that was changed later). The switch-on gives USAGE on the schema cron to the role kingres_admin: a member of it can schedule, see and unschedule its own jobs (cron.schedule, cron.unschedule, cron.job and cron.job_run_details show only its own rows) and cannot schedule a job for another role (cron.schedule_in_database and cron.alter_job stay with the superuser). The launcher and up to four jobs at once use five slots of max_worker_processes."
+      - "A job does not run while the node is in recovery or while the library is not loaded: the library must be in the preload list of every server, standbys included, before the extension is created."
+    files:
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "d05883af75738dbc506de8fa42c33a06fe6cbe003fbfa523bcd1cb0e813f4743"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "392c159d9ec72162caee3c6f5148fedbf446d701ef71c764aab0de00edc9c389"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "0532237e3b06e212be47b764e11a276c565c411b556703409a09776bff5ab8b6", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el10"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "8b6ba97a7bd13cd192033eefd4c4a05145e89e6b936f7e3a3a43b98032329c93", platform: "el10"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "ae98278ebb2bb0d23197d2c435d3ea57909c45aaabffc031fcd8f76cea3c0f5a", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "el9"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "fb851920ed97e936fc0bdddfd1789949df77f1d839bb2d72bd15d5db9a6f3872", platform: "el9"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "225f8f2759a07bf548dd9edcdbf45643e77029ae8daaf631c4f11cb809a11fce", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc44"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "5268e5a00970e3c21274a480ecef7726ecb9a7fbcac095bfbbe9cb80ebd39eba", platform: "fc44"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc45"}
+      - {major: 18, path: "$extdir/pg_cron/pg_cron.so", sha256: "aaab0f44bd9199ee340ae8b733cb8df9dbc018417d5c83ed68f77104c4a8f92e", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0--1.1.sql", sha256: "b6d3be0320445018d9ded3189a15427a9474167c6a3910a35f4ccefb4ff17a87", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.0.sql", sha256: "48528d84b1cf07780207969169397ffbce2a16a3b723f1a4ac6021a2c8236fc5", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.1--1.2.sql", sha256: "9308d2a5676e80f15dc8f7b255bfe022f06555440e7d7ae8c7869ff33266fca1", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.2--1.3.sql", sha256: "0a04001d6aeeb254d6a9a89ed186ed7173b19ff1d806fd55b1f723902d742e73", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.3--1.4.sql", sha256: "20b341896e5b9fb7c339a955c3d6b1803eb461d4f808f9f60cb3df5231f4b210", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4--1.4-1.sql", sha256: "2cdff5f65840cd535afad4a16d4f6392d3b515376b17e7e94b6a3605250085dd", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.4-1--1.5.sql", sha256: "a30958dc15b57919a63343c4ccc51d26c4df7a2716cc51787811bacd9e5adbaa", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron--1.5--1.6.sql", sha256: "af8553b6dcbaa7de25e340fc6967a1a12ebd910d42874f8e882208a795510bfa", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.control", sha256: "4f040fceed11594458269d3c0db688fd4164f92bae0455c047323d68a3f71e1b", platform: "fc45"}
+      - {major: 19, path: "$extdir/pg_cron/pg_cron.so", sha256: "537d6576d2a4e1277be6a85460fb25ed873d7e85c77f9ab3147a8e466854bccc", platform: "fc45"}
   - name: pgaudit
     summary: Session and object audit logging (pgaudit).
     status: supported
@@ -159,7 +278,7 @@ entries:
     versions: [{major: 18, versions: ["18.1"], default: "18.1"}, {major: 19, versions: ["19.0"], default: "19.0"}]
     limits:
       - "Every node writes the audit lines of the statements it runs, into its own log. A statement that is sent to the groups is audited on each node that runs a part of it, but there it is the statement that the sharding extension sent (the shipped fragment, with the application name kingres_shard): the user and the text of the client appear only in the log of the node that received the statement. The logs of the nodes together are an audit trail of what ran where, not of who asked for it."
-      - "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same."
+      - "The audit settings (pgaudit.log and the others) are settings of the nodes; set them for the cluster on the configuration page so that every node audits the same. They exist only after the library is preloaded and the servers were restarted, so set them after the preload step and before the switch-on."
     files:
       - {major: 18, path: "$extdir/pgaudit/pgaudit--18.1.sql", sha256: "3a8625a1f51de20e43ef8c7bd85bf042d5e41fed1df81b4a89418411a13770f1"}
       - {major: 18, path: "$extdir/pgaudit/pgaudit.control", sha256: "c2960abbc65ce99cf2d6cdf73815d80108cd48f2a2cd057f35f133caee0a978e"}

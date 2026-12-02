@@ -271,17 +271,30 @@ func execLocal(ctx context.Context, svc *cluster.Service, r internalapi.ExecRequ
 // rows of the leader's system database, and a follower's copy holds none. A
 // leader that stops being the leader finishes the step in hand (its lease
 // protects the row) and then stops claiming. The leader also sweeps abandoned
-// pending servers at start and then hourly.
+// pending servers at start and then hourly. One task runs at a time (a step that has to wait for the work of another task returns task.Later, so that the loop is free).
 func runEngineOnLeader(ctx context.Context, eng *task.Engine, leaders *leader.Resolver, self string, members *membership.Manager, log *slog.Logger) {
-	var lastSweep time.Time
-	for ctx.Err() == nil {
+	isLeader := func(ctx context.Context) bool {
 		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
 		id, err := leaders.Get(lctx)
-		cancel()
-		if err == nil && id == self {
-			if members != nil && time.Since(lastSweep) > time.Hour {
-				members.SweepAbandoned(ctx)
-				lastSweep = time.Now()
+		return err == nil && id == self
+	}
+	var lastSweep time.Time
+	sweep := func() {
+		if members != nil && time.Since(lastSweep) > time.Hour {
+			members.SweepAbandoned(ctx)
+			lastSweep = time.Now()
+		}
+	}
+	runEngineLoop(ctx, eng, isLeader, sweep, 2*time.Second, log)
+}
+
+// runEngineLoop is the polling loop: while isLeader says so it calls onTick and claims and runs one task, and it sleeps idle when there is none.
+func runEngineLoop(ctx context.Context, eng *task.Engine, isLeader func(context.Context) bool, onTick func(), idle time.Duration, log *slog.Logger) {
+	for ctx.Err() == nil {
+		if isLeader(ctx) {
+			if onTick != nil {
+				onTick()
 			}
 			if ran, rerr := eng.RunOnce(ctx); rerr != nil && ctx.Err() == nil {
 				log.Error("task engine", "error", rerr)
@@ -291,7 +304,7 @@ func runEngineOnLeader(ctx context.Context, eng *task.Engine, leaders *leader.Re
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(2 * time.Second):
+		case <-time.After(idle):
 		}
 	}
 }

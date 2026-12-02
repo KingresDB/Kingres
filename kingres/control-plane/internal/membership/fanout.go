@@ -55,3 +55,15 @@ func (m *Manager) Query(ctx context.Context, server, db, sql string) ([][]any, e
 	}
 	return res.Rows, nil
 }
+
+// Manager reads the instances of another server for the preload list (the internal call POST /preload/instances).
+var _ ops.PreloadInstanceReader = (*Manager)(nil)
+
+// PreloadInstances asks a server for each of its instances: the role, whether it runs, the list in its file and the list it runs.
+func (m *Manager) PreloadInstances(ctx context.Context, server string) ([]ops.PreloadInstance, error) {
+	var res ops.PreloadInstances
+	if err := m.do(ctx, server, "POST", "/preload/instances", wire.Empty{}, &res); err != nil {
+		return nil, err
+	}
+	return res.Instances, nil
+}

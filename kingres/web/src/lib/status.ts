@@ -464,6 +464,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   startRebalance: 'Start a rebalance',
   stopRebalance: 'Stop a rebalance',
   cancelTask: 'Cancel a task',
+  resumeTask: 'Resume a task',
   createRole: 'Create a role',
   updateRole: 'Change a role',
   deleteRole: 'Delete a role',

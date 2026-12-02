@@ -136,8 +136,8 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
 | this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
 | SQL | `query` (runs as the signed-in role) |
-| extensions (phase 15) | `extension catalog`, `extension show`, `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `plan`, `check`, `set` |
 | upgrade (phase 19, contract 0.38.0 placeholder) | `upgrade status`, `check`, `settings show`, `settings set`, `release list`, `release fetch`, `preflight`, `start`, `show`, `pause`, `resume`, `cancel`, `state clear`, `state restore-primaries`, `key list`, `key add`, `key retire` (the chunked upload and the local commands of the helper, run by root, are not part of this tool) |
+| extensions (phase 15) | `extension catalog`, `extension show`, `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
 | any operation | `api list`, `api call OPERATION` |
 
 Examples:
