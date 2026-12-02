@@ -107,3 +107,42 @@ func TestTheLocalStatusReadsTheAlarmFile(t *testing.T) {
 		t.Fatalf("%d %d", code, e.f.count())
 	}
 }
+
+func TestTheLocalRestoreRollbackRunsTheServerBinary(t *testing.T) {
+	ran := captureKingresd(t)
+	e := newEnv(t, newFake(t, nil))
+	code, out, errs := e.run("backup", "restore", "rollback-local", "--restore", "12", "--reason", "the replay of group 1 failed", "--confirm", "12 rollback", "--kingresd", "/opt/kingres/bin/kingresd", "--data-dir", "/var/lib/kingres")
+	if code != 0 || !strings.Contains(out, "done") {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	want := []string{"-rollback-restore", "12", "-confirm", "12 rollback", "-reason", "the replay of group 1 failed", "-data-dir", "/var/lib/kingres"}
+	if len(*ran) != 1 || (*ran)[0].path != "/opt/kingres/bin/kingresd" || !reflect.DeepEqual((*ran)[0].args, want) {
+		t.Fatalf("%+v", *ran)
+	}
+	if e.f.count() != 0 {
+		t.Fatal("the local rollback called the server over HTTP")
+	}
+}
+
+func TestTheLocalRestoreRollbackAsksForWhatItNeeds(t *testing.T) {
+	ran := captureKingresd(t)
+	e := newEnv(t, newFake(t, nil))
+	for name, args := range map[string][]string{
+		"no restore":    {"backup", "restore", "rollback-local", "--reason", "x", "--confirm", "12 rollback", "--kingresd", "k"},
+		"no reason":     {"backup", "restore", "rollback-local", "--restore", "12", "--confirm", "12 rollback", "--kingresd", "k"},
+		"no confirm":    {"backup", "restore", "rollback-local", "--restore", "12", "--reason", "x", "--kingresd", "k"},
+		"wrong confirm": {"backup", "restore", "rollback-local", "--restore", "12", "--reason", "x", "--confirm", "13 rollback", "--kingresd", "k"},
+		"another word":  {"backup", "restore", "rollback-local", "--restore", "12", "--reason", "x", "--confirm", "12 abandon", "--kingresd", "k"},
+	} {
+		if code, _, _ := e.run(args...); code == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if len(*ran) != 0 {
+		t.Fatalf("a refused command ran the server binary: %+v", *ran)
+	}
+	e.tty, e.stdin = true, "12 rollback\n"
+	if code, _, errs := e.run("backup", "restore", "rollback-local", "--restore", "12", "--reason", "x", "--kingresd", "k"); code != 0 || len(*ran) != 1 {
+		t.Fatalf("%d %q %d", code, errs, len(*ran))
+	}
+}

@@ -708,8 +708,8 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 	covered := map[string]bool{"login": true, "logout": true, "task wait": true, "table import": true, "table export": true, "export download": true,
 		"database export": true, "database import": true, "database validate-archive": true, "config preview": true, "config apply": true,
 		"ledger proof": true, "query": true, "api call": true, "api list": true, "version": true,
-		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off)
-		"backup archive abandon": true, "backup summaries off": true,
+		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off, backup restore rollback-local)
+		"backup archive abandon": true, "backup summaries off": true, "backup restore rollback-local": true,
 		// the pair of keys of a public-key repository is made on this machine and calls no operation
 		"backup key generate": true}
 	specNames := map[string]bool{}

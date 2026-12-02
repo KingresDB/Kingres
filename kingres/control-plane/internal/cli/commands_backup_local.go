@@ -115,9 +115,79 @@ func localExitCommand(name, short, long, word, wordFlag, what string) *Command {
 	}
 }
 
+// localRestoreRollbackCommand is "backup restore rollback-local": the way out of a restore of a cluster that failed before the map group was promoted, for the case that the
+// control plane cannot be asked (the system database is the map group, which the restore stopped). It runs on each server, as the service user, with kingresd stopped: kingresd
+// reads the journal and the marker of the restore on this server, puts the old data directories back, starts the old instances, lifts the restoring marks and the marker, and
+// records what it did in the journal. After a promotion it refuses.
+func localRestoreRollbackCommand() *Command {
+	var (
+		restore       int64
+		reason, typed string
+		kingresd, dir string
+	)
+	return &Command{
+		Name:  "backup restore rollback-local",
+		Short: "roll back a restore of a cluster on this server, with no sign-in and no system database (before the map group was promoted)",
+		Usage: "--restore N --reason TEXT [--confirm \"N rollback\"]",
+		Long: "A restore of a cluster that fails before the map group is promoted cannot be rolled back through 'backup restore rollback': that task lives in the system database, which\n" +
+			"is the map group, which the restore stopped. This command is the way out. Stop kingresd on the server (its instances need not be running), then run it as the service user on\n" +
+			"EVERY server of the cluster, first on the server that ran the restore (its journal is the newest): it reads the restore journal and the marker of this server, puts the old\n" +
+			"data directories back, starts the old instances, takes off the restoring marks and the marker, and records what it did in the journal. The directories of the restore are kept\n" +
+			"beside the data directories for the inspection of the failure. It refuses, changing nothing, once any group was promoted: the old data is then an alternate history and the way\n" +
+			"back is a new restore. When the system database is back, end the paused restore with 'backup restore rollback' (it finds nothing to put back) and clean up.",
+		Flags: func(fs *flag.FlagSet) {
+			restore, reason, typed, kingresd, dir = 0, "", "", "", ""
+			fs.Int64Var(&restore, "restore", 0, "the id of the restore (required)")
+			fs.StringVar(&reason, "reason", "", "why (required; it goes to the journal)")
+			fs.StringVar(&typed, "confirm", "", "the typed confirmation, \"N rollback\" (asked for on a terminal when left out)")
+			fs.StringVar(&kingresd, "kingresd", "", "the kingresd binary (default: beside kingres-cli or on the path)")
+			fs.StringVar(&dir, "data-dir", "", "the data directory of kingresd (default: its own default or setting)")
+		},
+		Run: func(c *Ctx, args []string) error {
+			if len(args) != 0 {
+				return usagef("backup restore rollback-local takes no arguments")
+			}
+			if restore <= 0 {
+				return usagef("backup restore rollback-local needs --restore")
+			}
+			if strings.TrimSpace(reason) == "" {
+				return usagef("backup restore rollback-local needs --reason")
+			}
+			want := fmt.Sprintf("%d rollback", restore)
+			if typed == "" {
+				if !c.App.terminal() {
+					return usagef("backup restore rollback-local needs --confirm %q: it puts the old data directories back on this server and discards what the restore made", want)
+				}
+				fmt.Fprintf(c.App.Stderr, "This puts the old data directories back on this server, starts the old instances and discards what the restore made.\nType %q to continue: ", want)
+				line, err := c.readLine()
+				if err != nil {
+					return exitf(ExitCanceled, "interrupted")
+				}
+				typed = strings.TrimSpace(line)
+			}
+			if typed != want {
+				return exitf(ExitCanceled, "not confirmed: the confirmation is %q", want)
+			}
+			bin, err := findKingresd(kingresd)
+			if err != nil {
+				return err
+			}
+			a := []string{"-rollback-restore", fmt.Sprint(restore), "-confirm", typed, "-reason", reason}
+			if dir != "" {
+				a = append(a, "-data-dir", dir)
+			}
+			if err := kingresdRun(bin, a, c.App.Stdout, c.App.Stderr, os.Environ()); err != nil {
+				return exitf(ExitFailure, "%s: %v", filepath.Base(bin), err)
+			}
+			return nil
+		},
+	}
+}
+
 func backupLocalCommands() []*Command {
 	return []*Command{
 		backupKeyCommand(),
+		localRestoreRollbackCommand(),
 		localExitCommand("backup archive abandon",
 			"abandon the WAL archive of one instance of this server: the exit for an archive that cannot be drained",
 			"A full pg_wal stops a primary, so an archive that cannot be drained threatens the database it protects. This command, run as the service user on the server of the\n"+
