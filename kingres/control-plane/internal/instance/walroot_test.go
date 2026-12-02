@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
@@ -87,6 +88,22 @@ func newWalEnv(t *testing.T) *walEnv {
 	m.SetWalFsType(func(string) (string, error) { return "ext4", nil })
 	f := &walFake{fakeServer: fs, t: t, args: map[string][]string{}}
 	m.runner = f.run
+	// Cleanup runs before the removal of the temporary directories (last in, first out): remove the links first, then the trees, and retry, because on Windows a
+	// link or a file that was just closed can still hold its directory.
+	t.Cleanup(func() {
+		for try := 0; try < 20; try++ {
+			_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err == nil && d.Type()&os.ModeSymlink != 0 {
+					_ = os.Remove(p)
+				}
+				return nil
+			})
+			if os.RemoveAll(root) == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
 	return &walEnv{m: m, f: f, root: root}
 }
 

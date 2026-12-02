@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) 2026 RooyeKhat Media Co
+// Copyright (c) 2026, RooyeKhat Media Co
 
 package clustertest_test
 
@@ -256,13 +256,18 @@ func TestWarmupMemoryProfileIsStagedRevertedAndTakenUpByARestart(t *testing.T) {
 	}
 	n.Expect(200, "PATCH", "/warmup/settings", map[string]any{"enabled": true, "profiles": map[string]any{"enabled": true}})
 	before := wuScalar(t, n, "postgres", `SELECT current_setting('shared_buffers')`)
+	beforeWork := wuScalar(t, n, "postgres", `SELECT current_setting('work_mem') || '/' || current_setting('maintenance_work_mem')`)
 
 	staged := n.Expect(200, "PATCH", "/this-server/settings", map[string]any{"memoryQuota": map[string]any{"totalMegabytes": quota, "profile": "analytic"}})
 	if staged["memoryStaged"] == nil || staged["restartRequired"] != true {
 		t.Fatalf("the profile was not staged: %v", staged)
 	}
-	if now := wuScalar(t, n, "postgres", `SELECT current_setting('shared_buffers')`); now != before {
-		t.Fatalf("a staged change changed the running instance: %s -> %s", before, now)
+	// The staged profile is analytic: it differs from balanced in work_mem and maintenance_work_mem (not in shared_buffers), so those are compared.
+	if !strings.Contains(fmt.Sprint(staged["memoryStaged"]), "work_mem") {
+		t.Fatalf("the staged analytic profile changes no work_mem setting: %v", staged["memoryStaged"])
+	}
+	if now := wuScalar(t, n, "postgres", `SELECT current_setting('work_mem') || '/' || current_setting('maintenance_work_mem')`); now != beforeWork {
+		t.Fatalf("a staged change changed the running instance: %s -> %s", beforeWork, now)
 	}
 	// A second change while one waits is refused, and nothing is written.
 	if st, pr := n.Do("PATCH", "/this-server/settings", map[string]any{"memoryQuota": map[string]any{"totalMegabytes": quota, "profile": "cache"}}, nil); st != 409 || pr["code"] != "memory_change_staged" {

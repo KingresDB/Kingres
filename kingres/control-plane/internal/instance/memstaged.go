@@ -158,30 +158,51 @@ func effectiveMemory(s ManagedSettings) (map[string]string, error) {
 }
 
 // Stage writes the staged record of the instance (a second stage replaces the record, keeping the memory state in force as Previous) and
-// touches nothing else: no configuration file, no signal.
+// touches nothing else: no configuration file, no signal. It reads and writes under the lock of the settings of the instance.
 func (m *Manager) Stage(id int, st MemoryState, taskID int64, revision string, now time.Time) error {
-	cur, err := m.Settings(id)
-	if err != nil {
-		return err
-	}
-	cur.Staged = &StagedMemory{MemoryState: st, Previous: StateOf(cur), StagedAt: now.UTC(), TaskID: taskID, Revision: revision}
-	next, _ := cur.Fold()
-	if _, err := effectiveMemory(next); err != nil {
-		return fmt.Errorf("instance: the staged memory does not plan: %w", err)
-	}
-	return m.saveSettings(id, cur)
+	return m.changeSaved(id, func(cur *ManagedSettings) (bool, error) {
+		cur.Staged = &StagedMemory{MemoryState: st, Previous: StateOf(*cur), StagedAt: now.UTC(), TaskID: taskID, Revision: revision}
+		next, _ := cur.Fold()
+		if _, err := effectiveMemory(next); err != nil {
+			return false, fmt.Errorf("instance: the staged memory does not plan: %w", err)
+		}
+		return true, nil
+	})
 }
 
 // Unstage removes the staged record of the instance; it reports whether there was one.
 func (m *Manager) Unstage(id int) (bool, error) {
-	cur, err := m.Settings(id)
-	if err != nil {
-		return false, err
+	had := false
+	err := m.changeSaved(id, func(cur *ManagedSettings) (bool, error) {
+		if cur.Staged == nil {
+			return false, nil
+		}
+		had = true
+		*cur = cur.Unstaged()
+		return true, nil
+	})
+	return had, err
+}
+
+// restoreMemory puts the memory fields of before into s and leaves every other field of s as it is now (the rollback of a staged change must not write back
+// a whole earlier copy: another writer may have changed the standby fields, the port or the WAL placement meanwhile).
+func restoreMemory(s *ManagedSettings, before ManagedSettings) {
+	s.MemoryMegabytes = before.MemoryMegabytes
+	s.MemoryShareMB = before.MemoryShareMB
+	s.Profile = before.Profile
+	s.Custom = before.Custom
+	extra := map[string]string{}
+	for k, v := range s.Extra {
+		extra[k] = v
 	}
-	if cur.Staged == nil {
-		return false, nil
+	for _, k := range MemoryKeys {
+		delete(extra, k)
+		if v, ok := before.Extra[k]; ok {
+			extra[k] = v
+		}
 	}
-	return true, m.saveSettings(id, cur.Unstaged())
+	s.Extra = extra
+	s.Staged = nil
 }
 
 // RestartResult says what a restart that adopts a staged record did.
@@ -204,6 +225,15 @@ func (m *Manager) RestartAdoptStaged(ctx context.Context, id int) (RestartResult
 		return res, err
 	}
 	err := m.restart(ctx, id, func() (func(error) error, error) {
+		data, err := m.DataDir(id)
+		if err != nil {
+			return nil, err
+		}
+		// The fold and its write are made on the settings as they are when the lock is taken; the rollback re-reads them and puts back only the memory
+		// fields, so a change that another writer made while the instance was starting stays.
+		l := settingsLock(data)
+		l.Lock()
+		defer l.Unlock()
 		cur, err := m.Settings(id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -215,17 +245,11 @@ func (m *Manager) RestartAdoptStaged(ctx context.Context, id int) (RestartResult
 		if !ok {
 			return nil, nil
 		}
-		if err := m.WriteManaged(id, next); err != nil {
+		if err := m.writeManagedLocked(id, next); err != nil {
 			return nil, err
 		}
 		res.Adopted = true
-		return func(startErr error) error {
-			// The instance did not start with the new values: the memory change is the newer change and the likelier cause.
-			if err := m.WriteManaged(id, cur.Unstaged()); err != nil {
-				return errors.Join(startErr, err)
-			}
-			return nil
-		}, nil
+		return func(startErr error) error { return m.rollbackStaged(id, cur, startErr) }, nil
 	})
 	if errors.Is(err, ErrStagedRolledBack) {
 		res.RolledBack = true
@@ -274,4 +298,27 @@ func memoryOverridesIn(text string) []string {
 // that were in force (the code memory_change_rolled_back of the design).
 func RolledBackError(id int) error {
 	return fmt.Errorf("memory_change_rolled_back: instance %d did not start with the staged memory values; the values in force were put back and the instance runs again", id)
+}
+
+// rollbackStaged puts the memory settings in force before a failed adoption back, on the settings as they are now and under their lock (never an earlier copy
+// of the whole record), renders them, and joins the error of the failed start with any error of the write.
+func (m *Manager) rollbackStaged(id int, before ManagedSettings, startErr error) error {
+	data, err := m.DataDir(id)
+	if err == nil {
+		l := settingsLock(data)
+		l.Lock()
+		defer l.Unlock()
+		var now ManagedSettings
+		if now, err = m.Settings(id); err == nil {
+			restoreMemory(&now, before)
+			if h := afterSettingsRead; h != nil {
+				h(id)
+			}
+			err = m.writeManagedLocked(id, now)
+		}
+	}
+	if err != nil {
+		return errors.Join(startErr, err)
+	}
+	return nil
 }

@@ -3,7 +3,7 @@
 # kingres/bench/single.sh
 #
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (c) 2026 RooyeKhat Media Co
+# Copyright (c) 2026, RooyeKhat Media Co
 #
 # Measurements of phase 20 (design section 24) that need one instance only: E1 (cold and warm reads), E2 (the raw read rate of pg_prewarm and the
 # duration of its chunks), E4 (the cost of reading pg_buffercache) and E8 (the dump and the load of the automatic prewarm). The experiments that need a

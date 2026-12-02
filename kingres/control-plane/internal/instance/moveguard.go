@@ -97,36 +97,30 @@ func (m *Manager) moveGuard(ctx context.Context, id int, op moveOp) error {
 // SetWalPlacement writes the WalRoot and WalToken of the local settings of an instance (the writer of the move: it changes only these two fields; an empty
 // root puts the instance back to no WAL root). The cluster and server stay.
 func (m *Manager) SetWalPlacement(id int, root, token string) error {
-	s, err := m.Settings(id)
-	if err != nil {
-		return err
-	}
-	s.WalRoot, s.WalToken = root, token
-	if root == "" {
-		s.WalCluster, s.WalServer, s.WalDevice = "", "", ""
-	}
-	return m.saveSettings(id, s)
+	return m.changeSaved(id, func(s *ManagedSettings) (bool, error) {
+		s.WalRoot, s.WalToken = root, token
+		if root == "" {
+			s.WalCluster, s.WalServer, s.WalDevice = "", "", ""
+		}
+		return true, nil
+	})
 }
 
 // SetWalDevice writes the WalDevice of the local settings (the writer of the end of a move or of the setup; it changes only this field).
 func (m *Manager) SetWalDevice(id int, device string) error {
-	s, err := m.Settings(id)
-	if err != nil {
-		return err
-	}
-	s.WalDevice = device
-	return m.saveSettings(id, s)
+	return m.changeSaved(id, func(s *ManagedSettings) (bool, error) {
+		s.WalDevice = device
+		return true, nil
+	})
 }
 
 // SetWalCluster writes the cluster and server ids the root markers name, for an instance whose WAL a move brings into the root (a writer of those two
 // fields only).
 func (m *Manager) SetWalCluster(id int, cluster, server string) error {
-	s, err := m.Settings(id)
-	if err != nil {
-		return err
-	}
-	s.WalCluster, s.WalServer = cluster, server
-	return m.saveSettings(id, s)
+	return m.changeSaved(id, func(s *ManagedSettings) (bool, error) {
+		s.WalCluster, s.WalServer = cluster, server
+		return true, nil
+	})
 }
 
 // PrepareWalTarget makes the instance directory below the root for a move (its marker and a new token) and returns it with the token. The root marker is
