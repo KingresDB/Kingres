@@ -86,6 +86,7 @@ var ManagedParameters = map[string]Reason{
 	"synchronous_standby_names":         managed("kingresd keeps it from the standbys that stream."),
 	"synchronous_commit":                managed("the durability of each database sets it (ALTER DATABASE ... SET)."),
 	"wal_level":                         managed("physical replication and the bucket moves of the sharding extension need it."),
+	"krb_server_keyfile":                managed("the keytab of the service principal is the file the administrator places on each server (" + KeytabFile + "); the compiled default is not a path anyone would choose."),
 	"hba_file":                          managed("pg_hba.conf is generated from the network rules."),
 	"ident_file":                        managed("pg_ident.conf is generated."),
 	"config_file":                       managed("the location of the configuration."),

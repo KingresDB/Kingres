@@ -1019,6 +1019,36 @@ export const endpoints = {
   getExtensionCatalogEntry: (extensionName: string) =>
     j(api.GET('/extensions/{extensionName}', { params: { path: { extensionName } } })),
   getExtensionPackages: () => j(api.GET('/extensions/packages')),
+  getServerPackages: () => j(api.GET('/servers/packages')),
+  // --- the stored LDAP bind password (0.40.0). The password is in setLdapBindSecret only and is never returned.
+  listLdapBindSecrets: () => j(api.GET('/settings/ldap-bind-secrets')),
+  getLdapBindSecretStatus: (secretId: string) =>
+    j(api.GET('/settings/ldap-bind-secrets/{secretId}', { params: { path: { secretId } } })),
+  setLdapBindSecret: async (
+    secretId: string,
+    body: S['LdapBindSecretWriteRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.PUT('/settings/ldap-bind-secrets/{secretId}', { params: { path: { secretId } }, body }),
+    )) as Task,
+  activateLdapBindSecret: async (secretId: string, generation: number): Promise<Task> =>
+    (await j(
+      api.POST('/settings/ldap-bind-secrets/{secretId}/activation', {
+        params: { path: { secretId } },
+        body: { generation },
+      }),
+    )) as Task,
+  deleteLdapBindSecret: async (secretId: string): Promise<Task> =>
+    (await j(
+      api.DELETE('/settings/ldap-bind-secrets/{secretId}', { params: { path: { secretId } } }),
+    )) as Task,
+  confirmLdapBindPasswordChanged: (secretId: string, serverId?: string) =>
+    j(
+      api.POST('/settings/ldap-bind-secrets/{secretId}/directory-confirmation', {
+        params: { path: { secretId } },
+        body: serverId ? { serverId } : {},
+      }),
+    ),
   listDatabaseExtensions: (databaseName: string) =>
     j(api.GET('/databases/{databaseName}/extensions', { params: { path: { databaseName } } })),
   getDatabaseExtensionCatalogue: (databaseName: string) =>

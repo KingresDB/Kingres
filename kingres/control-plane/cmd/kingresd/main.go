@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -48,6 +49,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/rebalance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sdnotify"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
@@ -198,6 +200,34 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if m := svc.Manager(); m != nil {
 		m.SetStopTimeoutHook(faultHook.InstanceStopTimeout) // inert unless a fault file sets it (tests)
 	}
+	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.1): one directory outside every instance directory, the standby copy and the backup of
+	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
+	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
+	secrets, serr := secretstore.Open(filepath.Join(cfg.DataDir, "secrets"))
+	if serr != nil {
+		log.Error("the store of the secrets could not be opened; stored bind passwords are not available on this server", "error", serr.Error())
+	} else if err := secrets.RemoveStaleTemps(); err != nil {
+		log.Warn("stale temp files of the secret store were not removed", "error", err.Error())
+	}
+	var secretOps atomic.Pointer[ops.Ops]
+	if m := svc.Manager(); m != nil {
+		facts := hostFactsOf(cfg)
+		m.SetRenderPolicy(func(ref string) (string, string, error) {
+			if secrets == nil {
+				return "", "", errors.New("no secret store")
+			}
+			_, tuple, pw, err := secrets.Active(ref)
+			if err != nil {
+				return "", "", err
+			}
+			return tuple, pw.Reveal(), nil
+		}, func() bool {
+			if o := secretOps.Load(); o != nil {
+				return o.LdapVerified()
+			}
+			return facts().LdapTLS.Verified
+		})
+	}
 	svc.SetExtensionSkippedHandler(raiseExtensionSkipped(serviceAlertSys(svc), serverHost, log))
 	svc.SetExtensionAppliedHandler(clearExtensionSkipped(serviceAlertSys(svc), serverHost, log))
 	if svc.Enabled() {
@@ -327,6 +357,15 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
 		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
+		opsSvc.HostFacts = hostFactsOf(cfg)
+		opsSvc.SecretStore = secrets
+		secretOps.Store(opsSvc)
+		opsSvc.ActorAudit = func(ctx context.Context, actor, action string, details map[string]any) {
+			auditFn(sink, log)(ctx, audit.Event{Actor: actor, Source: "rest", Action: action, ResourceType: "extension", Outcome: audit.OutcomeSuccess, Details: details})
+		}
+		opsSvc.SystemAudit = func(ctx context.Context, action string, details map[string]any) {
+			auditFn(sink, log)(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "server", Outcome: audit.OutcomeSuccess, Details: details})
+		}
 		opsSvc.ExtRegistry, opsSvc.ExtTestHook = testRegistry(log)
 	}
 	deps := httpapi.Deps{
@@ -536,6 +575,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				}}
 			wg.Add(1)
 			go func() { defer wg.Done(); run.Run(bgCtx) }()
+			if opsSvc != nil {
+				// every server, not only the leader: the reconcile of the sealed store and the 60-second re-check of the LDAP TLS setting (phase 16)
+				wg.Add(1)
+				go func() { defer wg.Done(); opsSvc.RunSecretLoops(bgCtx, 30*time.Second, 60*time.Second) }()
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()

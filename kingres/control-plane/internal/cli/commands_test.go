@@ -77,6 +77,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			f := newFake(t, nil)
 			e := newEnv(t, f)
 			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
+			e.vars["KINGRES_LDAP_BIND_PASSWORD"] = "bind-secret-value"
 			words := strings.Fields(s.Name)
 			args := append(append(append([]string{}, words...), dummyArgs(s)...), requiredFlags(s)...)
 			args = append(args, "--yes")
@@ -95,7 +96,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			if !op.Public() && r.Header.Get("Authorization") != "Bearer tok-123" {
 				t.Errorf("authorization %q", r.Header.Get("Authorization"))
 			}
-			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") {
+			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") || strings.Contains(out+errs, "bind-secret-value") {
 				t.Errorf("a secret is in the output:\n%s\n%s", out, errs)
 			}
 		})

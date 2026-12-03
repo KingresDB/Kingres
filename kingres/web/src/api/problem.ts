@@ -499,6 +499,26 @@ const entries: Record<ProblemCode, Entry> = {
       'An instance did not come back with the new preload list and got the previous one again.',
     withDetail: true,
   },
+  secret_generation_mismatch: {
+    tone: 'warning',
+    heading: 'The staged generation is another one',
+    message:
+      'The generation that was named is not the one that every server holds as staged. Read the reference again and name the staged generation.',
+    withDetail: true,
+  },
+  secret_in_use: {
+    tone: 'warning',
+    heading: 'A rule still uses this password',
+    message: 'Change the rules of the network access that name this reference first.',
+    withDetail: true,
+  },
+  secret_servers_unavailable: {
+    tone: 'warning',
+    heading: 'A server cannot take part',
+    message:
+      'A server is down, lacks the staged generation or joined meanwhile. The servers are named below.',
+    withDetail: true,
+  },
   cluster_upgrade_in_progress: {
     tone: 'warning',
     heading: 'The cluster is being upgraded',

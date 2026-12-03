@@ -50,7 +50,8 @@
 #
 # Requirements: the pinned Go and Node.js of versions.env on PATH (install them
 # with toolchain.sh), and the packages listed in kingres/dev/setup-ubuntu.sh
-# plus libsystemd-dev, libxml2-dev, liburing-dev, libnuma-dev, uuid-dev and
+# plus libsystemd-dev, libxml2-dev, liburing-dev, libnuma-dev, uuid-dev, libldap-dev,
+# libkrb5-dev, libpam0g-dev (phase 16: the three authentication methods) and
 # dpkg-dev.  Network access is needed for "npm ci" and "go mod download" only.
 #
 # Environment:
@@ -197,10 +198,20 @@ mkdir -p "${info}"
 #                         tzdata package, so time zone updates need no new
 #                         KingresDB build.  The package depends on tzdata.
 #   -Dllvm=disabled       no JIT: avoids a large LLVM runtime dependency.
-#   -Dgssapi/ldap/pam/selinux/libcurl/libxslt/nls/plperl/plpython/pltcl=disabled
-#                         not part of the first release; each adds a run-time
-#                         dependency and an attack surface that is not needed
-#                         yet (see packaging/README.md, "What is not included").
+#   -Dgssapi/ldap/pam=enabled
+#                         authentication of PostgreSQL logins by Kerberos (GSSAPI), a
+#                         directory (LDAP) and the operating system (PAM), from release
+#                         0.3.0 (phase 16, owner decision of 2026-12-03: the minimal scope,
+#                         in the main package). They add run-time dependencies on
+#                         libgssapi-krb5, libldap and libpam, which dpkg-shlibdeps and rpm
+#                         find by themselves; the control plane turns a rule of a method
+#                         that the build lacks into reject (share/BUILD-OPTIONS says what
+#                         the build has, see below).
+#   -Dselinux/libcurl/libxslt/nls/plperl/plpython/pltcl=disabled
+#                         not part of the product; each adds a run-time dependency and an
+#                         attack surface that is not needed (see packaging/README.md,
+#                         "What is not included"). PL/Python, PL/Perl and JIT (-Dllvm)
+#                         move to a later release with the split into packages.
 #   -Dbonjour/-Ddtrace/-Dbsd_auth=disabled  not on Linux / not wanted.
 #   --libdir lib          libraries in <prefix>/lib (not the multiarch directory),
 #                         so that the layout is the same in every container.
@@ -230,9 +241,9 @@ meson_opts=(
     -Dlibnuma=enabled
     -Dsystem_tzdata=/usr/share/zoneinfo
     -Dllvm=disabled
-    -Dgssapi=disabled
-    -Dldap=disabled
-    -Dpam=disabled
+    -Dgssapi=enabled
+    -Dldap=enabled
+    -Dpam=enabled
     -Dselinux=disabled
     -Dlibcurl=disabled
     -Dlibxslt=disabled
@@ -253,6 +264,15 @@ log "compiling with ${jobs} jobs"
 ninja -C "${build_dir}" -j "${jobs}"
 log "staging the server into ${stage}"
 DESTDIR="${stage}" meson install -C "${build_dir}" --no-rebuild --strip >"${info}/meson-install.log"
+
+# share/BUILD-OPTIONS tells kingresd what this build has (phase 16, design 1.1): the three methods are on, the languages and JIT are not built. The server must link the
+# libraries of the methods exactly when the file says so (the check that build-options.sh check-links makes once the split exists).
+bash "${here}/build-options.sh" write --stage "${stage}${prefix}" --pg-major "${pg_major}" \
+    --option gssapi=enabled --option ldap=enabled --option pam=enabled --option plpython=disabled --option plperl=disabled --option llvm=disabled
+pg_needed="$(readelf -d "${stage}${prefix}/bin/postgres" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')"
+for lib in libgssapi_krb5 libldap libpam; do
+    grep -q "^${lib}" <<<"${pg_needed}" || die "bin/postgres does not link ${lib}: the build did not enable its method"
+done
 
 # ----------------------------------------------- bundled third-party extensions
 # The extensions of kingres/extensions (pgvector, pg_cron, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
