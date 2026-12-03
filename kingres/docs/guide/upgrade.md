@@ -11,7 +11,7 @@ Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), a
 0.2.3 is a patch release: no extension has a new version (`kingres_shard` stays at 0.10; the fix is in its C library only), the REST contract is the same as in 0.2.2 (0.37.0), there is no new migration, and nothing has to be done by hand in a database. What the release changes is in the `[0.2.3]` section of the [CHANGELOG](../../CHANGELOG.md).
 
 1. **Upgrade by package or by image, one server at a time.** Replace the package (or the image) of the same major on each server and wait for it to come back (Servers page) before the next one, as in "The package" below. A rolling upgrade is allowed: servers of 0.2.2 and of 0.2.3 work together while it lasts, and the alert `versionMismatch` shows the progress.
-2. **Add a server only after the leader runs 0.2.3.** The fix of the failure of adding a server after a failover (`KS001`) is in the session that the leader opens to the new server, so it takes effect when the leader runs 0.2.3.
+2. **Add a server, and rely on the failover fix, only after the leader runs 0.2.3.** The fix of the failure of adding a server after a failover (`KS001`) is in the session that the leader opens to the new server, so it takes effect when the leader runs 0.2.3. The separate polling loop for failover tasks (an orphaned failover no longer waits behind a long task) also runs on the leader of the manager, so it too takes effect when the leader runs 0.2.3.
 3. **There is no rollback.** Back up first ([operator-guide.md](operator-guide.md), section 7).
 
 When the last server runs 0.2.3, check the alert list (the Alerts page or `GET /api/v1/alerts`) and see that `versionMismatch` is gone.

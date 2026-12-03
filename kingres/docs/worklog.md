@@ -30,7 +30,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### Still open
 
-- A backport to the 0.2 maintenance branches (0.2.3) is for the owner to decide.
+- Backported to the 0.2 maintenance branches for 0.2.3 (the three commits are in the branch r023-18).
 - The `cluster.upgrade` wait step of phase 19 is the same kind of block on the normal loop; it is not an HA kind and is not changed here.
 
 ---
@@ -40,7 +40,8 @@ in [dev/documentation.md](dev/documentation.md).
 
 - Cut the branch `r023-18` from `kingres-18-0.2` and took the fix of the branch `ks001` (the merge into `kingres-18`) onto it: `contrib/kingres_shard/src/node_admin.c` and `node_conn.c` (the session of `kingres.add_node()` to the node being added sends no catalog term claim; `new_node` is set before the remote transaction begins and cleared in `reset_xact_state`), `kingres/control-plane/internal/membership/add.go` (the task error keeps the message of PostgreSQL) with `cleanpg_test.go`, and the cluster tests (`failover_addserver_test.go`, the split of `foPrepare` in `failover_test.go`, `waitStandbysOf` in `standby_test.go`). The code files are those of the main branch.
 - The fix is C only: no SQL file, migration or released version script of any extension changed, and `default_version` of `kingres_shard` stays 0.10, because nothing in the SQL objects of the extension changed (the library is replaced with the package).
-- Version 0.2.3: `kingres_version` in `meson.build`, the `[0.2.3] - 2026-12-03` section of the CHANGELOG, the status texts and file names in `README.md`, `kingres/README.md`, the guide (README, install, limitations, operator guide, quickstart, upgrade), the developer documents (releases, getting started, building extensions) and the packaging READMEs. The limitations page marks the `KS001` failure fixed in 0.2.3.
+- Version 0.2.3: `kingres_version` in `meson.build`, the `[0.2.3] - 2026-12-04` section of the CHANGELOG, the status texts and file names in `README.md`, `kingres/README.md`, the guide (README, install, limitations, operator guide, quickstart, upgrade), the developer documents (releases, getting started, building extensions) and the packaging READMEs. The limitations page marks the `KS001` failure fixed in 0.2.3.
+- The second fix of 0.2.3 (task engine: a polling loop of its own for the failover kinds, so an orphaned failover is reclaimed while a long task runs) was taken from the branch ha-reclaim of the main branch, three commits, with their tests; Go only, the paths are those of the 0.2 line. The CHANGELOG, the limitations page, the upgrade guide and the developer release notes name both fixes, and the date of the release is 2026-12-04.
 
 ### How it was verified
 
@@ -50,7 +51,7 @@ in [dev/documentation.md](dev/documentation.md).
 ### Still open
 
 - The package and image gate of the release run; its results are added in a later documents-only commit.
-- 0.2.3 carries the KS001 fix only. A failover of the map group (group 0) that does not finish is not diagnosed and is open for a later release.
+- A failover of the map group (group 0) that does not finish may have been this task-engine stall (the second fix of 0.2.3); it is not otherwise diagnosed, and anything left of it is open for a later release.
 
 
 ## 2026-12-02 (branch kingres-18-0.2): release 0.2.2 published

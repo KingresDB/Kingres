@@ -11,9 +11,9 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 Nothing yet.
 
 
-## [0.2.3] - 2026-12-03
+## [0.2.3] - 2026-12-04
 
-The third patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0, made from the maintenance branches `kingres-18-0.2` and `kingres-19-0.2` at 0.2.2 (the branches were cut from the tags of 0.2.1 and carry 0.2.2; nothing of 0.3.0 is in it). It makes the fixes listed below. The REST contract and the extension versions are those of 0.2.2 (`kingres_shard` stays at 0.10: the KS001 fix is in the C code of the extension only, there is no SQL change).
+The third patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0, made from the maintenance branches `kingres-18-0.2` and `kingres-19-0.2` at 0.2.2 (the branches were cut from the tags of 0.2.1 and carry 0.2.2; nothing of 0.3.0 is in it). It makes two fixes, listed below: adding a server after a failover (`KS001`), and an orphaned failover that waited behind a long task. The REST contract and the extension versions are those of 0.2.2 (`kingres_shard` stays at 0.10: the KS001 fix is in the C code of the extension only, the other fix is Go only, there is no SQL change).
 
 ### Fixed
 
@@ -21,7 +21,7 @@ The third patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0
 - **Adding a server after a failover no longer fails with `KS001`.** Once a promotion has raised the catalog term (every failover does), `kingres.add_node()` could not register a new server in a sharded database: the new server holds a catalog of term 0 until the end of the call, and the sessions of `add_node()` to it claimed the term of the sender (1 or more), which the new server refused with "the catalog of this node (term 0) is older than the sender's (term 1)" and could not fetch a newer catalog from anyone, because it knows no peer yet. The task "Register the server in every sharded database" failed on every attempt (retryable, but never succeeded); before the first failover the terms are equal and the add worked. The transaction that `add_node()` runs on the node it is making part of the cluster now sends no term claim (`node_admin.c`, `node_conn.c`); every other session keeps the check. The same failure showed in the task only as `SQLSTATE KS001`: the control plane now keeps the message of PostgreSQL when it registers or unregisters a node, so the operator sees the cause. Releases 0.1.1 to 0.2.2 have the defect. Cluster test: `TestAddServerAfterTheAutomaticFailoverOfAGroup`.
 
 ### Upgrade
-
+ The failover fix runs on the leader of the manager, so it takes effect when the leader runs 0.2.3.
 A rolling package or image upgrade from 0.2.2: replace the package (or the image) of the same major on every server, one at a time. The extension `kingres_shard` keeps its version (0.10) and there is no SQL migration, but its shared library is replaced with the package: a running server loads the new library only when it is restarted, which the package upgrade does. Until the server that runs the add (the leader) runs 0.2.3 and has been restarted, adding a server to a cluster that has had a failover can still fail with `KS001`, because the sender of the claim is the leader.
 ## [0.2.2] - 2026-12-02
 
