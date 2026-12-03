@@ -48,7 +48,7 @@ func TestA429HoldsTheSignInForTheWaitThatTheServerNamed(t *testing.T) {
 	now := fixedNow
 	l := formedCluster(t, 3, nil)
 	l.r.Now = func() time.Time { return now }
-	l.r.forgetTokens(l.get()) // every session is gone: the next pass must sign in
+	l.r.forgetTokens(l.get())                       // every session is gone: the next pass must sign in
 	l.f.LimitLogins, l.f.RetryAfterSeconds = 3, 120 // every one of the three servers limits the login
 	before := l.opLogins()
 	for i := 0; i < 8; i++ {
