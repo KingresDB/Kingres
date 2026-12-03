@@ -101,7 +101,16 @@ func gssOptions(o *HBAOptions) (string, error) {
 		o = &HBAOptions{}
 	}
 	if o.Scheme != "" || len(o.Servers) > 0 || o.Port != 0 || o.StartTLS || o.Prefix != "" || o.Suffix != "" || o.BaseDN != "" || o.SearchAttribute != "" || o.SearchFilter != "" {
-		return "", invalid("the method gss takes includeRealm, krbRealm and map only")
+		return "", invalid("the method gss takes includeRealm and krbRealm only")
+	}
+	// A map of pg_ident.conf is refused for gss until user-defined maps exist: the maps of the file are the product's own (kingres_proxy maps the operating
+	// system user of the service to every role, kingres_standby the replication user), and a rule that named one would let a Kerberos principal borrow that
+	// mapping. With no map, include_realm=0 would trust a principal of ANY realm, so it needs krbRealm.
+	if o.Map != "" {
+		return "", invalid("the method gss does not take a map: the maps of pg_ident.conf are not managed by the control plane (use krbRealm with includeRealm false)")
+	}
+	if o.IncludeRealm != nil && !*o.IncludeRealm && o.KrbRealm == "" {
+		return "", invalid("the method gss with includeRealm false needs krbRealm: without it a principal of any realm is accepted under the same role name")
 	}
 	if o.IncludeRealm != nil {
 		sb.WriteString(" include_realm=" + map[bool]string{true: "1", false: "0"}[*o.IncludeRealm])
@@ -111,12 +120,6 @@ func gssOptions(o *HBAOptions) (string, error) {
 			return "", invalid("krbRealm %q is not a realm name", trunc(o.KrbRealm))
 		}
 		sb.WriteString(` krb_realm="` + o.KrbRealm + `"`)
-	}
-	if o.Map != "" {
-		if !identMapRE.MatchString(o.Map) {
-			return "", invalid("map %q must be a plain name", trunc(o.Map))
-		}
-		sb.WriteString(" map=" + o.Map)
 	}
 	return sb.String(), nil
 }
@@ -295,4 +298,12 @@ const maxUsernameInFilter = 8
 func hasUsername(filter string) bool {
 	n := strings.Count(filter, "$username")
 	return n >= 1 && n <= maxUsernameInFilter
+}
+
+// HBAValueAllowed says whether the access file can carry the text as one quoted value (the rules of hbaValue: UTF-8, at most 1024 bytes, no double quote, backslash,
+// control character, C1 control or line or paragraph separator). The stored bind password uses it, so that a write the file cannot carry is refused at the request and
+// can never turn the rules that use it into reject rules on every server.
+func HBAValueAllowed(v string) bool {
+	_, err := hbaValue("the value", v, true)
+	return err == nil
 }

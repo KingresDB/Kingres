@@ -20,7 +20,7 @@ func (m *Manager) SetRenderPolicy(res SecretResolver, ldapVerified func() bool) 
 
 // policy is the policy of this moment: the check of the TLS is made when the file is written, not cached here.
 func (m *Manager) policy() RenderPolicy {
-	p := RenderPolicy{Secrets: m.secrets}
+	p := RenderPolicy{Secrets: m.secrets, Real: true}
 	if m.ldapVerified != nil && !m.ldapVerified() {
 		p.LdapUnverified = true
 	}

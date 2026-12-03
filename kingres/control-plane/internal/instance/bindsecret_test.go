@@ -126,3 +126,29 @@ func TestTupleIsCheckedAtRenderAgainstEveryMember(t *testing.T) {
 		t.Errorf("the same tuple in another spelling was refused: %s", lastLine(out))
 	}
 }
+
+// TestARealWriteWithoutAResolverIsAReject (review of 2026-12-03): a server whose manager has no resolver of stored secrets must not write a rule with a bind DN and
+// no password (a bind that a directory may take for an anonymous one): the line is a reject line. The validation of a request (the zero policy) still accepts the rule.
+func TestARealWriteWithoutAResolverIsAReject(t *testing.T) {
+	rules := []HBARule{searchBind("dirpw")}
+	real, err := RenderHBAForBuildPolicy(rules, true, NodeTrust{}, nil, RenderPolicy{Real: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := lastLine(real); strings.Contains(l, "ldapbinddn") || !strings.Contains(l, " reject # "+RejectSecretMarker) {
+		t.Fatalf("the real write has the line %q", l)
+	}
+	for _, l := range strings.Split(real, "\n") {
+		if strings.Contains(l, "ldapbinddn") {
+			t.Fatalf("a bind DN without a password is written: %q", l)
+		}
+	}
+	val, err := RenderHBAForBuildPolicy(rules, true, NodeTrust{}, nil, RenderPolicy{})
+	if err != nil || !strings.Contains(val, "ldapbinddn=") {
+		t.Fatalf("the validation of a request refused the rule: %v", err)
+	}
+	// the manager's own policy is a real one
+	if !(&Manager{}).policy().Real {
+		t.Fatal("m.policy() is not a real render")
+	}
+}

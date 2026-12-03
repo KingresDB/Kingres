@@ -129,6 +129,10 @@ type RenderPolicy struct {
 	// LdapUnverified makes every ldap rule a reject line: a rule that sends the password of the user (a simple bind, an anonymous search) or of the service account
 	// over a connection whose certificate is not verified is a channel without authentication. A check that could not be completed counts as unverified.
 	LdapUnverified bool
+	// Real marks the render of a file that a server will use (m.policy()), as opposed to the validation of a request (the zero value). On a real write a rule with
+	// a bind DN and no resolver of secrets must not become a bind without a password (an unauthenticated bind that a directory may accept as anonymous): it is a
+	// reject line, like a rule whose stored password is missing.
+	Real bool
 }
 
 // RenderHBAForBuildPolicy is RenderHBAForBuildSecrets with the policy of the server.
@@ -154,7 +158,7 @@ func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust,
 			f := strings.Fields(line)
 			line = f[0] + " " + f[1] + " " + f[2] + " " + f[3] + " reject # " + RejectTLSMarker
 		}
-		if errors.Is(err, errSecretUnavailable) {
+		if errors.Is(err, errSecretUnavailable) || (err == nil && pol.Real && res == nil && r.Method == "ldap" && r.Options != nil && r.Options.BindDN != "") {
 			as := r
 			as.Method, as.Options = "reject", nil
 			base, berr := renderRule(as, tlsRequired)
@@ -219,6 +223,16 @@ func renderRuleWith(r HBARule, tlsRequired bool, res SecretResolver) (string, er
 	opts, err := methodOptions(r.Method, r.Options, res)
 	if err != nil {
 		return "", err
+	}
+	// A simple bind puts the name of the user into the DN of the bind (prefix + name + suffix): the roles must be named one by one, so that a role made later by
+	// SQL with a name that changes the DN (a comma, an equals sign) can never be matched by the rule (review of 2026-12-03: "all", +group and @file match roles
+	// that nobody looked at).
+	if r.Method == "ldap" && r.Options != nil && (r.Options.Prefix != "" || r.Options.Suffix != "") {
+		for _, u := range r.Users {
+			if u == "all" || strings.HasPrefix(u, "+") || strings.HasPrefix(u, "@") {
+				return "", invalid("an ldap rule with a simple bind (prefix and suffix) must name its roles one by one, not all, a group or a file: the name of the role is put into the DN")
+			}
+		}
 	}
 	line := fmt.Sprintf("%-9s %s %s %s %s", r.Type, dbs, users, addr, r.Method) + opts
 	if r.Map != "" {

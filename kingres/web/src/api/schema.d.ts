@@ -8594,11 +8594,11 @@ export interface components {
         };
         /** @description Added in 0.41.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. **Search and bind with a service account (0.41.0, the stored bind password):** `bindDn` and `bindPasswordRef` are accepted only together; the password itself is never in a rule, it is stored with `setLdapBindSecret` and the rule names it by reference. A rule that names a reference must carry exactly the tuple of the reference (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`), otherwise 422; the first rule that uses a reference needs `acknowledgeClearPassword: true`, because the password stands in clear text in `pg_hba.conf`. A `searchFilter` must contain `$username` at least once and at most eight times. A rule for `ldap` is refused with 422 while a role that it can match has a name outside letters, digits and `. _ - @`. */
         NetworkRuleOptions: {
-            /** @description gss: keep the realm in the name that is passed to the user name map (PostgreSQL's default is true; with true and no map the role name must contain the realm). */
+            /** @description gss: keep the realm in the name that is passed to the user name map (PostgreSQL's default is true: the role name must then contain the realm). `false` needs `krbRealm`: without it a principal of any realm is accepted. */
             includeRealm?: boolean;
             /** @description gss: the realm that the principal must belong to. */
             krbRealm?: string;
-            /** @description gss: the name of a map of pg_ident.conf (lower case letters, digits and underscores). The maps are not managed by the control plane (an unknown map refuses the login). */
+            /** @description gss: refused (400/422) for the method gss until user-defined maps of pg_ident.conf exist: the maps of the file are the product's own. Reserved for later; the member stays so that the contract does not change. */
             map?: string;
             /**
              * @description ldap: the URL scheme; `ldap` is accepted only with `startTls`.

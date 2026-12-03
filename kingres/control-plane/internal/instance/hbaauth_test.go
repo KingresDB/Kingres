@@ -31,7 +31,6 @@ func TestRenderGSSLdapPam(t *testing.T) {
 	}{
 		{"gss over TLS", rule("hostssl", "gss", &HBAOptions{IncludeRealm: bptr(false), KrbRealm: "EXAMPLE.ORG"}), `hostssl all "alice" 10.0.0.0/24 gss include_realm=0 krb_realm="EXAMPLE.ORG"`},
 		{"gss encrypted by GSSAPI", rule("hostgssenc", "gss", nil), `hostgssenc all "alice" 10.0.0.0/24 gss`},
-		{"gss with a map", rule("hostgssenc", "gss", &HBAOptions{Map: "corp_users"}), `hostgssenc all "alice" 10.0.0.0/24 gss map=corp_users`},
 		{"ldap simple bind", rule("hostssl", "ldap", ldapSimple()), `hostssl all "alice" 10.0.0.0/24 ldap ldapserver="ldap.example.org" ldapscheme=ldaps ldapprefix="uid=" ldapsuffix=",ou=people,dc=example,dc=org"`},
 		{"ldap start TLS and a port", rule("hostssl", "ldap", &HBAOptions{Scheme: "ldap", StartTLS: true, Servers: []string{"a.example.org", "b.example.org"}, Port: 389, Prefix: "cn="}), `hostssl all "alice" 10.0.0.0/24 ldap ldapserver="a.example.org b.example.org" ldapscheme=ldap ldaptls=1 ldapport=389 ldapprefix="cn="`},
 		{"ldap search and bind, anonymous", rule("hostssl", "ldap", &HBAOptions{Servers: []string{"ldap.example.org"}, BaseDN: "ou=people,dc=example,dc=org", SearchAttribute: "sAMAccountName"}), `hostssl all "alice" 10.0.0.0/24 ldap ldapserver="ldap.example.org" ldapscheme=ldaps ldapbasedn="ou=people,dc=example,dc=org" ldapsearchattribute="sAMAccountName"`},
@@ -86,6 +85,10 @@ func TestRenderRefusalsOfTheNewMethods(t *testing.T) {
 		{"gss with an LDAP option", rule("hostssl", "gss", &HBAOptions{Servers: []string{"h"}}), true},
 		{"gss realm with a quote", rule("hostssl", "gss", &HBAOptions{KrbRealm: `X" map=y`}), true},
 		{"gss map with a space", rule("hostssl", "gss", &HBAOptions{Map: "a b"}), true},
+		{"gss with a map of its own name (no user-defined maps yet)", rule("hostgssenc", "gss", &HBAOptions{Map: "corp_users"}), true},
+		{"gss naming the proxy map of the product", rule("hostssl", "gss", &HBAOptions{IncludeRealm: bptr(false), KrbRealm: "EXAMPLE.ORG", Map: IdentMap}), true},
+		{"gss naming the standby map of the product", rule("hostssl", "gss", &HBAOptions{KrbRealm: "EXAMPLE.ORG", Map: StandbyIdentMap}), true},
+		{"gss without the realm, includeRealm false (a principal of any realm)", rule("hostssl", "gss", &HBAOptions{IncludeRealm: bptr(false)}), true},
 		{"ldap with a gss option", rule("hostssl", "ldap", &HBAOptions{Servers: []string{"h"}, Prefix: "uid=", KrbRealm: "X"}), true},
 		{"pam with options", rule("hostssl", "pam", &HBAOptions{Prefix: "x"}), true},
 		{"scram with options", rule("hostssl", "scram-sha-256", &HBAOptions{KrbRealm: "X"}), true},
@@ -301,5 +304,46 @@ func TestManagedFileNamesTheKeytab(t *testing.T) {
 	}
 	if _, ok := ManagedParameters["krb_server_keyfile"]; !ok {
 		t.Fatal("krb_server_keyfile must be a managed parameter")
+	}
+}
+
+// TestGssRealmRule (F11, review of 2026-12-03): includeRealm false trusts the principals of every realm unless krbRealm limits it, and a map may not name
+// a map of the product; both are refused when the line is rendered, which is what the REST call, the start of an instance and the standby sync all use.
+func TestGssRealmRule(t *testing.T) {
+	ok := rule("hostssl", "gss", &HBAOptions{IncludeRealm: bptr(false), KrbRealm: "EXAMPLE.ORG"})
+	if got, err := renderRule(ok, true); err != nil || !strings.Contains(got, `include_realm=0 krb_realm="EXAMPLE.ORG"`) {
+		t.Fatalf("%q %v", got, err)
+	}
+	for name, o := range map[string]*HBAOptions{
+		"includeRealm false alone":       {IncludeRealm: bptr(false)},
+		"the proxy map of the product":   {KrbRealm: "EXAMPLE.ORG", Map: IdentMap},
+		"the standby map of the product": {KrbRealm: "EXAMPLE.ORG", Map: StandbyIdentMap},
+		"any map":                        {KrbRealm: "EXAMPLE.ORG", Map: "corp_users"},
+	} {
+		if got, err := renderRule(rule("hostssl", "gss", o), true); err == nil {
+			t.Errorf("%s: accepted: %s", name, got)
+		}
+	}
+}
+
+// TestSimpleBindNamesItsRoles (review of 2026-12-03): the name of the role is put into the DN of a simple bind, so a rule with a prefix or suffix may not use all,
+// a group (+name) or a file (@name) for its users; a search-and-bind rule may.
+func TestSimpleBindNamesItsRoles(t *testing.T) {
+	for _, u := range []string{"all", "+staff", "@users.txt"} {
+		r := rule("hostssl", "ldap", ldapSimple())
+		r.Users = []string{"alice", u}
+		if got, err := renderRule(r, true); err == nil {
+			t.Errorf("users %q accepted for a simple bind: %s", u, got)
+		}
+	}
+	named := rule("hostssl", "ldap", ldapSimple())
+	named.Users = []string{"alice", "bob"}
+	if _, err := renderRule(named, true); err != nil {
+		t.Errorf("named roles refused: %v", err)
+	}
+	search := rule("hostssl", "ldap", &HBAOptions{Servers: []string{"h"}, BaseDN: "dc=x", SearchAttribute: "uid"})
+	search.Users = []string{"all"}
+	if _, err := renderRule(search, true); err != nil {
+		t.Errorf("search and bind for all refused: %v", err)
 	}
 }

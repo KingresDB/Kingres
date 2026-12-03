@@ -189,6 +189,9 @@ getent passwd kingres >/dev/null || \
 %else
     useradd -r -g kingres -d /var/lib/kingres -M -s /usr/sbin/nologin -c "KingresDB server" kingres
 %endif
+# The sealed store of the secrets is a directory that root makes and owns the mode of: a symbolic link there (planted by the service account, which owns
+# /var/lib/kingres) would be followed by the chown and chmod of the file list, so it is removed first (review of 2026-12-03).
+[ ! -L /var/lib/kingres/secrets ] || rm -f /var/lib/kingres/secrets
 exit 0
 
 %post

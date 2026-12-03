@@ -8,13 +8,14 @@ import (
 	"runtime"
 )
 
-// checkSecretFileMode refuses a file of a secret whose mode is wider than 0600: a bind password in a file that others can read is a leak by itself (phase 16,
-// design 4.3a A.8). The standard input has no mode and is not checked, and neither are systems whose files have no unix modes.
-func checkSecretFileMode(path string) error {
-	if path == "" || path == "-" || runtime.GOOS == "windows" {
+// checkSecretFileInfo refuses a file of a secret whose mode is wider than 0600 (a bind password in a file that others can read is a leak by itself, phase 16, design
+// 4.3a A.8). The standard input has no mode and is not checked, and neither are systems whose files have no unix modes. The mode is read from the descriptor, so that the file that is read is the file that
+// was checked.
+func checkSecretFileInfo(f *os.File, path string) error {
+	if runtime.GOOS == "windows" {
 		return nil
 	}
-	st, err := os.Stat(path) //nolint:gosec // the operator names the file
+	st, err := f.Stat()
 	if err != nil {
 		return exitf(ExitFailure, "%v", err)
 	}

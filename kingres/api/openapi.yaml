@@ -13200,7 +13200,7 @@ components:
       properties:
         includeRealm:
           type: boolean
-          description: 'gss: keep the realm in the name that is passed to the user name map (PostgreSQL''s default is true; with true and no map the role name must contain the realm).'
+          description: 'gss: keep the realm in the name that is passed to the user name map (PostgreSQL''s default is true: the role name must then contain the realm). `false` needs `krbRealm`: without it a principal of any realm is accepted.'
         krbRealm:
           type: string
           maxLength: 255
@@ -13209,7 +13209,7 @@ components:
           type: string
           maxLength: 63
           pattern: '^[a-z_][a-z0-9_]{0,62}$'
-          description: 'gss: the name of a map of pg_ident.conf (lower case letters, digits and underscores). The maps are not managed by the control plane (an unknown map refuses the login).'
+          description: 'gss: refused (400/422) for the method gss until user-defined maps of pg_ident.conf exist: the maps of the file are the product''s own. Reserved for later; the member stays so that the contract does not change.'
         scheme:
           type: string
           enum: [ldap, ldaps]

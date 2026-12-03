@@ -799,3 +799,16 @@ func TestLdapTlsFailsClosedWithoutAState(t *testing.T) {
 	}
 	wantUnprocessable(t, l.checkLdapRules(ctx, []api.NetworkAccessRule{searchRule("dir", nil)}, nil), "could not be read")
 }
+
+// TestPasswordRulesAreThoseOfTheAccessFile (review of 2026-12-03): a password that the access file cannot carry (invalid UTF-8, a C1 control, U+2028 or U+2029)
+// is refused at the write, so that it can never turn the rules that use it into reject rules on every server.
+func TestPasswordRulesAreThoseOfTheAccessFile(t *testing.T) {
+	for _, bad := range []string{"bad\xffutf8-pw", "c1\u0085control", "line\u2028separator", "para\u2029separator"} {
+		if f := validatePassword(bad); f == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	if f := validatePassword("a fine pass-phrase \u00e9\u4e2d"); f != nil {
+		t.Errorf("a plain UTF-8 password was refused: %v", f)
+	}
+}

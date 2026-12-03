@@ -338,10 +338,6 @@ func (o *Ops) SecretResolver() instance.SecretResolver {
 
 // ------------------------------------------------------------------ validation (the validator never repeats any part of a value: A.8)
 
-// refusedPasswordRune says whether a character may not be in the password: the double quote and the backslash, which the access file would read as the end of a
-// token or an escape, and every control character (a line break, NUL, tab, DEL).
-func refusedPasswordRune(r rune) bool { return r == '"' || r == '\\' || r < 0x20 || r == 0x7f }
-
 func validatePassword(pw string) *problem.FieldError {
 	switch {
 	case pw == "":
@@ -349,10 +345,9 @@ func validatePassword(pw string) *problem.FieldError {
 	case len(pw) > maxSecretPassword:
 		return &problem.FieldError{Field: "/password", Message: "is too long", Code: "too_long"}
 	}
-	for _, r := range pw {
-		if refusedPasswordRune(r) {
-			return &problem.FieldError{Field: "/password", Message: "contains a character that is not allowed", Code: "invalid"}
-		}
+	// The same rules as the access file (instance.HBAValueAllowed): also invalid UTF-8, the C1 controls and U+2028 and U+2029, so that no write can turn the rules into reject.
+	if !instance.HBAValueAllowed(pw) {
+		return &problem.FieldError{Field: "/password", Message: "contains a character that is not allowed", Code: "invalid"}
 	}
 	return nil
 }
