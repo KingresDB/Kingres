@@ -8,6 +8,26 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-03 (branch p20-impl): phase 20, the heavy tests after the merge of 42bebf666e
+
+Run one suite at a time on private copies of the PG18 and PG19 installs (the four extensions rebuilt from this tree first), the timeout inside WSL, the log written as it goes. A test binary built from this tree; the machine was not quiet (another line's cluster suite ran during the PostgreSQL suites).
+
+| Suite | PG18 | PG19 |
+|---|---|---|
+| `internal/localsettings` | 18 run, 18 passed, exit 0 | 18 run, 18 passed, exit 0 |
+| `internal/instance` (with `KINGRES_TEST_BIN`, so the two source-tree scans skip; the walroot PG tests are in it) | 149 passed, 0 failed, 2 skipped, exit 0 | 149 passed, 0 failed, 2 skipped, exit 0 |
+| `internal/walserver` (real instances) | 8 passed, exit 0 | 8 passed, exit 0 |
+| `internal/walmove` | 17 passed, exit 0 | 17 passed, exit 0 |
+| `internal/ops` `walmove_pg_test.go` (`TestAMove*`, `TestTheRefusalsOfAMove`, `TestTheEndsOfAMove`, `TestTheFactsOfTheWalDevice`) | 5 passed, exit 0 | 5 passed, exit 0 |
+| `kingres_shard` regress | 26 of 26 passed, exit 0 | 26 of 26 passed, exit 0 |
+| `kingres_shard` TAP `001 300 310 313 314 308` (registry revision `0dd24357a97f3cbd`) | 156 tests, PASS, exit 0 | 156 tests, PASS, exit 0 |
+
+`TestTheFormulaIsInOnePlace` scans the source tree and failed in a binary run outside the tree; it now skips when `KINGRES_TEST_BIN` is set, like the writer guard. The first attempt of the instance suite was cut by the restart of WSL (not by a test) and was run again.
+
+**Cluster, lane B, `TestWarmup*` (4 tests):** PG19 4 of 4 passed, exit 0. PG18 3 of 4 passed, exit 1: `TestWarmupKeeperReadsAnEvictedPolicyTableBack` got `503 service_unavailable` ("the primary of the map group could not be read; try again", with a retry hint) from the first `PUT .../warm-policy` right after the install of the extensions. Run again three times on PG18 (`-Count 3`): 3 of 3 passed, exit 0. The 503 is the documented transient answer of the contract; the test now retries it (up to 12 times, 5 s apart) and fails on any other status. That retry was checked with vet only. Open as a possible LOW: why the inspect of the map group's primary can fail for a moment right after the install (seen once in seven runs).
+
+---
+
 ## 2026-12-02 (branch p20-impl): phase 20, review round: the settings lock of five writers, the assertion of the memory profile test
 
 The review of the branch found one high and one medium item; the newest main (`e471c2c529`, documents and packaging tests) is merged again.

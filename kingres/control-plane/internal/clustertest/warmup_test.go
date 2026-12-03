@@ -198,9 +198,21 @@ func TestWarmupKeeperReadsAnEvictedPolicyTableBack(t *testing.T) {
 		"keeper":  map[string]any{"enabled": true, "probeSeconds": 10, "intervalSeconds": 60, "afterStartDelaySeconds": 0},
 	})
 	n.WaitTaskDone(clustertest.TaskID(n.Expect(202, "PUT", "/warmup/databases/wdb", map[string]any{"enabled": true})), 6*time.Minute)
-	n.Expect(200, "PUT", "/databases/wdb/schemas/public/tables/big/warm-policy", map[string]any{
+	// 503 service_unavailable with a retry hint is the documented answer when the primary of the map group cannot be read for a moment (seen once in
+	// seven runs right after the install); the caller tries again, as the answer says.
+	policyBody := map[string]any{
 		"options": map[string]any{"enabled": true, "indexes": true, "toast": false, "newestPartitions": nil, "priority": 100, "targetPercent": 95, "standbys": nil},
-	})
+	}
+	for try := 0; ; try++ {
+		st, pr := n.Do("PUT", "/databases/wdb/schemas/public/tables/big/warm-policy", policyBody, nil)
+		if st == 200 {
+			break
+		}
+		if st != 503 || try >= 12 {
+			t.Fatalf("PUT warm-policy: %d %v", st, pr)
+		}
+		time.Sleep(5 * time.Second)
+	}
 	if tb := n.Expect(200, "GET", "/warmup/tables", nil); len(anyList(tb["items"])) != 1 {
 		t.Fatalf("the list of warm tables: %v", tb)
 	}

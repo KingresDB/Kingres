@@ -123,6 +123,9 @@ func TestCustomRatiosAreChecked(t *testing.T) {
 
 // 15.2: the expressions of the formula are not written anywhere else.
 func TestTheFormulaIsInOnePlace(t *testing.T) {
+	if os.Getenv("KINGRES_TEST_BIN") != "" {
+		t.Skip("a prebuilt test binary outside the source tree (KINGRES_TEST_BIN): the unit run in the tree makes this check")
+	}
 	for _, dir := range []string{"../cluster", "../localsettings"} {
 		files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
 		if len(files) == 0 {
