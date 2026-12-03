@@ -234,3 +234,20 @@ func TestFileStoreKeepsTheMarkAcrossAReload(t *testing.T) {
 		t.Error("a mark was written without the lease")
 	}
 }
+
+// Every pause carries a reason: a step that pauses the task with no text still leaves a detail that says what happened and what to do.
+func TestAPauseWithoutAReasonStillSaysSomething(t *testing.T) {
+	clk := newClock()
+	st := task.NewMemStoreClock(clk.Now)
+	d := task.Definition{Kind: "test.emptypause", Steps: []task.Step{{Name: "s", Run: func(context.Context, *task.Env) error { return task.Pause("") }}}}
+	e := engine(t, st, "A", clk, d)
+	ctx := context.Background()
+	tk, _ := e.Submit(ctx, "test.emptypause", task.Subject{Type: "x", ID: "1"}, nil, "u")
+	if ran, err := e.RunOnce(ctx); !ran || err != nil {
+		t.Fatalf("%v %v", ran, err)
+	}
+	got, _ := e.Get(ctx, tk.ID)
+	if got.State != task.Paused || strings.TrimSpace(got.Detail) == "" || !strings.Contains(got.Detail, "s") {
+		t.Fatalf("state %s detail %q: a pause must say why", got.State, got.Detail)
+	}
+}

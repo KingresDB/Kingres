@@ -31,6 +31,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
 
 // Deps are the dependencies of the HTTP layer. All fields except Web are
@@ -52,6 +53,8 @@ type Deps struct {
 	// that change the cluster (nil makes them answer "not supported").
 	Proxy RoleConnector
 	Ops   *ops.Ops
+	// Upgrade is the service of the tag Upgrade (phase 19); nil makes its operations answer "not supported".
+	Upgrade *upgradesvc.Service
 	// SetupService creates the cluster; nil or disabled makes initCluster answer
 	// "not supported".
 	SetupService SetupService

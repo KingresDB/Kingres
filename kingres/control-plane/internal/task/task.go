@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,10 +168,10 @@ func (e *ExcludedError) Error() string {
 	return "task of kind " + e.Kind + " excluded by " + e.Other
 }
 
-// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX009).
+// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX011).
 func IsExclusionCode(code string) bool {
 	switch code {
-	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009":
+	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009", "KX010", "KX011":
 		return true
 	}
 	return false
@@ -1264,6 +1265,11 @@ func (e *Engine) pause(ctx context.Context, t Task, i int, reason string) (bool,
 	if cancelReq {
 		return true, nil
 	}
+	if strings.TrimSpace(reason) == "" {
+		// every pause says why; a step that pauses with no text gets the step and what to do
+		reason = "The task paused at the step \"" + t.Steps[i].Name + "\" without saying why. Look at the log of the server that runs it, then resume."
+		e.log.Error("a task was paused without a reason", "task", t.ID, "kind", t.Kind, "step", t.Steps[i].Name)
+	}
 	c := context.WithoutCancel(ctx)
 	return false, e.retry(c, func() error { return ps.Pause(c, t.ID, e.leaseOf(t), clip(reason)) })
 }
@@ -1482,6 +1488,9 @@ func (e *Engine) SubmitHeld(ctx context.Context, kind string, subj Subject, inpu
 // operation_in_progress (a rebalance refused by a change of the servers).
 func (e *ExcludedError) Problem() *problem.Problem {
 	switch {
+	case upgradeTargetRE.MatchString(e.Other):
+		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
+		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")
 	case e.Other == "database.import":
@@ -1519,6 +1528,8 @@ func (e *Engine) honourCancel(ctx context.Context, t Task, def Definition) bool 
 	}
 	return def.Cancellable(now)
 }
+
+var upgradeTargetRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // later ends a run whose step asked to be run again after a while (LaterError): the step goes back to pending, the detail says why, the lease of the task is
 // shortened to the asked time (the renewals of this run are stopped first, so that none lengthens it again) and the run returns without a verdict; the poll
