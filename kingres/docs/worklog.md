@@ -7,6 +7,22 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-04: release 0.2.3 recorded on the main branch
+
+### What was done
+
+- Release 0.2.3 (2026-12-04) is made from the maintenance branches `kingres-18-0.2` (349694a0dfc7d4920bdc41a20ef0f01b1e425793) and `kingres-19-0.2` (e3ad499e98cab2b0e61e7a1be0dfdfb1ceecb0f4); the runs of the final checks were made on 9187f0c09c50654d7216ff8ca09417586838a27d and f87039143cc792f1fb842cf087122e6d3bdb2022 (`r023-18` and `r023-19`), and each tag adds one documents-only commit (the install page); it is published on GitHub (tags `kingres-0.2.3-pg18` and `kingres-0.2.3-pg19`) and on Docker Hub (`kingres/kingres:0.2.3-pg18` and `0.2.3-pg19`, with `latest-pg18` and `latest-pg19`). The entries of the preparation, with the final checks, are in the work log of `kingres-18-0.2` (the entry "the preparation of release 0.2.3"); they are not copied here.
+- This commit records the release on the main branch, as 0.2.2 was recorded. The CHANGELOG section `[0.2.3] - 2026-12-04` is the text of the maintenance branch, and the two entries that it carries are taken out of `[Unreleased]`: "An orphaned failover is no longer kept waiting by a long task" and "Adding a server after a failover no longer fails with `KS001`". The other entries of `[Unreleased]` stay, because 0.2.3 does not carry them: the descriptions and conflicts of extensions, and the standby that stayed `creating`.
+- The README files, the guide, the install page (file names, Docker commands, revision labels), the limitations page (the `KS001` known issue is fixed in 0.2.3, and a new item says the same of the orphaned failover; the other items are not touched), the upgrade guide ("From 0.2.2 to 0.2.3"), the packaging pages and the section "The patch release 0.2.3" of the developer release notes name 0.2.3 as the current release. The text comes from the difference between `kingres-0.2.2-pg18` and `kingres-18-0.2`, applied on top of the pages of the main branch (which keep their own text about 0.3.0 and unreleased work, such as the Web console section of the README). Two wrong names in the install page of the maintenance branch (the verifier sentence listed 0.2.3 where 0.2.2 was meant) are written correctly here; the maintenance branch is not changed.
+
+### How it was verified
+
+- The `[0.2.3]` section equals the one of `kingres-18-0.2` byte for byte. `kingres/packaging/test/test-release.sh` (gate 6c, the dated heading and the "not released yet" marker) was run again on this branch; the result is in the commit message. Documents only.
+
+### Still open
+
+- None for the record. The release was published on 2026-12-04: the tags and the maintenance branches pushed, the two GitHub release pages with their files (downloaded again from the public pages and verified with the published key: 12 files match the signed sums), the images `kingres/kingres:0.2.3-pg18` and `0.2.3-pg19` (also `latest-pg18` and `latest-pg19`) on Docker Hub with the revision labels of the two tags, and the release pages of 0.2.2 marked as superseded.
+---
 ## 2026-12-03 (branch p16-impl): phase 16, run D (Kerberos logins)
 
 ### What was done
