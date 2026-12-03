@@ -20,10 +20,9 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### How it was verified
 
-- `TestCleanPGKeepsTheMessageOfPostgreSQL` (no PostgreSQL needed) passes. The review change that clears `new_node` at the end of the transaction is to be re-run on PG18 and PG19 (the two new tests and `TestAutomaticFailover*`); the counts below are of the first version.
+- `TestCleanPGKeepsTheMessageOfPostgreSQL` (no PostgreSQL needed) passes.
 - PG18, before the fix (extension built from the unfixed tree): `TestAddServerAfterTheAutomaticFailoverOfAGroup` failed with the KS001 message, the control passed. PG19, unfixed (mutant): failed with the same message.
-- PG18, fixed: both new tests pass; then the suites `TestAddServer|TestAutomaticFailover|TestFailover|TestRemove|TestLeave|TestFingerprint|TestStandby|TestRegisterServer|TestDirectory|TestMember` of `internal/clustertest`: 36 tests passed, none failed, exit 0.
-- PG19, fixed: the two new tests and `TestAutomaticFailover*` (4 tests): 6 passed, exit 0.
+- Final code (extension built from the tree of the final commit, no compiler warnings), `TestAddServer|TestAutomaticFailover` of `internal/clustertest`, lane ks001: PG18 6 of 6 passed, exit 0; PG19 6 of 6 passed, exit 0 (the two new tests and the four `TestAutomaticFailover*`).
 
 ### Still open
 
