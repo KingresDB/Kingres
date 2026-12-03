@@ -170,6 +170,8 @@ type fakeNotary struct {
 	notYet     bool
 	// proofAs, when set, is what the entry of a proof says instead of the registered state (the notary answers with its newest head, which may not be the one asked for)
 	proofAs *proofEntry
+	// successors is the origin the members declared as the successor of a log (close.go, choice I-9)
+	successors map[string]string
 }
 
 type regLog struct {
@@ -230,6 +232,9 @@ func (f *fakeNotary) handle(w http.ResponseWriter, r *http.Request) {
 		buf := make([]byte, 1<<20)
 		n, _ := r.Body.Read(buf)
 		f.txs = append(f.txs, append([]byte(nil), buf[:n]...))
+		if f.tryClose(w, buf[:n]) {
+			return
+		}
 		f.submit(w, buf[:n])
 	default:
 		http.NotFound(w, r)

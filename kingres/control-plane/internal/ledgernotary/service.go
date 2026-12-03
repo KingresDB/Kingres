@@ -287,6 +287,27 @@ func (s *Service) serveLogs(ctx context.Context, term scheduler.Term, cl *Client
 	}
 	var outErr error
 	seen := map[int64]bool{}
+	// The aggregate logs that an epoch start closed are closed at the notary first, so that the successor they create is known when the active logs are
+	// looked at below (choice I-9).
+	kept, closedNow, err := s.closeLogs(ctx, cl, byOrigin)
+	if err != nil {
+		if errors.Is(err, scheduler.ErrDeposed) || ctx.Err() != nil {
+			return err
+		}
+		outErr = err
+	}
+	for _, id := range kept {
+		seen[id] = true
+	}
+	if closedNow {
+		if reg, err = cl.Logs(ctx); err != nil {
+			return err
+		}
+		byOrigin = map[string]RegisteredLog{}
+		for _, r := range reg {
+			byOrigin[r.Origin] = r
+		}
+	}
 	for _, w := range works {
 		seen[w.log.ID] = true
 		if err := s.serveOne(ctx, term, cl, w, byOrigin); err != nil {
@@ -375,7 +396,7 @@ func (s *Service) serveOne(ctx context.Context, term scheduler.Term, cl *Client,
 	r, ok := reg[w.log.Origin]
 	if !ok {
 		l.RegisteredSize = 0
-		s.setPhase(l, PhaseNotRegistered, "the notary has no log with this origin: the members must register it")
+		s.setPhase(l, PhaseNotRegistered, "the notary has no log with this origin: the members must register it (or have declared it as the successor of the previous epoch of this log, which the closing of that log then creates)")
 		return nil
 	}
 	l.RegisteredSize = int64(r.Size) //nolint:gosec // bounded by the notary's tree size
@@ -402,21 +423,7 @@ func (s *Service) serveOne(ctx context.Context, term scheduler.Term, cl *Client,
 	if !s.due(w.log.ID) {
 		return nil
 	}
-	rd, err := ledgerlog.NewReader(ctx, s.cfg.Pub.Tiles(w.log.ID, 0), uint64(w.cp.Size)) //nolint:gosec // a stored size
-	if err != nil {
-		return err
-	}
-	p, err := rd.ConsistencyProof(r.Size)
-	if err != nil {
-		return err
-	}
-	hashes := make([][32]byte, len(p))
-	for i, h := range p {
-		hashes[i] = [32]byte(h)
-	}
-	cctx, cancel := context.WithTimeout(ctx, CallTimeout)
-	defer cancel()
-	res, err := cl.Submit(cctx, SubmitTx(r.Size, hashes, w.cp.Note))
+	res, err := s.submitCheckpoint(ctx, cl, w, r.Size)
 	now := s.now()
 	if err != nil {
 		s.failed(w.log.ID)
@@ -435,6 +442,25 @@ func (s *Service) serveOne(ctx context.Context, term scheduler.Term, cl *Client,
 	s.mu.Unlock()
 	s.setPhase(l, PhaseCurrent, "")
 	return s.keepProof(ctx, term, cl, w, l, true)
+}
+
+// submitCheckpoint sends the checkpoint of w to the notary with the consistency proof from the registered size from.
+func (s *Service) submitCheckpoint(ctx context.Context, cl *Client, w logWork, from uint64) (TxResult, error) {
+	rd, err := ledgerlog.NewReader(ctx, s.cfg.Pub.Tiles(w.log.ID, 0), uint64(w.cp.Size)) //nolint:gosec // a stored size
+	if err != nil {
+		return TxResult{}, err
+	}
+	p, err := rd.ConsistencyProof(from)
+	if err != nil {
+		return TxResult{}, err
+	}
+	hashes := make([][32]byte, len(p))
+	for i, h := range p {
+		hashes[i] = [32]byte(h)
+	}
+	cctx, cancel := context.WithTimeout(ctx, CallTimeout)
+	defer cancel()
+	return cl.Submit(cctx, SubmitTx(from, hashes, w.cp.Note))
 }
 
 // keepProof stores the registration proof of the checkpoint: after a submission (waiting for the block that makes it available), when none is

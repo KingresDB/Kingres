@@ -7,6 +7,24 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p8-ledger-int): the epoch of an aggregate log at the notary (design choice I-9)
+
+### What was done
+
+- The second owed item of layer 2 (I-7 (a)): `internal/ledgernotary/close.go`. An aggregate log that an accepted restore and `startLedgerAggregateEpoch` closed keeps its signed closing statement in the row; the submitter now brings the notary's head of that log to the statement's head and sends the statement as a `close` transaction. The notary creates the successor itself. `serveLogs` closes before it reads the active logs, and `serveOne` was split so that both use `submitCheckpoint`.
+- **A correction of the design (I-9):** I-7 (a) said the members register the successor. The registry refuses that (a successor that is a log is refused; a configuration cannot change after registration). The successor has to be declared when the members register the old log. The operator guide (step 9 of the epoch procedure) and the design say so; the refusal text on the Notary tab says it too (hint on code 403).
+- A pinned spelling test in `notary/registry` (`txspelling_test.go`) so that the hand-built `submit` and `close` transactions of kingresd cannot drift from the registry's own encoder.
+- Decided by recommendation, to be confirmed by the owner: no registration of successors by kingresd (it holds no member key); a refused closing is shown as `behind` with the alert after the grace, no new phase and no contract change.
+
+### How it was verified
+
+Host, private Go cache, no PostgreSQL, no Docker, no cluster: `go vet` (host and `GOOS=linux`) and `go test -short` of `ledgernotary` (5 new tests on a fake notary that decides `close` as the registry does: head brought forward then closed and successor created; refused without a declared successor, backoff, alert; notary ahead; a closed log of an older version and a never-registered one ignored; the spelling) and of `notary/registry` (1 new). Mutants: no head submission, and no "ahead" check, each fail their test.
+
+### Needs-verification items (owed)
+
+- The real chain: a restore, an epoch start with real witnesses and a real notary of four validators that closes the old log and takes the first checkpoint of the successor (`internal/clustertest` plus `notary/nettest`); heavy, owed.
+
+---
 ## 2026-12-03 (branch p8-ledger-int): the notary policy of the trust file as a download (design choice I-8)
 
 ### What was done
