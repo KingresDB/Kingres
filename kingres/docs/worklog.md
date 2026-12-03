@@ -22,7 +22,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### Still open
 
-- The PostgreSQL 18 rerun on `~/kw-p16/e18` (and PostgreSQL 19 on `e19`): `.\scripts\run-integration.ps1 -Lane xd -Install ~/kw-p16/e18 -Packages ./internal/ops,./internal/extregistry,./internal/api,./internal/cli`, about 20 minutes per major, once WSL answers.
+- PostgreSQL 18 rerun (2026-12-03, installation with the five extensions, `kingres_shard` rebuilt from this branch because its registry differs): `ops`, `extregistry`, `api`, `cli` 479 passed, 2 skipped, 1 failed; the failure was `TestIntegrationClusterExtAgainstTheShardingExtension` (the library had the registry digest of another tree), and it passes (exit 0) on the installation built from this branch. PostgreSQL 19 was run before the last merge (exit 0).
 - The owner approves the list of extensions (phase 15 rules); nothing here changes it.
 
 ---
