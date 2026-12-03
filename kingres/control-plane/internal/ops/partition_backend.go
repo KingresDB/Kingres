@@ -22,8 +22,8 @@ type PartitionBackend struct{ O *Ops }
 
 var _ partsched.Backend = PartitionBackend{}
 
-// databasesWithTimepart lists the databases of the instance in which kingres_timepart is installed.
-func (b PartitionBackend) databasesWithTimepart(ctx context.Context) ([]string, error) {
+// allDatabases lists the databases that accept connections, are not templates and are not the system database, in name order, minus the protected ones except postgres.
+func (b PartitionBackend) allDatabases(ctx context.Context) ([]string, error) {
 	o := b.O
 	var names []string
 	err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
@@ -49,6 +49,20 @@ func (b PartitionBackend) databasesWithTimepart(ctx context.Context) ([]string, 
 		if protectedDB[n] && n != "postgres" {
 			continue
 		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// databasesWithTimepart lists the databases of the instance in which kingres_timepart is installed.
+func (b PartitionBackend) databasesWithTimepart(ctx context.Context) ([]string, error) {
+	names, err := b.allDatabases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o := b.O
+	var out []string
+	for _, n := range names {
 		v, err := o.ext().Installed(ctx, n, ExtTimepart)
 		if err != nil {
 			continue // a database that cannot be opened now is looked at again at the next tick

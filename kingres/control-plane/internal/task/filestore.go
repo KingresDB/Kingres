@@ -107,6 +107,15 @@ func (f *FileStore) Claim(ctx context.Context, holder string, lease time.Duratio
 	return t, f.save(t.ID) //nolint:contextcheck // saving does not depend on a request
 }
 
+// ClaimKinds implements KindClaimStore.
+func (f *FileStore) ClaimKinds(ctx context.Context, holder string, lease time.Duration, kf KindFilter) (*Task, error) {
+	t, err := f.inner.ClaimKinds(ctx, holder, lease, kf)
+	if err != nil || t == nil {
+		return t, err
+	}
+	return t, f.save(t.ID) //nolint:contextcheck // saving does not depend on a request
+}
+
 // ClaimID implements Store.
 func (f *FileStore) ClaimID(ctx context.Context, id int64, holder string, lease time.Duration) (*Task, error) {
 	t, err := f.inner.ClaimID(ctx, id, holder, lease)

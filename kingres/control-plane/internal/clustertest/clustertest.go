@@ -760,3 +760,27 @@ func (n *Node) Command(extra ...string) (string, error) {
 	}
 	return string(out), err
 }
+
+// DoBytes is Do with a body that is sent as it is (a chunk of an upload), not as JSON.
+func (n *Node) DoBytes(method, path string, body []byte, headers map[string]string) (int, map[string]any, http.Header) {
+	req, _ := http.NewRequestWithContext(context.Background(), method, n.Base()+path, bytes.NewReader(body))
+	if n.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+n.Token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := n.client.Do(req)
+	if err != nil {
+		return 0, map[string]any{"transportError": err.Error()}, nil
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	out := map[string]any{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			out["_raw"] = string(raw)
+		}
+	}
+	return resp.StatusCode, out, resp.Header
+}

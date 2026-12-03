@@ -108,6 +108,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	// the version that this server reports: the one of the build, and in the build of the cluster tests the one that a test gives it to stand for a server that was upgraded
+	version := effectiveVersion(version, cfg)
 	if rh.requested {
 		var lvl slog.LevelVar
 		lvl.Set(cfg.SlogLevel())
@@ -441,6 +443,15 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			deps.ExtraMetrics = func(w io.Writer) { prev(w); lgs.audit.Metrics(w) }
 		}
 	}
+	// The upgrade of the cluster from the console (phase 19): the service, the backend of the two task kinds and the internal calls of the leader to the helpers. A server without the
+	// internal API, or without Unix sockets, keeps the backend that says it is not built.
+	var upg *upgradeParts
+	if opsSvc != nil && svc.Enabled() {
+		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
+			deps.Upgrade = upg.svc
+			opsSvc.UpgradeCluster, opsSvc.UpgradeFetch = upg.cluster, upg.fetch
+		}
+	}
 	deps.LeaderTrusted = leaderTrusted(haReg, lastLeader, serverHost, cfg.HA.LeaderLossBound)
 	api, err := httpapi.New(deps)
 	if err != nil {
@@ -484,6 +495,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				return
 			}
 			engSwap = newSwapDB(pool, dsn)
+			if upg != nil {
+				upg.db.set(engSwap)
+			}
 			var eng *task.Engine
 			defs := opsSvc.Definitions()
 			defs = append(defs, opsSvc.InstanceDefinitions()...)
@@ -532,6 +546,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			if lgs != nil {
 				wg.Add(1)
 				go func() { defer wg.Done(); lgs.run(bgCtx) }()
+			}
+			if upg != nil {
+				wg.Add(1)
+				go func() { defer wg.Done(); upg.run(bgCtx) }()
 			}
 			if rbs != nil {
 				// the automatic rebalance (off unless the cluster setting is on); it does nothing on a server that is not the leader
@@ -669,7 +687,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				default:
 				}
 			}, svc: svc, node: node, ring: ring, log: log, started: started,
-				serverHost: serverHost, version: version, dataDir: cfg.DataDir, keys: authn, signer: gatherSigner, leaders: leaders, ops: opsSvc, lastLeader: lastLeader, members: members, calls: haCalls, fault: faultHook, fence: fenceMem, forward: func(ctx context.Context, peer string, fr internalapi.ForwardRequest) (internalapi.ForwardResponse, error) {
+				serverHost: serverHost, version: version, dataDir: cfg.DataDir, keys: authn, signer: gatherSigner, leaders: leaders, ops: opsSvc, lastLeader: lastLeader, members: members, calls: haCalls, upgradeReceive: upgradeReceiveOf(upg), fault: faultHook, fence: fenceMem, forward: func(ctx context.Context, peer string, fr internalapi.ForwardRequest) (internalapi.ForwardResponse, error) {
 					// A forwarding server must be a member of the cluster (CP-07); its certificate was
 					// already checked against the CA and the revocation list by the internal API.
 					if _, ok := peerDir.Get(peer); !ok {

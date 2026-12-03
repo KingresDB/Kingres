@@ -29,6 +29,11 @@ import (
 // Config is the complete runtime configuration of kingresd. It is parsed
 // once in main and passed to constructors; nothing reads it globally.
 type Config struct {
+	// TestVersion is the version that a server of the cluster tests reports instead of its own (set by the flag -test-version, which only the build with the tag kingres_testhooks
+	// knows: a release refuses it as an unknown flag).
+	TestVersion string
+	// ConfigFile is the path of the JSON file that the settings were read from, empty when there is none (not a setting: the upgrade reads its keys for the check of the release).
+	ConfigFile string
 	// Listen is the host:port the REST API and the panel listen on.
 	Listen string
 	// PostgresDSN is the connection string of the local map-group instance.
@@ -457,6 +462,7 @@ func Load(args []string, env Env, usageOut io.Writer) (Config, error) {
 		if err := applyFile(&cfg, path); err != nil {
 			return Config{}, err
 		}
+		cfg.ConfigFile = path
 	}
 	for _, s := range settings {
 		if s.fileOnly {
