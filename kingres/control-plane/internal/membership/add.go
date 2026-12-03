@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
@@ -741,10 +742,19 @@ func registerNodeOn(ctx context.Context, c *pgx.Conn, db, host string, port int)
 	return nil
 }
 
+// cleanPG keeps what PostgreSQL said about a refused statement (the SQLSTATE and its message, which names no secret: the statements of this file carry none), so the
+// operator sees the cause, not only the code.
 func cleanPG(err error) error {
-	var pe interface{ SQLState() string }
+	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
-		return fmt.Errorf("SQLSTATE %s", pe.SQLState())
+		if pe.Message == "" {
+			return fmt.Errorf("SQLSTATE %s", pe.Code)
+		}
+		return fmt.Errorf("SQLSTATE %s: %s", pe.Code, pe.Message)
+	}
+	var se interface{ SQLState() string }
+	if errors.As(err, &se) {
+		return fmt.Errorf("SQLSTATE %s", se.SQLState())
 	}
 	return errors.New("the statement failed")
 }
