@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "kingres-operator values",
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$"},
+        "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "replicas": {"type": "integer", "minimum": 1, "maximum": 3},
+    "managedClusters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 43},
+          "namespace": {"type": "string"},
+          "secretPrefix": {"type": "string"},
+          "tlsSecretName": {"type": "string"}
+        }
+      }
+    },
+    "crds": {"type": "object", "properties": {"install": {"type": "boolean"}}},
+    "ingress": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "certManager": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "admissionPolicy": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}
+  }
+}

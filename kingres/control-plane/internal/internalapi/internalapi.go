@@ -107,6 +107,8 @@ var Calls = map[string]Policy{
 	"POST /instance/trust":    LeaderOrJoining,
 	"POST /pki/install":       LeaderOrJoining,
 	"POST /peers":             LeaderOrJoining,
+	// A server that started asks the others to look up its address again (K21-C3, only used on Kubernetes).
+	"POST /peers/refresh":     AnyPeer,
 	"POST /globals/apply":     LeaderOrJoining,
 	"POST /node/finish":       LeaderOrJoining,
 	"POST /node/reset":        LeaderOrJoining,
@@ -241,7 +243,7 @@ var handled = map[string]bool{
 	"POST /leave-cluster": true, "POST /leave-status": true,
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
-	"POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /host/facts": true,
+	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /host/facts": true,
 	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,

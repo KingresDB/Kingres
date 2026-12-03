@@ -19,9 +19,12 @@ func TestNodeRulesComeFirstAndMapAnyRole(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(hba), "\n")
 	want := []string{"hostssl   all all 127.0.0.1/32 cert map=kingres_nodes", "hostssl   all all 127.0.0.2/32 cert map=kingres_nodes", "hostssl   all all 127.0.0.3/32 cert map=kingres_nodes"}
+	if lines[2] != NodesBegin || lines[3+len(want)*2] != NodesEnd {
+		t.Errorf("the node rules are not between their markers: %q ... %q", lines[2], lines[3+len(want)*2])
+	}
 	for i, w := range want {
-		if lines[2+i] != w {
-			t.Errorf("line %d = %q, want %q", 2+i, lines[2+i], w)
+		if lines[3+i] != w { // line 2 is the begin marker of the block
+			t.Errorf("line %d = %q, want %q", 3+i, lines[3+i], w)
 		}
 	}
 	if strings.Contains(strings.Join(lines[2:5], "\n"), "scram") {
