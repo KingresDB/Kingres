@@ -223,10 +223,10 @@ why. (A statement that is covered but whose evidence is missing **fails**, secti
 
 ## 4. The protocol
 
-### 4.1 Evidence written by writers (`kingres_shard` 0.11)
+### 4.1 Evidence written by writers (`kingres_shard`, the version phase 8 takes at its merge)
 
 New objects, in a new version of `kingres_shard` (0.9 and older scripts stay byte-identical to tag
-`kingres-0.1.0-pg18`; 0.10 belongs to the phase 15 lines):
+`kingres-0.1.0-pg18`; 0.10 belongs to the phase 15 lines; **0.11 is phase 23's and phase 8 takes the next free version at its own merge, owner decision R-INT-1 of 2026-11-30, so this design names no number and the control plane gates the mode on the presence of these objects, 10 and the seams document 1.1**):
 
 ```
 kingres.dtx_member(
@@ -256,7 +256,7 @@ has committed since, from the visible member row, whose `parts` must equal the g
 bound is `GIDSIZE` 200: with a prefix of about 70 characters and 5 per group the limit is
 `kingres_shard.av_max_parts` (default **16** participants); an origin that would exceed it, with the
 mode `record` or above, **rolls the transaction back with a clear error** (never an unrecorded
-transaction). `recovery.c`'s `parse_gid` is extended to accept the component (0.11 only; the mode cannot
+transaction). `recovery.c`'s `parse_gid` is extended to accept the component (the new version only; the mode cannot
 be on in a mixed cluster). *Rejected:* reading the invisible row with a dirty snapshot in C (`SnapshotDirty`
 sees in-progress rows including prepared ones): it adds an internal API and a table access per pending
 transaction, while the gid is read without any table access, survives restart in the two-phase state file
@@ -291,10 +291,10 @@ then sets `enforce`. Mutant m23: an overrun transaction decided before the switc
 
 **Recording watermark (H3) and cluster-wide readiness (N1).** The rows of a transaction are written by
 the batches of its **origin**, which may be a node outside the statement's groups, so the evidence of every
-group depends on every node that can originate a distributed transaction: its version (a 0.10 origin sends
+group depends on every node that can originate a distributed transaction: whether it has the recording objects (an origin without them sends
 no insert), `record`, `dtx_window`, `dtx_window_action`, and its own gaps. Readiness is therefore
 **cluster-wide**: `av_state.ready` of each group feeds a **cluster state in the catalog of the map group**
-(`kingres.av_cluster`: `ready`, the expected `settings_hash` of version, `record`, `dtx_window`,
+(`kingres.av_cluster`: `ready`, the expected `settings_hash` of `record`, `dtx_window`,
 `dtx_window_action`, the mode, and the catalog version), pushed to every node with the catalog push. Every
 report carries `cluster_ready`, the node's own `settings_hash` and the expected one; **a statement fails as
 `evidence_missing` unless `cluster_ready` is true at every group of the statement and every `settings_hash`
@@ -644,7 +644,7 @@ merged, the report lists the commands).
 | REST operation (new) | Purpose | `kingres-cli` |
 |---|---|---|
 | `getAtomicVisibility` | Per database: mode, scope, kill switch state, `ready` per group, counters (validations, rounds, waits, errors by SQLSTATE, shadow violations in `observe`), oldest decided-and-pending transaction | `kingres-cli atomic-visibility status [--database d]` |
-| `setAtomicVisibility` (task) | Change the mode of a database: `off`, `record`, `observe`, `enforce`, and the scope `autocommit` or `statements`; the task checks every node (version, record on, **cluster ready with equal settings**, no old transaction pending), runs the `enforce` preparation of 4.1 (action `rollback`, no overrun in the window) and says what blocks; it also runs the readiness steps of 4.1 | `kingres-cli atomic-visibility set --database d --mode enforce --scope autocommit` |
+| `setAtomicVisibility` (task) | Change the mode of a database: `off`, `record`, `observe`, `enforce`, and the scope `autocommit` or `statements`; the task checks every primary (the capability objects, record on, **cluster ready with equal settings**, no old transaction pending), runs the `enforce` preparation of 4.1 (action `rollback`, no overrun in the window) and says what blocks; it also runs the readiness steps of 4.1 | `kingres-cli atomic-visibility set --database d --mode enforce --scope autocommit` |
 | `killAtomicVisibility`, `unkillAtomicVisibility` | Cluster-wide kill switch, effective for new statements at once (9.2) | `kingres-cli atomic-visibility kill`, `unkill` |
 | Alerts (new kinds) | `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction` (critical after 60 s), `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident`, `monotonicClockAnomaly`, `clockSkew` (information: wall clocks are not used for correctness) | `kingres-cli alerts` |
 | Metrics | `kingres_av_validations_total{result}`, `kingres_av_statements_not_covered_total{reason}`, `kingres_av_rounds`, `kingres_av_wait_seconds`, `kingres_av_errors_total{sqlstate}`, `kingres_av_shadow_violations_total`, `kingres_av_decided_pending_age_seconds`, `kingres_dtx_member_rows`, `kingres_dtx_window_overrun_total` | `kingres-cli metrics` |
@@ -741,15 +741,21 @@ conditions of 7.1. Every public statement of the guarantee is the sentence of se
 
 ## 10. Upgrade and compatibility
 
-- **No server change, no restart, no new preload library.** The feature is `kingres_shard` 0.11
-  (new objects only, in new files plus small commits in the existing ones) installed by
-  `ALTER EXTENSION UPDATE`.
-- **Mixed versions in a rolling upgrade:** the mode of a database cannot leave `off` until every
-  node reports `kingres_shard` 0.11 (`check_cluster` and the `setAtomicVisibility` task refuse). A node on
-  0.10 does not write rows, which is why the mode cannot be `record` or above on a mixed cluster; **an
-  upgrade or downgrade step is a recording gap** (4.1): the group is not ready until the task restores it.
-  A node that lacks `av_report` makes a covered statement fail `evidence_missing`.
-- **Installed 0.1.0 and 0.10 clusters:** unchanged until the operator sets a mode.
+- **No server change, no restart, no new preload library.** The feature is a new version of `kingres_shard`
+  (the next free version at the merge of phase 8: 0.11 is phase 23's, owner decision R-INT-1; new objects only, in new
+  files plus small commits in the existing ones) installed by `ALTER EXTENSION UPDATE`.
+- **Mixed versions in a rolling upgrade, and the gate (R-INT-1):** the mode of a database cannot leave `off` until the
+  **primary of every group has the objects** the control plane calls: the eight functions `av_node_status`, `av_metrics`,
+  `av_prepared`, `av_set_mode`, `av_set_window_action`, `av_set_kill`, `av_set_ready` and `av_push_cluster` with their
+  argument types and, for the first three, their result columns, executable by the service role, and the tables `av_state`,
+  `av_cluster`, `dtx_member` and `dtx_incident`. **No version number is compared anywhere** (the version is shown to the operator
+  only, and the settings hash has no version in it): a node that has the objects is capable at any version, a node that lacks one
+  is refused with `av_objects_missing` naming it (seams document 1.1; `check_cluster` and the `setAtomicVisibility` task
+  refuse the same way). A node without the objects does not write rows, which is why the mode cannot be `record` or above on a mixed
+  cluster; **an upgrade or downgrade step is a recording gap** (4.1): the group is not ready until the task restores it. A node
+  that lacks `av_report` makes a covered statement fail `evidence_missing`. A change of the protocol that the list does not
+  show must add an object to the list.
+- **Installed 0.1.0 clusters and clusters at the version before phase 8:** unchanged until the operator sets a mode.
 - **One source for PG18 and PG19:** `src/pg_compat.h` for any difference.
 - **Contract:** the next free revision at implementation time (0.35.0 is on the phase 15 branch).
 
@@ -776,7 +782,7 @@ conditions of 7.1. Every public statement of the guarantee is the sentence of se
    old version) with a lookup miss read as "invisible" (H3); (m18) a snapshot of level 3 older than the
    statement start (H4); (m19) retention deleting a row while the transaction is in doubt at another
    participant (M1); (m20) a clock freeze or suspend between acquisitions with `CLOCK_MONOTONIC` (M6);
-   (m21) the origin not updating `last_prepare_mono` (M7); (m22) a gap or a different setting (version, `record`, `dtx_window`, `dtx_window_action`) at a node that is not in the statement (N1); (m23) an overrun transaction decided before the switch to `enforce` (N2); (m24) a sticky clock anomaly never recovering, and the opposite, an anomaly ignored (N3); (m25) a row cap that removes evidence without making the cluster not ready (N4); (m26) a stale ready after a promotion to a lagging standby (N5); and the four findings of the model (named in its README F1 to F4; here as mutants of the repaired protocol) (m27) retention deleting a row while an open snapshot **at any participant group** still has the transaction in progress (F1, the horizon of one group only is the mutant `-text-horizon` of the model, a fracture in 19 steps); (m28) a group counted ready for exactly `slop` or less (F2); (m29) `ready` read only under the snapshot, and a row cap that removes before it marks not ready (F3); (m30) pending taken from `xip` (F4).** F5 is not a mutant but a specification (the gid).
+   (m21) the origin not updating `last_prepare_mono` (M7); (m22) a gap or a different setting (`record`, `dtx_window`, `dtx_window_action`) at a node that is not in the statement (N1); (m23) an overrun transaction decided before the switch to `enforce` (N2); (m24) a sticky clock anomaly never recovering, and the opposite, an anomaly ignored (N3); (m25) a row cap that removes evidence without making the cluster not ready (N4); (m26) a stale ready after a promotion to a lagging standby (N5); and the four findings of the model (named in its README F1 to F4; here as mutants of the repaired protocol) (m27) retention deleting a row while an open snapshot **at any participant group** still has the transaction in progress (F1, the horizon of one group only is the mutant `-text-horizon` of the model, a fracture in 19 steps); (m28) a group counted ready for exactly `slop` or less (F2); (m29) `ready` read only under the snapshot, and a row cap that removes before it marks not ready (F3); (m30) pending taken from `xip` (F4).** F5 is not a mutant but a specification (the gid).
    **Notes from the model (branch `p8-impl`, `kingres/research/phase8-model`):** the protocol has no violation in any scenario
    and 23 of the 26 mutants are caught alone. **m7, m11 and m16 are masked by redundant rules** (the
    invisibility rule of F4 hides m7; `young` hides m11; readiness after a promotion hides m16) and are caught only together with the removal of the
@@ -795,7 +801,7 @@ conditions of 7.1. Every public statement of the guarantee is the sentence of se
    equality of the report with `pg_current_snapshot()`; `EXPLAIN`; the **sender registry** (every call
    site of `kingres_shard_begin_xact` and `kingres_shard_get_conn` listed, including the repartitioned
    join); the `CLOCK_BOOTTIME` behaviour on the targets.
-5. **Regression and TAP** of the SQL objects; **upgrade test** from 0.10 to 0.11 (a gap, then ready);
+5. **Regression and TAP** of the SQL objects; **upgrade test** from the version before to the version of phase 8 (a gap, then ready), and a capability test that removes one object at a time and expects the refusal;
    **mixed version** refusal.
 6. **Existing statements:** every cross-group test runs in `off` and `enforce` with equal results;
    pushdown paths are compared with the complete scan (ADR 0022).
@@ -833,7 +839,7 @@ an independent review** (9.1).
 | P8-M | The model with its mutants m1 to m30 (11.1): **done** (`p8-impl`, `kingres/research/phase8-model`), its findings F1 to F5 are taken in this revision | S to M | none | no |
 | P8-T | The harness: nemeses, twin-row detector, negative controls, wall-clock step, process suspend, gap nemeses | L | P8-M (a fake store at first) | no (cluster test code) |
 | P8-S | **Spike** on stock PG18 and PG19 in a scratch extension (11.4): **done** (`p8-impl`, `kingres/research/phase8-spike`), with the correction F-S1 and the registry of 4.4; decision gate below | M | P8-M | no |
-| P8-1 | `kingres_shard` 0.11 SQL: `dtx_member`, `av_state`, `av_report`, `mono_us`, garbage with participant confirmation; **record mode** in the prepare batch and the origin; `dtx_window` and its action; recovery interval | M | the model and the spike (done) and this revision (F1 to F5, F-S1) | small commits in `node_conn.c`, `recovery.c` and the 0.11 SQL: after the phase 15 and joins merges |
+| P8-1 | `kingres_shard` SQL (the next free version at the merge of phase 8; R-INT-1): `dtx_member`, `av_state`, `av_report`, `mono_us`, garbage with participant confirmation; **record mode** in the prepare batch and the origin; `dtx_window` and its action; recovery interval | M | the model and the spike (done) and this revision (F1 to F5, F-S1) | small commits in `node_conn.c`, `recovery.c` and the SQL of the new version: after the phase 15 and joins merges |
 | P8-2 | Reader: rounds, report, validate, retake-all, helper sessions with the session role and guard, snapshot swap, **observe (shadow)** mode, metrics, EXPLAIN (new files `atomic_read.c`, `atomic_report.c`) with small hook-ins at the fragment start (`fragment_scan.c`) and in `node_conn.c` | L | P8-1 | yes, small: after the merges |
 | P8-3 | **enforce**, waits, bounds, SQLSTATEs, scopes `autocommit` and `statements` | M | P8-2 | small |
 | P8-4 | `kingresd`: settings, readiness task, kill switch, alerts, metrics, REST, console, `kingres-cli`, docs | M | P8-1 (the SQL interface) | no |
@@ -1000,3 +1006,20 @@ The model passes only with repairs; the spike corrects the hook. Each finding an
 | Sender registry | A covered read has two senders (`fragment_scan.c:521-522`, `remote_scan.c:581-584`); the 21 other `begin_xact` sites are writes; the guard touches two call sites | 4.4 |
 | m11, m16 masked; m26 defence in depth | Stated; both rules of each pair are kept on purpose | 11.1 |
 | Not tested by the spike | `CLOCK_BOOTTIME` on suspend (needs a VM-pause nemesis in P8-T) | 1.2 item 9, 9.1 |
+
+## 20. P8-1 part 1: the interface, as built (2026-12-03, branch `p8-cp-int`)
+
+**Is the design text of P8-1 to P8-3 complete?** For the interface and the settings, yes: the seams document (`phase8-av-seams.md`, sections 1 to 4) fixes every function, column, type and rule that `kingresd` relies on, and sections 4.1 to 4.3 fix the protocol. What the text leaves open for the SQL side is listed here with the choice made. Each is **decided by recommendation, to be confirmed by the owner**.
+
+| # | Gap in the text | Choice |
+|---|---|---|
+| E1 | The extension version of this work: R-INT-1 says "the next free at the merge" and none is known on this branch (0.11 is phase 23's) | The placeholder **0.90** (control file, `KINGRES_SHARD_EXT_VERSION`, `kingres_shard--0.10--0.90.sql`, `kingres_shard--0.90.sql`), renamed at the landing like the contract and migration placeholders. The released scripts 0.1 to 0.10 are untouched. |
+| E2 | `av_state` has `group_id, ready, note, changed_at`, but `ready_age` must be measured by the node with `CLOCK_BOOTTIME` (seams 2.1, rule 3) | Two more columns, `ready_boot_id` and `ready_mono_us`, set when the group becomes ready; the age is `mono_us() - ready_mono_us` when the boot id is the current one, and **0 after a restart** (the age is unknown, which is the safe reading). |
+| E3 | The columns of `dtx_incident` are not given | `dtx_id text primary key, found_at timestamptz, detail text`. Nothing writes it yet. |
+| E4 | How the extension knows "the group of this node" (`av_set_ready`, the gaps) | `kingres.local_node` joined to `kingres.node` (`internal_av_group()`); a node that is not in a cluster has no group, a gap is then a no-op and `av_set_ready` says so (55000). |
+| E5 | The mode when the recording does not exist | **Locked at `off`**: the check hook of `kingres_shard.atomic_visibility` and `kingres.av_set_mode()` refuse every other mode (0A000). The objects still exist, so the capability check of `kingresd` passes and a mode task fails at its first call with a clear message instead of a node that claims to record. Part 2 removes the lock in the same commit that writes the rows. |
+| E6 | `young`, `clock_anomaly`, `last_overrun_age_ms`, `decided_pending_age_ms` need the promotion watcher, the clock window and the writer side | Part 1 reports `young` from the start of the library only, `clock_anomaly` false and the two ages NULL; the metrics function returns the one gauge it can measure (`dtx_member_rows`). All of it is stated in the SQL comments. |
+| E7 | `av_set_window_action` and `av_set_kill` are ALTER SYSTEM plus a reload (seams 2.5, 2.6) | C functions (`atomic_vis.c`) that build the `AlterSystemStmt` and call `AlterSystemSetConfigFile` and `pg_reload_conf`; the names are fixed, never the caller's text. |
+| E8 | The settings `av_wait_timeout`, `av_max_rounds`, `av_young_wait` are named by the seams document but have no context | `PGC_USERSET` (a session may shorten its own wait); the instance settings (`dtx_window`, `av_slop`, `dtx_member_retention`, `dtx_member_max_rows`, `av_max_parts`, `dtx_window_action`, the kill switch) are `PGC_SIGHUP`; the mode and the scope are `PGC_SUSET`. Bounds are those of `internal/atomicvis/settings.go`. |
+
+**Built:** `src/atomic_vis.c` and `.h` (the settings, `mono_us`, `av_boot_id`, `av_uptime_us`, the two instance setters), the new version script (the four tables, `internal_av_settings_hash` with the test vector, `av_node_status`, `av_metrics`, `av_prepared`, `av_set_mode`, `av_set_ready`, `av_reset_ready`, `av_push_cluster`, the gap of rule 9 at the end of the script), the generator and its test for the install script, the regression test `av_interface` and the TAP test `t/370_av_interface.pl`. **Not built (P8-1 part 2):** the record mode in the prepare batch (member row before `PREPARE`, the participants component in the gid and `parse_gid`), `last_prepare_mono`, `dtx_window` and its action at the decision, the garbage collection with the horizon confirmation, the recovery interval, the promotion watcher and the clock window; then P8-2 and P8-3.

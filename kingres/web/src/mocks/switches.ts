@@ -42,6 +42,8 @@
 //                                 auto:<server>    an automatic failover of that server is under way (trigger automatic)
 //                                 limit            the counter of automatic failovers is at its maximum
 //                                 switchover:behind  the verification of a switchover fails: rolled back, standby_behind
+//   ?atomic=<a>,<b>,...           0.36.0 (phase 8, not released; atomic visibility; combinable with a comma): observing | enforcing | recording (shop is in that stage)
+//                                 | old (a node lacks kingres_shard 0.11) | notready (group 1) | overrun | away (the last node) | kill | killpending
 //   ?phase7=today                 0.11.0: the 21 ledger operations that kingresd does not build yet answer 422 unsupported_operation, as it
 //                                 does today (only settings, signing and the trust file work). Without it the mock answers all 28.
 //   ?signing=<a>,<b>,...          0.11.0 (the signing keys; combinable with a comma):
@@ -100,6 +102,7 @@
 //   ?clock=unreachable:<server>   the clock of that server cannot be read.
 import { seedPartitioned, startDistribute } from './tables'
 import { applyAnalyticsSwitch } from './analytics'
+import { applyAtomicSwitch } from './atomic-visibility'
 import type { MockState } from './state'
 import { applyTransferSwitch } from './transfer-switches'
 import { applyExtensionsSwitch } from './extensions'
@@ -336,6 +339,7 @@ export function applySwitches(params: URLSearchParams, s: MockState): void {
   for (const entry of (params.get('failover') ?? '').split(',')) applyFailoverSwitch(entry, s)
   for (const entry of (params.get('tables') ?? '').split(',')) applyTablesSwitch(entry, s)
   for (const entry of (params.get('analytics') ?? '').split(',')) applyAnalyticsSwitch(entry, s)
+  for (const entry of (params.get('atomic') ?? '').split(',')) applyAtomicSwitch(entry, s)
   if (params.get('phase7') === 'today') answerAsTheServerDoesToday(s)
   for (const entry of (params.get('signing') ?? '').split(',')) applySigningSwitch(entry, s)
   for (const entry of (params.get('publication') ?? '').split(',')) {

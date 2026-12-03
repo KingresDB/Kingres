@@ -424,6 +424,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			wireMapGroupHandOver(rbs, fos, faultHook)
 		}
 	}
+	// Atomic visibility of distributed transactions (phase 8, part 1; not released): the service, its internal call and the hook after a promotion.
+	var avs *avParts
+	if opsSvc != nil && svc.Enabled() {
+		avs = newAtomicVisibility(svc, serverHost, log, members, opsSvc, haCalls, auditFn(sink, log))
+		deps.AtomicVisibility = avs.svc
+		if fos != nil {
+			fos.Runner.OnPromoted = avs.promotedHook
+			fos.Runner.BeforePromote = avs.beforePromoteHook
+		}
+	}
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts
 	if opsSvc != nil && svc.Enabled() {
@@ -439,6 +449,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.LedgerAudit = lgs.audit
 		if prev := deps.ExtraMetrics; prev != nil {
 			deps.ExtraMetrics = func(w io.Writer) { prev(w); lgs.audit.Metrics(w) }
+		}
+		if avs != nil {
+			if err := lgs.sched.Add(avs.schedulerJob(svc)); err != nil {
+				return fmt.Errorf("preparing the keeper of atomic visibility: %w", err)
+			}
 		}
 	}
 	deps.LeaderTrusted = leaderTrusted(haReg, lastLeader, serverHost, cfg.HA.LeaderLossBound)
@@ -504,6 +519,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			if lgs != nil {
 				defs = append(defs, lgs.svc.Definitions()...)
+			}
+			if avs != nil {
+				defs = append(defs, avs.svc.Definitions()...)
 			}
 			eng, err = task.NewEngine(task.NewPGStore(engSwap), defs, task.Options{
 				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps)})

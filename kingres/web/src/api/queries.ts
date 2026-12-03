@@ -103,6 +103,7 @@ export const keys = {
   relatedTables: (db: string, schema: string, table: string, column: string) =>
     ['relatedTables', db, schema, table, column] as const,
   approximateAggregates: (name: string) => ['approximateAggregates', name] as const,
+  atomicVisibility: (name: string) => ['atomicVisibility', name] as const,
   partitionPolicy: (db: string, schema: string, table: string) =>
     ['partitionPolicy', db, schema, table] as const,
   partitionRuns: (db: string, schema: string, table: string) =>
@@ -372,6 +373,14 @@ export const useApproximateAggregates = (
     queryKey: computed(() => keys.approximateAggregates(toValue(name))),
     queryFn: () => endpoints.getApproximateAggregates(toValue(name)),
     enabled: computed(() => toValue(enabled)),
+    refetchInterval: every(POLL.normal),
+  })
+
+/** The atomic visibility state of a database: mode, readiness per node, what blocks, metrics, the kill switch (contract 0.36.0, phase 8, not released). */
+export const useAtomicVisibility = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.atomicVisibility(toValue(name))),
+    queryFn: () => endpoints.getAtomicVisibility(toValue(name)),
     refetchInterval: every(POLL.normal),
   })
 

@@ -41,6 +41,7 @@ import { createConfigState, type ConfigState } from './config-data'
 import { createLedger7State, type Ledger7State } from './ledger-data'
 import type { AnalyticsState } from './analytics'
 import type { ExtensionsState } from './extensions-data'
+import type { AtomicState } from './atomic-visibility'
 import {
   createTransferState,
   defaultDataTransferSettings,
@@ -363,6 +364,8 @@ export interface MockState {
   analytics?: AnalyticsState
   /** Phase 15 (0.35.0): installed extensions, dependents and the preload list; see mocks/extensions.ts. */
   extensions?: ExtensionsState
+  /** Atomic visibility of distributed transactions (0.81.0, phase 8, not released); see mocks/atomic-visibility.ts. */
+  atomic?: AtomicState
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]

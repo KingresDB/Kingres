@@ -156,6 +156,16 @@ const (
 	// Contract 0.30.0 (database import).
 	ArchiveStatementRefused      Code = "archive_statement_refused"
 	LedgerRestartNotAcknowledged Code = "ledger_restart_not_acknowledged"
+	// Added in contract 0.36.0 (phase 8, atomic visibility; the number is a placeholder): the refusals of a change of the mode of a database. The reasons are in Reasons.
+	AVObjectsMissing    Code = "av_objects_missing"
+	AVNodeUnreachable   Code = "av_node_unreachable"
+	AVClusterNotReady   Code = "av_cluster_not_ready"
+	AVSettingsDiffer    Code = "av_settings_differ"
+	AVWindowAction      Code = "av_window_action"
+	AVOverrunRecent     Code = "av_overrun_recent"
+	AVPreparedTooOld    Code = "av_prepared_too_old"
+	AVInvalidTransition Code = "av_invalid_transition"
+	AVAckTimeout        Code = "av_ack_timeout"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -329,6 +339,7 @@ var specs = map[Code]struct {
 	ArchiveIncompatible:             {422, "The archive does not fit this cluster", "archive-incompatible"},
 	ArchiveStatementRefused:         {422, "The archive has a statement that is not allowed", "archive-statement-refused"},
 	LedgerRestartNotAcknowledged:    {422, "The import restarts the ledger chains", "ledger-restart-not-acknowledged"},
+	AVObjectsMissing:                {422, "A node lacks objects of atomic visibility", "av-objects-missing"}, AVNodeUnreachable: {409, "A node did not answer", "av-node-unreachable"}, AVClusterNotReady: {409, "The cluster is not ready for atomic visibility", "av-cluster-not-ready"}, AVSettingsDiffer: {409, "The settings of the nodes differ", "av-settings-differ"}, AVWindowAction: {409, "dtx_window_action is not rollback on every node", "av-window-action"}, AVOverrunRecent: {409, "A prepare phase overran dtx_window recently", "av-overrun-recent"}, AVPreparedTooOld: {409, "A prepared transaction is too old", "av-prepared-too-old"}, AVInvalidTransition: {409, "The change of mode is not a stage change", "av-invalid-transition"}, AVAckTimeout: {409, "A node did not acknowledge the cluster state", "av-ack-timeout"},
 }
 
 // New returns a Problem for the code with the standard status, title and

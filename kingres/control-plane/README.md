@@ -469,10 +469,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.80.0** of the contract (211 operations, 168
+The server implements revision **0.81.0** of the contract (215 operations, 170
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **211 of 211 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **215 of 215 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -485,6 +485,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates` |  |
 | Schemas | `listSchemas`, `getSchema`, `distributeSchema`, `undistributeSchema`, `moveSchema` |  |
 | Shards | `getBucketDistribution`, `listColocationGroups`, `listBuckets`, `previewBucketSplit`, `splitBucket` |  |
+| Atomic visibility | `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility`, `unkillAtomicVisibility` |  |
 | Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence`, `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports`, `getLedgerCheckReport`, `getLedgerAggregateEpoch`, `startLedgerAggregateEpoch`, `abandonLedgerAggregateEpochStart`, `resendLedgerAggregateEpochClosing`, `listLedgerWitnesses`, `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness`, `updateLedgerWitnessSettings`, `getLedgerWitnessPolicy`, `getLedgerNotary`, `updateLedgerNotarySettings` | |
 | Tables | `getTable`, `distributeTable`, `enableTableLedger`, `listTables`, `previewTableChange`, `listRelatedTables`, `undistributeTable`, `alterTableDistribution`, `listTablePartitions`, `createTablePartition`, `attachTablePartition`, `detachTablePartition`, `dropTablePartition`, `setTableStorage`, `setPartitionStorage`, `getPartitionPolicy`, `putPartitionPolicy`, `deletePartitionPolicy`, `runPartitionPolicy`, `listPartitionPolicyRuns`, `getPartitionPolicyRun`, `planPartitionPolicy` |  |
 | Grants | `listGrants`, `createGrant`, `revokeGrants`, `applyGrantTemplate` |  |
@@ -4118,3 +4119,26 @@ Everything read-only is served through one interface, `extReader` (`ops/ext_stat
 ### What is left (for the extension side and for later)
 
 The sharding extension's `kingres.switch_extension_on`/`off`, `update_extension`, `feature_set`, `extension_registry`, `check_cluster` kinds and the `KE` SQLSTATEs; the packages that put the files into the extensions directory (until then every entry that is not contrib is `notBundled`); the console.
+
+## Atomic visibility of distributed transactions (phase 8, part 1; not released)
+
+The control-plane side of `kingres/docs/design/phase8-atomic-visibility.md`, built against an interface before the extension exists (increment P8-4, branch `p8-cp`). The seam is `internal/atomicvis` (`Ext`, the SQL contract in `kingres/docs/design/phase8-av-seams.md`); the extension
+side is not built, so nothing here runs in a real cluster yet. The contract is 0.81.0, a placeholder; the migration is 0982, a placeholder. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
+
+| File | What it holds |
+|---|---|
+| `internal/atomicvis/seam.go`, `fake.go` | the interface to the extension, and an in-memory extension for the tests (a gap when recording changes, a push acknowledged by the node, a mode that follows to the standbys) |
+| `internal/atomicvis/pgext.go`, `remote.go` | the PostgreSQL implementation (one statement per method, extguard before any call, nothing into a schema of a node whose extension is absent, older or untrusted) and the internal call to the server that runs a node (`POST /internal/v1/atomicvis/call`, a closed set of operations) |
+| `internal/atomicvis/capability.go` | the objects that make a node capable (eight functions with their argument types and, for three, their result columns; four tables), the one catalogue statement that looks them up, `av_objects_missing`: the gate of the mode, with no version number (R-INT-1) |
+| `internal/atomicvis/settings.go` | the settings of the design with their defaults and checks (`Wt` is derived; `av_young_wait >= Wt + dtx_window`; `dtx_member_retention >= 2 * Wt`) and the settings hash |
+| `internal/atomicvis/service.go`, `ready.go`, `tasks.go` | the request and its refusals (the reasons), the stage rules, the task `atomicVisibility.setMode` |
+| `internal/atomicvis/keeper.go` | the cluster readiness (stored, pushed, acknowledged; a gap is entered only after the acknowledgement), the restore after a gap, the convergence of the nodes, the keeper job, the hook after a promotion |
+| `internal/atomicvis/kill.go`, `alerts.go`, `metrics.go`, `status.go` | the kill switch, the eight alerts, the metrics and their change between passes, the answer of `getAtomicVisibility` |
+| `internal/atomicvis/pgstore.go`, `internal/sysdb/migrations/0982_p8_atomic_visibility.sql` | the state in `kingres_cp` |
+| `internal/failover/steps.go` (`OnPromoted`) | the hook after a promotion, with what the failover proved |
+| `cmd/kingresd/atomicvis.go` | the wiring: the catalog as the topology, the connections of this server, the internal call, the scheduler job, the failover hook |
+
+Tests: the unit tests of `internal/atomicvis` run on the fake (every rule: the refusals, the order of gap and action, the acknowledgement, the restore after Wt and with no older prepared transaction, enforce with the action on every node and the window, the second gate, lowering, going to off, the keeper,
+the kill switch with a node that was away, the hook, the alerts and their counters, the status, the statements against the seams document); `internal/httpapi/atomicvis_http_test.go` validates the answers against the contract and checks the roles; `internal/failover/promoted_hook_test.go` the hook. The test of the
+store against a real PostgreSQL (`TestPGStore`) skips without `KINGRES_PG_BIN`. **Mutants checked** (the change was made, the test failed, the change was taken back): no wait for the acknowledgement; the restore without the prepared-transaction check; the restore without the Wt wait; the last gate of enforce left out; enforce
+without the action on the standbys; the hook that marks nothing; a quiet window of zero; no reset of the action after a failed switch.

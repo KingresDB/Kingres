@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.80.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.81.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -157,6 +157,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `table.distribute`, `table.undistribute`, `table.alter`, `table.partition` | `table` | `database/schema.table` (0.14.0: the table the request named; one table task per colocation group) |
 | `database.export` (0.29.0) | `database` | The database name: one unfinished database task per database, and a table task of the database is refused while it runs (and the reverse). Steps: `Check the request`, `Take the structure`, `Normalise the schema`, `Write the data`, `Check the archive`, `Seal`; its `detail` is `transfer <id>` when done. Failing codes of its own: `schema_changed`, `schema_unrecognised` |
 | `database.import` (0.30.0) | `database` | The name of the new database (the final name; the work is done in `kingres_import_<task id>`): one unfinished database task per database. Steps: `Check the archive`, `Create the private database` (and `Create the private database on server <id>` for each other server), `Install the extensions`, `Check the functions`, `Create the tables`, `Distribute the tables`, `Create the views`, `Load the data`, `Create the indexes and constraints`, `Set the sequences`, `Enable the ledger and the policies`, `Verify`, `Take the final name`; its `detail` when done lists the disabled time-partition policies and the ledger chains that started again. Failing codes of its own: `archive_statement_refused`, `foreign_key_violation` |
+| `atomicVisibility.setMode` (0.36.0, phase 8, not released) | `database` | The database name: one unfinished task per database, and not while another `database.*` task runs on it. Steps depend on the stage: `Check every node and the stage`, `Mark the cluster not ready and wait for every node to acknowledge` (to and from `off`), `Set the mode <mode> at every shard group`, `Set dtx_window_action to <action> on every node`, `Push the expected settings to every node and wait for the acknowledgements`, `Wait until recording is continuous, then mark the groups and the cluster ready` (`off` to `record`), `Wait for a window without a prepare overrun` and `Check again and set the mode enforce` (`observe` to `enforce`), `Record the change`. Failures carry the `av_*` problem codes |
 | `archive.validate` (0.29.0) | `upload` | `<upload id>`. Steps: `Check the upload`, `Read the archive`, `Check the plan`, `Store the report`; the report is stored with the upload and read with `getDataUpload` |
 | `table.export`, `table.import` (0.19.0) | `table` | `database/schema.table`: one unfinished task per table. `table.export` steps: `Check the request`, `Read the table class`, `Write the file`, `Seal`; its `detail` is `transfer <id>` when done. `table.import` steps: `Check the upload`, `Check the table`, `Load rows` (load and commit), `Confirm the commit`, `Clean up`; `Task.cancellable` is false once the commit was sent |
 | `rebalance` | `cluster` | `cluster` (0.9.0; one rebalance at a time, cluster-wide; the task id is the report id): steps `Check that the cluster can rebalance`, `Compute the plan`, `Move buckets`, `Write the report`; a stopped run is `paused` |
@@ -413,7 +414,46 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 - **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
+## Atomic visibility of distributed transactions (0.81.0, phase 8, not released)
+
+Tag `Atomic visibility`: four operations for phase 8, part 1 (`kingres/docs/design/phase8-atomic-visibility.md`, the seams in `kingres/docs/design/phase8-av-seams.md`). **Phase 8 is not released and the number 0.81.0 is a placeholder** of the work on the
+control plane: the other branches use their own placeholders, and the integrator renumbers this revision when it is merged. The extension side does not exist yet, and when it does it is **not recognised by a version number** (owner decision R-INT-1 of 2026-11-30: phase 8 takes the next free version of `kingres_shard` at its own merge): a server checks, on every primary, that the functions and tables that atomic visibility calls exist with the shape of the seams document, and answers `getAtomicVisibility` for a cluster whose primaries lack any of them with
+`supported: false` (the node's `detail` says what is missing) and refuses every stage above `off` with 422 `av_objects_missing`.
+
+- **`getAtomicVisibility`** (`GET /databases/{databaseName}/atomic-visibility`, `kingres_readonly`) reads what the manager keeps and what every node says: mode, scope, cluster readiness and its reason, the first group and node that block, one entry per node,
+  the effective settings with their problems, the metrics summed over the nodes, the kill switch, and `switch` (what the next stage needs now, with the reasons).
+- **`setAtomicVisibility`** (`PUT` on the same path, `kingres_admin`) starts the task `atomicVisibility.setMode` (subject `database`). Going up is one stage at a time (`off`, `record`, `observe`, `enforce`); going down may skip. Refusals carry the code of the first
+  reason and every reason in `Problem.reasons`.
+- **`killAtomicVisibility`** (`POST /atomic-visibility/kill`) and **`unkillAtomicVisibility`** (`DELETE`), `kingres_admin`: the cluster-wide kill switch, applied to every instance and repeated by the manager for the servers that were away. Not a task.
+- **Alerts** `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction`, `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady` (it names the group and the node that block), `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`
+  (subject `cluster` with `database`; the design's `clockSkew` is not raised: the existing `clockDifference` says when the wall clocks differ).
+- **Settings** are the `kingres_shard` settings of the design (`dtx_window`, `av_slop`, `av_wait_timeout`, ...); the answer shows the effective ones and whether they are valid together (`Wt = 2 * (dtx_window + av_slop)`, `av_young_wait >= Wt + dtx_window`,
+  `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
+
 ## Changelog
+
+### 0.81.0
+
+Revision written first for the control plane of atomic visibility of distributed transactions (phase 8, part 1; **not released**), so that the control plane and the console are built against it before the extension exists. The number is a placeholder that no other branch holds; the integrator renumbers it. Summary for the panel:
+4 operations added (215 operations, 170 paths), on top of the 0.80.0 revision of the ledger line (12 operations); one task kind, nine problem codes, eight alert kinds, three audit operations and five audit events added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Atomic visibility` with `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`.
+- `TaskKind` has `atomicVisibility.setMode` (subject type `database`, id the database name: one unfinished task per database, and not while another `database.*` task runs on it).
+- `ProblemCode` has `av_objects_missing` (422), `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action`, `av_overrun_recent`, `av_prepared_too_old`, `av_invalid_transition` and `av_ack_timeout` (409). The refusals of `setAtomicVisibility`
+  carry every reason in `Problem.reasons` (the shape of `TableBlocker`).
+- `AlertKind` has `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction`, `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`.
+- `AuditAction` has the operation ids `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility` and the events `atomicVisibilityNotReady`, `atomicVisibilityReady`, `atomicVisibilityModeChanged`, `atomicVisibilityKillApplied` and `atomicVisibilityPromotion`.
+- Schemas: `AtomicVisibility`, `AtomicVisibilityNode`, `AtomicVisibilityBlocking`, `AtomicVisibilitySettings`, `AtomicVisibilityMetric`, `AtomicVisibilityKill`, `AtomicVisibilitySwitch`, `AtomicVisibilityReason` and `SetAtomicVisibilityRequest` (closed).
+
+#### Documentation
+
+- The section "Atomic visibility of distributed transactions" says what is served now and what waits for the objects of the extension (checked by their presence, not by a version number). The table "Task kinds and subjects" has the new kind.
 
 ### 0.80.0
 
