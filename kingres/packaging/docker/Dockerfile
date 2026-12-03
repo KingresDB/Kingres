@@ -50,6 +50,7 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
         build-essential meson ninja-build pkg-config bison flex perl python3 \
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \
+        libldap-dev libkrb5-dev libpam0g-dev \
         dpkg-dev file git curl xz-utils ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
@@ -113,9 +114,12 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
 RUN groupadd --gid 10001 kingres \
  && useradd --uid 10001 --gid kingres --home-dir /var/lib/kingres \
         --no-create-home --shell /usr/sbin/nologin kingres \
- && install -d -o kingres -g kingres -m 0750 /var/lib/kingres
+ && install -d -o kingres -g kingres -m 0750 /var/lib/kingres \
+ && install -d -o kingres -g kingres -m 0700 /var/lib/kingres/secrets
 
 COPY --from=build /work/stage/opt/kingres /opt/kingres
+# The PAM service of the pam method: denies everything until the operator replaces it (phase 16).
+COPY --from=build /src/kingres/packaging/deb/kingres.pam /etc/pam.d/kingres
 # Licences: the text of the AGPL, the lists of the third-party modules and the
 # copyright file that says which licence covers which files (the same one as in
 # the Debian package).
@@ -142,12 +146,17 @@ RUN chmod 0755 /usr/local/bin/kingres-entrypoint /usr/local/bin/kingres-healthch
 #                               decides who may log in.
 # The instance's data and Unix sockets live in the volume
 # (/var/lib/kingres/instances/1/pgdata, /var/lib/kingres/run/1).
+# KINGRES_PACKAGING=image says how this server is installed (design K21-C8, phase
+# 19 A2): kingresd will report it in the field that phase 19 adds; nothing reads
+# it yet. KINGRES_INTERNAL_LISTEN (the REST port plus one, 0.0.0.0:8092) is not
+# set here: a cluster needs it, as compose.yaml and the Helm chart set it.
 ENV KINGRES_LISTEN=0.0.0.0:8091 \
     KINGRES_ALLOW_REMOTE_SETUP=true \
     KINGRES_PG_LISTEN=0.0.0.0 \
     KINGRES_PG_PORT=5432 \
     KINGRES_DATA_DIR=/var/lib/kingres \
     KINGRES_LOG_FORMAT=json \
+    KINGRES_PACKAGING=image \
     KINGRES_PG_BIN_DIR=/opt/kingres/bin \
     KINGRES_PACKAGING=image 
     PATH=/opt/kingres/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

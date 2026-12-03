@@ -1,0 +1,1292 @@
+---
+# Source: kingres-operator/templates/deployment.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kingres-operator
+  namespace: kingres-system
+  labels:
+    app.kubernetes.io/name: kingres-operator
+    app.kubernetes.io/instance: "kop"
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-operator-0.3.0"
+---
+# Source: kingres-operator/templates/crd.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: kingresclusters.db.kingresdb.com
+spec:
+  group: db.kingresdb.com
+  names:
+    kind: KingresCluster
+    listKind: KingresClusterList
+    plural: kingresclusters
+    singular: kingrescluster
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.servers
+      name: Servers
+      type: integer
+    - jsonPath: .status.version
+      name: Version
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: KingresCluster is a KingresDB cluster on Kubernetes.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              KingresClusterSpec is the desired state. Only what the design lists is here
+              (K-g: no databases, roles or grants).
+            properties:
+              acceptTwoServers:
+                description: 'AcceptTwoServers allows servers: 2.'
+                type: boolean
+              auth:
+                default: {}
+                description: AuthSpec names the Secrets of the cluster (design 13.3).
+                properties:
+                  rotateOperatorPassword:
+                    description: |-
+                      RotateOperatorPassword is a counter: raising it rotates the password of
+                      the operator's own account.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  secretPrefix:
+                    description: |-
+                      SecretPrefix is the prefix of <prefix>-admin-bootstrap, -operator,
+                      -formation and -metrics; the default is the name of the resource. The
+                      operator makes the Secrets that are absent.
+                    type: string
+                type: object
+              image:
+                default: {}
+                description: ImageSpec names the image of the servers.
+                properties:
+                  digest:
+                    description: 'Digest is required for an update (A3): a tag alone
+                      is refused.'
+                    pattern: ^(sha256:[0-9a-f]{64})?$
+                    type: string
+                  pullPolicy:
+                    default: IfNotPresent
+                    enum:
+                    - Always
+                    - IfNotPresent
+                    - Never
+                    type: string
+                  pullSecrets:
+                    description: PullSecrets names Secrets of the namespace.
+                    items:
+                      type: string
+                    type: array
+                  repository:
+                    default: kingres/kingres
+                    type: string
+                  variant:
+                    default: plain
+                    description: |-
+                      Variant is plain or full (phase 16); it cannot change and an update
+                      never changes it.
+                    enum:
+                    - plain
+                    - full
+                    type: string
+                    x-kubernetes-validations:
+                    - message: image.variant is immutable
+                      rule: self == oldSelf
+                type: object
+              initial:
+                default: {}
+                description: InitialSpec holds the settings applied once at the formation.
+                properties:
+                  autoFailover:
+                    default: false
+                    description: AutoFailover is off, as in the product (K-i).
+                    type: boolean
+                  caKeyEscrow:
+                    default: true
+                    description: |-
+                      CAKeyEscrow switches the escrow of the certificate authority key on at the
+                      formation (K-n).
+                    type: boolean
+                  clusterName:
+                    description: ClusterName defaults to the name of the resource.
+                    type: string
+                  durability:
+                    default: sync
+                    enum:
+                    - sync
+                    - async
+                    type: string
+                  ledger:
+                    default: true
+                    type: boolean
+                  networkRules:
+                    description: |-
+                      NetworkRules are the rules of the network access page, applied once. Not supported yet: applying them
+                      needs the current revision of the page, which is not an operation of the closed table; a resource
+                      that sets them is refused.
+                    items:
+                      description: NetworkRule is one rule of the network access page
+                        (applied once).
+                      properties:
+                        description:
+                          type: string
+                        source:
+                          description: Source is a network in CIDR form.
+                          type: string
+                      required:
+                      - source
+                      type: object
+                    type: array
+                    x-kubernetes-validations:
+                    - message: 'initial.networkRules is not supported yet: set the
+                        network access in the console after the formation'
+                      rule: size(self) == 0
+                  sharding:
+                    default: true
+                    type: boolean
+                type: object
+              networkPolicy:
+                default: {}
+                description: NetworkPolicySpec is the network policy of the pods.
+                properties:
+                  clientSelectors:
+                    description: ClientSelectors are the peers that may reach the
+                      PostgreSQL port 5432.
+                    items:
+                      description: NetworkPeer is a peer of a network policy rule.
+                      properties:
+                        namespaceSelector:
+                          description: |-
+                            A label selector is a label query over a set of resources. The result of matchLabels and
+                            matchExpressions are ANDed. An empty label selector matches all objects. A null
+                            label selector matches no objects.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        podSelector:
+                          description: |-
+                            A label selector is a label query over a set of resources. The result of matchLabels and
+                            matchExpressions are ANDed. An empty label selector matches all objects. A null
+                            label selector matches no objects.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      type: object
+                    maxItems: 32
+                    type: array
+                  consoleSelectors:
+                    description: |-
+                      ConsoleSelectors are the peers that may reach the console and REST port
+                      8091, besides the operator's pods.
+                    items:
+                      description: NetworkPeer is a peer of a network policy rule.
+                      properties:
+                        namespaceSelector:
+                          description: |-
+                            A label selector is a label query over a set of resources. The result of matchLabels and
+                            matchExpressions are ANDed. An empty label selector matches all objects. A null
+                            label selector matches no objects.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        podSelector:
+                          description: |-
+                            A label selector is a label query over a set of resources. The result of matchLabels and
+                            matchExpressions are ANDed. An empty label selector matches all objects. A null
+                            label selector matches no objects.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      type: object
+                    maxItems: 32
+                    type: array
+                  enabled:
+                    default: true
+                    type: boolean
+                  operatorSelector:
+                    description: |-
+                      OperatorSelector names the operator's pods; the default is the pods labelled
+                      app.kubernetes.io/name=kingres-operator in the namespace of the cluster.
+                    properties:
+                      namespaceSelector:
+                        description: |-
+                          A label selector is a label query over a set of resources. The result of matchLabels and
+                          matchExpressions are ANDed. An empty label selector matches all objects. A null
+                          label selector matches no objects.
+                        properties:
+                          matchExpressions:
+                            description: matchExpressions is a list of label selector
+                              requirements. The requirements are ANDed.
+                            items:
+                              description: |-
+                                A label selector requirement is a selector that contains values, a key, and an operator that
+                                relates the key and values.
+                              properties:
+                                key:
+                                  description: key is the label key that the selector
+                                    applies to.
+                                  type: string
+                                operator:
+                                  description: |-
+                                    operator represents a key's relationship to a set of values.
+                                    Valid operators are In, NotIn, Exists and DoesNotExist.
+                                  type: string
+                                values:
+                                  description: |-
+                                    values is an array of string values. If the operator is In or NotIn,
+                                    the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                    the values array must be empty. This array is replaced during a strategic
+                                    merge patch.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                              required:
+                              - key
+                              - operator
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          matchLabels:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                              map is equivalent to an element of matchExpressions, whose key field is "key", the
+                              operator is "In", and the values array contains only "value". The requirements are ANDed.
+                            type: object
+                        type: object
+                        x-kubernetes-map-type: atomic
+                      podSelector:
+                        description: |-
+                          A label selector is a label query over a set of resources. The result of matchLabels and
+                          matchExpressions are ANDed. An empty label selector matches all objects. A null
+                          label selector matches no objects.
+                        properties:
+                          matchExpressions:
+                            description: matchExpressions is a list of label selector
+                              requirements. The requirements are ANDed.
+                            items:
+                              description: |-
+                                A label selector requirement is a selector that contains values, a key, and an operator that
+                                relates the key and values.
+                              properties:
+                                key:
+                                  description: key is the label key that the selector
+                                    applies to.
+                                  type: string
+                                operator:
+                                  description: |-
+                                    operator represents a key's relationship to a set of values.
+                                    Valid operators are In, NotIn, Exists and DoesNotExist.
+                                  type: string
+                                values:
+                                  description: |-
+                                    values is an array of string values. If the operator is In or NotIn,
+                                    the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                    the values array must be empty. This array is replaced during a strategic
+                                    merge patch.
+                                  items:
+                                    type: string
+                                  type: array
+                                  x-kubernetes-list-type: atomic
+                              required:
+                              - key
+                              - operator
+                              type: object
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          matchLabels:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                              map is equivalent to an element of matchExpressions, whose key field is "key", the
+                              operator is "In", and the values array contains only "value". The requirements are ANDed.
+                            type: object
+                        type: object
+                        x-kubernetes-map-type: atomic
+                    type: object
+                type: object
+              postgresMajor:
+                description: |-
+                  PostgresMajor is the PostgreSQL major of the whole cluster. It is
+                  required, has no default and cannot change (K10).
+                enum:
+                - 18
+                - 19
+                format: int32
+                type: integer
+                x-kubernetes-validations:
+                - message: 'postgresMajor is immutable: there is no move between majors'
+                  rule: self == oldSelf
+              replication:
+                default: {}
+                description: |-
+                  Replication and Initial are applied once at the formation (13.1) and never
+                  again; the operator refuses a change after the formation (Validate).
+                properties:
+                  standbysPerGroup:
+                    default: 1
+                    format: int32
+                    maximum: 8
+                    minimum: 0
+                    type: integer
+                type: object
+              resources:
+                description: |-
+                  ResourcesSpec is the container size; the memory quota is derived from the
+                  limit (design section 12).
+                properties:
+                  cpu:
+                    default: "1"
+                    description: CPU is the request; there is no limit by default.
+                    type: string
+                  cpuLimit:
+                    type: string
+                  memory:
+                    description: Memory is the container limit and request, with the
+                      suffix Mi, Gi or Ti.
+                    maxLength: 12
+                    pattern: ^[1-9][0-9]*(Mi|Gi|Ti)$
+                    type: string
+                required:
+                - memory
+                type: object
+              scheduling:
+                default: {}
+                description: SchedulingSpec is the placement.
+                properties:
+                  antiAffinity:
+                    default: preferred
+                    enum:
+                    - preferred
+                    - required
+                    type: string
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  priorityClassName:
+                    type: string
+                  topologySpread:
+                    default: true
+                    type: boolean
+                type: object
+              servers:
+                default: 3
+                description: |-
+                  Servers is the number of pods; a pod is one KingresDB server (K-c). 1 is
+                  for a trial, 2 needs acceptTwoServers.
+                format: int32
+                maximum: 99
+                minimum: 1
+                type: integer
+              services:
+                default: {}
+                description: ServicesSpec is the Services and the console Ingress
+                  (K-e).
+                properties:
+                  client:
+                    default: {}
+                    description: ServiceSpec is one Service.
+                    properties:
+                      loadBalancerSourceRanges:
+                        items:
+                          type: string
+                        type: array
+                      type:
+                        default: ClusterIP
+                        enum:
+                        - ClusterIP
+                        - NodePort
+                        - LoadBalancer
+                        type: string
+                    type: object
+                  console:
+                    default: {}
+                    description: ConsoleServiceSpec is the console Service and its
+                      optional Ingress.
+                    properties:
+                      ingress:
+                        default: {}
+                        description: |-
+                          IngressSpec is the optional console Ingress, off until switched on. The
+                          operator creates it only after the formation is complete (10.1).
+                        properties:
+                          allowedSourceRanges:
+                            description: AllowedSourceRanges are required with the
+                              Ingress.
+                            items:
+                              maxLength: 64
+                              type: string
+                            maxItems: 64
+                            type: array
+                          annotations:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              Annotations are added to the Ingress; they never override the preset. Refused: a snippet of the
+                              controller (a key with "snippet"), anything that sets what the preset sets or touches the
+                              restriction of the source or the check of the backend (nginx proxy-ssl-*, backend-protocol,
+                              ssl-passthrough, affinity and session-cookie-*, whitelist-source-range, allowlist-source-range;
+                              traefik router.middlewares and every service.* but service.serverstransport). Those that start with
+                              traefik.ingress.kubernetes.io/service. go to the console Service instead, because Traefik reads them
+                              from the Service (the servers transport of the preset traefik is the one that may be given).
+                            maxProperties: 32
+                            type: object
+                            x-kubernetes-validations:
+                            - message: an annotation of the console Ingress may not
+                                be a snippet, may not set what the preset sets, and
+                                may not touch the check of the backend or the restriction
+                                of the source
+                              rule: self.all(k, !k.lowerAscii().contains('snippet')
+                                && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/proxy-ssl-')
+                                && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/session-cookie-')
+                                && !k.lowerAscii().startsWith('nginx.ingress.kubernetes.io/affinity')
+                                && !(k.lowerAscii() in ['nginx.ingress.kubernetes.io/backend-protocol',
+                                'nginx.ingress.kubernetes.io/ssl-passthrough', 'nginx.ingress.kubernetes.io/whitelist-source-range',
+                                'nginx.ingress.kubernetes.io/allowlist-source-range',
+                                'nginx.ingress.kubernetes.io/ssl-redirect', 'nginx.ingress.kubernetes.io/force-ssl-redirect',
+                                'traefik.ingress.kubernetes.io/router.middlewares',
+                                'traefik.ingress.kubernetes.io/router.entrypoints',
+                                'traefik.ingress.kubernetes.io/router.tls']) && !k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/router.tls.')
+                                && !(k.lowerAscii().startsWith('traefik.ingress.kubernetes.io/service.')
+                                && k.lowerAscii() != 'traefik.ingress.kubernetes.io/service.serverstransport'))
+                          className:
+                            type: string
+                          enabled:
+                            default: false
+                            type: boolean
+                          host:
+                            type: string
+                          paths:
+                            items:
+                              description: IngressPath is one path of the Ingress.
+                              properties:
+                                path:
+                                  default: /
+                                  type: string
+                                pathType:
+                                  default: Prefix
+                                  enum:
+                                  - Prefix
+                                  - Exact
+                                  type: string
+                              required:
+                              - path
+                              - pathType
+                              type: object
+                            type: array
+                          preset:
+                            default: generic
+                            enum:
+                            - generic
+                            - nginx
+                            - traefik
+                            type: string
+                          sourceRangesEnforcedExternally:
+                            description: |-
+                              SourceRangesEnforcedExternally says that you enforce allowedSourceRanges outside the operator (a firewall,
+                              a load balancer). The preset generic sets nothing and is refused without it; nginx and traefik enforce the
+                              ranges themselves (traefik by an ipAllowList Middleware that the operator makes).
+                            type: boolean
+                          tlsSecretName:
+                            type: string
+                          trustedProxyRanges:
+                            description: |-
+                              TrustedProxyRanges becomes KINGRES_TRUSTED_PROXIES; 0.0.0.0/0 and ::/0
+                              are refused.
+                            items:
+                              maxLength: 64
+                              type: string
+                              x-kubernetes-validations:
+                              - message: trustedProxyRanges must be networks in CIDR
+                                  form, for example 10.42.0.0/16
+                                rule: isCIDR(self)
+                              - message: 'trustedProxyRanges may not be wider than
+                                  /8 (IPv4) or /32 (IPv6), and never 0.0.0.0/0 or
+                                  ::/0: name the network of the controller pods'
+                                rule: 'size(self.split(''/'')) != 2 || int(self.split(''/'')[1])
+                                  >= (self.contains('':'') ? 32 : 8)'
+                            maxItems: 16
+                            type: array
+                          verifyBackend:
+                            default: true
+                            type: boolean
+                        type: object
+                      loadBalancerSourceRanges:
+                        items:
+                          type: string
+                        type: array
+                      type:
+                        default: ClusterIP
+                        enum:
+                        - ClusterIP
+                        - NodePort
+                        - LoadBalancer
+                        type: string
+                    type: object
+                type: object
+              storage:
+                description: StorageSpec is the claim of each server.
+                properties:
+                  accessModes:
+                    default:
+                    - ReadWriteOnce
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                  className:
+                    type: string
+                  size:
+                    description: |-
+                      Size has no default: a database that fills its volume stops. It cannot
+                      be lowered; growing a claim is not done by the operator (K4).
+                    maxLength: 16
+                    pattern: ^[1-9][0-9]*(Mi|Gi|Ti)$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: storage.size cannot be lowered
+                      rule: quantity(self).compareTo(quantity(oldSelf)) >= 0
+                required:
+                - size
+                type: object
+              tls:
+                default: {}
+                description: TLSSpec says where the REST certificate comes from (design
+                  8.3).
+                properties:
+                  extraDnsNames:
+                    description: ExtraDNSNames are added to the certificate.
+                    items:
+                      type: string
+                    type: array
+                  issuerRef:
+                    description: IssuerRef names the cert-manager issuer (mode certManager).
+                    properties:
+                      group:
+                        type: string
+                      kind:
+                        type: string
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  mode:
+                    default: operator
+                    enum:
+                    - operator
+                    - certManager
+                    - secret
+                    type: string
+                  secretName:
+                    description: SecretName names the Secret with the certificate
+                      (mode secret).
+                    type: string
+                type: object
+              update:
+                default: {}
+                description: 'UpdateSpec is the staged update (K-m: no automatic mode).'
+                properties:
+                  approve:
+                    default: {}
+                    description: |-
+                      Approve is the person's approval of the staged revision with the
+                      confirmations that phase 19's run asks for. The operator passes them
+                      through unchanged and never supplies one (K8, A4).
+                    properties:
+                      acceptVisibilityGap:
+                        default: false
+                        description: AcceptVisibilityGap is the confirmation of the
+                          visibility gap.
+                        type: boolean
+                      acceptedOutages:
+                        description: AcceptedOutages lists the groups whose outage
+                          the administrator accepted.
+                        items:
+                          type: string
+                        type: array
+                      backupConfirmed:
+                        default: false
+                        description: |-
+                          BackupConfirmed is the administrator's confirmation that a backup exists
+                          and is restorable.
+                        type: boolean
+                      imageDigest:
+                        description: ImageDigest is the digest of the target image;
+                          a tag alone is refused (A3).
+                        pattern: ^(sha256:[0-9a-f]{64})?$
+                        type: string
+                      revision:
+                        default: 0
+                        description: Revision names the staged revision that is approved;
+                          0 approves nothing.
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      typedVersion:
+                        description: TypedVersion is the target version typed by the
+                          administrator.
+                        type: string
+                    type: object
+                  imageCheck:
+                    default: Manual
+                    description: |-
+                      ImageCheck is Manual (the guide gives the command) or Pod (the operator
+                      runs a short-lived pod per node).
+                    enum:
+                    - Manual
+                    - Pod
+                    type: string
+                type: object
+              version:
+                description: |-
+                  Version is the KingresDB version; the image is
+                  <repository>:<version>-pg<major>.
+                pattern: ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$
+                type: string
+            required:
+            - postgresMajor
+            - resources
+            - servers
+            - storage
+            - version
+            type: object
+            x-kubernetes-validations:
+            - message: tls.issuerRef.name is required with tls.mode certManager
+              rule: '!has(self.tls) || !has(self.tls.mode) || self.tls.mode != ''certManager''
+                || (has(self.tls.issuerRef) && has(self.tls.issuerRef.name) && size(self.tls.issuerRef.name)
+                > 0)'
+            - message: 'the preset generic enforces no source range: use nginx or
+                traefik, or set sourceRangesEnforcedExternally to say that you enforce
+                them outside the operator'
+              rule: '!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress)
+                || !self.services.console.ingress.enabled || (has(self.services.console.ingress.preset)
+                && self.services.console.ingress.preset != ''generic'') || (has(self.services.console.ingress.sourceRangesEnforcedExternally)
+                && self.services.console.ingress.sourceRangesEnforcedExternally)'
+            - message: 'servers: 2 cannot survive the loss of one server; use 3, or
+                set acceptTwoServers'
+              rule: self.servers != 2 || (has(self.acceptTwoServers) && self.acceptTwoServers)
+            - message: the console Ingress needs allowedSourceRanges
+              rule: '!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress)
+                || !self.services.console.ingress.enabled || (has(self.services.console.ingress.allowedSourceRanges)
+                && size(self.services.console.ingress.allowedSourceRanges) > 0)'
+            - message: the console Ingress needs trustedProxyRanges
+              rule: '!has(self.services) || !has(self.services.console) || !has(self.services.console.ingress)
+                || !self.services.console.ingress.enabled || (has(self.services.console.ingress.trustedProxyRanges)
+                && size(self.services.console.ingress.trustedProxyRanges) > 0)'
+            - message: resources.memory is below 1 GiB x (1 + standbysPerGroup)
+              rule: 'int(self.resources.memory.substring(0, size(self.resources.memory)
+                - 2)) * (self.resources.memory.endsWith(''Ti'') ? 1048576 : (self.resources.memory.endsWith(''Gi'')
+                ? 1024 : 1)) >= 1024 * (1 + (has(self.replication) && has(self.replication.standbysPerGroup)
+                ? self.replication.standbysPerGroup : 1))'
+          status:
+            description: KingresClusterStatus is the observed state.
+            properties:
+              alerts:
+                description: AlertsStatus counts the alerts of kingresd.
+                properties:
+                  critical:
+                    format: int32
+                    type: integer
+                  warning:
+                    format: int32
+                    type: integer
+                required:
+                - critical
+                - warning
+                type: object
+              autoFailover:
+                description: AutoFailoverStatus is the cluster's setting as read from
+                  kingresd.
+                properties:
+                  enabled:
+                    type: boolean
+                type: object
+              certificateExpiresAt:
+                format: date-time
+                type: string
+              clusterId:
+                description: ClusterID is the UUID of the cluster once formed.
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              formation:
+                description: FormationStatus mirrors the phase of the formation record
+                  (13.4).
+                properties:
+                  phase:
+                    enum:
+                    - ""
+                    - Initiating
+                    - Initialised
+                    - Complete
+                    type: string
+                type: object
+              observedGeneration:
+                format: int64
+                type: integer
+              operatorPasswordRotation:
+                description: |-
+                  OrphanedVolumes lists the claims of removed servers; a person deletes
+                  them (K4).
+                  OperatorPasswordRotation is the value of spec.auth.rotateOperatorPassword that was
+                  last carried out.
+                format: int64
+                type: integer
+              orphanedVolumes:
+                items:
+                  type: string
+                type: array
+              phase:
+                enum:
+                - Forming
+                - Ready
+                - Degraded
+                - Updating
+                - Scaling
+                - Blocked
+                type: string
+              scale:
+                description: ScaleStatus is a scale-down in progress.
+                properties:
+                  phase:
+                    type: string
+                  server:
+                    type: string
+                  taskId:
+                    format: int64
+                    type: integer
+                type: object
+              servers:
+                items:
+                  description: |-
+                    ServerStatus is one server; the state is kingresd's, the pod's own condition
+                    is separate because a NotReady pod is not a dead server (8.2).
+                  properties:
+                    managerLeader:
+                      type: boolean
+                    name:
+                      type: string
+                    pod:
+                      enum:
+                      - Ready
+                      - NotReady
+                      - Missing
+                      type: string
+                    serverId:
+                      type: string
+                    state:
+                      type: string
+                    version:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              update:
+                description: UpdateStatus is the staged update.
+                properties:
+                  awaitingServer:
+                    type: string
+                  phase:
+                    type: string
+                  revision:
+                    format: int64
+                    type: integer
+                  target:
+                    type: string
+                type: object
+              version:
+                description: Version is the KingresDB version that all servers run.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: 'the name is too long: the server id <name>-<n>.kingres-hl.<namespace>.svc
+            may not exceed 63 characters'
+          rule: self.metadata.name.size() + string(self.spec.servers - 1).size() <=
+            45
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+# Source: kingres-operator/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kingres-operator
+  namespace: kingres-system
+  labels:
+    app.kubernetes.io/name: kingres-operator
+    app.kubernetes.io/instance: "kop"
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-operator-0.3.0"
+rules:
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters"]
+    resourceNames: ["kdb"]
+    verbs: ["update", "patch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters/status"]
+    resourceNames: ["kdb"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters/finalizers"]
+    resourceNames: ["kdb"]
+    verbs: ["update"]
+  # The finalizer deletes the StatefulSet by name (its pods go with it); it never deletes a claim (K4).
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["kdb"]
+    verbs: ["update", "patch", "delete"]
+  # Read only: the operator deletes no pod and creates none in this version (an update run
+  # of phase 19 will need pods delete, and the chart will grant it then).
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["kdb-client","kdb-console","kingres-hl"]
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["kdb-ca","kdb-formation-record"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["kdb"]
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    resourceNames: ["kdb"]
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: ["kdb"]
+    verbs: ["update", "patch", "delete"]
+  # Secrets: by name only, no list and no watch. create cannot be limited by name.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["kdb-admin-bootstrap","kdb-ca-bundle","kdb-formation","kdb-metrics","kdb-operator","kdb-rest-ca","kdb-rest-tls"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["kdb-ca-bundle","kdb-operator","kdb-rest-ca","kdb-rest-tls"]
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["kdb-admin-bootstrap"]
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  # Leader election.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["kingres-operator.db.kingresdb.com"]
+    verbs: ["get", "update"]
+---
+# Source: kingres-operator/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kingres-operator
+  namespace: kingres-system
+  labels:
+    app.kubernetes.io/name: kingres-operator
+    app.kubernetes.io/instance: "kop"
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-operator-0.3.0"
+subjects:
+  - kind: ServiceAccount
+    name: kingres-operator
+    namespace: kingres-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kingres-operator
+---
+# Source: kingres-operator/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kingres-operator
+  namespace: kingres-system
+  labels:
+    app.kubernetes.io/name: kingres-operator
+    app.kubernetes.io/instance: "kop"
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-operator-0.3.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kingres-operator
+      app.kubernetes.io/instance: "kop"
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kingres-operator
+        app.kubernetes.io/instance: "kop"
+        app.kubernetes.io/part-of: kingresdb
+        app.kubernetes.io/managed-by: "Helm"
+        helm.sh/chart: "kingres-operator-0.3.0"
+    spec:
+      serviceAccountName: kingres-operator
+      # The operator calls the Kubernetes API.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: "kingres/operator:0.3.0"
+          imagePullPolicy: IfNotPresent
+          args:
+            - manager
+            - --leader-elect=true
+            - --leader-election-namespace=kingres-system
+            - --operator-namespace=kingres-system
+            - --watch-namespaces=kingres-system
+            - --metrics-bind-address=:8080
+            - --health-probe-bind-address=:8081
+          ports:
+            - {name: metrics, containerPort: 8080, protocol: TCP}
+            - {name: health, containerPort: 8081, protocol: TCP}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 5
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# Source: kingres-operator/templates/crd.yaml
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co

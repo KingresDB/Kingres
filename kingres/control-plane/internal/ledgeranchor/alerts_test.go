@@ -96,8 +96,7 @@ func TestAnAnchorThatIsBehindIsWarnedThenCriticalAndClearedByAnAnchor(t *testing
 func TestAFailedRecordRaisesAnAlertThatARetryClears(t *testing.T) {
 	e, id := oneRecord(t)
 	e.s3.noLock = true
-	_ = e.runSubmit()
-	_ = e.runMonitor()
+	e.failUntilAlerted()
 	if e.alerts.severity(AlertFailed, "target:1") != "critical" {
 		t.Fatalf("alerts: %s", e.alerts.all())
 	}
@@ -119,8 +118,7 @@ func TestAFailedRecordRaisesAnAlertThatARetryClears(t *testing.T) {
 	// failing again and deleting the target
 	e.s3.noLock = true
 	e.s3.objects = map[string][]*fakeVersion{}
-	_ = e.runSubmit()
-	_ = e.runMonitor()
+	e.failUntilAlerted()
 	if e.alerts.severity(AlertFailed, "target:1") == "" {
 		t.Fatalf("not raised again: %s", e.alerts.all())
 	}
@@ -273,5 +271,20 @@ func TestNoCredentialAppearsAnywhereInTheLifeOfASealedTarget(t *testing.T) {
 	}
 	if e.row(e.rows()[0].ID).State != anchor.StateAnchored {
 		t.Errorf("the record did not end anchored: %+v", e.rows()[0])
+	}
+}
+
+// failUntilAlerted runs the submit and the monitor job until the failed-record alert is open. One pass is enough when the store answers, but a
+// transport failure of a loaded host (a cut connection, a timeout) is a retryable error by design: the record then waits for its backoff, which the
+// test clock is advanced past, and the next pass fails it for good with the same code. Bounded: after 10 rounds the caller's check reports.
+func (e *env) failUntilAlerted() {
+	e.t.Helper()
+	for i := 0; i < 10; i++ {
+		_ = e.runSubmit()
+		_ = e.runMonitor()
+		if e.alerts.severity(AlertFailed, "target:1") != "" {
+			return
+		}
+		e.clock.Advance(30 * time.Minute)
 	}
 }

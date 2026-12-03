@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+postgresMajor: 19
+resources:
+  memory: 8Gi
+storage:
+  size: 100Gi
+auth:
+  existingSecret: kdb
+tls:
+  existingSecret: kdb-rest-tls
+ingress:
+  console:
+    enabled: true
+    className: traefik
+    host: kingres.example.com
+    tls: {secretName: kingres-ingress-tls}
+    preset: traefik
+    verifyBackend: true
+    traefik:
+      serversTransport: kingres-kingres@kubernetescrd
+    allowedSourceRanges: [192.0.2.0/24]
+    trustedProxyRanges: [10.42.0.0/16]
+    controllerSelector:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}

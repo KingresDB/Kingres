@@ -23,8 +23,12 @@ import {
   diffRules,
   evaluateAccess,
   formatList,
+  formatOptions,
+  hasOptions,
+  isExternalMethod,
   isUnchanged,
   parseList,
+  parseOptions,
 } from '@/lib/network-rules'
 import { useSessionStore } from '@/stores/session'
 import type { NetworkAccessRule } from '@/api/types'
@@ -39,6 +43,8 @@ interface EditableRule {
   users: string
   address: string
   method: NetworkAccessRule['method']
+  /** The options of a gss or ldap rule as JSON text (contract 0.40.0). */
+  options: string
   comment: string
   /** The rule as the server has it; fields that were not edited are sent back untouched. */
   original: NetworkAccessRule | null
@@ -62,6 +68,7 @@ function load(): void {
     users: formatList(r.users),
     address: r.address,
     method: r.method,
+    options: formatOptions(r.options),
     comment: r.comment ?? '',
     original: r,
   }))
@@ -79,16 +86,29 @@ watch(
 /** The rule list the form describes. A field that was not edited keeps the server's exact value. */
 function toRule(r: EditableRule): NetworkAccessRule {
   const o = r.original
+  const parsed = hasOptions(r.method) ? parseOptions(r.options) : null
+  const options = parsed && parsed.ok ? parsed.value : undefined
   return {
     type: r.type,
     databases: o && r.databases === formatList(o.databases) ? o.databases : parseList(r.databases),
     users: o && r.users === formatList(o.users) ? o.users : parseList(r.users),
     address: r.address,
     method: r.method,
+    ...(options ? { options } : {}),
     comment: o && r.comment === (o.comment ?? '') ? (o.comment ?? null) : r.comment || null,
   }
 }
 const edited = computed(() => rules.value.map(toRule))
+/** The text of each options field that is not one JSON object (the review is blocked until it is). */
+const optionErrors = computed(() =>
+  rules.value.map((r) => {
+    const p = hasOptions(r.method) ? parseOptions(r.options) : null
+    return p && !p.ok ? p.error : ''
+  }),
+)
+const hasOptionError = computed(() => optionErrors.value.some((e) => e !== ''))
+/** True when a rule uses a method that authenticates outside (the roles need externalAuth, and the console does not use it). */
+const usesExternal = computed(() => rules.value.some((r) => isExternalMethod(r.method)))
 
 function addRule(): void {
   dirty.value = true
@@ -98,6 +118,7 @@ function addRule(): void {
     users: 'all',
     address: '',
     method: 'scram-sha-256',
+    options: '',
     comment: '',
     original: null,
   })
@@ -276,6 +297,7 @@ const start = () => {
                   <option value="host">host</option>
                   <option value="hostssl">hostssl</option>
                   <option value="hostnossl">hostnossl</option>
+                  <option value="hostgssenc">hostgssenc (GSSAPI-encrypted, gss only)</option>
                 </select>
               </td>
               <td>
@@ -303,7 +325,22 @@ const start = () => {
                   <option value="scram-sha-256">scram-sha-256</option>
                   <option value="cert">cert (client certificate)</option>
                   <option value="reject">reject</option>
+                  <option value="gss">gss (Kerberos)</option>
+                  <option value="ldap">ldap</option>
+                  <option value="pam">pam</option>
                 </select>
+                <template v-if="hasOptions(r.method)">
+                  <input
+                    v-model="r.options"
+                    class="input mono"
+                    :aria-label="`Rule ${i + 1} options (JSON)`"
+                    :aria-invalid="optionErrors[i] ? 'true' : undefined"
+                    placeholder='{"includeRealm": false, "krbRealm": "EXAMPLE.ORG"}'
+                  />
+                  <span v-if="optionErrors[i]" class="error" role="alert">{{
+                    optionErrors[i]
+                  }}</span>
+                </template>
               </td>
               <td>
                 <input v-model="r.comment" class="input" :aria-label="`Rule ${i + 1} comment`" />
@@ -331,12 +368,20 @@ const start = () => {
         or a quote in double quotes.
       </p>
 
+      <p v-if="usesExternal" class="hint muted">
+        The methods <code>gss</code>, <code>ldap</code> and <code>pam</code> authenticate outside
+        the database. A role that uses them is made with “authenticated by an external method” and
+        cannot sign in to this console, which signs in with a password. The password of
+        <code>ldap</code> and <code>pam</code> reaches the server in clear text, so their rules need
+        <code>hostssl</code>. A server that was built without a method refuses the users of its
+        rules.
+      </p>
       <div class="row">
         <button type="button" class="btn" @click="addRule">Add rule</button>
         <GateButton
           op="replaceNetworkAccess"
           variant="primary"
-          :disabled="!dirty"
+          :disabled="!dirty || hasOptionError"
           @click="openReview"
           >Review and apply</GateButton
         >

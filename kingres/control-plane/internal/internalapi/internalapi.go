@@ -107,11 +107,23 @@ var Calls = map[string]Policy{
 	"POST /instance/trust":    LeaderOrJoining,
 	"POST /pki/install":       LeaderOrJoining,
 	"POST /peers":             LeaderOrJoining,
+	// A server that started asks the others to look up its address again (K21-C3, only used on Kubernetes).
+	"POST /peers/refresh":     AnyPeer,
 	"POST /globals/apply":     LeaderOrJoining,
 	"POST /node/finish":       LeaderOrJoining,
 	"POST /node/reset":        LeaderOrJoining,
 	"POST /apply":             LeaderOnly,
 	"POST /preload/instances": LeaderOnly,
+	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
+	"POST /host/facts": LeaderOnly,
+	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
+	// generations of another and fetches a slot from a holder (a server that joins or comes back brings itself up to date by generation). The body of a call that
+	// carries a slot holds the password and is never logged.
+	"POST /secret/state":   AnyPeer,
+	"POST /secret/fetch":   AnyPeer,
+	"POST /secret/install": LeaderOnly,
+	"POST /secret/promote": LeaderOnly,
+	"POST /secret/delete":  LeaderOnly,
 
 	// Warm-up (phase 20, internal-api.md, "Warm-up"): all from the leader, each acting on the callee's own instances only.
 	"POST /warmup/inspect":          LeaderOnly,
@@ -245,7 +257,8 @@ var handled = map[string]bool{
 	"POST /leave-cluster": true, "POST /leave-status": true,
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
-	"POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true,
+	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
+	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,

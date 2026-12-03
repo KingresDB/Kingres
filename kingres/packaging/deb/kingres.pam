@@ -1,0 +1,5 @@
+# /etc/pam.d/kingres: the PAM service of the "pam" authentication method of the network rules of KingresDB (the rule always names the service "kingres").
+# The package ships it denying everything (PostgreSQL calls pam_authenticate and then pam_acct_mgmt, so both stacks are given). To use PAM, replace the two lines
+# by the stack of your site, as root, on each server; kingresd cannot write this directory. An upgrade keeps your changes.
+auth     required pam_deny.so
+account  required pam_deny.so

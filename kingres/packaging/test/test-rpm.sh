@@ -203,6 +203,8 @@ check "nothing but release key files is in the key directory" sh_ \
 check_eq "the server is that PostgreSQL" "postgres (PostgreSQL) ${pg_version}" "$(x /opt/kingres/bin/postgres --version)"
 check_eq "the build time of the package is the SOURCE_DATE_EPOCH of the build (the commit time)" "$(x sed -n 's/^SOURCE_DATE_EPOCH: //p' /opt/kingres/share/BUILD-INFO)" "$(x rpm -q --qf '%{BUILDTIME}' "${pkg}")"
 check_eq "the build host in the package is the fixed name" kingres-build "$(x rpm -q --qf '%{BUILDHOST}' "${pkg}")"
+check "the package requires the libraries of the three authentication methods (found by rpm from the programs)" \
+    bash -c 'r="$1"; grep -q "^libldap" <<<"$r" && grep -q "^libgssapi_krb5" <<<"$r" && grep -q "^libpam" <<<"$r"' _ "$(x rpm -q --requires "${pkg}")"
 check_eq "the server's major is the one in the package name" "${major}" \
     "$(x /opt/kingres/bin/postgres --version | sed -n 's/^postgres (PostgreSQL) \([0-9][0-9]*\).*/\1/p')"
 check_eq "system user (uid below 1000, nologin)" "yes ${nologin} /var/lib/kingres" \
@@ -277,6 +279,7 @@ check "rpm -V finds nothing changed in the package's files (the data directory a
 note "every KingresDB extension is installed, and a throw-away server of the package creates them"
 check_extension_files "package" docker exec "${name}"
 check_licence_files "package" docker exec "${name}"
+check_auth_build "package" docker exec "${name}"
 check "the licence files are marked as licence files by rpm" sh_ "rpm -qL ${pkg} | grep -qx /usr/share/doc/kingres/AGPL-3.0.txt && rpm -qL ${pkg} | grep -qx /usr/share/doc/kingres/copyright"
 check "the copyright file covers README.rpm" sh_ "grep -q 'usr/share/doc/kingres/README.rpm' /usr/share/doc/kingres/copyright"
 case "${target}" in el9) readme_title="RHEL 9 family" ;; el10) readme_title="RHEL 10 family" ;; fc*) readme_title="Fedora ${target#fc}" ;; *) readme_title="${target}" ;; esac

@@ -187,9 +187,18 @@ func defaultRules() []api.NetworkAccessRule {
 func HBARules(rules []api.NetworkAccessRule) []instance.HBARule {
 	out := make([]instance.HBARule, len(rules))
 	for i, r := range rules {
-		out[i] = instance.HBARule{Type: r.Type, Databases: r.Databases, Users: r.Users, Address: r.Address, Method: r.Method}
+		out[i] = instance.HBARule{Type: r.Type, Databases: r.Databases, Users: r.Users, Address: r.Address, Method: r.Method, Options: hbaOptions(r.Options)}
 	}
 	return out
+}
+
+// hbaOptions converts the options of a rule of the contract (nil: none).
+func hbaOptions(o *api.NetworkRuleOptions) *instance.HBAOptions {
+	if o == nil {
+		return nil
+	}
+	return &instance.HBAOptions{IncludeRealm: o.IncludeRealm, KrbRealm: o.KrbRealm, Map: o.Map, Scheme: o.Scheme, Servers: o.Servers, Port: o.Port, StartTLS: o.StartTLS,
+		Prefix: o.Prefix, Suffix: o.Suffix, BaseDN: o.BaseDN, SearchAttribute: o.SearchAttribute, SearchFilter: o.SearchFilter, BindDN: o.BindDN, BindPasswordRef: o.BindPasswordRef}
 }
 
 // PKIDir is the directory of the certificate authority and the server key.

@@ -325,6 +325,14 @@ func (m *Manager) AddServer(ctx context.Context, actor string, req api.AddServer
 		m.discardPending(context.WithoutCancel(ctx), prep.ServerID)
 		return task.Task{}, m.bootstrapProblem(err, req.Address, "installing the certificate on the new server")
 	}
+	// The new server must have the packages and the authentication methods that the cluster uses (design 3.6 item 2); the check needs its certificate, so it
+	// comes after the install.
+	if m.Ops != nil {
+		if perr := m.Ops.PreflightServer(ctx, prep.ServerID); perr != nil {
+			m.discardPending(context.WithoutCancel(ctx), prep.ServerID)
+			return task.Task{}, perr
+		}
+	}
 	t, err := m.startAdd(ctx, actor, addInput{ServerID: prep.ServerID, InternalAddress: internal, PGPort: prep.PGPort,
 		Fingerprint: seen, Pinned: pin != "", Via: "addServer"})
 	if err != nil {

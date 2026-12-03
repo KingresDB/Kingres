@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+postgresMajor: 18
+resources:
+  memory: 8Gi
+storage:
+  size: 100Gi
+auth:
+  existingSecret: kdb
+tls:
+  existingSecret: kdb-rest-tls
+clientEntryPoint:
+  enabled: true
+service:
+  console:
+    type: LoadBalancer
+    loadBalancerSourceRanges: [10.0.0.0/8]
+networkPolicy:
+  clientSelectors:
+    - podSelector: {matchLabels: {app: web}}
+ingress:
+  console:
+    enabled: true
+    className: nginx
+    host: kingres.example.com
+    tls: {secretName: kingres-ingress-tls}
+    preset: nginx
+    verifyBackend: true
+    verifyBackendCaSecret: kingres-ca-bundle
+    allowedSourceRanges: [192.0.2.0/24]
+    trustedProxyRanges: [10.42.0.0/16]
+    controllerSelector:
+      namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+      podSelector: {matchLabels: {app.kubernetes.io/name: ingress-nginx}}

@@ -81,6 +81,8 @@ var leaderBoundReads = map[string]bool{
 	// Warm-up (phase 20): the settings, the policies and the runs are in the leader's system database, and the reports and the WAL state are read by the leader from the servers.
 	"getWarmup": true, "getWarmupSettings": true, "getWarmupReport": true, "listWarmupDatabases": true, "listWarmTables": true, "getWarmPolicy": true,
 	"listWarmupRuns": true, "getWarmupRun": true, "getAutoPrewarm": true, "getHostReport": true, "getWalDirectory": true,
+	// The records of the stored LDAP bind passwords (phase 16) are rows of the leader's system database: another server has none of them and would answer 404 for a reference that exists.
+	"listLdapBindSecrets": true, "getLdapBindSecretStatus": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating
@@ -143,7 +145,7 @@ func (s *Server) tryForward(c *call, w http.ResponseWriter, r *http.Request) (bo
 		if err != nil {
 			s.log.Warn("manager leader unknown", "request_id", stateOf(r).id, "error", err)
 		}
-		return true, problem.New(problem.ServiceUnavailable, "The manager leader is not known; the cluster cannot change now.").WithRetryAfter(5)
+		return true, problem.New(problem.ServiceUnavailable, "The manager leader is not known; this request needs the leader. Try again in a few seconds.").WithRetryAfter(5)
 	}
 	if self {
 		return false, nil
@@ -182,7 +184,7 @@ func (s *Server) tryForward(c *call, w http.ResponseWriter, r *http.Request) (bo
 	if err != nil {
 		s.log.Warn("forwarding to the manager leader failed", "request_id", stateOf(r).id, "leader", leaderID, "error", err)
 		c.details = map[string]any{"forwardedTo": leaderID}
-		return true, problem.New(problem.ServiceUnavailable, "The manager leader cannot be reached; the cluster cannot change now.").WithRetryAfter(5)
+		return true, problem.New(problem.ServiceUnavailable, "The manager leader cannot be reached; this request needs the leader. Try again in a few seconds.").WithRetryAfter(5)
 	}
 	// The leader audited the operation; this server must not do it again.
 	c.audit = false

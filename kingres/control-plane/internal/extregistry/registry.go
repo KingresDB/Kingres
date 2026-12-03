@@ -235,6 +235,35 @@ type Entry struct {
 	Contrib       bool          `yaml:"contrib" json:"contrib"`
 	TestedVersion string        `yaml:"testedVersion" json:"testedVersion"`
 	Files         []BundledFile `yaml:"files" json:"files"`
+	// Package is the optional package (plpython, plperl) that carries the files of the entry, for the console and for the refusal text; empty is the main
+	// package. The files of such an entry are not listed with digests (they differ by platform): the package check finds the extension unavailable on a server
+	// without the package, and the package set comparison checks that the servers run the same build (phase 16, section 4.4).
+	Package string `yaml:"package,omitempty" json:"package,omitempty"`
+	// UntrustedLanguage marks an untrusted procedural language: only kingres_admin may switch it on, with a confirmation and a reason, and the install runs as
+	// the service role. RevokePublicUsage makes the install revoke USAGE of the language from PUBLIC in every database (the trusted plperl).
+	UntrustedLanguage bool `yaml:"untrustedLanguage,omitempty" json:"untrustedLanguage,omitempty"`
+	RevokePublicUsage bool `yaml:"revokePublicUsage,omitempty" json:"revokePublicUsage,omitempty"`
+}
+
+// OptionalPackages are the optional packages that an entry may name.
+var OptionalPackages = []string{"plpython", "plperl"}
+
+// UntrustedLanguageText is the identifier of the confirmation text of an untrusted language (the value of acknowledgeUntrustedLanguage). The words of
+// the text are the console's and the guide's; the identifier makes a script confirm the same words.
+const UntrustedLanguageText = "untrusted-language-v1"
+
+// PublicUsageText is the identifier of the confirmation text of a trusted language whose USAGE is granted to PUBLIC when it is created (plperl).
+const PublicUsageText = "public-usage-language-v1"
+
+// NeedsLanguageConfirmation is the identifier of the confirmation text that an install of the entry needs, "" for an entry that needs none.
+func (e Entry) NeedsLanguageConfirmation() string {
+	switch {
+	case e.UntrustedLanguage:
+		return UntrustedLanguageText
+	case e.RevokePublicUsage:
+		return PublicUsageText
+	}
+	return ""
 }
 
 // IsVerified reports whether the matrix of the entry has passed (the default is true when the file does not say).
@@ -330,6 +359,21 @@ func Validate(f File) []string {
 			if !featureKnown(ft) {
 				add("%s: feature %q is unknown", w, ft)
 			}
+		}
+		if e.Package != "" {
+			ok := false
+			for _, p := range OptionalPackages {
+				ok = ok || p == e.Package
+			}
+			if !ok || e.Status == StatusRefused {
+				add("%s: package %q is not an optional package of a supported entry", w, e.Package)
+			}
+		}
+		if e.UntrustedLanguage && (e.TrustedOK || e.Package == "" || e.Status != StatusSupported) {
+			add("%s: an untrusted language is a supported entry that is not trustedOk and names its package", w)
+		}
+		if e.RevokePublicUsage && e.Package == "" {
+			add("%s: revokePublicUsage belongs to a language of an optional package", w)
 		}
 		// A trusted extension is made by a role that is not a superuser (a database owner, a role with CREATE on the database); the locks of an entry lock features of
 		// the whole database for the cluster, so only a superuser may make one that locks (review of phase 15, L6).

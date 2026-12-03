@@ -15,11 +15,12 @@ import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
+import { ldapSecretHandlers } from './ldapsecrets'
 import { upgradeHandlers } from './upgrade'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
-import type { OperationId } from '@/api/operations.generated'
+import { operations, type OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
 import {
   accepted,
@@ -1413,6 +1414,7 @@ export function createHandlers(): HttpHandler[] {
     ...importHandlers(),
     ...extensionHandlers(),
     ...warmupHandlers(),
+    ...ldapSecretHandlers(),
     ...upgradeHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
@@ -1971,6 +1973,26 @@ export function createHandlers(): HttpHandler[] {
         throw problem('failover_needs_decision', decision.message, decisionExtra(plan))
       return accepted(startFailoverRun(s, { serverId: rec.id, mode, req, plan, trigger: 'manual' }))
     },
+    getServerPackages: (c) =>
+      ok({
+        items: c.s.servers.map((x) => ({
+          serverId: x.id,
+          buildOptions: {
+            gssapi: true,
+            ldap: true,
+            pam: true,
+            plpython: false,
+            plperl: false,
+            jit: false,
+          },
+          packages: [],
+          keytab: { state: 'missing', path: '/etc/kingres/krb5.keytab' },
+          pamService: { state: 'default', path: '/etc/pam.d/kingres' },
+          ldapTls: { verified: true, request: 'demand', source: 'default' },
+        })),
+        requiredPackages: [],
+        differs: false,
+      }),
     listServerGroups: (c) =>
       ok({
         items: c.s.serverGroups.map((g) => ({
@@ -3371,9 +3393,11 @@ export function createHandlers(): HttpHandler[] {
     },
   }
 
-  return (Object.entries(withFeatureLocks(h)) as [OperationId, Handler][]).map(([id, fn]) =>
-    register(id, fn),
-  )
+  // A literal segment wins over a parameter, as in the router of kingresd: /servers/packages is not the server named "packages".
+  const params = (id: OperationId) => (operations[id].path.match(/{/g) ?? []).length
+  return (Object.entries(withFeatureLocks(h)) as [OperationId, Handler][])
+    .sort(([a], [b]) => params(a) - params(b))
+    .map(([id, fn]) => register(id, fn))
 }
 
 // Re-exported for tests that want to inspect derived data without going through HTTP.

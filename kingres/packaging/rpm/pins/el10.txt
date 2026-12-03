@@ -1,6 +1,7 @@
 # The pinned packages of the RPM builder of el10: every package of the finished builder, name-epoch:version-release.arch.
 # Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-11-30 in a fresh container of the base image of rpm/targets.txt.
 # minor: 10.3
+# 2026-12-03: phase 16 added openldap-devel, krb5-devel and pam-devel with their dependencies; every other pin is as before except the packages that those three need at their own version (listed in the worklog).
 almalinux-gpg-keys-0:10.3-15.el10.x86_64
 almalinux-release-0:10.3-15.el10.x86_64
 almalinux-repos-0:10.3-15.el10.x86_64
@@ -96,7 +97,7 @@ kernel-headers-0:6.12.0-264.21.1.el10_3.x86_64
 kernel-srpm-macros-0:1.0-29.el10.noarch
 keyutils-0:1.6.3-5.el10.x86_64
 keyutils-libs-0:1.6.3-5.el10.x86_64
-krb5-libs-0:1.21.3-11.el10.x86_64
+krb5-libs-0:1.21.3-11.el10_3.2.x86_64
 less-0:661-3.el10.x86_64
 libacl-0:2.4.0-2.el10.x86_64
 libappstream-glib-0:0.8.3-3.el10.x86_64
@@ -483,3 +484,17 @@ zip-0:3.0-45.el10.x86_64
 zlib-ng-compat-0:2.2.3-3.el10_1.x86_64
 zlib-ng-compat-devel-0:2.2.3-3.el10_1.x86_64
 zstd-0:1.5.5-9.el10.x86_64
+cyrus-sasl-0:2.1.28-30.el10_2.x86_64
+cyrus-sasl-devel-0:2.1.28-30.el10_2.x86_64
+keyutils-libs-devel-0:1.6.3-5.el10.x86_64
+krb5-devel-0:1.21.3-11.el10_3.2.x86_64
+libcom_err-devel-0:1.47.1-5.el10.x86_64
+libkadm5-0:1.21.3-11.el10_3.2.x86_64
+libselinux-devel-0:3.11-2.el10.x86_64
+libsepol-devel-0:3.11-2.el10.x86_64
+libverto-devel-0:0.3.2-10.el10.x86_64
+openldap-devel-0:2.6.13-1.el10.x86_64
+pam-devel-0:1.6.1-11.el10.x86_64
+pcre2-devel-0:10.44-1.5.el10_2.x86_64
+pcre2-utf16-0:10.44-1.5.el10_2.x86_64
+pcre2-utf32-0:10.44-1.5.el10_2.x86_64

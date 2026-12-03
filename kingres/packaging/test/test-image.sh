@@ -181,6 +181,7 @@ note "every KingresDB extension is installed; licences"
 imgx() { docker run --rm --entrypoint "$1" "${tag}" "${@:2}"; }
 check_extension_files "image" imgx
 check_licence_files "image" imgx
+check_auth_build "image" imgx
 
 note "no secrets baked into the image"
 env_dump="$(docker image inspect "${tag}" --format '{{json .Config.Env}}')"

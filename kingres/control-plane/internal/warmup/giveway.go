@@ -48,6 +48,8 @@ var notMatterKinds = map[string]bool{
 	"memory.run": true, "warmup.install": true,
 	// Phase 19: the fetch of a release only fills the store and has every server verify the files; it installs nothing.
 	"upgrade.fetch": true,
+	// Phase 16: the stored LDAP bind password is a small file on each server and a rewrite of pg_hba.conf; it touches no instance and no buffer.
+	"ldapSecret.stage": true, "ldapSecret.activate": true, "ldapSecret.delete": true,
 }
 
 // futureKinds are the kinds that giveWayKinds names before the contract has them.

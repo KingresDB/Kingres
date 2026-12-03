@@ -1,0 +1,104 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The optional admission policy of the operator (design Th10, section 15.2): a
+ValidatingAdmissionPolicy in CEL, so no webhook and no serving certificate. It
+applies only to what the operator's service account writes, and it refuses a
+StatefulSet whose pod
+  - has a volume of any kind except secret, emptyDir, configMap, downwardAPI,
+    projected and persistentVolumeClaim (so no host path, csi, nfs, ...);
+  - mounts a Secret, by a secret volume or a projected source, that is not one of
+    the Secrets of the listed clusters, or projects a service account token;
+  - reads a Secret by env (secretKeyRef) or envFrom (secretRef) in any container,
+    init container or ephemeral container, which the operator's pods never do;
+  - runs under a service account that is not the one of a listed cluster;
+  - uses the host's network, PID or IPC namespace, a host port, an added
+    capability, or a privileged container (init and ephemeral ones included).
+It narrows a bug of the operator or a stolen token used straight against the API;
+it is not a defence against code that is the operator. What it does not stop:
+imagePullSecrets (they are used by the kubelet to pull, not mounted), the image
+itself, and a pod that reads a Secret through the API with its service account's
+own rights (the service account is pinned, and the pods of a cluster have none).
+Off by default; the person who installs the chart needs the right to create
+cluster-scoped objects. The expressions are evaluated by a Go test (cel-go) against
+sample objects and the real StatefulSet of the operator.
+*/ -}}
+{{- if .Values.admissionPolicy.enabled }}
+{{- $secrets := list -}}
+{{- $accounts := list -}}
+{{- $nss := list .Release.Namespace -}}
+{{- range .Values.managedClusters -}}
+{{- $p := default .name .secretPrefix -}}
+{{- $nss = append $nss (default $.Release.Namespace .namespace) -}}
+{{- $accounts = append $accounts .name -}}
+{{- $secrets = concat $secrets (list (printf "%s-rest-tls" .name) (printf "%s-formation" $p)) -}}
+{{- if .tlsSecretName -}}{{- $secrets = append $secrets .tlsSecretName -}}{{- end -}}
+{{- end -}}
+{{- $secrets = $secrets | uniq | sortAlpha -}}
+{{- $accounts = $accounts | uniq | sortAlpha -}}
+{{- $nss = $nss | uniq | sortAlpha }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kingres-operator-statefulsets
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["statefulsets"]
+  matchConditions:
+    - name: written-by-the-operator
+      expression: {{ printf "request.userInfo.username == %s" (printf "system:serviceaccount:%s:kingres-operator" .Release.Namespace | quote) | quote }}
+  variables:
+    - name: pod
+      expression: "object.spec.template.spec"
+    - name: volumes
+      expression: "has(variables.pod.volumes) ? variables.pod.volumes : []"
+    - name: containers
+      expression: "(has(variables.pod.containers) ? variables.pod.containers : []) + (has(variables.pod.initContainers) ? variables.pod.initContainers : []) + (has(variables.pod.ephemeralContainers) ? variables.pod.ephemeralContainers : [])"
+    - name: secrets
+      expression: {{ $secrets | toJson | quote }}
+    - name: accounts
+      expression: {{ $accounts | toJson | quote }}
+  validations:
+    - expression: "variables.volumes.all(v, has(v.secret) || has(v.emptyDir) || has(v.configMap) || has(v.downwardAPI) || has(v.projected) || has(v.persistentVolumeClaim))"
+      message: "a pod written by the operator may have only secret, emptyDir, configMap, downwardAPI, projected and persistentVolumeClaim volumes (no host path)"
+    - expression: "variables.volumes.all(v, !has(v.secret) || v.secret.secretName in variables.secrets)"
+      message: "the pod may mount only the Secrets of the clusters the operator manages"
+    - expression: "variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) || v.projected.sources.all(s, (!has(s.secret) || s.secret.name in variables.secrets) && !has(s.serviceAccountToken)))"
+      message: "a projected volume may hold only Secrets of the clusters the operator manages and no service account token"
+    - expression: "variables.containers.all(c, !has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef)))"
+      message: "a container may not read a Secret through an environment variable"
+    - expression: "variables.containers.all(c, !has(c.envFrom) || c.envFrom.all(f, !has(f.secretRef)))"
+      message: "a container may not read a Secret through envFrom"
+    - expression: "has(variables.pod.serviceAccountName) && variables.pod.serviceAccountName in variables.accounts"
+      message: "the pod must run under the service account of a cluster the operator manages"
+    - expression: "(!has(variables.pod.hostNetwork) || !variables.pod.hostNetwork) && (!has(variables.pod.hostPID) || !variables.pod.hostPID) && (!has(variables.pod.hostIPC) || !variables.pod.hostIPC)"
+      message: "the pod may not use the host namespaces"
+    - expression: "variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0))"
+      message: "a container may not use a host port"
+    - expression: "variables.containers.all(c, !has(c.securityContext) || ((!has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)))"
+      message: "a container (init and ephemeral ones included) may not be privileged or add capabilities"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kingres-operator-statefulsets
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  policyName: kingres-operator-statefulsets
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ $nss | toJson }}
+{{- end }}

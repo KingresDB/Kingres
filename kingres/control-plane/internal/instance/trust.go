@@ -214,3 +214,20 @@ func (m *Manager) Remove(ctx context.Context, id int) error {
 	}
 	return nil
 }
+
+// The markers around the node rules of pg_hba.conf. The refresh of the addresses of the peers
+// (K21-C3) rewrites whatever lies between them and never matches on an address, so any state of
+// the file, however many times a peer moved, becomes the right one in one pass.
+const (
+	NodesBegin = "# kingres-nodes-begin (kingresd rewrites the rules between these two lines)"
+	NodesEnd   = "# kingres-nodes-end"
+)
+
+// hbaBlock is the node rules between their markers; empty when there are no rules.
+func (t NodeTrust) hbaBlock() string {
+	lines := t.hbaLines()
+	if lines == "" {
+		return ""
+	}
+	return NodesBegin + "\n" + lines + NodesEnd + "\n"
+}

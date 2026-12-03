@@ -267,6 +267,27 @@ check_licence_files() {
 # ended, so that a run never ends without a summary line.
 # It always returns 0: in an EXIT trap under set -e a non-zero return would stop the
 # cleanup that follows it, and the exit status of the script is kept by the shell anyway.
+# check_auth_build LABEL RUNNER...: the server of a package or an image has the three authentication methods of phase 16 (the minimal scope of release 0.3.0, decided
+# 2026-12-03): share/BUILD-OPTIONS says gssapi, ldap and pam are enabled and the languages and JIT are not built, and bin/postgres finds the three libraries. RUNNER runs
+# a command in the installation ("docker exec NAME", or a function for the image). A build without a method must fail here: kingresd would turn every rule of the
+# method into reject.
+check_auth_build() {
+    local label="$1"
+    shift
+    local bo
+    bo="$("$@" cat /opt/kingres/share/BUILD-OPTIONS 2>&1 || true)"
+    check "${label}: BUILD-OPTIONS says gssapi, ldap and pam are enabled" \
+        bash -c 'grep -qx gssapi=enabled <<<"$1" && grep -qx ldap=enabled <<<"$1" && grep -qx pam=enabled <<<"$1"' _ "${bo}"
+    check "${label}: BUILD-OPTIONS says PL/Python, PL/Perl and JIT are not built (they move to a later release)" \
+        bash -c 'grep -qx plpython=disabled <<<"$1" && grep -qx plperl=disabled <<<"$1" && grep -qx llvm=disabled <<<"$1"' _ "${bo}"
+    check "${label}: /etc/pam.d/kingres denies everything until the operator changes it" \
+        bash -c 'grep -Eq "^auth +required +pam_deny.so" <<<"$1" && grep -Eq "^account +required +pam_deny.so" <<<"$1"' _ "$("$@" cat /etc/pam.d/kingres 2>&1 || true)"
+    local libs
+    libs="$("$@" ldd /opt/kingres/bin/postgres 2>&1 || true)"
+    check "${label}: bin/postgres finds libgssapi_krb5, libldap and libpam" \
+        bash -c 'grep -q "libgssapi_krb5.* => /" <<<"$1" && grep -q "libldap.* => /" <<<"$1" && grep -q "libpam\.so.* => /" <<<"$1" && ! grep -q "not found" <<<"$1"' _ "${libs}"
+}
+
 finish_check() {
     local rc=$?
     [ "${summary_printed}" -eq 0 ] || return 0

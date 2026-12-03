@@ -49,13 +49,15 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.2.1 | 2 | 0.37.0 | `preload-standby`: the instances of the preload list (`PreloadInstanceState`) and `resumeTask` (taken at the landing of that branch; the numbers of 0.3.0 and 0.4.0 below are one higher than before) |
 | 0.3.0 | 1 | 0.39.0 | 19 (its 20 operations; the fields `awaitingServer`, `packaging`, `driver`, `approvedBy` that phase 21 asks for belong to the container variant G0, which is not built in 0.3.0) |
 | 0.3.0 | 2 | none (as built: phase 21 changes no contract; 0.39.0 went to phase 19) | 21 (planned, not built: additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
-| 0.3.0 | 3 | 0.40.0 | 16 |
-| 0.3.0 | 4 | 0.41.0 | 20 |
+| 0.3.0 | 3 | 0.40.0 (renumbered on 2026-12-03: phase 16 lands before phase 20) | 16 |
+| 0.3.0 | 4 | 0.41.0 (renumbered on 2026-12-03, was 0.40.0) | 20 |
 | 0.3.0 | 5 | 0.38.0 (taken by landing first; p19 renumbers its own) | `ext-descriptions`: the fields `description` and `extensionConflicts` of the extension catalogue (additive, no operation; taken on 2026-12-02 as the next free number, because 0.42.0 to 0.44.0 are held for release 0.4.0; the numbers are taken in merge order, so at the merge it takes the next free entry of the block and the table is edited, rule 2.1.2) |
 | 0.4.0 | 1 | 0.42.0 | 22 |
 | 0.4.0 | 2 | 0.43.0 | 23 |
 | 0.4.0 | 3 | 0.44.0 | 24 |
 | 0.4.0 | | none | 17 (it changes no contract) |
+
+**Landing order of 0.3.0 (decided 2026-12-03):** phase 19, `ext-descriptions`, phase 16, phase 21, phase 20; so phase 16 is contract 0.40.0 and phase 20 is 0.41.0.
 
 **Migrations of the system database.** Each phase adds the files named; its exclusion rules are a function and a trigger of their own.
 
@@ -182,7 +184,7 @@ Increment 9b of phase 16 ships in 0.3.0 (the owner accepted the stored bind pass
 ### 3.7 Packaging order
 
 1. **Phase 19's helper** (exists on its branch; takes a set, ADR 0046).
-2. **Phase 16's packages** (five packages per platform, the two images per major) after the helper takes a set; increments 1, 2, 4, 6, 9b (code and unit tests), 10 do not wait.
+2. **Phase 16's builds** (scope of 0.3.0 decided on 2026-12-03: the minimal one): GSSAPI, LDAP and PAM on in the main build of every package and image (one package, no split, so it no longer waits for the helper of phase 19 to take a set), the new runtime dependencies and the tests of them. The split into five packages, `kingres-dev`, PL/Python, PL/Perl, JIT, the RPM extension packages and the G1 measurement move to a later release. Increments 4, 6, 9b and 10 (code and unit tests) do not wait.
 3. **Phase 20's unit lines** (`ExecStartPre=+` of `systemd-tmpfiles`, `RequiresMountsFor=/var/lib/kingres/wal`, `/usr/lib/tmpfiles.d/kingres-wal.conf`, the root script for huge pages) go into phase 16's main package; they are on every server of 0.3.0 and give the service no new access.
 4. **Phase 21's images and charts** (`Dockerfile`, `release.sh`, `build-charts.sh`) after phase 16's two image tags exist (`image.variant`), because the chart selects `plain` or `full`.
 5. **Phase 22's helper `kingres-backup`** (0.4.0) is a file of the main package and of both images; it changes no line of the unit.
@@ -373,3 +375,7 @@ What is still open:
 4. **When the ledger function of phase 23 ships.** It ships with the release that calls it, together with the decision L-1 (clone of a database with an empty ledger); that release and decision are not set, and the next `kingres_ledger` version is taken then.
 
 Requirements on other lines of work that are not owner points (section 5): phase 19 (container variant, `backup.restore.cluster` and `transfer.abandon` in `mixed` and in its stop state, the wording of its allow-list, two preflight messages; none of it holds 0.3.0, because with R-P21-4 the operator ships without upgrades if it is late) and phase 8 (gate on its own objects, next free versions at its merge, its migration numbers).
+
+## Decision of 2026-12-03: Kubernetes upgrades in 0.3.0
+
+Phase 19's image variant (G0: `Await image`, `awaitingServer`, `driver: operator`, `approvedBy`, requirements A1 to A4 of the phase 21 design) is not part of 0.3.0, and with it phase 21's update controller. The fallback R-P21-4 applies: 0.3.0 ships the chart and the operator without upgrades; the operator reports `UpgradeUnsupported`; a cluster of pods is upgraded by the manual image-change procedure of [guide/kubernetes.md](../guide/kubernetes.md), which `deploy/test/upgrade/test-upgrade.sh` tests on kind (older and newer image, pods one at a time, the manager leader last, extensions updated in every database). G0 and the operator's update controller are built together for 0.3.1 or 0.4.0. Consequences for the plan: phase 21's tests T7 and T35 leave the 0.3.0 gate; phase 19's console upgrade offers no cluster of pods in 0.3.0.

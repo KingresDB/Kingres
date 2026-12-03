@@ -104,6 +104,17 @@ func partitionMetrics(o *ops.Ops) func(w io.Writer) {
 	}
 }
 
+// addPackageAlertJob adds the job that raises and clears the alerts packageSetDiffers, authMethodUnavailable, kerberosKeytabMissing and ldapTlsUnverified (phase 16) to
+// the scheduler of the manager leader.
+func addPackageAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	return sched.Add(scheduler.Job{Name: "package-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckPackageAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}
+
 // addExtensionAlertJob adds the job that raises and clears the alerts extensionDiffers, extensionUnmanaged and preloadDiffers (phase 15) to the scheduler of the
 // manager leader.
 func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
@@ -112,5 +123,23 @@ func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx c
 	}
 	return sched.Add(scheduler.Job{Name: "extension-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
 		return o.CheckExtensionAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}
+
+// addSecretAlertJobs adds the jobs of the manager leader for the stored LDAP bind password (phase 16): the alert ldapBindSecretStale from the state of every server
+// against the record, and the monitor of the names of the login roles that an ldap rule can match (ldapRoleNameUnsafe, every 60 seconds). The leader also keeps the
+// alert sink that the tasks of the stored password use for the reminder of a deleted reference or a removed server.
+func addSecretAlertJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	o.Alerts = sysAlerts{sys: sys}
+	if err := sched.Add(scheduler.Job{Name: "ldap-secret-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckSecretAlerts(ctx, sysAlerts{sys: sys})
+	}}); err != nil {
+		return err
+	}
+	return sched.Add(scheduler.Job{Name: "ldap-role-names", Every: time.Minute, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckLdapRoleNames(ctx, sysAlerts{sys: sys})
 	}})
 }

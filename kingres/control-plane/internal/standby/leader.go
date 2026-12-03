@@ -58,6 +58,9 @@ type Leader struct {
 	Registrar CatalogRegistrar
 	Audit     func(ctx context.Context, ev audit.Event)
 	Log       *slog.Logger
+	// Preflight, when set, refuses a server that cannot host the standby (it lacks a package or an authentication method that the cluster uses, phase 16); the
+	// reconcile retries later (nil: no check).
+	Preflight func(ctx context.Context, server string) error
 	// Interval is the period of the check (default 10 s).
 	Interval time.Duration
 	// RetryAfter is how long a failed create or rebuild waits before the next try
@@ -779,6 +782,11 @@ func (l *Leader) createStandby(ctx context.Context, env *task.Env, e Entry) erro
 	}
 	if rec.State == stateReady && !rec.NeedsRebuild {
 		return nil // an earlier run finished it
+	}
+	if l.Preflight != nil {
+		if err := l.Preflight(ctx, e.Server); err != nil {
+			return fmt.Errorf("server %s cannot host the standby of shard group %d: %w", e.Server, e.Group, err)
+		}
 	}
 	_ = env.SetDetail(ctx, fmt.Sprintf("Copying the primary of shard group %d to server %s.", e.Group, e.Server))
 	// The primary's server must know the standby (and keep its slot) before the copy starts.

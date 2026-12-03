@@ -6,15 +6,16 @@
 // starts nothing: the dialog gives the reason and the remedy of each blocker. The one blocker that the console can help with is
 // a library that is not preloaded yet: "Add the library (restart needed)" opens the preload change with its restart plan, and
 // the extension is turned on afterwards.
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import AppDialog from '../AppDialog.vue'
 import TaskActionDialog from '../TaskActionDialog.vue'
 import BlockerList from './BlockerList.vue'
 import RestartPlanView from './RestartPlanView.vue'
 import SafeName from '../SafeName.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys } from '@/api/queries'
+import { keys, useExtensionCatalog } from '@/api/queries'
 import { FEATURE_LABEL } from '@/lib/extensions'
+import { languageText } from '@/lib/packages'
 import type { ExtensionSwitchPlan } from '@/api/types'
 
 const props = defineProps<{ database: string; plan: ExtensionSwitchPlan }>()
@@ -33,11 +34,31 @@ const libraryOnly = computed(
     props.plan.restartPlan !== null &&
     props.plan.restartPlan.steps.length > 0,
 )
+// A language (phase 16, contract 0.40.0) is confirmed with its text and a reason, which the request carries and the audit keeps.
+const catalog = useExtensionCatalog()
+const entry = computed(() =>
+  catalog.data.value?.items.find((e) => e.name === props.plan.extensionName),
+)
+const confirmId = computed(() =>
+  turningOn.value ? (entry.value?.untrustedLanguageText ?? null) : null,
+)
+const confirmText = computed(() => languageText(confirmId.value))
+const confirmed = ref(false)
+const reason = ref('')
+const reasonTrimmed = computed(() => reason.value.trim())
+const languageMissing = computed(
+  () =>
+    confirmId.value !== null &&
+    (!confirmed.value || reasonTrimmed.value === '' || reasonTrimmed.value.length > 500),
+)
 const start = () =>
   turningOn.value
     ? endpoints.installDatabaseExtension(props.database, {
         name: props.plan.extensionName,
         ...(props.plan.version ? { version: props.plan.version } : {}),
+        ...(confirmId.value
+          ? { acknowledgeUntrustedLanguage: confirmId.value, reason: reasonTrimmed.value }
+          : {}),
       })
     : endpoints.removeDatabaseExtension(props.database, props.plan.extensionName)
 const invalidate = computed(() => [
@@ -78,6 +99,7 @@ const invalidate = computed(() => [
     :danger="!turningOn"
     wide
     :start="start"
+    :confirm-disabled="languageMissing"
     :invalidate="invalidate"
     @close="emit('close')"
     @done="emit('done')"
@@ -95,6 +117,30 @@ const invalidate = computed(() => [
         server of the database. Nothing depends on it. The locks it holds are lifted.
       </span>
     </p>
+    <template v-if="confirmId">
+      <p v-if="entry?.package" class="muted" data-testid="language-package">
+        Its files are in the optional package <code>{{ entry.package }}</code>, which every server
+        must have.
+      </p>
+      <p class="notice tone-warn" role="alert" data-testid="language-text">
+        <span aria-hidden="true">&#9650;</span>
+        <span>{{ confirmText }}</span>
+      </p>
+      <label class="check"
+        ><input v-model="confirmed" type="checkbox" data-testid="language-confirm" /> I understand
+        this</label
+      >
+      <label class="field">
+        <span>Why is this language switched on? (kept in the audit log)</span>
+        <input
+          v-model="reason"
+          class="input"
+          maxlength="500"
+          autocomplete="off"
+          data-testid="language-reason"
+        />
+      </label>
+    </template>
     <h3>Checks</h3>
     <ul class="checks" data-testid="plan-checks">
       <li v-for="c in plan.checks" :key="c.name">

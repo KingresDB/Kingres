@@ -48,7 +48,7 @@ func newTSAEnv(t *testing.T) *tsaEnv {
 
 func writeBundle(t *testing.T, pem []byte) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "tsa-roots.pem")
+	p := filepath.Join(tempDir(t), "tsa-roots.pem")
 	if err := os.WriteFile(p, pem, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestATsaTargetNeedsABundleThatHoldsATrustAnchor(t *testing.T) {
 	e := newTSAEnv(t)
 	for name, cfg := range map[string][]byte{
 		"no bundle":      mustRaw(map[string]any{"url": e.srv.URL}),
-		"a missing file": e.config(filepath.Join(t.TempDir(), "none.pem")),
+		"a missing file": e.config(filepath.Join(tempDir(t), "none.pem")),
 		"not a bundle":   e.config(writeBundle(t, []byte("nothing"))),
 	} {
 		if _, err := e.svc.CreateTarget(e.ctx(), "a", api.LedgerAnchorTargetCreate{Kind: "tsa", Name: "x", Config: cfg}); err == nil {

@@ -62,6 +62,7 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 		Self: self, Sys: sys, Agent: agent, Log: log, Audit: auditFn,
 		Call:         members.Client.Do,
 		StartTask:    opsSvc.StartTask,
+		Preflight:    opsSvc.PreflightServer,
 		ReplaceAfter: cfg.HA.StandbyReplaceAfter,
 		Dead:         func(h string) bool { return h != self && reg.Liveness().State(h) == ha.PeerDead },
 		ServiceConn:  svc.ServiceConn,

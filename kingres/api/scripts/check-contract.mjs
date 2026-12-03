@@ -192,7 +192,7 @@ for (const o of operations) {
 
 // Audit actions: operationIds plus a small closed list of non-operation events.
 // certificateRenewed and certificateRenewalFailed are the events of the certificate renewal job (0.5.0).
-const NON_OPERATION_EVENTS = ['releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged', 'warmupKeeperPass', 'walMoveLocalRecovery', 'warmupExtensionInstalled', 'warmupExtensionRemoved'];
+const NON_OPERATION_EVENTS = ['releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged', 'warmupKeeperPass', 'language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed', 'walMoveLocalRecovery', 'warmupExtensionInstalled', 'warmupExtensionRemoved'];
 // uploadDataChunk: a chunk of an upload is not an event (the creation, the completion and the use of the upload are).
 const NOT_AUDITED_MUTATIONS = ['previewRebalancePlan', 'createInclusionProof', 'checkSetupToken', 'previewConfigChange', 'planPartitionPolicy', 'uploadDataChunk', 'uploadUpgradeChunk', 'previewWarmPolicy', 'computeMemoryAdvice', 'calculateMemory', 'checkSetupMemory'];
 const auditEnum = schemas.AuditAction?.enum;
@@ -388,6 +388,7 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
+  '0.40.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'getLdapBindSecretStatus', 'listLdapBindSecrets', 'bindPasswordRef', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe', 'serverFactsUnreadable', 'secret_generation_mismatch', 'additive'],
   '0.41.0': ['getWarmup', 'updateWarmupSettings', 'putWarmPolicy', 'startWarmupRun', 'warmup_disabled', 'warmup.install', 'wal.move', 'additive'],
   '0.38.0': ['description', 'extensionConflicts', 'OtherExtensionConflict', 'additive'],
   '0.37.0': ['resumeTask', 'PreloadInstanceState', 'instances', 'operation_in_progress', 'additive'],
@@ -412,7 +413,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.38.0', '0.39.0', '0.41.0']) {
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.38.0', '0.39.0', '0.40.0', '0.41.0']) {
   const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
@@ -844,6 +845,69 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   for (const n of ['checked', 'notChecked', 'problems']) if (!(schemas.LedgerAnchorCheckItem?.required ?? []).includes(n)) fail('LedgerAnchorCheckItem', n + ' must be required: every item says what it compared and what it did not');
   if (schemas.LedgerPublicationAuditUpdate?.additionalProperties !== false) fail('LedgerPublicationAuditUpdate', 'must be closed (additionalProperties: false)');
   if (!opDesc('startLedgerVerification').includes('implemented')) fail('startLedgerVerification', 'the description of checks must say that anchors is implemented since 0.36.0');
+}
+// 0.40.0 rules, build options and package split (phase 16; additive only).
+{
+  const o = opById.get('getServerPackages');
+  if (!o) fail('getServerPackages', 'operation of 0.40.0 does not exist');
+  else {
+    if (o.method !== 'get') fail('getServerPackages', 'must be a GET');
+    if (o.op['x-required-role'] !== 'kingres_readonly') fail('getServerPackages', 'must need kingres_readonly');
+    if (!opDesc('getServerPackages').includes('0.40.0')) fail('getServerPackages', 'the description must say "Added in 0.40.0"');
+  }
+  for (const k of ['packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapBindSecretStale', 'ldapTlsUnverified', 'serverFactsUnreadable']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  for (const a of ['language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  const rule = schemas.NetworkAccessRule?.properties ?? {};
+  for (const m of ['scram-sha-256', 'cert', 'reject', 'gss', 'ldap', 'pam']) if (!(rule.method?.enum ?? []).includes(m)) fail('NetworkAccessRule', 'method must list ' + m);
+  if (!(rule.type?.enum ?? []).includes('hostgssenc')) fail('NetworkAccessRule', 'type must list hostgssenc');
+  if ((schemas.NetworkAccessRule?.required ?? []).includes('options')) fail('NetworkAccessRule', 'options must stay optional (additive change)');
+  if (schemas.NetworkRuleOptions?.additionalProperties !== false) fail('NetworkRuleOptions', 'must be closed (additionalProperties: false)');
+  for (const n of ['externalAuth']) {
+    if ((schemas.Role?.required ?? []).includes(n)) fail('Role', n + ' must stay optional (additive change)');
+    if ((schemas.RoleCreateRequest?.required ?? []).includes(n)) fail('RoleCreateRequest', n + ' must stay optional (additive change)');
+  }
+  for (const n of ['acknowledgeUntrustedLanguage', 'reason']) if ((schemas.InstallExtensionRequest?.required ?? []).includes(n)) fail('InstallExtensionRequest', n + ' must stay optional in the schema (the server requires it for an untrusted language)');
+}
+// 0.40.0 rules, the stored LDAP bind password (phase 16, 9b; additive only): six operations, admin only, never a password in an answer.
+{
+  const secretOps = { listLdapBindSecrets: ['get', '/settings/ldap-bind-secrets'], getLdapBindSecretStatus: ['get', '/settings/ldap-bind-secrets/{secretId}'], setLdapBindSecret: ['put', '/settings/ldap-bind-secrets/{secretId}'], deleteLdapBindSecret: ['delete', '/settings/ldap-bind-secrets/{secretId}'], activateLdapBindSecret: ['post', '/settings/ldap-bind-secrets/{secretId}/activation'], confirmLdapBindPasswordChanged: ['post', '/settings/ldap-bind-secrets/{secretId}/directory-confirmation'] };
+  for (const [id, [method, path]] of Object.entries(secretOps)) {
+    const o = opById.get(id);
+    if (!o) { fail(id, 'operation of 0.40.0 does not exist'); continue; }
+    if (o.method !== method || o.path !== path) fail(id, `must be ${method.toUpperCase()} ${path}`);
+    if (o.op['x-required-role'] !== 'kingres_admin') fail(id, 'must need kingres_admin');
+    if (!opDesc(id).includes('Added in 0.40.0')) fail(id, 'the description must say "Added in 0.40.0"');
+    if (!(schemas.AuditAction?.enum ?? []).includes(id) && method !== 'get') fail('AuditAction', 'missing ' + id);
+  }
+  for (const id of ['setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret']) if (!respCodes(id).includes('202')) fail(id, 'must answer 202 with a task');
+  for (const k of ['ldapBindSecretStale', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  for (const c of ['secret_generation_mismatch', 'secret_in_use', 'secret_servers_unavailable']) if (!(schemas.ProblemCode?.enum ?? []).includes(c)) fail('ProblemCode', 'missing ' + c);
+  if (!(schemas.LdapBindSecretWriteRequest?.required ?? []).includes('acknowledgeClearPassword')) fail('LdapBindSecretWriteRequest', 'acknowledgeClearPassword must be required');
+  if (!(schemas.LdapBindSecretActivationRequest?.required ?? []).includes('generation')) fail('LdapBindSecretActivationRequest', 'generation must be required');
+  if (schemas.LdapBindSecretWriteRequest?.properties?.password?.writeOnly !== true) fail('LdapBindSecretWriteRequest', 'password must be writeOnly');
+  // No schema that an answer can reach has a password member: collect everything reachable from any response, by reference, and refuse a member named like a secret.
+  const seenSchemas = new Set();
+  const visit = (node, trail) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.$ref) {
+      const n = String(node.$ref).split('/').pop();
+      if (seenSchemas.has(n)) return;
+      seenSchemas.add(n);
+      visit(schemas[n], trail + '>' + n);
+      return;
+    }
+    for (const [k, v] of Object.entries(node.properties ?? {})) {
+      if (/^(password|bindPassword|secret|bindpasswd)$/i.test(k)) fail('response', `${trail} has a member named ${k}: no answer may carry a password`);
+      visit(v, trail);
+    }
+    for (const key of ['items', 'additionalProperties']) visit(node[key], trail);
+    for (const key of ['allOf', 'oneOf', 'anyOf']) for (const v of node[key] ?? []) visit(v, trail);
+  };
+  for (const id of Object.keys(secretOps)) for (const r of Object.values(opById.get(id)?.op.responses ?? {})) visit(r?.content?.['application/json']?.schema, id);
+  for (const [n, s] of Object.entries(schemas)) if (/^LdapBindSecret/.test(n) && n !== 'LdapBindSecretWriteRequest') for (const k of Object.keys(s.properties ?? {})) if (/password/i.test(k)) fail(n, 'must not have a password member: ' + k);
+  const o = schemas.NetworkRuleOptions?.properties ?? {};
+  for (const m of ['bindDn', 'bindPasswordRef', 'acknowledgeClearPassword']) if (!o[m]) fail('NetworkRuleOptions', 'missing ' + m);
+  if ((schemas.NetworkRuleOptions?.required ?? []).length) fail('NetworkRuleOptions', 'every member must stay optional (additive change)');
 }
 // ------------------------------------------------------------------ report
 const pathCount = Object.keys(doc.paths ?? {}).length;

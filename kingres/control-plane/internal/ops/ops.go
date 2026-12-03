@@ -38,8 +38,10 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -199,6 +201,34 @@ type Ops struct {
 	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
 	preloadFailoverOverride func(context.Context) (string, error)
 	preloadBackendOverride  preloadBackend
+	// HostFacts reads the package state of this server: the build options, the optional packages, the keytab, the PAM service file and the LDAP TLS setting
+	// (phase 16; nil: an empty state, as for an installation without the files). SystemAudit writes an event of the system actor (nil: none).
+	HostFacts   func() api.ServerPackageState
+	SystemAudit func(ctx context.Context, action string, details map[string]any)
+	// ActorAudit writes an audit event for the role that made a request (the events of an untrusted language, phase 16; nil: none); revokeOverride replaces the
+	// revoke of USAGE from PUBLIC (tests).
+	ActorAudit     func(ctx context.Context, actor, action string, details map[string]any)
+	revokeOverride func(ctx context.Context, db, lang string) error
+	// SecretStore is the sealed store of this server (the stored LDAP bind password, phase 16; nil: this server holds none). Alerts raises and clears alerts for the
+	// jobs and the tasks of the leader (nil: none). The rest are the leader lock of the generation numbers and the seams of the tests.
+	SecretStore           *secretstore.Store
+	Alerts                partsched.Alerts
+	secretMu              sync.Mutex
+	ldap                  ldapTLS
+	ldapGuardOverride     LdapGuard
+	refUsedOverride       func(ref string) bool
+	loginRolesOverride    func(ctx context.Context) ([]string, error)
+	secretRecordsOverride secretRecords
+	secretNodeOverride    func(server string) secretNode
+	secretMembersOverride func(ctx context.Context) []string
+	// hostFactsOverride replaces the read of one server (tests); pkgSeen is the optional packages of each server at the last check.
+	hostFactsOverride func(ctx context.Context, server string) (api.ServerPackageState, error)
+	rulesOverride     func(ctx context.Context) ([]api.NetworkAccessRule, error)
+	pkgMu             sync.Mutex
+	pkgSeen           map[string]string
+	// factsUnread is, per server, since when its facts could not be read; pkgNow replaces the clock (tests). Both are guarded by pkgMu.
+	factsUnread map[string]factsUnread
+	pkgNow      func() time.Time
 	// preloadInstancesOverride answers "which instances does this server have?" and preloadStandbysOverride "which standby records are there?" (tests).
 	preloadInstancesOverride func(ctx context.Context, server string) ([]PreloadInstance, error)
 	preloadStandbysOverride  func(ctx context.Context) ([]preloadStandbyRec, error)
@@ -401,3 +431,6 @@ func (o *Ops) logConnect(role string, err error) {
 		o.Log.Warn("connecting as the signed-in role failed", "role", role, "error", err)
 	}
 }
+
+// factsUnread is the first and the last check at which the facts of a server could not be read.
+type factsUnread struct{ first, last time.Time }
