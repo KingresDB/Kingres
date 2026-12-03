@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "kingres-cluster values",
+  "type": "object",
+  "required": ["postgresMajor", "resources", "storage"],
+  "properties": {
+    "postgresMajor": {"type": "integer", "enum": [18, 19]},
+    "servers": {"type": "integer", "minimum": 1, "maximum": 99},
+    "acceptTwoServers": {"type": "boolean"},
+    "resources": {
+      "type": "object",
+      "required": ["memory"],
+      "properties": {
+        "memory": {"type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$"},
+        "cpu": {"type": ["string", "number"]},
+        "cpuLimit": {"type": ["string", "number"]}
+      }
+    },
+    "storage": {
+      "type": "object",
+      "required": ["size"],
+      "properties": {
+        "size": {"type": "string", "minLength": 1},
+        "className": {"type": "string"},
+        "accessModes": {"type": "array", "items": {"type": "string", "enum": ["ReadWriteOnce", "ReadWriteOncePod"]}, "minItems": 1}
+      }
+    },
+    "replication": {
+      "type": "object",
+      "properties": {"standbysPerGroup": {"type": "integer", "minimum": 0, "maximum": 8}}
+    },
+    "initial": {
+      "type": "object",
+      "properties": {
+        "clusterName": {"type": "string"},
+        "durability": {"type": "string", "enum": ["sync", "async"]},
+        "sharding": {"type": "boolean"},
+        "ledger": {"type": "boolean"},
+        "autoFailover": {"type": "boolean"},
+        "caKeyEscrow": {"type": "boolean"},
+        "networkRules": {"type": "array", "maxItems": 0, "description": "not supported yet: set the network access in the console after the formation"}
+      }
+    },
+    "auth": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {"type": "string"},
+        "generate": {"type": "boolean"},
+        "adminUsername": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$"}
+      }
+    },
+    "tls": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {"type": "string"},
+        "certManager": {
+          "type": "object",
+          "properties": {"enabled": {"type": "boolean"}, "issuerRef": {"type": "object"}}
+        },
+        "extraDnsNames": {"type": "array", "items": {"type": "string"}},
+        "caCert": {"type": "string"}
+      }
+    },
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$"},
+        "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]},
+        "variant": {"type": "string", "enum": ["plain", "full"]},
+        "allowMutableTag": {"type": "boolean"}
+      }
+    },
+    "scheduling": {
+      "type": "object",
+      "properties": {
+        "antiAffinity": {"type": "string", "enum": ["preferred", "required"]},
+        "topologySpread": {"type": "boolean"}
+      }
+    },
+    "podSecurity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"seccompProfile": {"type": "string", "enum": ["RuntimeDefault"]}}
+    },
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 150},
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "console": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "preset": {"type": "string", "enum": ["generic", "nginx", "traefik"]},
+            "allowedSourceRanges": {"type": "array", "items": {"type": "string"}},
+            "trustedProxyRanges": {"type": "array", "items": {"type": "string"}, "maxItems": 16}
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "extraEnv": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "value"],
+        "additionalProperties": false,
+        "properties": {"name": {"type": "string", "pattern": "^KINGRES_[A-Z0-9_]+$"}, "value": {"type": "string"}}
+      }
+    }
+  }
+}

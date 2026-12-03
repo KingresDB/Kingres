@@ -83,7 +83,7 @@ func (s *Server) internalFingerprint() *string {
 // read through another channel than the one it protects, so the answer is not
 // given to everybody who can reach the port.
 func (s *Server) setupAudience(c *call, r *http.Request) bool {
-	if s.deps.LoopbackOnly && isLoopback(c.ip) {
+	if s.deps.LoopbackOnly && isLoopback(peerIP(r)) {
 		return true
 	}
 	tok := r.Header.Get(headerSetupToken)

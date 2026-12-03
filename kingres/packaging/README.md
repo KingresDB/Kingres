@@ -388,6 +388,7 @@ set in `compose.yaml` (see [../control-plane/README.md](../control-plane/README.
 | `KINGRES_SERVER_HOST` | `kingres-N` | the server id: its certificate names it, the other nodes and the sharding extension connect to it. It is the container host name and resolves on the network |
 | `KINGRES_PG_LISTEN` | `0.0.0.0` (image default) | the other nodes' instances connect to the database port |
 | `KINGRES_ALLOW_REMOTE_SETUP` | `true` (image default) | the setup calls reach the panel port through the published port |
+| `KINGRES_PACKAGING` | `image` (image default) | how this server is installed; read by nothing until phase 19 adds its field (K21-C8) |
 | volume `kingres-N-data` | `/var/lib/kingres` | key, certificates, instance; a node keeps its membership across `docker compose restart` and `stop`/`start` |
 
 There are two ways to make a node a member (both are in `test/test-compose.sh`):

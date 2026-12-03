@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,10 @@ import (
 type Deps struct {
 	// Logger receives access and diagnostic logs.
 	Logger *slog.Logger
+	// TrustedProxies are the networks whose forwarded client address is believed
+	// (design K21-C10); empty: a forwarded header is never believed. The caller
+	// sets it only where kingresd runs on Kubernetes.
+	TrustedProxies []netip.Prefix
 	// Store is the read side.
 	Store store.Store
 	// Setup holds the node state and the setup token.

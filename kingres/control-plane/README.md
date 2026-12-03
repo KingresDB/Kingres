@@ -176,9 +176,12 @@ server at start. The DSN is never logged.
 | `version-check-interval` | `KINGRES_VERSION_CHECK_INTERVAL` | `1m` | how often the manager leader compares the versions of the servers (`versionMismatch`) |
 | `gather-timeout` | `KINGRES_GATHER_TIMEOUT` | `3s` | the time one server gets to answer its part of a cluster-wide read of logs, alerts or metrics |
 | `allow-remote-setup` | `KINGRES_ALLOW_REMOTE_SETUP` | `false` | `true` lets the setup operations come from non-loopback addresses while uninitialized (containers listening on `0.0.0.0`); the setup token is still required |
+| `orchestrator` | `KINGRES_ORCHESTRATOR` | `none` | `none` or `kubernetes`: whether a Kubernetes controller restarts and reschedules this server's pod. The Helm chart and the operator of phase 21 set it to `kubernetes` (not released; planned for 0.3.0); nothing else does. In this version it only names the deployment: the settings that depend on it are separate changes of the same phase |
+| `peer-address-refresh` | `KINGRES_PEER_ADDRESS_REFRESH` | `0` | how often the addresses of the trusted peers are looked up again and the node rules of the instances are rewritten (reloaded, never restarted) when they changed: 5s to 1h; `0` is the default of the deployment, 5s when `orchestrator` is `kubernetes` and off otherwise. A starting server also asks its peers to refresh at once (`POST /internal/v1/peers/refresh`). A peer whose name does not resolve keeps its recorded addresses (K21-C3) |
+| `trusted-proxies` | `KINGRES_TRUSTED_PROXIES` | empty | networks (CIDR, comma separated, at most 16) whose `X-Forwarded-For` is believed: the client address of a request is then the right-most entry that is not in a listed network. Refused at the start unless `orchestrator` is `kubernetes`, and never `0.0.0.0/0` or `::/0`. It changes the address used by the sign-in and setup limits, the audit log, the session and the lock-out check; a wrong list lets a sender in a listed network choose its address (K21-C10) |
 | `-version` | | | prints version, contract revision and build commit (`-ldflags "-X main.commit=..."`, else `unknown`) |
 | `-stop-instances` | | | stops the managed instances (fast shutdown) and exits |
-| `tls-cert-file`, `tls-key-file` | `KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE` | none | enable HTTPS (both or neither) |
+| `tls-cert-file`, `tls-key-file` | `KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE` | none | enable HTTPS (both or neither); the files are looked at once a minute and a renewed pair is served on new connections without a restart (a pair that does not load is not used and the old one stays; K21-C7) |
 
 The role in the DSN is the **service role**: it reads the catalogs. It needs
 `CONNECT` on the databases, `SELECT` on the `kingres` schema, and

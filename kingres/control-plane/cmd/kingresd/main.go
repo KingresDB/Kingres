@@ -29,6 +29,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -371,7 +372,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	deps := httpapi.Deps{
 		Logger: log, Store: pg, Setup: node, Sessions: sessions, Authenticator: checkedAuthn, Audit: sink,
 		Web: web, Version: version, Commit: commit, Hostname: hostname, ListenAddr: cfg.Listen,
-		LoopbackOnly: !cfg.AllowRemoteSetup, SetupService: svc, DataDir: cfg.DataDir, Ops: opsSvc, Started: started, Metrics: ring, MetricsToken: cfg.MetricsToken,
+		LoopbackOnly: !cfg.AllowRemoteSetup, TrustedProxies: cfg.TrustedProxies, SetupService: svc, DataDir: cfg.DataDir, Ops: opsSvc, Started: started, Metrics: ring, MetricsToken: cfg.MetricsToken,
 		LogDir: svc.LogDir, MaxBodyBytes: cfg.MaxBodyBytes,
 		RequestTimeout: cfg.RequestTimeout, LoginRateLimit: cfg.LoginRateLimit,
 		LoginRateWindow: cfg.LoginRateWindow, SessionTTL: cfg.SessionTTL, TLS: cfg.TLSCertFile != "",
@@ -616,6 +617,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		})
 		return err
 	}
+	// K21-C3: where kingresd runs on Kubernetes the addresses of the trusted peers are
+	// looked up again, once before the instances start and then at an interval; a peer
+	// that restarted asks for a pass at once (POST /peers/refresh).
+	peerRefresh := make(chan struct{}, 1)
 	svc.OnDSN(func(d string) error {
 		if err := startEngine(d); err != nil {
 			return err
@@ -639,10 +644,28 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			return fmt.Errorf("resetting the role mapping: %w", err)
 		}
 	}
+	if every := cfg.PeerRefreshInterval(); every > 0 {
+		rctx, rcancel := context.WithTimeout(bgCtx, 30*time.Second)
+		if n, err := svc.RefreshPeerAddresses(rctx); err != nil {
+			log.Warn("refreshing the addresses of the peers before the start", "error", err)
+		} else if n > 0 {
+			log.Info("the addresses of peers changed while this server was down", "peers", n)
+		}
+		rcancel()
+		wg.Add(1)
+		go func() { defer wg.Done(); svc.RunPeerRefresh(bgCtx, every, peerRefresh, log) }()
+	}
 	if err := svc.Resume(bgCtx); err != nil {
 		cancelBG()
 		wg.Wait()
 		return err
+	}
+	if cfg.PeerRefreshInterval() > 0 && members != nil {
+		// Tell the peers that this server is up, so that a rebuilt pod is refused for the time of one
+		// lookup and not for an interval plus the cache of the DNS (the peers that do not know the
+		// route answer 404 and are left to their interval).
+		wg.Add(1)
+		go func() { defer wg.Done(); notifyPeers(bgCtx, svc, members, serverHost, log) }()
 	}
 	if members != nil {
 		members.ResumeLeave() // a leave that was under way when kingresd stopped
@@ -702,7 +725,12 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			serveInternal(bgCtx, internalDeps{addr: cfg.InternalListen, svc: svc, node: node, ring: ring, log: log, started: started,
+			serveInternal(bgCtx, internalDeps{addr: cfg.InternalListen, refreshPeers: func() {
+				select {
+				case peerRefresh <- struct{}{}:
+				default:
+				}
+			}, svc: svc, node: node, ring: ring, log: log, started: started,
 				serverHost: serverHost, version: version, dataDir: cfg.DataDir, keys: authn, signer: gatherSigner, leaders: leaders, ops: opsSvc, lastLeader: lastLeader, members: members, calls: haCalls, upgradeReceive: upgradeReceiveOf(upg), fault: faultHook, fence: fenceMem, forward: func(ctx context.Context, peer string, fr internalapi.ForwardRequest) (internalapi.ForwardResponse, error) {
 					// A forwarding server must be a member of the cluster (CP-07); its certificate was
 					// already checked against the CA and the revocation list by the internal API.
@@ -745,7 +773,22 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	go func() {
 		var err error
 		if cfg.TLSCertFile != "" {
-			err = srv.ServeTLS(ln, cfg.TLSCertFile, cfg.TLSKeyFile)
+			// K21-C7: a renewed certificate (a Kubernetes Secret that changed) is served
+			// without a restart; the files are looked at once a minute.
+			rel, rerr := certreload.New(cfg.TLSCertFile, cfg.TLSKeyFile)
+			if rerr != nil {
+				serveErr <- rerr
+				return
+			}
+			rel.OnReload = func(e error) {
+				if e != nil {
+					log.Error("the TLS certificate of the REST port", "error", e)
+					return
+				}
+				log.Info("the TLS certificate of the REST port was renewed without a restart")
+			}
+			srv.TLSConfig = rel.Config()
+			err = srv.ServeTLS(ln, "", "")
 		} else {
 			err = srv.Serve(ln)
 		}
