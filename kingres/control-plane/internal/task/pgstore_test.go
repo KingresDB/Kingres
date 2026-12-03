@@ -144,8 +144,10 @@ func TestPGStoreLeaseUsesTheDatabaseClock(t *testing.T) {
 	}
 }
 
-// over) is claimed by the claim of the HA kinds within one lease period, while the claim of the normal loop never takes it.
-// one loop: the poll that holds the long task never gets to the failover (the HA claim above, made with RunOnce on the goroutine that still runs the long task, never returns while the task is held, so the test fails at the wait for the failover).
+// A long task that the normal loop runs does not keep the HA loop from reclaiming an orphaned failover: the orphan (it runs, and the
+// lease of its dead holder is over) is claimed by the claim of the HA kinds within one lease period, while the claim of the normal
+// loop never takes it. Mutant: poll for both kinds on one loop (RunOnce on the goroutine that runs the long task): that poll is
+// inside the long task and never gets to the failover, so the test fails at the claim of the failover.
 func TestPGStoreAnOrphanedFailoverIsReclaimedWhileALongTaskRuns(t *testing.T) {
 	in := pgtest.Start(t, nil)
 	ctx, stop := context.WithCancel(context.Background())

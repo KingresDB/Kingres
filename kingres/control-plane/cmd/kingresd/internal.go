@@ -301,6 +301,12 @@ func runEngineLoop(ctx context.Context, eng *task.Engine, isLeader func(context.
 
 // runEngineLoops runs the loop of the kinds in ha and the loop of all the other kinds, and returns when both have stopped.
 func runEngineLoops(ctx context.Context, eng *task.Engine, ha []string, isLeader func(context.Context) bool, onTick func(), idle time.Duration, log *slog.Logger) {
+	if !eng.CanClaimByKind() {
+		// A store that cannot claim by kind: the single loop of every kind, as before the HA loop. Said once, not at every poll.
+		log.Warn("the task store cannot claim by kind; one polling loop serves every task, so an orphaned failover may wait for a long task")
+		runKindLoop(ctx, eng, task.KindFilter{}, "the task engine", isLeader, onTick, idle, log)
+		return
+	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {

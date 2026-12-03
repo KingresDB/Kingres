@@ -717,6 +717,12 @@ func (e *Engine) RunOnceKinds(ctx context.Context, f KindFilter) (bool, error) {
 	return true, e.run(ctx, *t, started, nil)
 }
 
+// CanClaimByKind tells whether the store can claim by kind (RunOnceKinds); a caller that cannot rely on it polls with RunOnce.
+func (e *Engine) CanClaimByKind() bool {
+	_, ok := e.store.(KindClaimStore)
+	return ok
+}
+
 // RunOnce claims and runs one available task. It reports whether it ran one.
 func (e *Engine) RunOnce(ctx context.Context) (bool, error) {
 	if e.gateClosed() {

@@ -21,6 +21,10 @@ in [dev/documentation.md](dev/documentation.md).
 - On the host, without PostgreSQL: `go build` and `go vet` of `internal/task`, `internal/failover`, `cmd/kingresd` (linux and windows), `gofmt`, `TestKindFilterMatches`, `TestClaimSQLForAKindFilter` (internal/task), `TestHACriticalKindsHoldEveryFailoverKind` (internal/failover), `TestAHATaskIsClaimedWhileANormalTaskKeepsTheOtherLoop` (two loops claim the HA task while the normal loop is held; the mutant case, one loop for every kind, does not, which is the failing side), `TestTheKindFilterOfTheLoops`, and the two older loop tests of `cmd/kingresd` (`TestAStepThatWaitsFreesTheOnlyLoopForTheTaskItWaitsFor`, `TestTheEngineLoopSurvivesTheErrorsOfARestartingStore`).
 - Written, not run (they need PostgreSQL): `TestPGStoreAnOrphanedFailoverIsReclaimedWhileALongTaskRuns` in `internal/task/pgstore_test.go`. Mutant: polling for both kinds on the one loop makes it fail at the claim of the failover.
 
+- Why only the two failover kinds are on the HA loop. `server.remove` and `server.leave` are not: they are operator or planned membership changes, never the recovery of a group that has lost its primary, and a wait of a task period costs nothing there. `standby.reconcile` is not: it rebuilds standbys after a failover, can take ten minutes, and a second long task on the HA loop would block the very failover that the loop exists for. The two kinds that are on it are short or bounded and are the only ones the group's availability waits for.
+- The `cluster.upgrade` note is confirmed: its wait step on the normal loop is the phase 19 variant of the same block. It is not an HA kind and is not changed here; it stays a separate item.
+- A store that cannot claim by kind (none in the tree: `PGStore`, `MemStore` and `FileStore` all can) makes the loops log one warning at the start and run the single loop of every kind (`TestAStoreThatCannotClaimByKindFallsBackToOneLoop`), not an error at every poll.
+
 ### Still open
 
 - The PG-backed test has to run on a test slot on PG18 and PG19. A backport to the 0.2 maintenance branches (0.2.3) is for the owner to decide.
