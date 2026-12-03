@@ -12,6 +12,7 @@
 #   - the apt steps of docker/Dockerfile (static: retries on, no --fix-missing, the retry function works);
 #   - build/stage-ext-cache.sh (the copy for the unprivileged build user of a build as root);
 #   - extensions/build-extension.sh: KINGRES_EXT_NO_DOWNLOAD=1 refuses to download, a cached archive is used;
+#   - extensions/build-all.sh: --jobs reaches every extension build, no --jobs without it, bad values are refused; build.sh gives its job count to build-all.sh;
 #   - rpm/build-rpm.sh and docker/build-image.sh with a stand-in for docker: a target without a pin file is refused, the
 #     build arguments (BUILDER_PINS, EXT_SOURCES), the archives are in the build context while docker runs and gone afterwards.
 #
@@ -181,9 +182,11 @@ check "a host that the recipe format does not allow is refused" test "${rc}" -ne
 
 note "the real source.yaml files of the repository"
 newcache 13; reset
-first_sha="$(sed -n 's/^[[:space:]]*sha256:[[:space:]]*//p' "${pkg}/../extensions/pgaudit/source.yaml" | head -1 | tr -d "\"'")"
+# fetch-sources.sh walks the projects in the order of the glob */source.yaml, so the first download that fails is the one of the first project in that order
+for first_yaml in "${pkg}/../extensions"/*/source.yaml; do break; done
+first_sha="$(sed -n 's/^[[:space:]]*sha256:[[:space:]]*//p' "${first_yaml}" | head -1 | tr -d "\"'")"
 run env STUB_CURL_MODE=bad bash "${fetch}" --ext-root "${pkg}/../extensions" --cache "${c}"
-check "the digest in the message is the first one of the real pgaudit source.yaml" has "${first_sha}"
+check "the digest in the message is the first one of the first real source.yaml" has "${first_sha}"
 check_eq "nothing is stored for a wrong download" 0 "$(find "${c}" -maxdepth 1 -name '*.tar.gz' | wc -l)"
 
 note "which HTTP answers are retried"
@@ -283,6 +286,36 @@ check_eq "still no download" 0 "$(calls)"
 rm -rf "${bx}/w"
 run env KINGRES_BUILD_AS_ROOT=1 bash "${bx}/kingres/packaging/extensions/build-extension.sh" projone --major 18 --pg "${bx}/pg" --work "${bx}/w" --ext-root "${bx}/recipes" --extbuild "${bx}/extbuild" --no-tests
 check "without NO_DOWNLOAD and without a cache the old behaviour downloads" has 'downloading'
+
+# ---- build-all.sh and build.sh: the job count reaches the build of every bundled extension -----------------------------
+note "build-all.sh: --jobs reaches build-extension.sh of every extension; no --jobs without it"
+ba="${work}/ba"
+mkdir -p "${ba}/kingres/packaging/extensions" "${ba}/recipes/projone" "${ba}/recipes/projtwo" "${ba}/pg" "${ba}/bin"
+cp "${pkg}/extensions/build-all.sh" "${ba}/kingres/packaging/extensions/"
+cat >"${ba}/kingres/packaging/extensions/build-extension.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "build-extension $*" >>"${STUB_BE_LOG}"
+STUB
+printf '#!/usr/bin/env bash\nexit 0\n' >"${ba}/bin/extregistry-gen"
+cp "${ba}/bin/extregistry-gen" "${ba}/bin/extbuild"
+chmod +x "${ba}"/kingres/packaging/extensions/*.sh "${ba}"/bin/*
+touch "${ba}/recipes/projone/source.yaml" "${ba}/recipes/projtwo/source.yaml"
+export STUB_BE_LOG="${work}/be.log"
+build_all() { run bash "${ba}/kingres/packaging/extensions/build-all.sh" --pg "${ba}/pg" --major 18 --work "${ba}/w" --ext-root "${ba}/recipes" --extbuild "${ba}/bin/extbuild" --no-tests "$@"; }
+: >"${STUB_BE_LOG}"
+build_all --jobs 3
+check "build-all.sh with --jobs 3 succeeds" test "${rc}" -eq 0
+check_eq "and both extensions were built with --jobs 3" 2 "$(grep -c -- '--jobs 3\b' "${STUB_BE_LOG}" || true)"
+: >"${STUB_BE_LOG}"
+build_all
+check "build-all.sh without --jobs succeeds" test "${rc}" -eq 0
+check_eq "and passes no --jobs on (build-extension.sh then uses every CPU)" 0 "$(grep -c -- '--jobs' "${STUB_BE_LOG}" || true)"
+build_all --jobs 0
+check "--jobs 0 is refused" test "${rc}" -ne 0
+build_all --jobs 'x;y'
+check "--jobs with something that is not a number is refused" test "${rc}" -ne 0
+check_eq "build.sh gives its job count to both ways of calling build-all.sh (as root through the build user, and as the user itself)" 2 "$(grep -c -- '--jobs "${jobs}"' "${pkg}/build/build.sh" | tr -d ' ')"
+check "build-extension.sh uses the count it is given and prints it" grep -q 'building with ${jobs} jobs' "${pkg}/extensions/build-extension.sh"
 
 # ---- build-rpm.sh and build-image.sh ----------------------------------------------------------
 note "build-rpm.sh and build-image.sh with a stand-in for docker"

@@ -81,6 +81,9 @@ major="$("${info}" "${context}" pg_major)"
 export KINGRES_IMAGE="${image}"
 export KINGRES_PANEL_PORT_1=$((base + 1)) KINGRES_PANEL_PORT_2=$((base + 2)) KINGRES_PANEL_PORT_3=$((base + 3))
 export KINGRES_PG_PORT_1=$((base + 11)) KINGRES_PG_PORT_2=$((base + 12)) KINGRES_PG_PORT_3=$((base + 13))
+# Each signin_node is a sign-in per server and user, and the test signs in again many times in a minute: the limit of 10 per minute
+# (the default) answers 429. A test that needs the limit itself is not made here.
+export KINGRES_LOGIN_RATE_LIMIT=1000
 
 cleanup() {
     finish_check
@@ -157,7 +160,7 @@ use_node() {
 node_token() { docker exec "${NODE}" cat /var/lib/kingres/setup-token; }
 signin_node() { # a fresh sign-in on node N with the cluster's administrator
     use_node "$1"
-    flow_login
+    flow_login || exit 1
     tokens[$1]="${FLOW_TOKEN}"
 }
 node_up() { [ "$(docker inspect --format '{{.State.Health.Status}}' "kingres-$1")" = healthy ]; }

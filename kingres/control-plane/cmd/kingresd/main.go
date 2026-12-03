@@ -409,7 +409,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		opsSvc.Recorder = opsSvc.NewPeerRecorder(func(ctx context.Context) (string, bool, error) {
 			return lastLeader.resolve(ctx, leaders, serverHost)
 		}, pc)
-		members = &membership.Manager{Svc: svc, Ops: opsSvc, Peers: peerDir, Client: peerclient.New(peerclient.Config{Self: serverHost, PKIDir: svc.PKIDir(), Peers: peerDir, Revoked: svc.RevokedSerials, Timeout: 10 * time.Minute, Fault: faultHook}), Leaders: leaders, Self: serverHost, Version: version, Log: log, GatherSigner: gatherSigner, Fault: faultHook,
+		members = &membership.Manager{Svc: svc, Ops: opsSvc, Peers: peerDir, Client: peerclient.New(peerclient.Config{Self: serverHost, PKIDir: svc.PKIDir(), Peers: peerDir, Revoked: svc.RevokedSerials, Timeout: 10 * time.Minute, Fault: faultHook,
+			Lost: func(id string) bool { return haReg.Liveness().State(id) == ha.PeerDead }}), Leaders: leaders, Self: serverHost, Version: version, Log: log, GatherSigner: gatherSigner, Fault: faultHook,
 			SelfPeer: peers.Peer{ServerID: serverHost, InternalAddr: net.JoinHostPort(serverHost, iport)},
 			Audit: func(ctx context.Context, ev audit.Event) {
 				if _, err := sink.Append(ctx, ev); err != nil {

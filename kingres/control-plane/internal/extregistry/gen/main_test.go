@@ -85,7 +85,7 @@ func TestBothSidesCarryTheSameData(t *testing.T) {
 }
 
 func TestParseIsStrict(t *testing.T) {
-	good := "revision: 1\nentries:\n  - name: a\n    summary: s\n    status: supported\n    classes: [pureTypes]\n    placement: everywhere\n    versions: [{major: 18, versions: [\"1\"], default: \"1\"}]\n"
+	good := "revision: 1\nentries:\n  - name: a\n    summary: s\n    description: A short paragraph about a.\n    status: supported\n    classes: [pureTypes]\n    placement: everywhere\n    versions: [{major: 18, versions: [\"1\"], default: \"1\"}]\n"
 	if _, err := Parse([]byte(good)); err != nil {
 		t.Fatalf("a good file is refused: %v", err)
 	}
@@ -97,6 +97,37 @@ func TestParseIsStrict(t *testing.T) {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("%s: the file was accepted", name)
 		}
+	}
+}
+
+// An entry without a description is not generated, whatever its status: the generator names the entry and the missing field.
+func TestParseFailsOnAMissingDescription(t *testing.T) {
+	const withDescription = "    description: A short paragraph about a.\n"
+	const head = "revision: 1\nentries:\n"
+	good := "  - name: a\n    summary: s\n" + withDescription + "    status: supported\n    classes: [pureTypes]\n    placement: everywhere\n    versions: [{major: 18, versions: [\"1\"], default: \"1\"}]\n"
+	refused := "  - name: r\n    summary: s\n" + withDescription + "    status: refused\n    classes: [refused]\n    overlaps: sharding\n    placement: everywhere\n    reason: Duplicates sharding.\n    sqlState: KE002\n"
+	if _, err := Parse([]byte(head + good + refused)); err != nil {
+		t.Fatalf("a described file is refused: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"supported without": head + strings.Replace(good, withDescription, "", 1) + refused,
+		"refused without":   head + good + strings.Replace(refused, withDescription, "", 1),
+		"supported empty":   head + strings.Replace(good, withDescription, "    description: \"\"\n", 1) + refused,
+		"too long":          head + strings.Replace(good, "A short paragraph about a.", strings.Repeat("a", extregistry.MaxDescription+1), 1) + refused,
+	} {
+		_, err := Parse([]byte(bad))
+		if err == nil || !strings.Contains(err.Error(), "description") {
+			t.Errorf("%s: the file must be refused with a message about the description, got %v", name, err)
+		}
+	}
+	// A conflict that only one side lists is refused, and the message says that a conflict is mutual.
+	oneSided := head + strings.Replace(good, withDescription, withDescription+"    extensionConflicts: [{name: r, text: both}]\n", 1) + refused
+	if _, err := Parse([]byte(oneSided)); err == nil || !strings.Contains(err.Error(), "mutual") {
+		t.Errorf("a one-sided conflict: %v", err)
+	}
+	both := strings.Replace(refused, withDescription, withDescription+"    extensionConflicts: [{name: a, text: both}]\n", 1)
+	if _, err := Parse([]byte(strings.Replace(oneSided, refused, both, 1))); err != nil {
+		t.Errorf("a mutual conflict is refused: %v", err)
 	}
 }
 

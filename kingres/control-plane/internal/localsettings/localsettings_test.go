@@ -245,12 +245,13 @@ func (f *fakeInst) Modify(id int, fn func(*instance.ManagedSettings) error) erro
 }
 
 // A writer that changes the managed settings between the read and the write of a quota change is not undone: the change names its own fields only, on the settings as
-// they are when it is written (the backup block of phase 22 would be dropped by a caller that writes back what it read).
+// they are when it is written.
 func TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile(t *testing.T) {
 	fi := &fakeInst{s: instance.ManagedSettings{MemoryMegabytes: 1024, Extra: map[string]string{"work_mem": "4MB"}}}
 	fi.afterRead = func(f *fakeInst) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.s.ListenAddresses = "127.0.0.1"
 		f.s.Backup = &instance.BackupBlock{Instance: 1, Helper: "/opt/kingres/bin/kingres-backup", KeepDays: 14}
 		f.s.Extra = map[string]string{"work_mem": "4MB", "set_by_another": "1"}
 	}
@@ -262,6 +263,9 @@ func TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile(t *testing.T) {
 	defer fi.mu.Unlock()
 	if fi.s.MemoryMegabytes != 2048 {
 		t.Fatalf("the quota is %d", fi.s.MemoryMegabytes)
+	}
+	if fi.s.ListenAddresses != "127.0.0.1" {
+		t.Fatal("a field that another writer set was dropped")
 	}
 	if fi.s.Backup == nil {
 		t.Fatal("the backup block that another writer set was dropped")

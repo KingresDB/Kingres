@@ -189,24 +189,28 @@ func (s RequiredSetting) Want() string {
 
 // Entry is one extension of the registry.
 type Entry struct {
-	Name          string          `yaml:"name" json:"name"`
-	Summary       string          `yaml:"summary" json:"summary"`
-	Status        string          `yaml:"status" json:"status"`
-	Classes       []string        `yaml:"classes" json:"classes"`
-	Placement     string          `yaml:"placement" json:"placement"`
-	Versions      []MajorVersions `yaml:"versions" json:"versions"`
-	Schema        string          `yaml:"schema" json:"schema"`
-	TrustedOK     bool            `yaml:"trustedOk" json:"trustedOk"`
-	Preload       []string        `yaml:"preload" json:"preload"`
-	PreloadRank   int             `yaml:"preloadRank" json:"preloadRank"`
-	NeedsPreload  bool            `yaml:"needsPreload" json:"needsPreload"`
-	NeedsWalLevel string          `yaml:"needsWalLevel" json:"needsWalLevel"`
-	WorkerSlots   int             `yaml:"workerSlots" json:"workerSlots"`
-	Requires      []string        `yaml:"requires" json:"requires"`
-	Locks         []string        `yaml:"locks" json:"locks"`
-	NeedsFree     []string        `yaml:"needsFree" json:"needsFree"`
-	Conflicts     []Conflict      `yaml:"conflicts" json:"conflicts"`
-	Limits        []string        `yaml:"limits" json:"limits"`
+	Name    string `yaml:"name" json:"name"`
+	Summary string `yaml:"summary" json:"summary"`
+	// Description is a short paragraph: what the extension is, what it does and what it needs in KingresDB. ExtensionConflicts are the other entries of the
+	// registry that it conflicts or overlaps with (design, "Descriptions and conflicts between extensions"). Both are information only.
+	Description        string              `yaml:"description" json:"description"`
+	ExtensionConflicts []ExtensionConflict `yaml:"extensionConflicts" json:"extensionConflicts"`
+	Status             string              `yaml:"status" json:"status"`
+	Classes            []string            `yaml:"classes" json:"classes"`
+	Placement          string              `yaml:"placement" json:"placement"`
+	Versions           []MajorVersions     `yaml:"versions" json:"versions"`
+	Schema             string              `yaml:"schema" json:"schema"`
+	TrustedOK          bool                `yaml:"trustedOk" json:"trustedOk"`
+	Preload            []string            `yaml:"preload" json:"preload"`
+	PreloadRank        int                 `yaml:"preloadRank" json:"preloadRank"`
+	NeedsPreload       bool                `yaml:"needsPreload" json:"needsPreload"`
+	NeedsWalLevel      string              `yaml:"needsWalLevel" json:"needsWalLevel"`
+	WorkerSlots        int                 `yaml:"workerSlots" json:"workerSlots"`
+	Requires           []string            `yaml:"requires" json:"requires"`
+	Locks              []string            `yaml:"locks" json:"locks"`
+	NeedsFree          []string            `yaml:"needsFree" json:"needsFree"`
+	Conflicts          []Conflict          `yaml:"conflicts" json:"conflicts"`
+	Limits             []string            `yaml:"limits" json:"limits"`
 	// Settings are the settings that must have a given value on every server before the extension is switched on.
 	Settings []RequiredSetting `yaml:"settings" json:"settings"`
 	Reason   string            `yaml:"reason" json:"reason"`
@@ -432,6 +436,7 @@ func Validate(f File) []string {
 		}
 		byRank[rankOf[l]] = l
 	}
+	validConflictsBetween(f, add)
 	return p
 }
 

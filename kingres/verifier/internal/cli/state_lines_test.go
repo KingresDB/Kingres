@@ -612,11 +612,16 @@ func TestKeylessAdversaryNeverChangesTheOutcome(t *testing.T) {
 		seqs, wide = 20, 3
 	}
 	for seed := int64(0); seed < int64(seqs); seed++ {
-		runAdversaryWorld(t, rngChooser{rand.New(rand.NewSource(1000 + seed))}, 8, fmt.Sprintf("seed %d", seed), 4)
+		// A subtest each, so that the directories of a world are removed when it ends and not when the whole test does (thousands at once otherwise).
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+			runAdversaryWorld(t, rngChooser{rand.New(rand.NewSource(1000 + seed))}, 8, fmt.Sprintf("seed %d", seed), 4)
+		})
 	}
 	// a trust file at the most keys it may hold (16), whose notes carry up to 16 lines
 	for seed := int64(0); seed < int64(wide); seed++ {
-		runAdversaryWorld(t, rngChooser{rand.New(rand.NewSource(5000 + seed))}, 8, fmt.Sprintf("wide seed %d", seed), trust.MaxKeys)
+		t.Run(fmt.Sprintf("wide-seed-%d", seed), func(t *testing.T) {
+			runAdversaryWorld(t, rngChooser{rand.New(rand.NewSource(5000 + seed))}, 8, fmt.Sprintf("wide seed %d", seed), trust.MaxKeys)
+		})
 	}
 	t.Logf("%d sequences of 4 keys and %d of %d keys, 8 runs each, in each world: %v", seqs, wide, trust.MaxKeys, advStats)
 }

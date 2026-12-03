@@ -136,7 +136,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
 | this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
 | SQL | `query` (runs as the signed-in role) |
-| extensions (phase 15) | `extension catalog`, `extension show`, `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
+| extensions (phase 15) | `extension catalog`, `extension show` (with the description and the conflicts with other extensions), `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
 | backup and restore (phase 22) | `backup enable`, `disable`, `status [--local]`, `settings show`, `settings set`; `backup repository list`, `show`, `create`, `create-s3`, `credentials`, `check-key`, `probe`; `backup retention show`, `set`; `backup server-settings show`, `set`; `backup archive status`, `archive abandon --local`, `summaries off --local`, `restore rollback-local`; `backup lineage list`, `backup list`, `show`, `run`, `expire`, `verify`; `backup run list`, `run show`; `backup schedule list`, `show`, `create`, `update`, `delete`; `backup restore-point list`, `show`, `create`; `backup catalog rebuild`; `backup restore plan`, `table`, `database`, `instance`, `cluster`, `resume`, `rollback`, `takeover`, `cleanup`, `list`, `show` |
 | any operation | `api list`, `api call OPERATION` |
 

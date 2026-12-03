@@ -124,6 +124,7 @@ type world struct {
 	hardPending               string          // the candidate that promotes late
 	oldSrv                    string          // the server whose primary is handed over (default s1)
 	self                      string          // the leader's server (default s2)
+	hangDead                  bool            // a call to a server that the tracker calls dead blocks for 300 ms (a host that drops packets), and is recorded as "blocked <call> <server>"
 }
 
 func newWorld() *world {
@@ -195,6 +196,19 @@ func (w *world) count(prefix string) int {
 
 type fpeers struct{ w *world }
 
+// hang makes a call to a server that the tracker calls dead wait for the end of its context, as a dial to a host that drops packets does.
+func (p fpeers) hang(ctx context.Context, op, server string) error {
+	if !p.w.hangDead || p.w.live[server] != "dead" {
+		return nil
+	}
+	p.w.rec("blocked %s %s", op, server)
+	select {
+	case <-ctx.Done():
+	case <-time.After(300 * time.Millisecond): // the dial timeout of the real client
+	}
+	return fmt.Errorf("%w: the dial to a host that drops packets ended", ErrUnreachable)
+}
+
 func (p fpeers) unreach(server string) error {
 	if p.w.stateDown[server] {
 		return ErrUnreachable
@@ -217,7 +231,10 @@ func (p fpeers) Position(_ context.Context, server string, g int32) (Position, e
 	return pos, nil
 }
 
-func (p fpeers) State(_ context.Context, server string, g int32) (State, error) {
+func (p fpeers) State(ctx context.Context, server string, g int32) (State, error) {
+	if err := p.hang(ctx, "state", server); err != nil {
+		return State{}, err
+	}
 	if err := p.unreach(server); err != nil {
 		return State{}, err
 	}
@@ -262,7 +279,10 @@ func (p fpeers) State(_ context.Context, server string, g int32) (State, error) 
 	return st, nil
 }
 
-func (p fpeers) LeaseSettings(_ context.Context, server string) (LeaseSettings, error) {
+func (p fpeers) LeaseSettings(ctx context.Context, server string) (LeaseSettings, error) {
+	if err := p.hang(ctx, "leasesettings", server); err != nil {
+		return LeaseSettings{}, err
+	}
 	if err := p.w.settingsErr[server]; err != nil {
 		return LeaseSettings{}, err
 	}
@@ -272,7 +292,10 @@ func (p fpeers) LeaseSettings(_ context.Context, server string) (LeaseSettings, 
 	return p.w.settings[server], nil
 }
 
-func (p fpeers) Freeze(_ context.Context, server string, g int32, ttl time.Duration) error {
+func (p fpeers) Freeze(ctx context.Context, server string, g int32, ttl time.Duration) error {
+	if err := p.hang(ctx, "freeze", server); err != nil {
+		return err
+	}
 	if err := p.unreach(server); err != nil {
 		return err
 	}
@@ -299,7 +322,10 @@ func (p fpeers) StandbysGone(_ context.Context, server, gone string, ttl time.Du
 	return nil
 }
 
-func (p fpeers) Demote(_ context.Context, server string, r DemoteRequest) (DemoteAnswer, error) {
+func (p fpeers) Demote(ctx context.Context, server string, r DemoteRequest) (DemoteAnswer, error) {
+	if err := p.hang(ctx, "demote", server); err != nil {
+		return DemoteAnswer{}, err
+	}
 	if err := p.unreach(server); err != nil {
 		return DemoteAnswer{}, err
 	}
@@ -569,7 +595,11 @@ func (p fplan) LiveReplication(context.Context) (LiveReplication, error) {
 	}
 	return LiveReplication{SyncStreaming: p.w.facts.SyncStreaming, FlushLsn: "0/5000000", Streaming: 1}, nil
 }
-func (p fplan) PrimaryNames(context.Context, string, int32) ([]int64, bool) {
+func (p fplan) PrimaryNames(ctx context.Context, server string, _ int32) ([]int64, bool) {
+	if p.w.hangDead && p.w.live[server] == "dead" {
+		p.w.rec("blocked primarynames %s", server)
+		return nil, false
+	}
 	if p.w.oldAlive && p.w.primaryNames != nil {
 		return p.w.primaryNames, true
 	}

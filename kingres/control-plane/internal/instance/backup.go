@@ -4,14 +4,12 @@
 package instance
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // BackupBlock is the WAL archiving of the backup feature in the managed file of one instance (design 9.1). The feature writes the four archive parameters through
@@ -86,38 +84,6 @@ func withBackupAccessRule(hba string, on bool) string {
 	return strings.Join(out, "\n")
 }
 
-// settingsLocks serialise the read-modify-write of the managed settings of one instance, by data directory.
-var settingsLocks sync.Map
-
-func settingsLock(data string) *sync.Mutex {
-	v, _ := settingsLocks.LoadOrStore(data, &sync.Mutex{})
-	return v.(*sync.Mutex)
-}
-
-// UpdateManaged reads the managed settings of an instance, lets f change them and writes them, all under the lock that every writer of the managed settings takes
-// (WriteManaged takes it for its own write). A writer that reads the settings and writes them back later without UpdateManaged can lose a change that another writer
-// made in between: backup.enable, the memory settings and the failover-slot task all use this one.
-func (m *Manager) UpdateManaged(ctx context.Context, id int, f func(*ManagedSettings) error) error {
-	data, err := m.DataDir(id)
-	if err != nil {
-		return err
-	}
-	l := settingsLock(data)
-	l.Lock()
-	defer l.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s, err := m.Settings(id)
-	if err != nil {
-		return err
-	}
-	if err := f(&s); err != nil {
-		return err
-	}
-	return m.writeManagedLocked(id, s)
-}
-
 // SetBackupAccess puts the replication rule for the backup connection into pg_hba.conf of the instance, or takes it out, through the writer of the access rules
 // that every other change uses (a held instance keeps its hold). The caller reloads the instance.
 func (m *Manager) SetBackupAccess(id int, on bool) error {
@@ -134,11 +100,4 @@ func (m *Manager) SetBackupAccess(id int, on bool) error {
 		return fmt.Errorf("instance: reading the access rules: %w", err)
 	}
 	return writeRulesAt(data, withBackupAccessRule(string(b), on))
-}
-
-// Modify is UpdateManaged for a caller that has no context: it changes the fields it names and leaves every other field as another writer set it. It is the way to
-// write the managed settings from outside this package: a caller that reads the settings, changes them and calls WriteManaged with its copy writes back what it
-// read, and drops whatever another writer (the backup block, the memory settings of phase 20) wrote in between.
-func (m *Manager) Modify(id int, f func(*ManagedSettings) error) error {
-	return m.UpdateManaged(context.Background(), id, f)
 }

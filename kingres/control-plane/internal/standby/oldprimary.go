@@ -245,21 +245,20 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 			completeFromRewind(&info, rout, lastCheckpoint, shutDown)
 		}
 	}
-	settings, err := a.standbySettings(id, conninfo, slot)
-	if err != nil {
-		return CreateResponse{}, err
-	}
 	if method == "baseBackup" {
+		settings, err := a.standbySettings(id, conninfo, slot)
+		if err != nil {
+			return CreateResponse{}, err
+		}
 		_ = mgr.SetCopyStep(id, instance.CopyBackup)
-		if err := mgr.RebaseStandby(ctx, id, instance.StandbySpec{ID: id, Settings: settings, Conninfo: conninfo, Slot: slot}); err != nil {
+		if err := mgr.RebaseStandby(ctx, id, instance.StandbySpec{ID: id, Settings: settings, Conninfo: conninfo, Slot: slot, Edit: standbyEdit(conninfo, slot)}); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: taking a base backup for the old primary of shard group %d: %w", e.Group, err)
 		}
 	} else if err := mgr.Modify(id, func(s *instance.ManagedSettings) error {
-		// pg_rewind copied the managed configuration of the new primary over this one: ours is written again. The backup block is kept as it is now, but the old primary
-		// is a standby from here on and its summarizer is off (design 9.1a).
-		block := s.Backup
-		*s = settings
-		s.Backup = block
+		// pg_rewind copied the managed configuration of the new primary over this one: the standby fields are written again, on the settings as they are when
+		// this runs (nothing is read before it: a change made while the rewind ran, such as the quota, stays), under the lock of the managed settings.
+		standbyEdit(conninfo, slot)(s)
+		// The old primary is a standby from here on: its backup block is kept as it is now, but its summarizer is off (design 9.1a).
 		if s.Backup != nil {
 			b := *s.Backup
 			b.Summarize = false
@@ -305,15 +304,23 @@ func (a *Agent) standbySettings(id int, conninfo, slot string) (instance.Managed
 	if err != nil {
 		return instance.ManagedSettings{}, fmt.Errorf("standby: reading the managed settings of the old primary: %w", err)
 	}
-	s.Extra = maps.Clone(s.Extra)
-	if s.Extra == nil {
-		s.Extra = map[string]string{}
-	}
-	delete(s.Extra, syncNamesKey)
-	s.Extra["hot_standby"] = "on"
-	s.Extra["primary_conninfo"] = conninfo
-	s.Extra["primary_slot_name"] = slot
+	standbyEdit(conninfo, slot)(&s)
 	return s, nil
+}
+
+// standbyEdit returns the change that makes managed settings those of a standby: the same fields whether it is applied to the settings read at the start of the
+// rebuild (the base backup) or to the settings as they are when the rewind is done.
+func standbyEdit(conninfo, slot string) func(*instance.ManagedSettings) {
+	return func(s *instance.ManagedSettings) {
+		s.Extra = maps.Clone(s.Extra)
+		if s.Extra == nil {
+			s.Extra = map[string]string{}
+		}
+		delete(s.Extra, syncNamesKey)
+		s.Extra["hot_standby"] = "on"
+		s.Extra["primary_conninfo"] = conninfo
+		s.Extra["primary_slot_name"] = slot
+	}
 }
 
 // measureDivergence reads what the old primary holds that the new one does not, before it is discarded: pg_rewind

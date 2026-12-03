@@ -62,7 +62,7 @@ const (
 // Instances is what the settings need from the instance manager.
 type Instances interface {
 	Settings(id int) (instance.ManagedSettings, error)
-	// Modify changes the fields it names under the lock of the managed settings, so that a field that another writer set meanwhile (the backup block) is kept.
+	// Modify changes the fields it names under the lock of the managed settings, so that a field that another writer set meanwhile is kept.
 	Modify(id int, f func(*instance.ManagedSettings) error) error
 	PostmasterToken(id int) string
 }
@@ -338,15 +338,14 @@ func (m *Manager) Update(body []byte) (api.LocalSettings, error) {
 	if err != nil {
 		return api.LocalSettings{}, fmt.Errorf("reading the managed settings: %w", err)
 	}
-	changed := false
-	setQuota := p.quota != nil && *p.quota != Quota(cur)
-	setLogDir := p.logDir != nil && *p.logDir != cur.LogDirectory
-	changed = setQuota || setLogDir
+	// A change that the settings already show is not written at all.
+	changed := (p.quota != nil && *p.quota != Quota(cur)) || (p.logDir != nil && *p.logDir != cur.LogDirectory)
 	newSt := m.st
 	if changed {
-		// Only the two fields this change names are written, on the settings as they are now: a block that another writer set meanwhile stays.
+		// Only the fields this change names are written, on the settings as they are now: a field that another writer set meanwhile stays.
 		err := m.o.Instances.Modify(m.o.InstanceID, func(s *instance.ManagedSettings) error {
-			if setQuota {
+			// What differs is decided on the settings as they are now: a value that another writer already set is not written again.
+			if p.quota != nil && *p.quota != Quota(*s) {
 				s.MemoryMegabytes = *p.quota
 				s.Extra = maps.Clone(s.Extra)
 				// The derived settings replace the ones the setup wrote into Extra.
@@ -354,7 +353,7 @@ func (m *Manager) Update(body []byte) (api.LocalSettings, error) {
 					delete(s.Extra, k)
 				}
 			}
-			if setLogDir {
+			if p.logDir != nil && *p.logDir != s.LogDirectory {
 				s.LogDirectory = *p.logDir
 			}
 			return nil
