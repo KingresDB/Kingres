@@ -17,7 +17,7 @@ func preloadLibs(help string) FlagSpec {
 var extensionSpecs = []Spec{
 	{Name: "extension catalog", Short: "the extensions that the registry of this KingresDB lists, with their status and placement", Op: "listExtensionCatalog", Items: "items",
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "status", Path: "status"}, {Head: "placement", Path: "placement"}, {Head: "bundled", Path: "bundled"}, {Head: "tested", Path: "testedVersion"}, {Head: "summary", Path: "summary"}}},
-	{Name: "extension show", Short: "one entry of the registry: versions, classes, preload libraries, limits, why it is refused", Op: "getExtensionCatalogEntry", Args: []ArgSpec{extArg}},
+	{Name: "extension show", Short: "one entry of the registry: what it is, versions, classes, preload libraries, limits, conflicts with other extensions, why it is refused", Op: "getExtensionCatalogEntry", Args: []ArgSpec{extArg}, Detail: renderExtension},
 	{Name: "extension packages", Short: "the extension files that every server has, checked against the digests of the registry", Op: "getExtensionPackages"},
 	{Name: "database extension list", Short: "the extensions installed in a database, on every server", Op: "listDatabaseExtensions", Args: []ArgSpec{dbArg}, Items: "items",
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "version", Path: "version"}, {Head: "schema", Path: "schema"}, {Head: "state", Path: "state"}, {Head: "target", Path: "targetVersion"}, {Head: "update", Path: "updateAvailable"}}},
