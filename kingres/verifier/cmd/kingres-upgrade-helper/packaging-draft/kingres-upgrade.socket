@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# DRAFT (phase 19, not installed by any package yet).  The socket of the upgrade
+# helper (ADR 0036, ADR 0038).  systemd listens, root owns the socket, and only the
+# group "kingres" may connect: the first of two layers, the second is the check of the
+# peer's uid in the helper.  Accept=yes starts one helper process per connection, so
+# no root process waits between upgrades.
+#
+# The directory /run/kingres-upgrade is made by systemd for the socket (root,
+# mode 0755: the socket itself is 0660 root:kingres).  kingres.service reaches it
+# although its file system is read only (ProtectSystem=strict): connecting to an
+# existing socket needs no write access to the mount (to be shown by the container test).
+
+[Unit]
+Description=KingresDB upgrade helper socket
+Documentation=file:///usr/share/doc/kingres/README.Debian
+
+[Socket]
+ListenStream=/run/kingres-upgrade/helper.sock
+SocketUser=root
+SocketGroup=kingres
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+# A connection is one process. A peer that connects and sends nothing is dropped by the helper after 3 seconds, and a refused connection (the limit is
+# reached) is an error at connect that the caller retries with a pause: it is not queued. An install holds its slot for the whole run of the package
+# manager. The limit is 16, so that the legitimate calls (status, verify, key operations, the request in progress) are not shut out by a few idle
+# connections (review M6). [Needs the container test: MaxConnectionsPerSource for a Unix socket counts the peer's uid; if it does not, drop the line.]
+MaxConnections=16
+MaxConnectionsPerSource=8
+
+[Install]
+WantedBy=sockets.target

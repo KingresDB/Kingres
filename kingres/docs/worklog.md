@@ -388,6 +388,438 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 
 ---
 
+
+## 2026-12-03 (branch p19-upgrade), twenty-third part: the install wait after the independent review of the wait steps
+
+The independent review of the wait steps (changes-needed) found a medium-high defect and three lows.
+
+- **The install wait lost what the old loop tolerated.** After `task.Later` the step "Install on server X" ran again from its top: its first status read went through the refusal rules of the helper calls (a status that could not be read, such as "the helper of server X does not answer" while the package restarts it, failed the step), and a helper that has no record of the key (it restarted) sent the step down the start path again (a false "Nothing was installed" pause, or a second `Install` with the same key). Now the stamp that only the install wait writes, and only after the call of `Install`, is the proof that the install was sent: with it, the step goes straight to the wait, which waits out an unreadable status and an unknown key until the same durable timeout, and never starts the install again; a pause or a resume replaces the detail, so a resumed step begins at the top and asks the helper (the helper answers a repeated key from its record). Tests (fake cluster, the status unreadable for three reads and the key unknown for three reads after the install was sent): the install is sent once and the run ends done; mutants: the shortcut removed (both tests fail).
+- **Clock skew (low):** a stamp in the future counts as now. Test and mutant (the clamp removed fails it).
+- **An unreadable stamp (low):** it is logged (a warning with the task and the wait) and the wait begins now; the `Later` of the same cycle writes a fresh stamp, so the next cycle has a bound. A test covers the value.
+- **Known, no change (low):** the stamp is lost when the lease of the task runs out between the moment the engine sets the step and the write of the detail; the wait then begins again at the next read (the safe side: no false timeout), and the engine logs the failed write.
+
+## 2026-12-03 (branch p19-upgrade), twenty-second part: the start of a wait is in the task, not in the memory of a process
+
+The landing review found a medium defect in the change of the twentieth part: the start of each wait was kept in a map in the memory of the process. After `task.Later` the step can be claimed by the engine of another server (it then began the wait again and gave the server the whole timeout once more), a pause and a resume could carry an old start (an instant false timeout), and a cancelled or deposed run left entries behind.
+
+- **The change** (`clusterupgrade/run.go`): the map is gone. `task.Later` records its reason as the detail of the task, and the reason now ends with a stamp, `[wait <kind>/<server> began <time>]`; the next read of the same wait finds the stamp in the task it claimed, on any server. A stamp of another wait (another step or server) is not taken; a pause and a resume replace the detail, so a resumed run gets a whole new timeout; the reason is cut to 1500 bytes so that the stamp always fits the 2000 bytes the engine keeps. Nothing is in memory, so nothing can leak. If the detail cannot be recorded the wait begins again at each read and does not time out (the safe side; the engine logs the failed write).
+- **Tests** (`clusterupgrade/wait_loop_test.go`, two engines over one store, one fake cluster and one clock): the timeout counts across the cycles of `Later` (15 minutes from the first read, not more, not less); it counts across a hop to the other engine after 10 minutes on the first (a start in memory would make the pause 10 minutes late); a resume after a pause gets a fresh full timeout, also on the other engine; the stamp of another wait is not taken. Mutants, all killed: the start never read back from the task (the first three tests fail); the key of the wait not compared (the stamp test fails); the wait sleeping inside the step again (the test of the twentieth part fails).
+- **Placeholder words** that were left for phase 19 in `api/openapi.yaml` (the tag text), `check-contract.mjs`, the CHANGELOG and two web test comments are gone.
+
+## 2026-12-03 (branch p19-upgrade), twenty-first part: the numbers of the landing
+
+The placeholders of phase 19 became real numbers, after the highest numbers on the main branch (`eca84136a9`) and the integration plan ([design/releases-0.3-0.4-integration.md](design/releases-0.3-0.4-integration.md)):
+
+- **REST contract 0.39.0** (placeholder 0.38.0; 0.38.0 went to `ext-descriptions`). The contract holds 219 operations and 175 paths. The generated files (console types, operation roles, the Go operation table) were regenerated with the repository generators.
+- **Migration 0048** (placeholder 0071): `0048_cluster_upgrade.sql`; the highest on the main branch is `0047`, and the plan gives `0048` to phase 19. The file number is the only place of the number besides comments and test names (`TestThePGRepositoryOnMigration0048`); older entries of this log keep the number that was true when they were written.
+- **KX010 and KX011 stay**: they are free on the main branch (it uses `KX001` to `KX009`) and the plan reserves them for phase 19.
+- **ADR 0038 and 0039 stay**: they are free on the main branch (`0001` to `0037`, `0041` to `0060`) and the plan keeps them for this branch; the next free number for others is `0061`.
+- The words "placeholder" and "renumbered when merged" are gone from the contract text, the code comments, the READMEs, the CHANGELOG and the design of phase 19; the integration plan says that phase 19 has 0.39.0, that phase 21 changes no contract as built, and that the fields of the container variant are not built in 0.3.0.
+
+## 2026-12-03 (branch p19-upgrade), twentieth part: the Wait steps held the loop of the task engine
+
+### The finding
+
+The group-0 failover test (`TestUpgradeAFailoverOfGroupZeroBeforeTheLeadersOwnInstall`) failed in 3 of 10 runs on PostgreSQL 19 and 2 of 8 on PostgreSQL 18 with "no server reports the end of the run". The failure dump (every column of `failover_run`, `failover_group`, `failover_event`, the standby rows and the tasks, the sessions and lock waits of every instance, the stacks of the servers) showed:
+
+- The `server.failover` task was `running` with its lease held by the kingresd that the test restarted at the point of its own install (pid in `lease_holder`); the lease ran out a minute later and nobody claimed the task for 12 minutes. The group row said `promoted` (the hard stop of the map group promoted the standby); the events stop after `mapHardStop`.
+- The only goroutine of the task engine's polling loop on the new manager leader was inside the run: `runEngineLoop -> Engine.RunOnce -> Engine.run -> clusterupgrade (*run).wait -> RealClock.func1`, a sleep. A task that only the poll can claim (an orphaned running task whose lease ran out) is claimed by that loop only, and the loop was held by the step "Wait for server 127.0.0.2", which waits for the server that comes back only after the failover task has run. No session blocked and no lock waited on any instance.
+
+The cause is in phase 19: the three waiting steps of the run slept inside the step. The engine had the answer since 0.2.1 (`task.Later`, whose comment names this very case).
+
+### The change
+
+`internal/clusterupgrade/run.go`: the wait for the end of an install (`awaitInstall`), the step "Wait for server" (`wait`) and the wait of the final check for rebuilt standbys read once and end the step with `task.Later` for one poll; the engine's loop claims other tasks meanwhile and asks the run again. The start of each wait is kept in the durable state of the task (see the twenty-second part), so the timeout of 15 minutes counts from the first read on any server. Not changed: the retry of a refused helper call (`helperCall`, at most 30 seconds in all with the default timing) and the long steps that are one call (the receive of a set, the update of the extensions); they hold the loop for their own time, not for a wait on another server.
+Tests: `TestTheWaitOfTheRunDoesNotHoldTheLoopOfTheEngine` (a task that only the poll can claim runs while the run waits); the rig of the package now runs the engine as its polling loop does (it claims the task again after each wait, advancing the clocks), and the 40 older tests pass unchanged. Mutant: the wait sleeping again inside the step (the old loop) fails the new test.
+
+## 2026-12-02 (branch p19-upgrade), nineteenth part: the review findings checked and the merge of the main branch
+
+- **Review findings.** Every high and medium finding of the four reviews (design, helper, `review-p19-c`, `review-p19-d`) was checked against the commits and the worklog: H1 and H2 of the re-check (extension step, janitor) and M1 to M8 are fixed in the eleventh part with tests and mutants, the lows in the eleventh and twelfth parts; the rest was fixed in the earlier parts. Nothing at high or medium is open. Left on purpose: the own-server path of the router is unfenced (decision of the twelfth part, reasoned at the call) and the fair queue of the helper's copy slot (accepted for 0.3.0 by the helper review).
+- **Merge of origin/kingres-18** (contract 0.37.0 of the main branch, the 0.2.1 texts, the writer lock): the contract stays at the placeholder 0.38.0 with 219 operations (199 of main and the 20 of phase 19), the generated files were regenerated, the CHANGELOG from [0.2.1] down is byte-identical to the tag, the upgrade code writes no managed settings so the writer guard has nothing to move. One test of the janitor of the uploads depended on the date (a fixed fake clock against the real file time) and now reads both from the fake clock.
+- **Verified (Windows host):** `go build` and `go vet ./...` clean; `go test ./...` of the control plane, all packages ok (PostgreSQL-backed tests skip on the host); contract checker (175 paths, 219 operations) passes; `gen-api.mjs --check` and `vue-tsc` clean; web suite 127 files, 2275 tests pass. Not run: the PostgreSQL-backed tests and the cluster tests (owed, see the cluster test list).
+
+
+### The cluster runs after the merge (lane p19c, same day)
+
+- **PostgreSQL-backed packages** (sysdb, upgradesvc, upgradebackend, task) on PG18 and PG19: 164 tests pass on each, none fail (migration 0071, repository, catalog).
+- **Phase 19 cluster suite (`^TestUpgrade`)**: PG18 22 of 25 passed in the full run; PG19 23 of 24 passed in the full run, and the one failure passed 2 of 2 on rerun. The happy run on PG19 in a loop of three: 3 of 3 (the failure with "no trusted release key signed the note" did not come back, so no capture exists for it).
+- **Test 9 in full form** failed on its own input: the database shards by rows only, and a schema cannot be distributed to a group then. It is created with the mode `both` now and passes.
+- **`resumeTask`**: the pause test asserts that `resumeTask` of a paused upgrade answers 422 `unsupported_operation` and the run stays paused (its own request is `resumeUpgrade`). It passes on PG18.
+- **Stuck standby (PG18 only, intermittent)**: test 12 once and the write-load test twice ended after 12 minutes in "Wait for server 127.0.0.2: the standbys of group(s) 0 are not ready". Capture in every case: the standby of group 0 is `creating` with no slot and no copy running, `standby.reconcile` is `running` with an empty step, and the create call of the old leader was cancelled when the leader's own server restarted. This is the known issue of 0.2.1 (a standby that stays `creating` after the restart of a primary), in the standby and task engine of the main branch, and a separate line investigates it. The run does what the design says: it waits and then pauses with the action.
+- **Not evidence:** two failures were caused by a watcher of mine that sent a quit signal to a leader that was only slow (one run of the write-load loop, and the failover test of group 0 on PG19, which then passed twice). No such watcher is used any more.
+- **After the merge of the HA fix (kingres-18, 07e257f2e9)**: go build, vet and the unit tests of the touched packages pass on Windows (the `cmd/kingresd` package failed once on a temp-directory cleanup of the Windows host and passed on rerun). Cluster: `TestUpgradeTheHappyRunToTheEnd` passes on PG18 and PG19; `TestUpgradeAFailoverOfGroupZeroBeforeTheLeadersOwnInstall` passes on PG18 and on PG19 2 of 3 times. The failing PG19 run (no watcher) shows the old primary of the map group on the leader's server "held back for a switchover that nothing owns" for the whole wait, so no server reports the end of the run. The cause was found later (the work log entry "the Wait steps held the loop of the task engine", above): it is in phase 19, not in the HA code, and it is fixed.
+---
+
+## 2026-12-01 (branch p19-upgrade), eighteenth part: the final check waits for standbys that the leader is rebuilding
+
+Built from the analysis of the seventeenth part. `ClusterObserver.Consistency` returns `clusterupgrade.StandbysRebuilding` when the only finding is a server that answers, runs its instances, is at the target and holds its leases, but whose standbys are not ready; any other finding, alone or next to it, is an ordinary error. The step `finalCheck` (`clusterupgrade/run.go`) reads again every poll up to the wait timeout for the first kind, with the detail "waiting for the standbys of S to be rebuilt by the leader (automatic, it takes minutes)", and after the timeout pauses with the action (`GET /replication/topology`, or `POST /standby/rebuild`, then resume). Unit tests: waits and then passes when the standbys become ready; pauses with the action past the timeout and a resume ends it; a finding that is not a rebuild is not waited for (one read); the observer tells the two kinds apart. Mutants: the step treating the rebuild as an ordinary error fails the first two; the observer never classifying a rebuild fails the observer test. Design text: `docs/design/cluster-upgrade-phase19.md`, the section "The final check and the standbys that the leader is rebuilding". Cluster reruns (test 15 with the new final check, the PG 19 happy loop with the capture) wait for the end of the release gate.
+
+---
+
+## 2026-12-01 (branch p19-upgrade), seventeenth part: analysis during the release gate (code and unit tests only)
+
+### The capture of a run that does not end
+
+The rig prints the rows of `kingres_cp.standby` (group, standby id, server, primary, state, needs_rebuild, diverged, generation, updated) and the last 20 tasks of kind `standby.*` (state, current step, detail) with the topology and the standby log (`internal/clustertest/upgrade_capture_test.go`; the formatter has a unit test).
+
+### Why a failed-over server is not a standby again when the final check runs (test 15)
+
+This is the documented behaviour, and the run's final check is too impatient for it.
+- The design says the old primary returns as a standby by itself: `docs/design/ha-phase5-part2.md:49-50` ("rebuilt with pg_rewind or a new base backup"), `:208` ("OLD's server returns: it is fenced; the leader rebuilds it as a standby"), and `:736-742` (the failover task does **not** rebuild it: it hands the old primary to the leader's reconcile loop, because a base backup takes minutes and must not hold the task).
+- The loop plans it in `internal/standby/leader.go:316-318` (a diverged standby that is not ready is rebuilt with pg_rewind), `:324-325` (`creating` and `rebuilding` are resumed) and `:326-327` (`needs_rebuild` is rebuilt).
+- The final check of the run is one read, with no wait: `internal/clusterupgrade/run.go:369-372` calls `FinalCheck` once and fails the step with `CodeCheckFailed` (`upgradebackend/observe.go:211-240` lists a server "not ready" while its standbys are not `ready`). The task is already past its point of no return, so the failure is a pause (the committed-task note), which is why test 15 ends `paused` with the reason.
+- Proposal: the final check waits like the wait step does. It reads again every poll for up to the wait timeout while the only problems are standbys that the leader is rebuilding (`creating`, `rebuilding`, `needs_rebuild`, a server that is `waitingForServer`), and keeps the detail "waiting for the standbys of group(s) N to be rebuilt by the leader (automatic; minutes)". After the timeout it pauses with the reason naming the action: "wait until `GET /replication/topology` shows the standbys of group(s) N as streaming, or start the rebuild by hand with `POST /standby/rebuild` on that server, then resume". Any other problem (a server that does not answer, a version below the target) stays an immediate pause as now. Not built: it changes the product step and wants a unit test with the fake cluster, which I will add after the gate if you agree.
+- In test 15 itself the killed server's standby instances were stopped by the helper `foKillServer` and its kingresd was restarted, so nothing the test did prevents the automatic rebuild; the run simply asked before it was done.
+
+### "no trusted release key signed the note" in test 15 on PG 19
+
+Not settled by reading; what the code shows:
+- The message comes from the final check reading the release on the server that runs the task (`upgradebackend/observe.go:236-240`, `release.go:61`). The keys are `repo.Keys` of the system database filtered to `state = trusted` (`cmd/kingresd/upgrade.go:386-399`); a key string that does not parse is dropped without a word (`:395`).
+- The fixture writes the key with one INSERT on the leader's `kingres_system` (`upgrade_test.go`, rig), so it is a row of the system database, which every server reads from the primary of group 0; it is not per server. That argues against "the key is on the first leader only". It would only be missing if the reading server read a copy that lacks the row or an empty result; the key was written at the start, long before.
+- The same test passed on PG 18 and on PG 19 in the first run; the line appeared on PG 19 in one of three runs. No evidence yet for a rig artifact or for a product defect.
+- Done in code, to settle it: the error now says how many trusted keys the server knew (`release.go:62`; `TestAReleaseThatDoesNotVerifySaysHowManyKeysTheServerKnew`). "knows 0 trusted release keys" means the key set was not read (a repository or replica problem: a product defect); "knows 1" means the note was signed by another key (a fixture problem).
+
+---
+
+## 2026-12-01 (branch p19-upgrade), sixteenth part: the PG 19 loop, the rig with standbys, and the tests that need it
+
+### The intermittent happy run on PG 19
+
+The rig now prints, for a run that does not end, the state, detail and steps of the task, the topology, the standby log, and the stacks of the leader (`Node.DumpGoroutines`). A loop of the happy run: PG 18 5 of 5; PG 19 15 of 15 in the second loop, 14 of 15 in the first, where the one failure was this: the run did not end in 12 minutes, the task `running` with the detail "waiting for server 127.0.0.2 (the leader, last): the standbys of group(s) 0 are not ready". The wait step reads `kingres_cp.standby` for a row of that server that is not `ready` or needs a rebuild. The rig of the happy run does not wait for the standbys that the cluster builds after its formation, so the run can start while a standby of group 0 is still being copied, and the leader's own restart can come in the middle of it. The cause of a standby that stays unready for 12 minutes was not found (the topology was not printed in that run; it is now). The wait step itself is bounded (it pauses with the reason when its timeout ends), so the run was not hung, only longer than the test's 12 minutes. Open: reproduce with the new printout; a mutant is not possible until the cause is known.
+
+The earlier "paused with no error text" was the committed-task pause: the reason is in the task's detail, not in its error, and the rig printed only the error. The engine now guarantees it anyway: a step that pauses with no text gets a reason that names the step (unit test `TestAPauseWithoutAReasonStillSaysSomething`; with the change reverted it fails).
+
+### The rig with standbys
+
+`rigOpts{standbys, before, ext}`: the cluster is formed with the standby arguments, waits for one streaming standby for every group and then until P6 passes (streaming is not yet in sync); `before` runs on the leader before the release is built (a test makes its sharded database there); `ext` is the version that the release has of an extension, merged over the versions installed in any database (P7 needs every project extension of every user database in the manifest).
+
+### The tests (PG 18 / PG 19, seconds)
+
+| Test | PG 18 | PG 19 |
+|---|---|---|
+| 14 An extension update that fails in a sharded database: P6 and P7 pass, every server is installed, the extension step pauses at the point of no return with the reason (kingres_shard, database app, the error of the script), the state stays mixed; with the script mended a resume ends it done | pass 85.2 | pass 82.3 |
+| 15 A failover during the run: the first follower (on the target) is killed with its instances and failed over, returns, the run goes on: it ends paused with the reason of the final check (its standbys are not rebuilt by the failover); nothing ends without a word | pass 153.3 | pass 144.1 |
+| 5 A hard failover of the leader's own server while the run is held before its install: the run ends failed, by a word, at the leader's install ("still waiting for its group lease after 5m0s", retryable); no install is repeated | pass 409.6 | pass 390.0 |
+| 9 The state mixed: database creation is refused with `cluster_upgrade_in_progress`; the other kinds fail on their input first (`nothing_to_rebalance`, `unsupported_operation`, an export needs TLS) or are allowed by design (`config.apply`, which only reloads: the migration lists `config.restart`) | pass 24.5 | pass 20.2 |
+
+### Open
+
+The matrix of 21/22 (the pause of writes and the stall in both durability levels) needs the measurement rig of M0, which is not in this tree. Test 15 shows that a failed-over server is not rebuilt as a standby by the run or by the failover; the run says so and pauses. The refused kinds of test 9 other than database creation need inputs that this rig does not make (a sharded database with a table to rebalance, TLS for the export).
+
+---
+
+## 2026-12-01 (branch p19-upgrade), fifteenth part: the step hook, kills at named steps, and the third cluster run
+
+The coordinator asked for the fixtures of the failure cases (a kill at a named step, a failing extension update, a failover of group 0 at a chosen point) and the rest of the list on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19), the seven first-round tests once more at the new tip, and the PG-backed packages with the race detector once.
+
+### The fixture that was built
+
+**The step hook.** `clusterupgrade.StepHook` is nil in every build; the build with the tag `kingres_testhooks` installs it in kingresd when `KINGRES_TEST_UPGRADE_SOCKET_DIR` names a directory. A step whose name is in the file `<dir>/<host>.hold` (or the file holds `*`) writes its name to `<dir>/<host>.at` and waits until the hold file is removed. The rig then kills the kingresd of that server by PID (`Node.Kill`, SIGKILL), lets the step go, and restarts or leaves the server. Tests: the hook is called before every step with its name (`clusterupgrade`), the hook holds the named step and releases it (testhooks build), and a product build never installs it (a test with the environment set).
+
+### The cluster tests of this part (PG 18 / PG 19, seconds, at the tip of the part)
+
+| Test | PG 18 | PG 19 |
+|---|---|---|
+| 4/6 The leader is killed before its own install, comes back, the run goes on from that step and ends done, leader last | pass 136.6 | pass 136.7 |
+| 12 A follower dies at its own install and stays dead: the run fails by its name (retryable), the state is mixed, the console refuses to declare the cluster consistent (409) while servers answering are below the target; the server returns and a new run to the same target ends done | pass 119.5 | pass 84.9 |
+| 16 Bulk `INSERT ... SELECT` into a distributed table is refused while the routing settings are off (`no partition of relation found`), a single row with a constant key is not, the bulk works again after the run | pass 102.5 | pass 93.9 |
+| 18 A release that changes what a rolling upgrade refuses: an internal API bump (P4), a preload change (P10), a new mandatory key of kingresd.json (P14), a release that upgrades from a newer version (P4): the preflight blocks, the start is 409, no task | pass 164.2 | pass 173.5 |
+| 19 A mixed pair of versions: one server on the target and two on the old release, state mixed, every server answers, the list of databases is served, the run then ends done | pass 76.6 | pass 94.7 |
+| 7/8 again, after a fix: a cancel while the first install step is still reading the state of its key | pass 169.1 | pass 167.7 |
+
+The rerun of the whole group `TestUpgrade*` at the tip before the last fix: every test passed on both majors except the cancel test (both) and the happy run (PG 19 only), which are the two items below. The seven first-round tests, in seconds (PG 18 / PG 19): preflight 34.9 / 26.8, restore of the primaries 21.0 / 23.5, upload and fetch 39.3 / 31.0, mixed state 28.4 / 24.6, pause and cancel while paused 40.6 / 37.1, a helper that refuses 35.2 / 22.5, the happy run 96.7 / (4 of 4 runs passed in a loop: 69.3, 96.7, 106.1, 87.3).
+
+### Defects found, each with a unit test before the fix
+
+1. **A server that runs the target already blocked the next run.** After a run stopped with some servers installed, a new run to the same target put every server in its list, and the preflight (P3) asked the helper for the dry run of a set that is "not newer" (`E_NOT_NEWER`) on the server that was done. The plan leaves out a server that runs the target (`BuildInput`) and the facts of such a server do not ask for the dry run (`serverFacts`). Unit test: `TestAServerThatRunsTheTargetAlreadyIsLeftOutOfTheNextRun`.
+2. **A cancel that came while the first install step was reading the state of its key did not take effect.** The step is not interruptible; it went on to mark the cluster mixed and to install after the administrator had cancelled. The step now looks at the cancel request before it marks or installs (and only while the task has no commit mark). Unit test: `TestACancelDuringTheStatusReadOfTheFirstInstallEndsTheRunBeforeTheInstall`. The first-round cancel test had passed by accident, because the status read of a slow helper used to fail with an unknown state; the fix of the first part of this round, which maps that state, exposed it.
+3. **The rig restarted a server again at every poll** while it waited for a held step (a test defect: the set of restarted servers is now one per test).
+
+### Open, not fixed in this part
+
+- **The happy run on PG 19 failed twice in the rerun group** (once `paused` with no error text 32 s after the start, once not ended after 12 minutes), both after the leader restarted as the target in its own install; four runs of the same test in a loop then passed, and the rig now prints the state, detail and steps of a run that does not end, so the next occurrence names the step. Treat as an intermittent defect of the leader's own install on PG 19 until it is explained.
+- **The extension step only updates user databases** (the system database is the migration's), so a failing extension update needs a user database with the extension. A user database that is not sharded makes P6 block (`check_cluster()` cannot run in it) and a sharded one needs groups with synchronous standbys, which the rig does not have. The test of a failing update script (`TestUpgradeAnExtensionUpdateThatFailsStopsAtTheStepAndSaysWhich`) is written, with a fixture that installs an update path in the private install, and is skipped with that reason. P7 also lists every project extension of the user database, so the manifest of the release must list all of them.
+
+### Not done in this part
+
+5 (a failover of group 0 at each point of the leader's own install), 9 in all its forms beyond the database creation, 14 (above), 15 (a failover during the run and the restore at the end) and the matrix of 21/22 all need the same fixture: a rig with standbys (groups with synchronous standbys that the run restarts in order and fails over). It is the next fixture; the kill at a named step is the half that is built. 17 is skipped (phase 8 is not in the tree). 23 is the owner's: the section of the list says what the owner does and sees.
+
+---
+
+## 2026-12-01 (branch p19-upgrade), fourteenth part: the fixtures of the cluster tests and the second cluster run
+
+The coordinator asked for the missing fixtures, each with its own unit test, and then the rest of the list on the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19). Private installs per run (copies), the machine rules before each run, every command under a timeout.
+
+### The fixtures
+
+1. **The stand-in that replaces kingresd (the build with the tag `kingres_testhooks` only).** A flag `-test-version` (and the variable `KINGRES_TEST_VERSION`) makes a server report another version; the setting is added by an `init()` in a file with the tag, so a product build knows no such flag: a test shows that the product build refuses the flag as unknown and ignores the variable, and that the testhooks build accepts it. The rig restarts a server's kingresd with the flag when the stand-in package manager of that server holds the target (`pump`). Each server's helper socket is `<host>.sock` in a directory that the rig names (`KINGRES_TEST_UPGRADE_SOCKET_DIR`, again only in the testhooks build).
+2. **The free-space source.** The file `<data-dir>/upgrade/free-bytes` replaces the answer of the volume of the store, the uploads and the status that the leader reads (testhooks build; the product build never reads it, with a test); the test helper reads the file given by `-free-file`.
+3. **The endorsement path.** `kingres-release-tool` is built in the lane staging (`KINGRES_RELEASE_TOOL`); `upgradetest.StatementWithTool` makes an `endorse` or `retire` statement with the real tool, signed by the key of the run; `NewKey` makes the second key. Unit test: the statement is accepted by the helper.
+4. **The fake GitHub.** `upgradetest.NewFakeGitHub`: an HTTPS server on 127.0.0.1 with a certificate authority of its own. kingresd reaches it only in the testhooks build, through `KINGRES_TEST_GITHUB_API` and `KINGRES_TEST_GITHUB_CA` (`upgradeGitHub()`); the one host of the address is then the only allowed host. The product client, its allowlist (`DefaultHosts`) and its address (`APIBase`) are unchanged, and a test of the product build fails when they change or when the environment has any effect. A unit test shows that the client of production does not trust the authority and that the real client lists and fetches from the fake.
+5. **The write load.** `clustertest.StartLoad`: rows of 8 KB at the rate asked for, at most 8 MB/s and 1 GB in all, stopped by itself at the total and when the test ends (unit test of the limits and of a failed write). The cluster test uses 2 MB/s and at most 256 MB.
+6. **A rule `not` for the stand-in package manager**, so that a rule can fail an install and leave its dry run alone (found by the first run of the fault test: the rule on `--install` also failed the dry run of the preflight). Unit test.
+
+### The cluster runs (tip of the branch is in the report of the coordinator)
+
+| Test | PG 18 | PG 19 |
+|---|---|---|
+| 1 The happy run, 3 servers, the leader last (installs 127.0.0.3, 127.0.0.4, 127.0.0.2) | pass 105.0 s | pass 89.9 s |
+| 4 The leader's own install (the last step of the same run: the leader's kingresd restarts, the task goes on, the state is `none`) | pass (same run) | pass (same run) |
+| 6 A fault at the install of a server (the first and the second to be installed): the run fails at that step by the name of the server, no later server is touched, the state is `mixed` | pass 89.4 s | pass 89.0 s |
+| 3 The fetch from the fake GitHub: an outage fails the fetch with the status, a second try stores and verifies | pass 35.3 s | pass 33.4 s |
+| 20 The keys: an endorsed key accepted on every helper, a key without a statement pending and held by none, a statement about another key refused, the key retired | pass 35.6 s | pass 35.1 s |
+| 13 The key of the release retired in the middle of a run: the console refuses while a run goes on; a helper told directly refuses the next install (`E_NOTE_SIGNATURE`) and the run fails by the name of the server | pass 56.2 s | pass 57.3 s |
+| 8/10/11 A full volume: a nearly full volume blocks P8 by the name of the server, the start is refused, with the space back it is allowed; a helper that sees a full volume | pass 31.9 s | pass 41.2 s |
+| 21/22 A run under a bounded write load (2 MB/s): done, the load ran before and after, no acknowledged row is lost (15 436 and 15 279 rows, no failed write) | pass 248.9 s | pass 276.1 s |
+
+Findings that are not defects: the state is `mixed` after a failure at the first install too (it becomes `mixed` when the first install starts); the console does not retire a key while a run goes on (stricter than the list said, and the test follows the product).
+
+Defects found by these runs, each with a unit test before the fix: the install state `unknown` and `install-interrupted` of the helper were not mapped (the first happy run failed at the first install); the rule of the stand-in could not leave out the dry run.
+
+### Not done in this part
+
+Test 17 (atomic visibility; phase 8 is not in the tree). Not yet run: 5 (a failover of group 0 at each point of the leader's own install), 9 (each refused kind while mixed, beyond the database creation that is covered), 12 (a server that dies during its own install and the forced clear), 14 (an extension update that fails on one node), 15 (a failover during the run and the restore), 16 (the routing settings under a bulk insert), 18, 19, 21/22 in the matrix of the design (the measurement rig), and 23 (the owner's run against the real GitHub). They need fixtures of the kind built here (a kill of one kingresd at a step, a failing extension script) and are the next round.
+
+---
+
+## 2026-12-01 (branch p19-upgrade), thirteenth part: the first cluster run, on PostgreSQL 18 and 19
+
+The go for the lanes p191 (PostgreSQL 18) and p192 (PostgreSQL 19) was given; the placeholders are unchanged (contract 0.38.0, migration 0071).
+
+### What was done
+
+- **The rig.** Private installs of both majors by `cp -a` of the shared installs (`~/kw-p19run/pg18/install`, `~/kw-p19run/pg19/install`; 114 and 152 MB), the extensions built into them from the commit of this branch with `install-extensions.sh`, removed at the end. `run-integration.ps1` builds the test binary of the upgrade helper next to kingresd and `run-wsl-tests.sh` names it (`KINGRES_UPGRADE_STUB`); a hook of the test build (tag `kingres_testhooks`) gives each server the socket `<host>.sock` in a directory of the test, so that servers that are not root each have a helper of their own. The cluster tests are in `internal/clustertest/upgrade_test.go`: a cluster of 2 or 3 real kingresd processes with real instances, a test helper on each (the real helper code, a stand-in for dpkg), a synthetic release 0.3.0 signed with a key made for the run.
+- **The seven tests that the fixtures allow, all passing on both majors** (last run at the tip, durations of the run of the two lanes side by side with other lanes on the machine):
+
+| Test (list number) | PostgreSQL 18 | PostgreSQL 19 |
+|---|---|---|
+| `TestUpgradePreflightAgainstARealCluster` (2: every fact from the real thing; no check P0; the fetch sends and verifies every server's files; a server whose instances were stopped is named) | pass 23.9 s | pass 23.8 s |
+| `TestUpgradeRestoreOfThePrimariesIsWired` (9, the restore as a nested path) | pass 19.5 s | pass 19.3 s |
+| `TestUpgradeCancelBeforeTheFirstInstallPutsTheRoutingSettingsBack` (8, and the configuration push as a nested task) | pass 149.1 s | pass 150.0 s |
+| `TestUpgradeAHelperThatRefusesStopsTheRunBeforeAnythingChanges` (10) | pass 29.3 s | pass 30.8 s |
+| `TestUpgradeUploadThenFetchGivesEveryServerItsFiles` (3) | pass 31.2 s | pass 30.0 s |
+| `TestUpgradeTheMixedStateExcludesAndIsNotClearedByHand` (9, KX010 against the real task table) | pass 13.4 s | pass 16.9 s |
+| `TestUpgradePauseAtAStepBoundaryAndCancelWhilePaused` (7) | pass 40.2 s | pass 41.7 s |
+
+  The cancel test takes the time of its stand-in that is made slow on purpose and then cancelled. The run reached the routing step 3 s after its start; the five routing settings were switched off on every server through `config.apply` (a task of its own inside the step) and, after the cancel, put back through the hook of the failed run (`on` on every server).
+- **Defects the run found, each fixed on the branch with a unit test before the cluster test was run again.**
+  1. P8 blocked every server that had received nothing yet: the free space of a store whose directory does not exist was read as zero (`upgradeSpace` measures the nearest directory that exists; the store is made at start).
+  2. P9 passed a cluster without standbys: the groups were taken from the records of the leader only, and a group without a standby has none (`SysCatalog.Groups` also reads the active primaries of the sharding catalog).
+  3. The restore point step failed on a new cluster: it ran in the database `postgres`, which has no sharding extension (it is taken in the system database now).
+  4. The page of the upgrade answered 500 while one helper was stuck: the status of a server is waited for 20 s at most.
+  5. The preflight never made the dry run of the package manager: a plain verify of the helper does not (it reads the descriptors and the sums), so a server whose dependencies were not met passed P3. A verify can now ask for the check (`check`: the private copy, the dependency check and the dry run under the lock, nothing recorded), and the preflight, the fetch and the verify of a run ask for it. The decoder of the wire did not know the field: every verify with the check was `E_REQUEST` (the tests that build a request in memory cannot see this; the cluster test did).
+  6. (Earlier, found by the real helper over the real wire in the unit run:) an install must not carry the manifest.
+- **Decided and written:** the own-server path of the router stays unfenced (comment at the call and a section of the design: "Fencing of the upgrade calls").
+
+Not run: the happy run to the end (the servers' kingresd would have to be replaced by one of the new version in the install step of the stand-in, which the stand-in does not do), the leader's own install, the fault at each step, disk full, the key tests and the timing tests: each needs a part of the fixtures that does not exist yet (a stand-in that swaps the binary, a fake GitHub, a write load).
+
+### How it was verified
+
+The cluster tests: two lanes side by side (p191 on PostgreSQL 18.7, p192 on PostgreSQL 19.0), each with a private install copy, `-p` one package, with the other lanes of the machine running (no Docker build at any start; at the starts one to three other lanes ran). Every defect above was fixed with a unit test first (the helper, the agent, the backend, kingresd, the catalog against the tables) and the cluster test was run again; the last run of all seven tests on both majors is at the tip. Unit tests at the tip, Linux (WSL, private caches, `-p 2`): verifier module passes, `go vet ./...` clean, control-plane without PostgreSQL 799 tests and 223 subtests, 0 fail, 238 skipped (PostgreSQL tests); the PostgreSQL tests pass; `TestTheHelperAsATestBinaryOverTheRealWire` passes. Not rerun: the web suite and the contract checker (nothing they read changed).
+
+## 2026-12-01 (branch p19-upgrade), twelfth part: the cheap lows, the durable audit of the start, the fixtures of the first cluster run
+
+Code and unit tests; no cluster test (the lanes wait for the go); placeholders unchanged (contract 0.38.0, migration 0071).
+
+### What was done
+
+- **The janitor rule is in the design** (section 4, "The store"): a release stays while it is newer than the oldest server, until it is installed or superseded; the other conditions and the reserve are written there too.
+- **The start is audited once per run, durably.** `cluster_upgrade_state.start_audited_task` (migration 0071, still a placeholder, so the file was changed in place) records the run whose start was written; `Repo.MarkStartAudited` answers true only the first time for a run, in memory and on the table (the PostgreSQL test runs the same contract). A leader that restarts or changes in the middle of the run no longer writes the event again.
+- **The lows of review-p19-d.md.** L3: `Store.Delete` checks the hold and removes under one lock. L4: `Uploads.Chunk` takes the lock of its own upload and reads the bytes outside the lock of all uploads (a slow client no longer blocks the others; tested with a pipe). L5: a completed upload of a name is replaced by the next create of that name, and the completed sums and note go after 14 days. L6: a check keeps the source of an uploaded release. L7: a body that is longer than the frame announced is not a quota error. L8: the restore point is named by the version, so a repeated step makes the same one. L10: the job loop is `pass`, tested (not the leader: nothing; the leader: the tick; a failing tick does not stop it). **Left, with the reason:** L2 (the own server's path of the router has no fence: the only caller is a step of the run on the leader, which the engine fences, and a check of the leader there would read the catalog on every call for a window of one step; to be decided with the fence of the agent calls), and the three files without the comma in the licence line (not mine; released migrations must stay byte-identical).
+- **The fixtures of the first cluster run**, as code with unit tests.
+  - `kingres/verifier/internal/upgrade/standin`: a stand-in for dpkg and rpm behind the `Runner` of the helper. It answers the commands that the helper gives (`dpkg-query`, `dpkg-deb`, `dpkg --compare-versions`, `dpkg --install` with and without `--dry-run`, `rpm --query`, `rpm --upgrade` with and without `--test`) in the formats of the real ones, keeps what is installed in a file, refuses a downgrade, records every call, and fails on demand by rules read at every call (`fail`, `half` which leaves the packages unpacked and fails, `slow`). Tested through the real parsers of the helper.
+  - `kingres/verifier/cmd/kingres-upgrade-helper-teststub`: the real helper code (the wire, the descriptors, the checks of the set and the sums, the key set, the request keys) on a Unix socket of its own, run by an ordinary user, with the stand-in behind it; the places come from flags and the ownership check of the key files is off. It is never part of a package.
+  - `control-plane/internal/upgradetest`: `NewRelease` makes a synthetic release signed with a key made for the run (never the project key), with a `Spec` for what a release can change (the version, the major, the platforms, the optional packages, the schema version, the internal API version, a preload change, the keys of `kingresd.json`, the routing settings, the extension versions); it goes into a store or a directory. `BuildHelper`, `StartHelper` and the methods of `Helper` build and run the test binary, set what is installed, set the rules and read the calls. `TestTheHelperAsATestBinaryOverTheRealWire` runs a verify, a refused tampered file, a failed install and a good one through the real wire with the `helperclient` of the control plane (Linux).
+  - Not done of the fixtures: the second trust path (an endorsement through `key-add`) for test 20: the stub trusts the per-run key as a shipped key, which is the path of a key that a package ships; the fake GitHub; the write load. They belong to the tests that need them.
+
+### How it was verified
+
+Linux (WSL, fresh scratch, private caches, `-p 2`, private PostgreSQL copy): `go vet ./...` clean in both modules; the verifier module passes (the stand-in, the helper and its test binary build, `-race` on the upgrade packages); control-plane without PostgreSQL passes (793 tests, 223 subtests in the phase packages, 0 fail after the fix below); the PostgreSQL tests pass (the catalog, the repository with the routing record and the durable record of the audit, the task store and the exclusion); the `-race` run of the phase packages passes. The test binary of the helper over the real socket and descriptor wire passes on Linux (it is skipped on Windows). **What the real helper found:** the agent gave an install the manifest as its last file, as it does a verify; the helper refuses that (E_NAME: the manifest is for a verify only). The fake helper of the unit tests had accepted it. The agent now adds the manifest for a verify only (`TestInstallNeedsARequestKey` asserts it). Not rerun: the web suite and the contract checker (nothing they read changed).
+
+## 2026-12-01 (branch p19-upgrade), eleventh part: the fixes of the re-check review (review-p19-d.md)
+
+Code and unit tests; no cluster test; placeholders unchanged (contract 0.38.0, migration 0071).
+
+### What was done
+
+- **H1, the extension step could not update `kingres_shard` or `kingres_ledger`.** A new apply kind `extension.upgrade` (callee and caller side) accepts the five extensions of the project, each through its own path: the ledger through the operation of the ledger client that the task `ledger.upgrade` uses (`ALTER EXTENSION kingres_ledger UPDATE` when the library is newer), the others through the update path of the extension steps (the trust check of the schema, `ALTER EXTENSION ... UPDATE` to the default version of the package of that server); a database that does not have an extension is left alone and an extension is never created. The test covers all five on three servers, asserts the order of the calls (not a constant), a server that is down, a second run, and the refusal of an extension that is not of the project.
+- **H2, the janitor deleted a fetched release within a minute.** A release stays while it is newer than the oldest server (the cluster can still be upgraded to it), while an unfinished task names it, while the cluster is mixed, and for a day after its last file was written (the half of an upload). One that every server runs is removed. The record of a release whose files are gone is marked not stored on every tick, so the scheduled fetch brings it back. The test that asserted the removal is replaced by tests of the console flow (fetch, wait, start), of the age and of the record.
+- **M1, `declareUpgradeConsistent`.** Refused under an unfinished run, the final check is required (it asks every server but the ones left out), a forced server must not answer or must not be a member, and the routing settings are set back before the state is cleared (a failure of either keeps the state).
+- **M2, the routing settings after a cancel or a failure.** The definition has an `OnFail` hook: when no server was installed (the state is none) the settings are put back. A setting that a later release adds to the list is recorded beside the ones recorded before (the record is per name, `ON CONFLICT DO NOTHING`). A whole-run test with a failing step shows the settings and the record as they were.
+- **M3, a reserve of free space.** The store and the uploads refuse a file that would leave less than the reserve on the volume (4 GiB in kingresd, `FreeBytes` through `statfs`), counting the room that other writes hold.
+- **M4, a damaged file on a server.** The helper's `E_HASH` on a verify makes the leader send the set again with `replace`, once; the receiving agent replaces a file with another hash only on that order and not for a release in use.
+- **M5, M6.** The notes are cut on a character boundary in the service (the same function cuts every text). The scheduled check and fetch wait for the time that GitHub names (`Retry-After`, `X-RateLimit-Reset`, capped at a day), and a scheduled fetch of a version that is still not stored waits twice as long each time, from ten minutes to six hours.
+- **M7, the key states.** A key is trusted when every server lists it and pending until then, computed from the helpers on every list, on every tick and at the add; a key that root added on the last server becomes trusted; a retired key stays retired.
+- **M8, the extension step and the registry.** The extensions of the registry of phase 15 that are installed get the package check on every server (KE003, KE004) and are updated to the default version of the package through the cluster-wide function of the extension steps; one whose package is not as the registry says is not updated and is named.
+- **Lows.** L1 (a pause that nobody consumed no longer pauses the next run), L11 (the dots of the target regexp, the typo of migration 0071, the tag in the message of `release.sh`), L12 (the order test), L13 (CHANGELOG), L9 (the restore of the primaries is wired). Not done: L2 (the own server's path of the router has no fence), L3, L4 (the lock held while a chunk is read), L5 (the completed uploads of the sums stay), L6 (a re-check rewrites the source of an uploaded release), L7 (an overlong body is told as store full), L8 (the restore point has the clock in its name), L10 (no test of the job loop), and the three files without the comma in the licence line (outside the new files of this branch, not touched).
+
+### How it was verified
+
+Linux (WSL, fresh scratch, private caches, `-p 2`, private PostgreSQL install copy): `go vet ./...` clean; control-plane without PostgreSQL 927 tests and 623 subtests pass, 0 fail, 243 skipped (PostgreSQL tests); the PostgreSQL tests pass (the catalog against the tables, the repository with the per-name routing record, the task store and the exclusion of migration 0071); the phase packages with `-race` pass. Windows: `go vet ./...` clean, the packages of the part pass. Mutants killed by the new tests: the new apply kind taken out of the dispatch (H1), the janitor rule that keeps a release newer than the oldest server (H2), the `OnFail` hook (M2). The web suite and the contract checker were not rerun (nothing they read changed). Per finding: H1 `TestUpgradeExtensionsUpdatesEveryDatabaseOnEveryServer`; H2 `TestTheJanitorKeepsWhatIsUsedAndEverythingWhileMixed`, `TestAFetchedReleaseIsStillThereWhenTheRunStarts`; M1 `TestClearingTheStateByHand`, `TestAForcedClearLeavesOutAServerThatDoesNotAnswer`; M2 `TestAFailedRunBeforeTheFirstInstallLeavesTheSettingsAsTheyWere`, `TestAbandonRestoresTheRoutingSettingsOnlyBeforeTheFirstInstall`, `TestASettingThatALaterReleaseAddsIsRecordedBesideTheOthers`; M3 `TestTheStoreKeepsAReserveFreeOnItsVolume`, `TestAnUploadIsRefusedBelowTheReserve`; M4 `TestADamagedFileOnAServerIsReplacedOnce`, `TestAFileWithAnotherHashIsReplacedOnlyOnOrder`; M5 `TestTheNotesAreCutOnACharacterBoundary`; M6 `TestAFailingScheduledFetchBacksOff`, `TestTheScheduledJobsWaitForTheRateLimitOfGitHub`, `TestTheRateLimitHeadersSayWhenToTryAgain`; M7 `TestAKeyIsTrustedWhenEveryServerHasIt`; M8 `TestTheThirdPartyExtensionsAreCheckedAndUpdated`; L1 `TestAStaleRequestToPauseDoesNotPauseTheNextRun`; L11 `TestOnlyAVersionIsTheTargetOfAnUpgradeExclusion`.
+
+## 2026-12-01 (branch p19-upgrade), tenth part: the ports of the run are connected
+
+Code and unit tests on fakes (the catalog also against the tables of the system database); no Docker, no cluster test; the placeholders stay: contract 0.38.0, migration 0071.
+
+### What was done
+
+- **The facts of the preflight and the health of a server.** `upgradebackend.ClusterObserver` joins four ports. `SysCatalog` reads the records of the leader (the groups with their standbys and the last synchronous streaming, the unfinished failovers and restores, the open alerts, the unfinished tasks, the replication and lease state of a server) and is tested against the tables (`TestTheSystemCatalogReadsTheTablesOfTheLeader`). In `cmd/kingresd`: the databases (`kingres.check_cluster()` where the shard extension is installed, the KingresDB extensions with their versions), the servers (the instance state of this server from the service and of another over `GET /instance/status`; an instance that exists and does not run is "stopped on purpose"), the atomic visibility modes (none: phase 8 is not in this tree, so the port lists no mode and says so in its comment). The final check reads every member at the target, every database clean, every extension at the version of the release, every server ready. **A test asserts that the list of facts that are not read is empty for a normal cluster and that the preflight then has no check P0, is startable and has its 14 checks** (`TestTheUnreadListIsEmptyForANormalCluster`); the same observer with its ports removed names four unread facts.
+- **The routing settings through the configuration push.** The new `upgradeSettings` reads the override at the cluster level of each setting and sets the values with `config.apply` (actor `upgrade`), waiting until the task ends, i.e. until every server holds them; a value that is already there is left out (the push refuses a change that changes nothing). A setting that had no value at the cluster level is recorded with an empty value and goes back to having none (the override is removed), not to the value it showed (`TestTheRoutingSettingsGoBackToUnsetWhenTheyWereUnset`).
+- **The displaced primaries and `Service.Restore`.** `ResolveRestore` says whether a group needs its preferred primary back; `StartRestore` is the restore of the step and of the Upgrade page in the stop state (the page's restore no longer answers `unsupported_operation`).
+- **The janitor on the other servers.** A sixth internal call, `POST /upgrade/clean` (leader only, additive): the leader names the releases that stay (the rule of its own janitor: an unfinished fetch or run, and every release while the cluster is mixed) and each server removes the rest from its store. `Service.Clean` calls it after the leader's own janitor; a server that does not answer is named in the answer of the job and the others are cleaned.
+- **The keys of `kingresd.json`.** The status of a server carries the top-level keys of its configuration file (`Config.ConfigFile` is the path it was read from), so check P14 reads every server's file and not only the leader's.
+- **The cluster test list** takes the two decisions of the coordinator: the key of the synthetic release is generated per run and trusted through the key-store path of a real endorsement, and the lane clusters have three servers with one two-server case for the leader-last rule; the table of unconnected parts is replaced by what is connected.
+
+Not done: nothing of the list of the coordinator. What is still unproven is every port against a real cluster (the SQL of the databases and the servers, the configuration push as a nested task, the restore as a nested task, the shape of `GET /instance/status` for a server that was stopped on purpose), which is the first run of the cluster tests; the atomic visibility modes wait for phase 8; the audit event of the start is still once per process.
+
+### How it was verified
+
+Linux (WSL, fresh scratch, private caches, `-p 2`, private PostgreSQL install copy): `go vet ./...` clean; control-plane without PostgreSQL 909 tests and 623 subtests pass, 0 fail, 243 skipped (PostgreSQL tests); the PostgreSQL tests of the catalog against the tables (`TestTheSystemCatalogReadsTheTablesOfTheLeader`) and of the repository (with the routing record) pass; the phase packages with `-race` pass. Windows: `go vet ./...` clean, the same packages pass. New tests: `upgradebackend` 8 (the observer, the unread list for a normal cluster, the health of a server, the final check, the settings restored as unset, the operator, the cleaner, the catalog on the tables), `upgradepeer` 2, `upgradesvc` 1, `cmd/kingresd` 4 (rewritten for the new glue), plus the clean call in the table test of `internalapi`. The web suite and the contract checker were not rerun: nothing they read changed in this part.
+
+## 2026-12-01 (branch p19-upgrade), ninth part: the contract says what the server answers, the internal calls between servers, the real backend, the wiring
+
+Code and unit tests only (no Docker, no cluster test); the placeholders stay: contract 0.38.0, migration 0071.
+
+### What was done
+
+- **The contract says what the handlers answer.** The validation responses of the Upgrade operations were already 400 `validation_failed` (the convention of the codebase) and 422 only where the handler answers 422 (`unsupported_operation`, `statement_invalid`, `use_cancel_upgrade`); what was wrong were the texts (nine "Audit event `upgrade.x`" sentences, which are the operation ids in the code, and the code of pause and resume) and that nothing checked the statuses. A test per family (`upgrade_status_test.go`: 47 cases through the real handlers) asserts that every status that a handler answers is documented for its operation and that every operation has a case. `check-contract`, the regenerated types and the contract tests pass.
+- **The internal calls between servers** (`internal-api.md`, "The upgrade calls"; additive, the internal version stays 1): `POST /upgrade/receive` (a frame and then the raw bytes of one release file, outside the body limit of the server, the idle deadline of the relay, stored only when size and SHA-256 are the signed ones, repeatable), `POST /upgrade/verify`, `GET /upgrade/status`, `POST /upgrade/install` and `POST /upgrade/keys`, all `LeaderOnly`. `internal/upgradepeer`: the `Agent` that answers them over the root helper and the store (a name is a version, a major and a plain file name; the helper gets descriptors of files that the store opened), the `Client` of the leader that reads a refusal of the helper (`E_HASH`, `E_BUSY`, ...) back as the refusal of the helper, the `Router` that calls the own agent for the own server, the parser of the inventory line of the helper and the platform key of a server. `peerclient` sends a file with no time limit of its own and gives `verify` and `install` the same.
+- **The real backend** (`internal/upgradebackend`): the `Fetcher` (GitHub, or an uploaded release checked as a whole; then each server gets only the files that it lacks and its helper verifies them), the `Planner` (the facts of the preflight from the servers, the helpers, the store and the cluster, the dry run of the package manager as the verify of the helper, the input of a run with the leader last and the set of each server by the optional packages it has installed, the input of the fetch), the `Topology` and the key helper of the service, and the `Cluster` of the steps. It reaches the rest of kingresd through three ports (`Members`, `Observer`, `Operator`). The routing settings are recorded once in the repository (first writer wins; a second run after a cancel cannot read the `off` it set as the old value) and restored from it. `TestAWholeRunOverTheRealBackend` runs the real step list of the engine over this backend with fakes: the order of the calls, the state, the record and the store at the end.
+- **Smaller pieces.** Every step of the run gets the input of the run in its context (`clusterupgrade.WithInput`), because several methods of `Cluster` take none. `ops.UpgradeExtensions` updates the extensions of a release in each database on every server in the order of the guide (the code of the extension steps; a task of kind `extension.update` cannot be used, the exclusion refuses it while `mixed`). `Facts.Unread`: a fact that the build does not read is a blocked check P0 that says so.
+- **The wiring** (`cmd/kingresd/upgrade.go`): on a server with the internal API, on Linux, the store (`<data-dir>/upgrade`), the agent and its five calls, the service (`deps.Upgrade`), the `Cluster` and the `Fetcher` of the two task kinds, the `receive` call and the job of the manager leader (the scheduled check, the fetch and the janitor, once a minute). Elsewhere the backend that says it is not built stays. **Deviation from the request:** a missing helper does not leave the feature out at start, because it can be installed while kingresd runs; the status call says "no helper" when the socket does not answer and P2 blocks the start naming each server without one. The result is the same (no run can start without a helper) and the page says why.
+- **The cluster test list** is [design/cluster-upgrade-phase19-cluster-tests.md](design/cluster-upgrade-phase19-cluster-tests.md): 23 tests in order, the parts that must be connected first, and three open points (where the real helper lives in the tests, the key of the synthetic release, the size of a cluster).
+
+Not done (named in the code as `ErrNotWired` or `Unread`, so that the start is refused with the list and a step that needs one ends with its name): the groups, standbys, failover and lease facts; `check_cluster()`, the alerts, the extensions of each database, the visibility modes and the service state of the other servers; the health of a server in the wait step and the final check; the routing settings through the configuration push (`ReadSettings`, `WriteSettings`); the visibility modes; the displaced primaries and their restore, and `Service.Restore`; the janitor of the stores of the servers that are not the leader (their files stay). The audit event of the start is written once per process (a leader that restarts in the middle of the run writes it again). `kingres_ledger` goes through the same update path as the other extensions; whether that is right for the ledger of every group is a question for the cluster test.
+
+### How it was verified
+
+Go 1.27.4 on Windows and Linux (WSL, `TMPDIR`, `GOCACHE` and `GOPATH` on the WSL file system, `-p 2`, a private copy of the PostgreSQL install for the PostgreSQL tests). New tests: `upgradepeer` 12, `upgradebackend` 24 (including the whole run over the real step list), `internalapi` 4, `peerclient` 1, `ops` 1, `upgradesvc` 3 (the routing record on memory and on the tables, the unread facts), `cmd/kingresd` 3, `httpapi` 1 (47 cases), `upgradestore` 1. Linux, control-plane without PostgreSQL (the packages of this phase and the ones they touch, `cmd`): 882 tests and 608 subtests pass, 0 fail, 242 skipped (the PostgreSQL tests); `go vet ./...` clean; the PostgreSQL tests of phase 19 (`task`: the exclusion of migration 0071 and the `PGStore` tests; `upgradesvc`: the repository on the tables with the new record of the routing settings) pass; the packages of the round with `-race` pass; the quota test of the store 40 times with `-race` at 2 and 8 processors passes. Windows: `go vet ./...` clean, the same packages pass; contract checker: 174 paths, 218 operations, all rules hold; web: `vue-tsc`, `eslint` and `prettier --check` clean, the whole `vitest` run 127 files and 2275 tests, 0 fail.
+
+What the Linux run found: a first run with the PostgreSQL environment set for every package failed in packages that need a prepared tree (a built kingresd, fixtures; 131 failures in `httpapi`, `ops`, `task` and `kingresd`), which is the way the run was split in the seventh part and not a result of this branch. The same run showed `TestTheQuotaHoldsForParallelWrites` failing once under that load (2 writes accepted, 600 bytes stored): a write that is admitted at the moment another becomes a file was refused with room left, because the file and the room of the write that made it were counted together for a moment. The room is now given back in the same critical section that makes the file final (`reservation.settle`). The old code fails the test in 300 rounds at 1, 4 and 8 processors, the new code passes them, and a second test repeats the scenario.
+
+Not run: any cluster test, any container test, the helper against a real package manager; the parts named under "Not done".
+
+## 2026-12-01 (branch p19-upgrade), eighth part: the review of 80f0378e7a, the handlers, the preflight, the jobs
+
+The independent review of `7e2ca78dd3..80f0378e7a` (0 critical, 1 high, 7 medium, 12 low) was fixed first, then the round went on (code and unit tests, no Docker, no cluster):
+
+- **H1.** A fetch never removes what it did not write: it holds the release, compares a file that is in the store with the signed hash and leaves it, and on a failure removes only the files it created. A second fetch changes nothing; a failed fetch on top of a staged or uploaded release leaves it whole. The signers are returned.
+- **M5, M6.** The store links a file into place (it never replaces), reserves its quota under a lock (the size is read under the lock; a temporary file is not counted, because the hard link would count it twice: the Linux run found that), keeps a held release, and removes a temporary file only when it is an hour old.
+- **M1.** `cancelTask` fails closed when the task cannot be read.
+- **M2, L7, L8, L9, L10.** The install pauses when the stop mark cannot be read or the server does not answer; a refusal in the type of the helper client is a refusal; the leader pause is decided by the mark of the task (`leader-ok:<position>`), once; a migration that cannot run pauses.
+- **M3, M4.** The platform key of the manifest has the architecture (`deb-amd64`, `el9-amd64`), the same in the manifest, the verifier and the run. The control plane reads the manifest with every rule of the verifier; both read `verifier/internal/upgrade/testdata/manifest-cases.json` (38 cases) and must agree.
+- **M7.** `build.sh` fails when the key directory is missing (an older build says so with `KINGRES_ALLOW_NO_RELEASE_KEYS=1`); `release.sh` requires the same key directory in the commits of both majors, and a missing previous tag is an error unless `--first-release`; the default versions of the manifest input are compared with the `.control` files (`manifest --contrib`).
+- **Lows.** The special address ranges are refused at dial, the proxy case is documented, the notes are clipped, the keeping of the descriptors and the order of the deadline in the helper client, the migration takes `lock_operations()` in `MarkMixed`, refuses `database.create` while mixed and documents `server.add`, the statement from the standard input is not cut, the licence header has the comma on every new file.
+- **Handlers.** The 20 operations are real: `internal/httpapi/handlers_upgrade.go` over `internal/upgradesvc` (settings, releases, check, fetch, preflight, start with the outage and the gap named, pause, resume, cancel, clear (also forced), restore of the primaries, keys, uploads in chunks with the order rule, the checks against the signed sums and the move into the store). The request to pause is a flag in the state row that every step looks at, so a pause comes at a step boundary. README counts: 218 of 218 operations are real.
+- **Preflight.** `upgradesvc.Evaluate` is P1 to P14 as a function of facts; a fact source gathers them (not built).
+- **Jobs.** `Service.Tick` is the scheduled check, the fetch when it is on, and the janitor of the store and the uploads (it keeps every release while the cluster is mixed and the ones that an unfinished fetch or run names).
+- **Routing settings, MemStore.** The five settings are carried by the configuration push (`pgconfig/upgrade_settings_test.go`); the in-process task store follows KX010 and KX011.
+
+Not done: the real `Cluster` and `Fetcher` of the run (the adapters that ask the servers: the helpers over the internal API, the observe of a server, the configuration push for the routing settings, `ALTER EXTENSION`), the fact source of the preflight, the wiring of `upgradesvc.Service`, the helper client and the jobs into `kingresd`; they need the internal API between servers and a cluster to test against.
+
+### How it was verified
+
+Go 1.27.4 on Windows and Linux (WSL, `TMPDIR`, `GOCACHE` and `GOPATH` on the WSL file system, `-p 2`, a private copy of the PostgreSQL install). Linux, control-plane without PostgreSQL: 724 tests and 598 subtests pass, 0 fail, 241 skipped (the PostgreSQL integration tests of other packages); PostgreSQL tests of phase 19 (`task`: the exclusion of migration 0071 and the existing `PGStore` tests; `upgradesvc`: the repository on the tables): all pass; phase 19 packages with `-race` (`clusterupgrade`, `helperclient`, `githubrel`, `upgradestore`, `upgradesvc`): 71 tests and 10 subtests, 0 fail; the whole `verifier` module: 685 tests and 1198 subtests, 0 fail, `-race` on `upgrade`, `release`, the tool and the helper passes. Windows: `go vet ./...` clean, the same packages pass, web `vitest` on the upgrade page and the contract tests (12) pass, `prettier --check` clean; `test-release.sh`: 171 of 172 (the one that did not pass is the check of the local date of the notes, which a run that crossed midnight cannot satisfy; the other 171 include the new refusals for the first release and for the pg19 key directory); `check-release-keys.sh`: 12 of 12. A first Linux run with the PostgreSQL environment set for every package failed in tests of other packages that need a prepared tree (fixtures, a built kingresd); it is not a result of this branch and the run was split as above. That run did find that the quota of the store was wrong (a hard link counted twice), which is fixed.
+## 2026-12-01 (branch p19-upgrade), seventh part: the Linux run, the backend pieces, the console page, the key staging and the manifest check of the helper
+
+Done on top of the merge of main `b05e5b719f` (phase 18, contract 0.36.0; the placeholders of phase 19 stay: contract 0.38.0, migration 0071), code and unit tests only:
+
+- **Linux run (owed).** The unit tests of the first round on Linux (WSL, a private `GOCACHE`, `GOPATH`, `TMPDIR`, two packages at a time, a private copy of the PostgreSQL install).
+- **H2.** The helper's `verify` takes the upgrade manifest as its last file (one more descriptor, nine at most): the sums must list it, the bytes must be the listed ones, it must read as format 1 and carry the version of the packages. An install never takes it. Tests: `manifest_verify_test.go`.
+- **P1.** `build/build.sh` stages `packaging/release-keys` into `share/release-keys` (the deb and the RPM take the whole tree); `test-deb.sh` and `test-rpm.sh` check the installed key files; `test/check-release-keys.sh` checks the staging without a package build (10 checks). The README of the key directory moved to `packaging/RELEASE-KEYS.md`, because the directory holds nothing but key files (`keys-check` refuses a stray).
+- **Routing settings.** `upgrade-manifest.in.json` lists the five `kingres_shard` routing settings found in the tree (`enable_routing`, `enable_bulk_routing`, `enable_copy_routing`, `enable_schema_routing`, `enable_colocated_insert_select`) and the real first install script of each extension; the design says so in step 4, with the one thing still to verify (that the configuration push carries and reverts them).
+- **C1.** Contract: the four upload operations (212 operations before the merge, 218 after), `upgrade_upload_order`, `createUpgradeUpload` and `deleteUpgradeUpload` as audit actions, `kingres-cli upgrade upload add|show|delete`. Migration 0071 (the state of the cluster, the settings, the releases, the keys, the exclusion by state with KX010 and KX011), tested on PostgreSQL 19 (`upgrade_exclusion_pg_test.go`). `internal/upgradestore` (the store, the signed sums, the manifest), `internal/githubrel` (public files only, no credentials, HTTPS, a short host list, five redirects, the address checked at connect time, a proxy honoured), `internal/helperclient` (the wire of the helper), the task `upgrade.fetch`, the registration of both kinds with `ops.Definitions` (a build without the backend answers that it is not built, and the preflight is blocked with that reason). The order of the servers after a failover: the run pauses once when the manager leader has moved onto a server that is installed before the others.
+- **W1.** The page `/settings/upgrade` (servers, releases, preflight, start with the version typed, the run with pause, resume and cancel, the keys) and the banner on every page while the cluster is mixed; tests `upgrade-page.test.ts`.
+
+Not done: the handlers of the 20 operations (the server still answers "not yet"), the backend of the run (the real `Cluster` and `Fetcher`: preflight P1 to P14, the extension update, the routing settings through the configuration push), the janitor and the scheduled check, the upload handlers, the audit events, the container test of the helper (H1, waits for Docker).
+
+### How it was verified
+
+Go 1.27.4 on Windows and Linux; `gofmt` and `go vet ./...` clean; the Linux run: `control-plane` (`httpapi`, `contract`, `cli`, `ops`, `task`, `sysdb`, `problem`, `cmd`): 664 tests and 598 subtests pass, 0 fail, 235 skipped (PostgreSQL integration tests of other packages that need a prepared environment; the PostgreSQL tests of `task` ran with a private copy of the install and passed, the new exclusion test among them); `clusterupgrade`, `helperclient`, `githubrel`, `upgradestore` with `-race`: 50 tests and 10 subtests, 0 fail; the whole `verifier` module passes, `-race` on `upgrade`, `release`, `kingres-release-tool`, `kingres-upgrade-helper`. Windows: the same packages, the contract checker (218 operations, 174 paths), web: `vue-tsc`, `eslint`, `prettier --check`, `vitest run` 2275 tests.
+
+## 2026-11-30 (branch p19-upgrade), sixth part: contract, CLI, the task core and the release side
+
+Done on top of the merge of main `3e5c5da47d` (release 0.2.0), code and unit tests only (no Docker, no cluster):
+
+- **C3.** `api/openapi.yaml` 0.38.0 (placeholder): 16 operations, schemas, enums; `check-contract.mjs` rules and `api/README.md` changelog (208 operations, 167 paths); `go generate` of `operations_gen.go`; the web generated types, labels, problem texts and a small mock (`web/src/mocks/upgrade.ts`); `ops.ContractRevision`; `cancelTask` refuses the kind (test). Four upload operations of the design are left for C1.
+- **L1.** `kingres-cli upgrade` commands and their tests (`commands_upgrade.go`, cases in `commands_test.go`); `kingres-cli` README.
+- **C2 core.** `control-plane/internal/clusterupgrade`: the frozen step list (`testdata/steps.golden`), the steps against a `Cluster` interface, the engine tests (resume, pause, fence-free leader change through the status of the request key, committed task, cancel before and after the point of no return), six mutants killed. The mark is written inside the step `Update the extensions`, immediately before the first `ALTER EXTENSION`, as the design says. Placeholders: the order of servers is fixed at the start (the design recomputes it after a failover; not done), the retry timings are the recommendations.
+- **R1.** `release.SignAll`, `upgrade` manifest (`manifest.go`) and shipped-key helpers (`shipped.go`), the release tool commands `endorse`, `retire`, `manifest`, `manifest-verify`, `preload-diff`, `preload-check`, `keys-check`; `release.sh` and `test-release.sh`; `packaging/release-keys` (the project key) and `release/upgrade-manifest.in.json` (placeholders for `updates_from` and the routing settings).
+
+Not done: C1 (store, GitHub client, upload, internal calls, registration of the task), W1 (the console page), staging of the key directory into the packages (P1), the helper's `verify` accepting the manifest name (H2).
+
+### How it was verified
+
+Go 1.27.4 on Windows; `gofmt` and `go vet ./...` clean in `control-plane` and `verifier`; `node api/scripts/check-contract.mjs` holds (208 operations, 167 paths); `go test` of `internal/contract`, `httpapi`, `problem`, `cli`, `task`, `auth`, `audit`, `api`, `cmd/kingresd`, `clusterupgrade` (with `-race`) and of the whole `verifier` module passes; web: `vue-tsc`, `eslint`, `prettier --check`, `vitest run` (2254 tests) pass; `test-release.sh`: 170 passed, 0 failed (it also runs the real script with two keys refused and the manifest listed in the sums). Six mutants of the step logic (no mark, the wait ignores the stop mark, the install ignores a done key, a hash error retried, no schema comparison, no mixed state) are each caught. **Not run on Linux:** WSL was shut down for a disk compaction; the new code has no operating system part, and the Linux run of the unit tests is owed. Merge of main (`3e5c5da47d`) done before; main had not moved at the end.
+
+## 2026-11-30 (branch p19-upgrade), fifth part: the fourth read of the helper
+
+### What was done
+
+Merged the main branch (`dc9b98dbb4`; nothing in `kingres/verifier`). **Q1** `keys record-shipped` takes no lock (the helper holds its lock while the package's own script runs; the scripts call it with `|| true`); **Q2** the deadline of a copy is 30 seconds and 8 MiB a second, a full disk does not count against the budget, and the design says what the console does with `E_BUSY` and `E_TIMEOUT` (a growing delay, three tries, then a pause of the task); **Q3** a qualifier other than `:any` is refused; **Q4** the marker is of its request key and a marker without a start time is stale; **Q6** a documented limit; **Q7** the error of a write to a log goes to the journal. N7 and N8 stay open.
+
+### How it was verified
+
+Go 1.27.4; `gofmt` and `go vet ./...` clean; unit tests only (the release gate runs): **Windows 88 tests and 76 subtests (6 skipped), Linux 106 tests and 76 subtests, all pass; `-race` on Linux passes**. Mutants for Q1, Q2, Q3, Q4 and Q7: all killed.
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p19-upgrade), fourth part: the third read of the helper
+
+### What was done
+
+- **P1** the answer to a request that is done is no install line (it goes to `audit.log`, limited per request key); `install.log` is opened by its name for every line. **P4** the marker is written with the request key, the process id and the start time of the process (it had no pid: the marker that the tests prepared by hand had hid that); a reused process id is not "running". **P3** the Debian dependency check reads one line for each architecture; **P3b** a version must start with a digit. **P2** a budget for copies that fail (three in a row, then a growing pause; 16 GiB of failed copies an hour). **P5** the key directories are read through the objects that were checked (real path, the directories that hold a link, the opened directory and file compared with the checked ones, no link followed). **P8** the markers of retirement are bounded (64 for unknown keys) and not counted against the limit of the key directory. **P7, P9** the shipped keys are recorded after the peer check and by `keys record-shipped` for the package script. **P10** a file is copied up to the size that `Stat` showed. The suppressed lines are counted.
+- **Tests that prepared on-disk state by hand where production code writes it** (the list asked for): `TestRunningRequestIsBusy` (marker and record by hand: replaced by a test that asks `status` and repeats the request from inside a running install, through the real writer), `TestMarkerBlocksEveryRequestKey` (marker by hand: now an install that panics leaves the marker the helper wrote), `TestStatusDoesNotTakeTheLock` (record by hand: now through the running install), `TestRootMayAddAKeyThatWasShippedOnce` (the `seen/` record by hand: now `RecordShipped`). Left as they are, because the state is what something else writes or what cannot be produced: the shipped key files and shipped retirement markers (the package writes them), the leftovers of `incoming/` (a run that died), `status` overrides of the fake `dpkg` (what `dpkg` leaves), a `copy.budget` file for the byte rule (the count is tested through real failed copies). New tests also read the marker as the helper writes it.
+
+### How it was verified
+
+Go 1.27.4 on Windows and in WSL; `gofmt` and `go vet ./...` clean. `go test -p 4`: **Windows 81 tests and 76 subtests (6 skipped: symbolic links and the identity of a replaced file, which need Linux), Linux 99 tests and 76 subtests, all pass**; `-race` on Linux passes. Unit tests only. **Mutants:** P1 (2), P4 (2), P3 and P3b (3), P2 (2), P10, P8 (2) and P5 (2, on Linux): 14 killed, one placeholder changed nothing.
+
+### Still open
+
+N8 (Q20); the fair queue of the copy slot is not built (the budget limits a peer); the shipped retirement of the last key; the container tests; the next review of the helper (fourth version).
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p19-upgrade), third part: the second round of reviews
+
+### What was done
+
+- **Helper:** N1 one request copies at a time (a lock of its own, the space checked inside the slot and before each file); N2 every refusal limited per code, an `install.log` that refusals never rotate, single-flight rotation; R1 on Debian the helper reads `Depends` and `Pre-Depends` of the set itself (`dpkg-deb --field`, `dpkg-query`, `dpkg --compare-versions`) and keeps the dry run as the second line; N3 the cleaner of leftovers skips a directory whose run lock is held; N4 the real path of a link in a key path is checked; N5 root may add a key that was shipped once; N6 shipped keys are recorded at every start; N7 `recover` takes the lock, root can add a key when none is trusted; N9 a retirement of an unknown key is kept; N10 the marker names the process and a question about a request does not take the lock. N8 is the design question Q20.
+- **Design:** N1 (high) the allow-list of the state `mixed` and the forced `declareUpgradeConsistent` for a server that never returns; N2 phase 8 modes are confirmed, lowered, recorded and restored through phase 8's own readiness check (Q19 is now "confirm"); N3 the restore of the preferred primaries after a cancel; M3 which installed packages can trigger `E_UNKNOWN_INSTALLED` today; the H2 notes (step 9, idempotent restore, a superuser's direct change is overwritten); the lows (manifest version and a second hash, a missing manifest blocks, the offline procedure is tested, the clock). ADR 0038, 0039 and the helper README follow.
+- Merged `kingres-18` (0.2.0, Go 1.27.4) first.
+
+### How it was verified
+
+- Go 1.27.4 on Windows and in WSL; `gofmt` and `go vet ./...` clean. `go test -p 4 ./internal/upgrade ./cmd/kingres-upgrade-helper`: **Windows 70 tests and 69 subtests (2 skipped: the symbolic-link tests, which cannot make a link there), Linux 84 tests and 69 subtests, all pass**; `go test -race` on Linux passes. Unit tests only, no Docker, no cluster. The Windows run fails now and then on the cleanup of a temporary directory (a scanner holds an entry); the tests use the verifier's `testdir` helper, which retries.
+- **Mutants** for N1, N2, R1 and the lows (a check broken, the tests fail, the file restored from git): 17 mutants, all killed after three tests were added or strengthened (the failure of an install is never limited; the size is read again under the rotation lock; a good link in a key path is accepted).
+
+### Needs-verification items
+
+As before. The dependency check against the real output of `dpkg-deb --field` and `dpkg-query`, and a package with a missing dependency refused on a real Debian, are a gate of increment H1.
+
+### Decisions and deviations
+
+Q19 changed from "refuse" to "confirm" (phase 8's own design treats an upgrade as a recording gap that the task restores). Q20 is new (a retirement needs one other trusted key).
+
+### Still open
+
+The questions of section 16 of the design; the increments of section 15; the next independent review of the helper (third version).
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-11-30 (branch owner-decisions-r2): the owner's decisions on the second round of questions
 
 ### What was done
@@ -660,6 +1092,67 @@ None.
 
 ---
 
+## 2026-11-29 (branch p19-upgrade), second part: the helper after its security review, the package set, and the design after its review
+
+### What was done
+
+- **Helper (code):** the request takes a **set** of files (one descriptor for each name, at most eight; the main package and the installed optional packages; ADR 0046 of the phase 16 line) in one `dpkg --install` or `rpm --upgrade` transaction, and refuses a set that leaves an installed optional package behind, adds one that is not installed, mixes versions, majors, revisions or platforms, or whose result is not exactly the set. Review findings closed: M1 a dry run before the install (`dpkg` unpacks before it checks `Depends`), the half-installed state reported by `status` with its own code, the README corrected; M2 retirement over the socket only with a retirement statement of the project signed by another trusted key, `keys unretire`, the lock in the local commands; M3 dated statements (created, not-after, at most 400 days), retirements shipped by a package, a record of keys once shipped, a retired or once shipped key is not added again; M4 the copy before the lock with a deadline and a bound on all copies, the keys and the installed packages read again under the lock (L2), leftovers cleaned (L6); M5 audit rotation and a rate limit for refused lines; M6 a 3 second first-byte timeout and 16 connections; L1 strict decoding; L3 only `~` pre-release suffixes; L7 the owner of every parent directory, a missing shipped directory is an error; L8 stray files ignored and reported; L9 a marker that no request key clears and `recover`; L10 notes in the unit drafts; L11 the missing tests and a pipe test that fails without the regular-file check.
+- **Design, ADR 0038 and 0039 revised** for both reviews and the set: a durable cluster state `mixed` that guards until the versions agree, a restricted `cancelUpgrade`, an explicit migration step of the system database, the routing settings recorded once outside the run, the internal API compatibility rule, the wait that includes the synchronous state, the stall of group 0, a hard failover across versions, phase 15 packages, phase 8 modes, the point of no return in one step, the manifest fields and their release-time test, the synthetic release, role and typed confirmation. Section 18 says where the design disagrees with a finding.
+
+### How it was verified
+
+- `gofmt`, `go vet ./...` in `kingres/verifier`: clean. `go test ./internal/upgrade ./cmd/kingres-upgrade-helper`: **Windows 57 tests and 55 subtests, Linux (WSL) 69 tests and 55 subtests, all pass**; `go test -race ./internal/upgrade` on Linux passes. Fake package manager; no Docker, no real `dpkg` or `rpm`, no root.
+- **Mutants** of the new checks (a check broken, the tests fail, the file restored from git): 23 mutants, 22 killed; one is equivalent by design (the check that a set has exactly one main package is also made by the checks of a name or part twice and of a set that agrees in version, so no input reaches it alone). Of the first version's mutants the two that survived are now killed (a size pre-check test with a descriptor that claims 2 GiB, and a regular-file test with a fake status of a pipe that has a size).
+- The reviewers' evidence was checked in the code: `MigrateSystem` only at the start and after a join; the strict equality of the internal version; `cancelTask` needs `kingres_ops`; `StandbySyncGrace` is 30 seconds.
+
+### Needs-verification items
+
+As in the first part, and: the dry run of `dpkg` for an unmet `Depends` of a set; `MaxConnectionsPerSource` for a Unix socket; the asset hosts of GitHub; physical replication across two minors of one major; the hard failover across versions.
+
+### Decisions and deviations
+
+Retirement over the socket needs the project's statement (narrows ADR 0037; question Q17). A release that bumps the internal API version is not upgraded rolling (Q18). Atomic visibility above `off` makes the run refuse (Q19). Q13 is answered by the set rule.
+
+### Still open
+
+The questions of section 16; H1 (container tests), H2 (review of the second version), R1, M0, P1, C1 to C3, W1, L1, T1, T2, D1, V1; the Debian platform and the freshness of a release (stated, not closed).
+
+### Core patches
+
+None.
+
+---
+
+## 2026-11-29 (branch p19-upgrade): phase 19, the detailed design and the root-owned upgrade helper
+
+### What was done
+
+- **Design:** [design/cluster-upgrade-phase19.md](design/cluster-upgrade-phase19.md) covers tasks 1 to 14 of the roadmap section: who fetches and how the package reaches every server (the manager leader once, a stream over the internal API, every server verifies by itself; the upload for clusters without outbound access), the verification layers, the key set, the helper, the preflight (12 checks) and the run (a frozen list of steps, a step per server, the leader's server last), the measurement of the pause of writes and of a planned switchover between two versions, the failure table, the stop state, the REST operations, the `kingres-cli` commands, the tests, the security review points, 16 increments with relative sizes, and 16 questions for the owner with recommended defaults.
+- **ADR 0038 and 0039 (Proposed):** the helper is reached over a socket unit, takes the package as a file descriptor and installs a copy it hashed itself; the key set is root-owned files and a key is endorsed by a signed statement that names it. The ADR index has the two rows.
+- **The helper** (`verifier/cmd/kingres-upgrade-helper`, `verifier/internal/upgrade`; in the verifier's module so that it checks a release with the code that signs it; standard library only): the operations `status`, `verify`, `install`, `key-add`, `key-retire`; the peer's uid from `SO_PEERCRED`; the package as a file descriptor, copied and hashed by the helper; `dpkg --install ...` and `rpm --upgrade ...` with fixed arguments; a record per request key; one audit line per request; the local commands `keys list`, `keys add-local`, `keys retire`; drafts of `kingres-upgrade.socket` and `kingres-upgrade@.service`; a README that says what the packages must install. `kingres/packaging` was not edited.
+- `README.md` row 19, the state paragraph of the roadmap section, the verifier README's package table, and `CHANGELOG.md` under `[Unreleased]` (marked as unreleased phase 19 work).
+
+### How it was verified
+
+- `go vet`, `gofmt -l` and `go build ./...` in `kingres/verifier` (Windows, Go 1.27.3): clean.
+- `go test ./internal/upgrade ./cmd/kingres-upgrade-helper`: **Windows 35 tests and 37 subtests, all pass; Linux (WSL, Go 1.27.3) 45 tests and 37 subtests, all pass**; `go test -race ./internal/upgrade` on Linux: pass. The extra Linux tests are the socket tests (descriptor passing, the peer's credentials, bad frames, two descriptors, a pipe, `LISTEN_PID`, the owner check, the lock). The tests use a fake package manager behind the `Runner` interface and check the exact command lines. No Docker, no real `dpkg` or `rpm`, no root.
+- **Mutant checks** (a check broken, the tests fail, the file restored from git): 19 mutants, 17 killed, 2 equivalent by design (the size pre-check, and the regular-file check, which on Linux is killed together with the empty-file check by the test of a pipe). One mutant did not change the file at first (a wrong pattern) and was rerun.
+- The claims about existing code in the design were checked by reading the files named in its table of sources.
+
+### Needs-verification items
+
+Opened by the design, not checked: GitHub's unauthenticated rate limit and conditional requests; whether the configuration push of phase 13 carries the three routing settings; the behaviour of a restart for groups that commit synchronously; which released versions honour the request to read the proof of a stop alone; physical replication across the PostgreSQL minor a package carries; the real `dpkg` and `rpm` under the unit's hardening; SELinux enforcing on the RPM targets.
+
+### Decisions and deviations
+
+- The place of the helper (the verifier's module) is a design choice made here and recorded in the README of the helper and ADR 0038.
+- Found while reading: in the chained placement no server holds only standbys, and the restart order of the preload list cannot be satisfied by a whole-server restart (a cycle), so the roadmap's "servers that hold only standbys first" selects nothing and a release that changes the preload list is not upgradeable from the console in 0.3.0 (design section 9, Q16).
+- Found while reading: the leader that runs the end of the task is the new version, so the list of steps of `cluster.upgrade` must be a frozen contract (design section 12).
+- The first release with the helper cannot be installed through it (Q1).
+
+### Still open
+
+The 16 questions of section 16 of the design; the increments H1 (container tests), H2 (independent review), R1, M0, P1, C1 to C3, W1, L1, T1, T2, D1, V1; everything that touches `kingres/control-plane`, the contract, the console and the packaging waits for the merges of 0.2.0.
 ---
 
 ## 2026-11-29 (branch no-cron-020): pg_cron is taken out of release 0.2.0

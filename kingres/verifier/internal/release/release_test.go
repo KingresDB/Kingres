@@ -199,3 +199,42 @@ func TestRawKeyWithPlusParses(t *testing.T) {
 		t.Error("no key with a plus sign met")
 	}
 }
+
+// SignAll (R1): a note with two signatures verifies with either key, in either order; a program that knows one key believes the note; the single key note is the same
+// bytes as Sign's; the same key twice and no key are refused.
+func TestSignAllMakesANoteThatEitherKeyVerifies(t *testing.T) {
+	a, b := testKey(1), testKey(2)
+	text := sums(t)
+	note, err := SignAll([]ed25519.PrivateKey{a, b}, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(note), "— "+KeyName+" "); n != 2 {
+		t.Fatalf("%d signature lines", n)
+	}
+	for _, k := range []ed25519.PrivateKey{a, b} {
+		if err := VerifyNote(text, note, keyOf(t, k)); err != nil {
+			t.Errorf("key %x: %v", pubOf(k)[:4], err)
+		}
+	}
+	if err := VerifyNote(text, note, keyOf(t, testKey(3))); err == nil {
+		t.Error("a key that did not sign verified the note")
+	}
+	one, err := Sign(a, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, _ := SignAll([]ed25519.PrivateKey{a}, text)
+	if string(one) != string(same) {
+		t.Error("Sign and SignAll with one key differ")
+	}
+	if _, err := SignAll([]ed25519.PrivateKey{a, a}, text); err == nil {
+		t.Error("the same key twice was accepted")
+	}
+	if _, err := SignAll(nil, text); err == nil {
+		t.Error("no key was accepted")
+	}
+	if _, err := SignAll([]ed25519.PrivateKey{a, {1, 2}}, text); err == nil {
+		t.Error("a short key was accepted")
+	}
+}
