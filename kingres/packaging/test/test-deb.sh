@@ -148,6 +148,15 @@ check "the file name of the package carries the major" test "$(basename "${deb}"
 check_eq "BUILD-INFO names the major" "${major}" "$(x sed -n 's/^PostgreSQL: .* (major \([0-9]*\))$/\1/p' /opt/kingres/share/BUILD-INFO)"
 pg_version="$(x sed -n 's/^PostgreSQL: \(.*\) (major .*$/\1/p' /opt/kingres/share/BUILD-INFO)"
 check "BUILD-INFO says what the package version says (PostgreSQL ${pg_version})" test "${pg_version}" != ""
+# the keys that the upgrade helper trusts as shipped (phase 19): the files of kingres/packaging/release-keys, byte for byte, owned by root, nobody else may write them
+for kf in "${here}"/../release-keys/*.key; do
+    kn="$(basename "${kf}")"
+    check_eq "the release key ${kn:0:12} is installed as it is in the tree" "$(cat "${kf}")" "$(x cat "/opt/kingres/share/release-keys/${kn}")"
+    check "the release key ${kn:0:12} and its directory belong to root and cannot be written by others" sh_ \
+        '[ "$(stat -c %U:%a /opt/kingres/share/release-keys/'"${kn}"')" = "root:644" ] && [ "$(stat -c %U /opt/kingres/share/release-keys)" = root ] && [ -z "$(find /opt/kingres/share/release-keys ! -user root -o -perm /022)" ]'
+done
+check "nothing but release key files is in the key directory" sh_ \
+    '! ls /opt/kingres/share/release-keys | grep -qvE "^[0-9a-f]{64}\.(key|retired)$"'
 check_eq "the server is that PostgreSQL" "postgres (PostgreSQL) ${pg_version}" "$(x /opt/kingres/bin/postgres --version)"
 check_eq "the server's major is the one in the package version" "${major}" \
     "$(x /opt/kingres/bin/postgres --version | sed -n 's/^postgres (PostgreSQL) \([0-9][0-9]*\).*/\1/p')"

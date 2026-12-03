@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Phase 20 in the mock (contract 0.40.0, a placeholder number): the automatic prewarm. The state needs the part autoPrewarm (409 warmup_disabled
+// Phase 20 in the mock (contract 0.41.0): the automatic prewarm. The state needs the part autoPrewarm (409 warmup_disabled
 // otherwise, the stop included: it works only while Warm-up and the part are on), shows the load per instance, and the stop needs a reason and the
 // confirmation, ends the load once and answers noLoadRunning the second time.
 import { beforeEach, describe, expect, it } from 'vitest'

@@ -225,6 +225,16 @@ var Calls = map[string]Policy{
 	"POST /config/check":   LeaderOnly,
 	"POST /config/restart": LeaderOnly,
 	"GET /time":            AnyPeer,
+
+	// The distribution and installation of a release on the servers (phase 19, internal-api.md, "The upgrade calls"): the leader sends a server the files of its set, has its
+	// helper verify them, reads the helper's status, installs, and gives or retires a key. None takes a path or a program name: a file is named by the release version, the
+	// PostgreSQL major and a plain file name that the store checks.
+	"POST /upgrade/receive": LeaderOnly,
+	"POST /upgrade/verify":  LeaderOnly,
+	"GET /upgrade/status":   LeaderOnly,
+	"POST /upgrade/install": LeaderOnly,
+	"POST /upgrade/keys":    LeaderOnly,
+	"POST /upgrade/clean":   LeaderOnly,
 }
 
 // handled lists the calls dispatched to Backend.Handle (the rest have their
@@ -248,6 +258,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
+	"POST /upgrade/verify": true, "GET /upgrade/status": true, "POST /upgrade/install": true, "POST /upgrade/keys": true, "POST /upgrade/clean": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence
@@ -408,6 +419,9 @@ type Backend struct {
 	// Gather answers one cluster-wide read for the server peer (nil: not
 	// available). The answer is relayed as it is.
 	Gather func(ctx context.Context, peer string, req ForwardRequest) (ForwardResponse, error)
+	// UpgradeReceive stores one release file that the leader sends (POST /upgrade/receive): f is the frame, body the raw bytes that follow it, which are as many as f.Size
+	// says and are not buffered. The answer is JSON. nil: this server cannot receive.
+	UpgradeReceive func(ctx context.Context, peer string, f UpgradeFrame, body io.Reader) (any, error)
 	// Handle runs one of the membership calls (the keys of Calls that are not
 	// handled by the server itself) with the raw JSON body; peer is the
 	// verified server id of the caller. It returns the answer or a *CallError.
@@ -615,7 +629,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if policy == ToLeader || key == "POST /globals/apply" || key == "POST /apply" || key == "POST /pki/install" {
 		limit = 16 << 20
 	}
-	if key != "POST /forward-stream" {
+	if key != "POST /forward-stream" && key != "POST /upgrade/receive" {
 		// The body of a streaming call is the frame and then the raw bytes of a chunk (up to 256 MiB) and has no limit here: its size is
 		// the operation's to check, and the connection's idle deadline is moved by the reads (package relay).
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -653,6 +667,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.forward(w, r, peer)
 	case "POST /forward-stream":
 		s.forwardStream(w, r, peer)
+	case "POST /upgrade/receive":
+		s.upgradeReceive(w, r, peer)
 	case "POST /gather":
 		s.gather(w, r, peer)
 	case "POST /gather-authorize":

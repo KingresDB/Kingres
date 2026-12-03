@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The queries of the Warm-up page (contract 0.40.0, a placeholder number, phase 20). Rule 1 of the design: the page calls `getWarmup` first and,
+// The queries of the Warm-up page (contract 0.41.0, phase 20). Rule 1 of the design: the page calls `getWarmup` first and,
 // while the feature is off, nothing else; every other query of the page is enabled by what `getWarmup` says, so a part that is off is never asked.
 import { computed, type MaybeRefOrGetter, toValue } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'

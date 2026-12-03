@@ -176,7 +176,7 @@ type DataPaths struct {
 type MemoryQuota struct {
 	// TotalMegabytes is the budget in MiB, at least 512.
 	TotalMegabytes int `json:"totalMegabytes"`
-	// Profile is the memory profile (balanced, cache, analytic or custom; phase 20, contract 0.40.0). A request without it keeps the profile in
+	// Profile is the memory profile (balanced, cache, analytic or custom; phase 20, contract 0.41.0). A request without it keeps the profile in
 	// force (the setup: balanced); an answer always names it.
 	Profile string `json:"profile,omitempty"`
 	// Custom are the ratios of the profile custom.

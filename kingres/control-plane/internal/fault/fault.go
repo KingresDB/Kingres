@@ -91,6 +91,9 @@ type Spec struct {
 	// StandbyCreateDelaySeconds makes the first creation of a standby that this process makes wait that many seconds before the copy begins (tests only: it keeps
 	// the record of a standby in the state creating for a known time). It fires once per process, and again after the fault was cleared.
 	StandbyCreateDelaySeconds int `json:"standbyCreateDelaySeconds,omitempty"`
+	// WalMoveExitPoint ends this process (as a kill does) when the WAL move of an instance of this server reaches that point of its state machine
+	// (walmove.Fault names: "before:stopped", "copy:3", "swap:renamed", "before:started", "recover:finish", ...): the cluster tests of the move cut it at every point (tests only).
+	WalMoveExitPoint string `json:"walMoveExitPoint,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -232,6 +235,17 @@ func (h *Hook) TaskPoint(point string, _ int64, step int) {
 		return
 	}
 	os.Exit(137)
+}
+
+// WalMovePoint is the crash hook of the WAL move: it ends the process when the fault file asks for this point. Only tests write such a file.
+func (h *Hook) WalMovePoint(point string) error {
+	if h == nil {
+		return nil
+	}
+	if sp := h.load(); sp.WalMoveExitPoint != "" && sp.WalMoveExitPoint == point {
+		os.Exit(137)
+	}
+	return nil
 }
 
 // LedgerWrite is the crash hook of the writes of the ledger publication: it ends the process when the fault file asks for a write of this

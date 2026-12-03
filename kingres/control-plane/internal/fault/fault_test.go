@@ -4,7 +4,9 @@
 package fault
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -62,5 +64,58 @@ func TestPreloadRestartKill(t *testing.T) {
 	at = at.Add(time.Second)
 	if !h.PreloadRestartKilled(3) || !h.PreloadRestartKilled(7) || h.PreloadRestartKilled(4) {
 		t.Fatal("only the listed instances are cut")
+	}
+}
+
+// TestTheWalMoveExitPointEndsTheProcessOnlyAtItsPoint runs the hook in a child process: the point named in the file ends it with status 137, any other
+// point and a nil hook let it through.
+func TestTheWalMoveExitPointEndsTheProcessOnlyAtItsPoint(t *testing.T) {
+	if dir := os.Getenv("KINGRES_FAULT_CHILD_DIR"); dir != "" {
+		h := New(dir)
+		if os.Getenv("KINGRES_FAULT_CHILD_NIL") == "1" {
+			h = nil
+		}
+		if err := h.WalMovePoint("before:stopped"); err != nil {
+			os.Exit(3)
+		}
+		if err := h.WalMovePoint("copy:3"); err != nil {
+			os.Exit(3)
+		}
+		os.Exit(0)
+	}
+	dir := t.TempDir()
+	run := func(spec string, nilHook bool) int {
+		if spec != "" {
+			if err := os.WriteFile(filepath.Join(dir, FileName), []byte(spec), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestTheWalMoveExitPointEndsTheProcessOnlyAtItsPoint$")
+		cmd.Env = append(os.Environ(), "KINGRES_FAULT_CHILD_DIR="+dir)
+		if nilHook {
+			cmd.Env = append(cmd.Env, "KINGRES_FAULT_CHILD_NIL=1")
+		}
+		err := cmd.Run()
+		if err == nil {
+			return 0
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		t.Fatal(err)
+		return -1
+	}
+	if got := run("", false); got != 0 {
+		t.Fatalf("no file: exit %d, want 0", got)
+	}
+	if got := run(`{"walMoveExitPoint":"copy:3"}`, false); got != 137 {
+		t.Fatalf("the named point: exit %d, want 137", got)
+	}
+	if got := run(`{"walMoveExitPoint":"copy:4"}`, false); got != 0 {
+		t.Fatalf("another point: exit %d, want 0", got)
+	}
+	if got := run(`{"walMoveExitPoint":"copy:3"}`, true); got != 0 {
+		t.Fatalf("a nil hook: exit %d, want 0", got)
 	}
 }

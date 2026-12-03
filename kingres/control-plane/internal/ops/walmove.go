@@ -491,7 +491,7 @@ type WalDirectoryMove struct {
 	PointOfNoReturnPassed bool   `json:"pointOfNoReturnPassed"`
 }
 
-// WalDirectoryState is the answer of getWalDirectory (contract 0.40.0, a placeholder number).
+// WalDirectoryState is the answer of getWalDirectory (contract 0.41.0).
 type WalDirectoryState struct {
 	ServerID       string                 `json:"serverId"`
 	WalRoot        string                 `json:"walRoot"`

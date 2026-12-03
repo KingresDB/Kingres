@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Warm-up (contract 0.40.0, a placeholder number, phase 20): memory warm-up of tables, the automatic prewarm, the memory advice. Rule 1 of
+// Warm-up (contract 0.41.0, phase 20): memory warm-up of tables, the automatic prewarm, the memory advice. Rule 1 of
 // the design: the page asks `getWarmup` first and, while the feature is off, nothing else; every tab asks only for what its part allows.
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'

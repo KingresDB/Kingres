@@ -151,7 +151,7 @@ const (
 	ArchiveStatementRefused      Code = "archive_statement_refused"
 	LedgerRestartNotAcknowledged Code = "ledger_restart_not_acknowledged"
 
-	// Contract 0.40.0 (placeholder number, phase 20: Warm-up).
+	// Contract 0.41.0 (phase 20: Warm-up).
 	WarmupDisabled                Code = "warmup_disabled"
 	WarmupSettingConflict         Code = "warmup_setting_conflict"
 	WarmBudgetExceeded            Code = "warm_budget_exceeded"
@@ -182,6 +182,17 @@ const (
 	MemoryCeilingExceeded         Code = "memory_ceiling_exceeded"
 	MemoryOvercommitted           Code = "memory_overcommitted"
 	AutoPrewarmNotAvailable       Code = "autoprewarm_not_available"
+	// Contract 0.39.0 (phase 19, upgrade of a cluster).
+	ClusterUpgradeInProgress Code = "cluster_upgrade_in_progress"
+	UpgradeInProgress        Code = "upgrade_in_progress"
+	UpgradeBlocked           Code = "upgrade_blocked"
+	UpgradeCheckUnavailable  Code = "upgrade_check_unavailable"
+	UpgradeFetchUnavailable  Code = "upgrade_fetch_unavailable"
+	UpgradeNotConsistent     Code = "upgrade_not_consistent"
+	KeyWithdrawn             Code = "key_withdrawn"
+	StatementInvalid         Code = "statement_invalid"
+	UseCancelUpgrade         Code = "use_cancel_upgrade"
+	UpgradeUploadOrder       Code = "upgrade_upload_order"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -226,7 +237,7 @@ type Problem struct {
 	Blockers any `json:"blockers,omitempty"`
 	// Reasons are further reasons in the shape of Blockers (contract 0.19.0, optional).
 	Reasons any `json:"reasons,omitempty"`
-	// Instances are the figures of every instance for warm_budget_exceeded (contract 0.40.0).
+	// Instances are the figures of every instance for warm_budget_exceeded (contract 0.41.0).
 	Instances any `json:"instances,omitempty"`
 
 	// retryAfter, when positive, is sent as a Retry-After header (seconds).
@@ -385,6 +396,16 @@ var specs = map[Code]struct {
 	MemoryCeilingExceeded:           {409, "The memory ceiling would be exceeded", "memory-ceiling-exceeded"},
 	MemoryOvercommitted:             {409, "The memory would be overcommitted", "memory-overcommitted"},
 	AutoPrewarmNotAvailable:         {409, "The automatic prewarm is not available", "autoprewarm-not-available"},
+	ClusterUpgradeInProgress:        {409, "The cluster is being upgraded", "cluster-upgrade-in-progress"},
+	UpgradeInProgress:               {409, "An upgrade is unfinished", "upgrade-in-progress"},
+	UpgradeBlocked:                  {409, "The preflight blocks the upgrade", "upgrade-blocked"},
+	UpgradeCheckUnavailable:         {409, "The check for a release is unavailable", "upgrade-check-unavailable"},
+	UpgradeFetchUnavailable:         {409, "The release cannot be fetched", "upgrade-fetch-unavailable"},
+	UpgradeNotConsistent:            {409, "The servers do not run one version", "upgrade-not-consistent"},
+	KeyWithdrawn:                    {409, "The release key was withdrawn", "key-withdrawn"},
+	StatementInvalid:                {422, "The statement is not valid", "statement-invalid"},
+	UseCancelUpgrade:                {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
+	UpgradeUploadOrder:              {409, "The sums and the note come first", "upgrade-upload-order"},
 }
 
 // New returns a Problem for the code with the standard status, title and

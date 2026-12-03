@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The Warm-up page (contract 0.40.0, a placeholder number, phase 20) against the mock: off means nothing is asked beyond the overview, the
+// The Warm-up page (contract 0.41.0, phase 20) against the mock: off means nothing is asked beyond the overview, the
 // switches work, the automatic prewarm shows the load and the stop needs a reason and the check box, a warm table is previewed before it is saved.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'

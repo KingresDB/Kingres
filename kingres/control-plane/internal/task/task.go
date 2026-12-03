@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -672,6 +673,62 @@ func (e *Engine) RunNow(ctx context.Context, id int64, secrets map[string]string
 	return e.run(ctx, *t, started, secrets)
 }
 
+// KindFilter limits the tasks that RunOnceKinds may claim: only the tasks whose kind is in Kinds, or, when Exclude is
+// set, only the tasks whose kind is not in Kinds. The filter without Kinds lets everything through, as RunOnce does.
+type KindFilter struct {
+	Kinds   []string
+	Exclude bool
+}
+
+// Matches tells whether a task of the kind may be claimed under the filter.
+func (f KindFilter) Matches(kind string) bool {
+	if len(f.Kinds) == 0 {
+		return true
+	}
+	for _, k := range f.Kinds {
+		if k == kind {
+			return !f.Exclude
+		}
+	}
+	return f.Exclude
+}
+
+// KindClaimStore is implemented by the stores that can claim by kind (all stores of this package). The claim is the
+// one of Claim in every other respect: the lease, the epoch, the guard and the order (oldest first) do not change.
+type KindClaimStore interface {
+	ClaimKinds(ctx context.Context, holder string, lease time.Duration, f KindFilter) (*Task, error)
+}
+
+// RunOnceKinds is RunOnce for the tasks that the filter lets through. It exists so that a second polling loop can
+// serve the tasks that must not wait for a long task of the first one (HACriticalKinds in internal/failover).
+// A store that cannot claim by kind answers with an error.
+func (e *Engine) RunOnceKinds(ctx context.Context, f KindFilter) (bool, error) {
+	if len(f.Kinds) == 0 {
+		return e.RunOnce(ctx)
+	}
+	ks, ok := e.store.(KindClaimStore)
+	if !ok {
+		return false, errors.New("task: the store cannot claim by kind")
+	}
+	if e.gateClosed() {
+		return false, nil
+	}
+	e.claimMu.RLock()
+	started := e.now()
+	t, err := ks.ClaimKinds(ctx, e.holder, e.lease, f)
+	e.claimMu.RUnlock()
+	if err != nil || t == nil {
+		return false, err
+	}
+	return true, e.run(ctx, *t, started, nil)
+}
+
+// CanClaimByKind tells whether the store can claim by kind (RunOnceKinds); a caller that cannot rely on it polls with RunOnce.
+func (e *Engine) CanClaimByKind() bool {
+	_, ok := e.store.(KindClaimStore)
+	return ok
+}
+
 // RunOnce claims and runs one available task. It reports whether it ran one.
 func (e *Engine) RunOnce(ctx context.Context) (bool, error) {
 	if e.gateClosed() {
@@ -1213,6 +1270,11 @@ func (e *Engine) pause(ctx context.Context, t Task, i int, reason string) (bool,
 	if cancelReq {
 		return true, nil
 	}
+	if strings.TrimSpace(reason) == "" {
+		// every pause says why; a step that pauses with no text gets the step and what to do
+		reason = "The task paused at the step \"" + t.Steps[i].Name + "\" without saying why. Look at the log of the server that runs it, then resume."
+		e.log.Error("a task was paused without a reason", "task", t.ID, "kind", t.Kind, "step", t.Steps[i].Name)
+	}
 	c := context.WithoutCancel(ctx)
 	return false, e.retry(c, func() error { return ps.Pause(c, t.ID, e.leaseOf(t), clip(reason)) })
 }
@@ -1431,6 +1493,9 @@ func (e *Engine) SubmitHeld(ctx context.Context, kind string, subj Subject, inpu
 // operation_in_progress (a rebalance refused by a change of the servers).
 func (e *ExcludedError) Problem() *problem.Problem {
 	switch {
+	case upgradeTargetRE.MatchString(e.Other):
+		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
+		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")
 	case e.Other == "database.import":
@@ -1468,6 +1533,8 @@ func (e *Engine) honourCancel(ctx context.Context, t Task, def Definition) bool 
 	}
 	return def.Cancellable(now)
 }
+
+var upgradeTargetRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // later ends a run whose step asked to be run again after a while (LaterError): the step goes back to pending, the detail says why, the lease of the task is
 // shortened to the asked time (the renewals of this run are stopped first, so that none lengthens it again) and the run returns without a verdict; the poll

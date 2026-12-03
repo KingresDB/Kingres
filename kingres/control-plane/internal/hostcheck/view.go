@@ -5,7 +5,7 @@ package hostcheck
 
 import "os"
 
-// HugePagesInfo is the schema HugePagesInfo of the contract (0.40.0).
+// HugePagesInfo is the schema HugePagesInfo of the contract (0.41.0).
 type HugePagesInfo struct {
 	HugePagesSetting string               `json:"hugePagesSetting"`
 	Status           string               `json:"status"`

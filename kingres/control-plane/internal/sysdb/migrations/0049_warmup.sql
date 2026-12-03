@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
--- kingres_cp 0920 (a placeholder number, renamed at the merge): warm tables, what the keeper last saw, the runs of the warm-up, the exclusion rules of the WAL move,
--- the memory apply and the install of the warm-up extensions (phase 20; ADR 0048; contract 0.40.0, a placeholder).
+-- kingres_cp 0049: warm tables, what the keeper last saw, the runs of the warm-up, the exclusion rules of the WAL move,
+-- the memory apply and the install of the warm-up extensions (phase 20; ADR 0048; contract 0.41.0).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 
 -- One row per warm table. The policy names the table by database, schema and name (what an administrator sees and what is resolved on every

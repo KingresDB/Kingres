@@ -466,10 +466,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.40.0** (a placeholder number) of the contract (230 operations, 184
+The server implements revision **0.41.0** of the contract (250 operations, 200
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **230 of 230 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **250 of 250 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -497,8 +497,9 @@ state. An operation that a server does not implement answers, after authenticati
 | Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter` |  |
 | Network access | `getNetworkAccess`, `replaceNetworkAccess` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
+| Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
-| Warm-up (0.40.0) | `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`, `checkSetupMemory`, `setWarmupDatabase`, `putWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `getWarmupReport`, `refreshWarmupReport`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `moveWalDirectory`, `getWalDirectory`, `getHostReport`, `refreshHostReport` |  |
+| Warm-up (0.41.0) | `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`, `checkSetupMemory`, `setWarmupDatabase`, `putWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `getWarmupReport`, `refreshWarmupReport`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `moveWalDirectory`, `getWalDirectory`, `getHostReport`, `refreshHostReport` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |
 
@@ -1911,7 +1912,7 @@ also work on a standalone server and while the leader is down.
   and `restartRequired` is "the token of the running postmaster equals the saved one". Every way of restarting
   (`restartThisServerInstance`, stop and start, an operator, a reboot) ends it, kingresd's own restart does not, and no
   code path that restarts the instance needs a hook.
-* **The memory profile (phase 20, contract 0.40.0, a placeholder number; `internal/localsettings/memory.go`).** `memoryQuota` also
+* **The memory profile (phase 20, contract 0.41.0; `internal/localsettings/memory.go`).** `memoryQuota` also
   takes `profile` (`balanced`, `cache`, `analytic`, `custom`) and, for `custom`, `custom` (the ratios; 400 with the field for a missing,
   unknown or out-of-range ratio). A request with a profile needs the switch `profiles` of Warm-up (409 `warmup_disabled`), reads the
   bounds of the memory calculator from the system database (503 when it cannot, never a default), is refused by the calculator (409

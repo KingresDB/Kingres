@@ -3,7 +3,7 @@
 
 package cli
 
-// The commands of Warm-up (phase 20, contract 0.40.0, a placeholder number). Everything is off until an administrator switches it on with
+// The commands of Warm-up (phase 20, contract 0.41.0). Everything is off until an administrator switches it on with
 // "warmup settings-set --enabled=true" and the switch of the part; a command whose part is off answers 409 warmup_disabled.
 
 var runArg = ArgSpec{Name: "RUN-ID", Path: "runId"}

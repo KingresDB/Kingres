@@ -8,4 +8,6 @@ package walcheck
 import "errors"
 
 // FsTypeOf is only known on Linux; the WAL root exists only there.
-func FsTypeOf(string) (string, error) { return "", errors.New("walcheck: the file system type is read on Linux only") }
+func FsTypeOf(string) (string, error) {
+	return "", errors.New("walcheck: the file system type is read on Linux only")
+}

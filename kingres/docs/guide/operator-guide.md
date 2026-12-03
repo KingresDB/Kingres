@@ -425,7 +425,7 @@ A schema that an extension made for a role stays when the extension is dropped a
 
 **Open.** Pushdown of the functions of an extension (pgvector distance operators, PostGIS) is not built, and the table rules do not look at tables of a distributed schema. The first real extensions (pgvector, pg_cron and pgaudit) are in the registry and ship with the server (pg_cron was withheld from 0.2.0 and is bundled again from 0.2.1: switching it on needs two restarts and the settings of the order above, see [limitations](limitations.md)).
 
-## 16. Warm-up and memory (phase 20, REST contract 0.40.0, a placeholder number; not part of a released version yet)
+## 16. Warm-up and memory (phase 20, REST contract 0.41.0; not part of a released version yet)
 
 Warm-up reads chosen tables into the memory of the servers, shows the automatic prewarm of `pg_prewarm`, and proposes how each server divides its memory. **It is off in a new cluster and in a cluster upgraded from 0.2.x, and while it is off KingresDB does nothing for it**: no job, no task, no session, no change of a setting. An administrator switches it on on the page **Warm-up** (Overview), and then each part separately: Manual warm-up, Automatic prewarm, Warm tables, Memory advice, Memory profiles and Moving the WAL. Switching on stores the switch and nothing else, and nothing restarts. The same is done with `kingres-cli warmup enable` and `warmup disable`.
 

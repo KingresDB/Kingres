@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Phase 20 in the mock (contract 0.40.0, a placeholder number): the memory profile of this server. A request that carries a profile needs the
+// Phase 20 in the mock (contract 0.41.0): the memory profile of this server. A request that carries a profile needs the
 // switch "profiles" (409 warmup_disabled), is staged whole and changes nothing in force; a quota alone on a server whose profile is not balanced is
 // staged too; a quota alone on a plain server is written as before; the shape of the profile and of the ratios is checked.
 import { beforeEach, describe, expect, it } from 'vitest'

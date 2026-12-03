@@ -35,7 +35,7 @@ type HostServerReport struct {
 	HugePages *hostcheck.HugePagesInfo `json:"hugePages,omitempty"`
 }
 
-// HostReport is the schema HostReport of the contract (0.40.0, a placeholder number).
+// HostReport is the schema HostReport of the contract (0.41.0).
 type HostReport struct {
 	GeneratedAt *time.Time         `json:"generatedAt"`
 	Servers     []HostServerReport `json:"servers"`

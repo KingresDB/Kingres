@@ -143,3 +143,92 @@ func TestPGStoreLeaseUsesTheDatabaseClock(t *testing.T) {
 		t.Errorf("renew of the current run: %v", err)
 	}
 }
+
+// A long task that the normal loop runs does not keep the HA loop from reclaiming an orphaned failover: the orphan (it runs, and the
+// lease of its dead holder is over) is claimed by the claim of the HA kinds within one lease period, while the claim of the normal
+// loop never takes it. Mutant: poll for both kinds on one loop (RunOnce on the goroutine that runs the long task): that poll is
+// inside the long task and never gets to the failover, so the test fails at the claim of the failover.
+func TestPGStoreAnOrphanedFailoverIsReclaimedWhileALongTaskRuns(t *testing.T) {
+	in := pgtest.Start(t, nil)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	if _, err := in.Connect(t, "postgres").Exec(ctx, "CREATE DATABASE kingres_system"); err != nil {
+		t.Fatal(err)
+	}
+	conn := in.Connect(t, "kingres_system")
+	if _, err := sysdb.Migrate(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	st := task.NewPGStore(conn)
+	const failoverKind = "server.failover"
+	started, release, failedOver := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defs := []task.Definition{
+		{Kind: "test.long", Steps: []task.Step{{Name: "hold the loop", Run: func(ctx context.Context, _ *task.Env) error {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		}}}},
+		{Kind: failoverKind, Steps: []task.Step{{Name: "fail over", Run: func(context.Context, *task.Env) error { close(failedOver); return nil }}}},
+	}
+	eng, err := task.NewEngine(st, defs, task.Options{Holder: "B", Lease: 5 * time.Second, Poll: 20 * time.Millisecond, StoreTries: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ha := []string{failoverKind}
+	if _, err := eng.Submit(ctx, "test.long", task.Subject{Type: "x", ID: "long"}, nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	// The orphan: a failover that server A claimed and then died with.
+	fo, err := eng.Submit(ctx, failoverKind, task.Subject{Type: "server", ID: "s1"}, nil, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.ClaimID(ctx, fo.ID, "A", time.Hour); err != nil || got == nil {
+		t.Fatalf("A did not claim the failover: %v %v", got, err)
+	}
+	expireLease(t, conn, fo.ID)
+
+	// The normal loop takes the long task (oldest first, the orphan is not for it) and keeps it.
+	normalDone := make(chan error, 1)
+	go func() {
+		_, err := eng.RunOnceKinds(ctx, task.KindFilter{Kinds: ha, Exclude: true})
+		normalDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the normal loop did not take the long task")
+	}
+	if ran, err := eng.RunOnceKinds(ctx, task.KindFilter{Kinds: ha, Exclude: true}); ran || err != nil {
+		t.Fatalf("the normal loop took the orphaned failover: %v %v", ran, err)
+	}
+	// The HA loop reclaims the orphan at once, well within one lease period, while the long task still runs.
+	begun := time.Now()
+	if ran, err := eng.RunOnceKinds(ctx, task.KindFilter{Kinds: ha}); !ran || err != nil {
+		t.Fatalf("the HA loop did not take the orphaned failover: %v %v", ran, err)
+	}
+	if d := time.Since(begun); d > 5*time.Second {
+		t.Errorf("the failover was reclaimed after %s, more than one lease period", d)
+	}
+	select {
+	case <-failedOver:
+	default:
+		t.Error("the failover task did not run")
+	}
+	got, err := eng.Get(ctx, fo.ID)
+	if err != nil || got.State != task.Done || got.Epoch != 2 {
+		t.Errorf("the failover is %+v (%v): it should be done in epoch 2", got, err)
+	}
+	select {
+	case err := <-normalDone:
+		t.Fatalf("the long task ended early: %v", err)
+	default:
+	}
+	close(release)
+	if err := <-normalDone; err != nil {
+		t.Errorf("the long task: %v", err)
+	}
+}

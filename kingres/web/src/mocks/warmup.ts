@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The 31 operations of the tag `Warm-up` (contract 0.40.0, a placeholder number, phase 20) for the mock API. Everything is off in a new
+// The 31 operations of the tag `Warm-up` (contract 0.41.0, phase 20) for the mock API. Everything is off in a new
 // cluster, as the design says (rule 1): the mock answers 409 `warmup_disabled` for an operation whose part is off, and works with the
 // settings, the policies and the runs that it keeps. The reports, the advice and the WAL answer small, honest figures: the mock has no real
 // memory to read, so a figure that cannot be known is `null`, never zero.

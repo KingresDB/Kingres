@@ -1088,7 +1088,7 @@ export const endpoints = {
   checkPreloadLibraries: async (body: S['PreloadCheckRequest']): Promise<Task> =>
     (await j(api.POST('/cluster/preload/check', { body }))) as Task,
 
-  // --- Warm-up (0.40.0, phase 20; a placeholder number): off until an administrator switches it on; a part that is off answers 409 warmup_disabled
+  // --- Warm-up (0.41.0, phase 20): off until an administrator switches it on; a part that is off answers 409 warmup_disabled
   getWarmup: () => j(api.GET('/warmup')),
   getWarmupSettings: () => j(api.GET('/warmup/settings')),
   updateWarmupSettings: (body: S['WarmupSettingsUpdate']) =>
@@ -1316,6 +1316,43 @@ export const endpoints = {
       etag: response.headers.get('ETag'),
     }
   },
+
+  // --- upgrade of the cluster from the console (0.39.0, phase 19)
+  getUpgradeStatus: () => j(api.GET('/upgrade')),
+  getUpgradeSettings: () => j(api.GET('/upgrade/settings')),
+  updateUpgradeSettings: (body: S['UpgradeSettings']) => j(api.PUT('/upgrade/settings', { body })),
+  checkUpgrade: () => j(api.POST('/upgrade/check')),
+  listUpgradeReleases: () => j(api.GET('/upgrade/releases')),
+  fetchUpgradeRelease: async (version: string): Promise<Task> =>
+    (await j(
+      api.POST('/upgrade/releases/{version}/fetch', { params: { path: { version } } }),
+    )) as Task,
+  getUpgradePreflight: (version: string) =>
+    j(api.POST('/upgrade/preflight', { body: { version } })),
+  startUpgrade: async (body: S['StartUpgradeRequest']): Promise<Task> =>
+    (await j(api.POST('/upgrade/runs', { body }))) as Task,
+  pauseUpgrade: (taskId: number) =>
+    j(api.POST('/upgrade/runs/{taskId}/pause', { params: { path: { taskId } } })),
+  resumeUpgrade: (taskId: number) =>
+    j(api.POST('/upgrade/runs/{taskId}/resume', { params: { path: { taskId } } })),
+  cancelUpgrade: (taskId: number, confirm: string) =>
+    j(
+      api.POST('/upgrade/runs/{taskId}/cancel', {
+        params: { path: { taskId } },
+        body: { confirm },
+      }),
+    ),
+  declareUpgradeConsistent: (body: S['DeclareUpgradeConsistentRequest'] = {}) =>
+    j(api.POST('/upgrade/state/clear', { body })),
+  listUpgradeKeys: () => j(api.GET('/upgrade/keys')),
+  addUpgradeKey: (body: S['AddUpgradeKeyRequest']) => j(api.POST('/upgrade/keys', { body })),
+  retireUpgradeKey: (fingerprint: string, statement: string) =>
+    j(
+      api.POST('/upgrade/keys/{fingerprint}/retire', {
+        params: { path: { fingerprint } },
+        body: { statement },
+      }),
+    ),
 
   // --- workbench, alerts, logs, metrics
   executeQuery: (body: S['QueryRequest'], signal?: AbortSignal) =>

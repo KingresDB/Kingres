@@ -16,7 +16,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
 
-// Warm-up (phase 20, contract 0.40.0, a placeholder number). Rule 1 of the design, "off means nothing": every handler of the phase that
+// Warm-up (phase 20, contract 0.41.0). Rule 1 of the design, "off means nothing": every handler of the phase that
 // is not one of the few that work while the feature is off reads the settings as its first line (a fresh read of the document, never a
 // copy) and answers 409 warmup_disabled before it reads a table, resolves a name or opens a session. An operation whose work is not built
 // yet has no handler: the router answers it with 422 unsupported_operation, and the build of each part registers its handlers with the
@@ -324,7 +324,7 @@ func (s *Server) getWarmupRun(_ *call, w http.ResponseWriter, r *http.Request) e
 	return nil
 }
 
-// checkSetupMemory is the check of the setup form (contract 0.40.0): the figures of this machine for the huge pages, read from the files that
+// checkSetupMemory is the check of the setup form (contract 0.41.0): the figures of this machine for the huge pages, read from the files that
 // every user can read, nothing written, no cluster needed. The check of the WAL directory is not built yet: a request that names one gets a
 // warning that says so (and never a reassurance).
 func (s *Server) checkSetupMemory(_ *call, w http.ResponseWriter, r *http.Request) error {

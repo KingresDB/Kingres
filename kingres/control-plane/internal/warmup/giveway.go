@@ -33,7 +33,7 @@ var giveWayKinds = map[string]bool{
 	"replication.restorePreferredPrimaries": true, "standby.reconcile": true, "preload.update": true, "config.restart": true,
 	"instance.stop": true, "instance.restart": true, "instance.start": true, "wal.move": true, "memory.apply": true,
 	"ledger.upgrade": true,
-	// Phase 19, merged later: a mixed cluster is never warmed. The exhaustive test allows it before its kind is in the contract.
+	// Phase 19: a mixed cluster is never warmed (the kind is in the contract since 0.39.0).
 	"cluster.upgrade": true,
 }
 
@@ -46,10 +46,12 @@ var notMatterKinds = map[string]bool{
 	"ledger.key.distribute": true, "ledger.bundle.create": true, "ledger.epoch.start": true, "database.approximateAggregates": true,
 	"archive.validate": true, "extension.install": true, "extension.update": true, "extension.remove": true, "preload.check": true,
 	"memory.run": true, "warmup.install": true,
+	// Phase 19: the fetch of a release only fills the store and has every server verify the files; it installs nothing.
+	"upgrade.fetch": true,
 }
 
 // futureKinds are the kinds that giveWayKinds names before the contract has them.
-var futureKinds = map[string]bool{"cluster.upgrade": true}
+var futureKinds = map[string]bool{}
 
 // GiveWayKinds returns the kinds that make warming wait.
 func GiveWayKinds() []string { return keysOf(giveWayKinds) }

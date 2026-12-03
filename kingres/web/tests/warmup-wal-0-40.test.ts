@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The WAL directory, the memory calculator, the tab "Next pass" and the settings marks of the Warm-up page (contract 0.40.0, a placeholder number,
+// The WAL directory, the memory calculator, the tab "Next pass" and the settings marks of the Warm-up page (contract 0.41.0,
 // phase 20) against the mock.
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'

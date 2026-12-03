@@ -274,6 +274,11 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   warmupFailing: 'Warming keeps failing',
   walMoveIncomplete: 'A move of the WAL is not finished',
   walDirectoryUnrecognised: 'The WAL directory is not recognised',
+  upgradeAvailable: 'A newer release is available',
+  upgradeStopped: 'An upgrade of the cluster has stopped',
+  releaseKeyPending: 'A release key waits for a server',
+  upgradeHelperMissing: 'A server has no upgrade helper',
+  clusterMixed: 'The servers run different versions',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -339,6 +344,8 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'memory.apply': 'Stage the memory settings',
   'warmup.install': 'Install the Warm-up extensions in a database',
   'wal.move': 'Move the WAL of a server to its own device',
+  'cluster.upgrade': 'Upgrade the cluster',
+  'upgrade.fetch': 'Fetch a release',
 }
 
 /**
@@ -562,6 +569,20 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   walMoveLocalRecovery: 'A server ended a WAL move by itself',
   warmupExtensionInstalled: 'A Warm-up extension was installed',
   warmupExtensionRemoved: 'A Warm-up extension was removed',
+  updateUpgradeSettings: 'Change the upgrade settings',
+  checkUpgrade: 'Check for a newer release',
+  fetchUpgradeRelease: 'Fetch a release',
+  getUpgradePreflight: 'Run the preflight of an upgrade',
+  startUpgrade: 'Start an upgrade',
+  pauseUpgrade: 'Pause an upgrade',
+  resumeUpgrade: 'Resume an upgrade',
+  cancelUpgrade: 'Cancel an upgrade',
+  declareUpgradeConsistent: 'Clear the mixed state of the cluster',
+  restoreUpgradePrimaries: 'Restore the preferred primaries after an upgrade',
+  addUpgradeKey: 'Add a release key',
+  retireUpgradeKey: 'Retire a release key',
+  createUpgradeUpload: 'Upload a release file',
+  deleteUpgradeUpload: 'Delete an upload of a release file',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

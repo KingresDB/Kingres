@@ -16,6 +16,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -30,8 +31,8 @@ import (
 // The WAL root of this server (phase 20, design section 17): the server side of the internal calls, the local recovery of an interrupted move, and the two
 // alerts that every server raises from its own files (walMoveIncomplete, walDirectoryUnrecognised).
 
-func newWalServer(svc *cluster.Service, serverHost string, log *slog.Logger) *walserver.Server {
-	return &walserver.Server{Local: walcheck.NewLocal(), Manager: svc.Manager, ServerID: serverHost, Log: log,
+func newWalServer(svc *cluster.Service, serverHost string, log *slog.Logger, fh *fault.Hook) *walserver.Server {
+	return &walserver.Server{Local: walcheck.NewLocal(), Manager: svc.Manager, ServerID: serverHost, Log: log, Fault: fh.WalMovePoint,
 		Conn: func(ctx context.Context, id int) (*pgx.Conn, error) { return svc.InstanceConn(ctx, id, "postgres") }}
 }
 

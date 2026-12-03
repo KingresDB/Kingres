@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The command of the root script for the huge pages (contract 0.40.0, a placeholder number, phase 20): built only from a whole number of the report.
+// The command of the root script for the huge pages (contract 0.41.0, phase 20): built only from a whole number of the report.
 import { describe, expect, it } from 'vitest'
 import { HUGE_PAGES_SCRIPT, reserveCommand, reservePages } from '@/lib/hugepages'
 import type { components } from '@/api/schema'

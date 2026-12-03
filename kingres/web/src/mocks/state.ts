@@ -364,7 +364,7 @@ export interface MockState {
   analytics?: AnalyticsState
   /** Phase 15 (0.35.0): installed extensions, dependents and the preload list; see mocks/extensions.ts. */
   extensions?: ExtensionsState
-  /** Phase 20 (0.40.0): the Warm-up settings, policies and runs; see mocks/warmup.ts. */
+  /** Phase 20 (0.41.0): the Warm-up settings, policies and runs; see mocks/warmup.ts. */
   warmup?: WarmupState
   tasks: TaskRec[]
   nextTaskId: number

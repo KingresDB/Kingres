@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# DRAFT (phase 19, not installed by any package yet).  One instance per connection of
+# kingres-upgrade.socket: the helper handles the one request and exits.
+#
+# Two rules that the maintainer scripts must keep (the container test for the upgrade
+# of the helper by itself checks both):
+#   1. This unit is NOT part of kingres.service.  The package restarts kingres.service
+#      in its postinst, in the middle of the install that this helper runs, and the
+#      restart must not stop the helper: it is a different unit and a different cgroup.
+#   2. The scripts never stop or restart kingres-upgrade.socket or an instance of
+#      kingres-upgrade@.service; they only run daemon-reload.
+#
+# Options that can break a maintainer script and that only the container tests can settle (review L10): NoNewPrivileges (blocks a SELinux transition on
+# exec unless the policy allows nnp_transition; matters for scripts that run su or runuser to the postgres user on the RPM targets), RestrictNamespaces
+# (a script that uses unshare or systemd-run), RestrictAddressFamilies=AF_UNIX (a script that uses netlink), PrivateNetwork, ProtectKernelModules,
+# ProtectClock, ProtectHostname, ProtectControlGroups (a script that loads a module or sets the clock, the host name or a control group), the capability
+# list (CAP_AUDIT_WRITE, CAP_SYS_ADMIN, CAP_LINUX_IMMUTABLE, CAP_MAC_ADMIN and CAP_SYS_RESOURCE are not in it; rpm with immutable files or SELinux
+# relabelling may need some), and UMask=0077 (files that the scripts create must get the modes that a direct dpkg -i gives). RestrictSUIDSGID is not set
+# because a package may ship a set-uid file. No TasksMax or MemoryMax: a limit that stops dpkg in the middle is worse than none.
+#
+# Hardening.  The helper runs dpkg or rpm, which write to /usr, /opt, /etc and /var and
+# run the maintainer scripts of the package as root, so the file system cannot be made
+# read only here.  What can be taken away is taken away.  The capability set is the one
+# that dpkg and rpm need to unpack files with their owners and to run the scripts; it is
+# a draft and is fixed by the package tests on Debian 12 and 13, AlmaLinux 9 and 10 and
+# Fedora 44 and 45 (a script that needs another capability fails in the test).
+
+[Unit]
+Description=KingresDB upgrade helper (one request)
+Documentation=file:///usr/share/doc/kingres/README.Debian
+# the package restarts kingres.service while this runs; nothing here depends on it
+RefuseManualStart=yes
+
+[Service]
+Type=exec
+ExecStart=/opt/kingres/bin/kingres-upgrade-helper serve
+User=root
+Group=root
+# the connection is passed as descriptor 3 (LISTEN_FDS); nothing is read from standard input
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+# systemd makes /var/lib/kingres-upgrade as root (the helper checks its owner and mode, and the owner and mode of every parent, at every install)
+StateDirectory=kingres-upgrade
+StateDirectoryMode=0755
+LimitCORE=0
+# no limit of time for the install itself: a package manager that is stopped in the middle leaves the system worse than a slow one
+TimeoutStopSec=30min
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_KILL CAP_MKNOD CAP_SETFCAP CAP_SETGID CAP_SETUID CAP_SYS_CHROOT

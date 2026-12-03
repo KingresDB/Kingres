@@ -152,6 +152,13 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Extensions', operation: 'listExtensionCatalog', nav: 'cluster' },
       },
       {
+        path: 'settings/upgrade',
+        name: 'upgrade',
+        component: () => import('@/pages/UpgradePage.vue'),
+        // Reading needs kingres_readonly; every change needs kingres_admin (the buttons say so).
+        meta: { title: 'Upgrade', operation: 'getUpgradeStatus', nav: 'cluster' },
+      },
+      {
         path: 'configuration',
         name: 'configuration',
         component: () => import('@/pages/ConfigurationPage.vue'),

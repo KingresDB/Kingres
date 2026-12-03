@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+//
+// The 16 operations of the tag `Upgrade` (contract 0.39.0, phase 19) for the mock API. This is the
+// small first form that the contract test needs: a status, the settings, one release, a preflight, a run that is a task,
+// the keys. The console page (increment W1) will extend it; what it answers is what the contract says.
+import type { components } from '@/api/schema'
+import type { OperationId } from '@/api/operations.generated'
+import type { Task } from '@/api/types'
+import { accepted, ok, problem, validationFailed, type Ctx, type Handler } from './http'
+import { createTask, nowIso, type MockState } from './state'
+
+type S = components['schemas']
+
+export interface UpgradeState {
+  settings: S['UpgradeSettings']
+  checked: boolean
+  state: 'none' | 'mixed'
+  target?: string
+  keys: S['UpgradeKey'][]
+  uploads: S['UpgradeUpload'][]
+}
+
+const states = new WeakMap<MockState, UpgradeState>()
+
+export function upgradeOf(s: MockState): UpgradeState {
+  let u = states.get(s)
+  if (!u) {
+    u = {
+      settings: { checkEnabled: false, checkIntervalSeconds: 86400, fetchEnabled: false },
+      checked: false,
+      state: 'none',
+      keys: [{ fingerprint: 'a'.repeat(64), state: 'trusted', endorsed: true }],
+      uploads: [],
+    }
+    states.set(s, u)
+  }
+  return u
+}
+
+const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/
+const NEWER = '0.3.0'
+
+const release = (): S['UpgradeRelease'] => ({
+  version: NEWER,
+  source: 'github',
+  publishedAt: '2026-12-01T00:00:00Z',
+  notes: 'Release notes (text from GitHub, shown escaped).',
+  stored: true,
+  verified: true,
+  signedBy: 'a'.repeat(64),
+})
+
+function runOf(s: MockState, c: Ctx): Task {
+  const id = Number(c.params.taskId)
+  const rec = s.tasks.find((t) => t.task.id === id && t.task.kind === 'cluster.upgrade')
+  if (!rec) throw problem('not_found', 'No such upgrade run.')
+  return rec.task
+}
+
+function status(s: MockState): S['UpgradeStatus'] {
+  const u = upgradeOf(s)
+  const run = s.tasks.find((t) => t.task.kind === 'cluster.upgrade')
+  return {
+    state: u.state,
+    ...(u.target ? { targetVersion: u.target } : {}),
+    servers: s.servers.map((x) => ({
+      serverId: x.id,
+      name: x.id,
+      version: '0.2.0',
+      platform: 'deb-amd64',
+      packages: ['kingres-pg18 0.2.0'],
+      helperVersion: '0.2.0',
+      helperPresent: true,
+      storeVerified: u.checked,
+      keys: u.keys.filter((k) => k.state === 'trusted').map((k) => k.fingerprint),
+    })),
+    ...(u.checked ? { available: release() } : {}),
+    ...(run ? { taskId: run.task.id } : {}),
+    pointOfNoReturn: false,
+  }
+}
+
+const versionOf = (b: { version?: unknown }): string => {
+  if (typeof b.version !== 'string' || !VERSION.test(b.version))
+    throw validationFailed([{ field: '/version', message: 'Three numbers separated by dots.' }])
+  return b.version
+}
+
+export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
+  return {
+    getUpgradeStatus: (c) => ok(status(c.s)),
+    getUpgradeSettings: (c) => ok(upgradeOf(c.s).settings),
+    updateUpgradeSettings: (c) => {
+      const b = (c.body ?? {}) as S['UpgradeSettings']
+      if (!Number.isInteger(b.checkIntervalSeconds) || b.checkIntervalSeconds < 3600)
+        throw validationFailed([
+          { field: '/checkIntervalSeconds', message: 'At least 3600 seconds.' },
+        ])
+      upgradeOf(c.s).settings = b
+      return ok(b)
+    },
+    checkUpgrade: (c) => {
+      upgradeOf(c.s).checked = true
+      return ok({ items: [release()], checkedAt: nowIso() })
+    },
+    listUpgradeReleases: (c) => {
+      const u = upgradeOf(c.s)
+      return ok(u.checked ? { items: [release()], checkedAt: nowIso() } : { items: [] })
+    },
+    fetchUpgradeRelease: (c) => {
+      if (c.params.version !== NEWER) throw problem('not_found', 'No such release.')
+      return accepted(
+        createTask(c.s, {
+          kind: 'upgrade.fetch',
+          subject: { type: 'cluster', id: 'upgrade-fetch' },
+          steps: ['Fetch the files', 'Verify on every server'],
+          apply: () => {
+            upgradeOf(c.s).checked = true
+          },
+        }),
+      )
+    },
+    getUpgradePreflight: (c) => {
+      const version = versionOf((c.body ?? {}) as { version?: unknown })
+      return ok({
+        version,
+        startable: true,
+        checks: [
+          { id: 'P1', name: 'Servers', status: 'ok', reason: 'Every server answers.' },
+          {
+            id: 'P11',
+            name: 'Backup',
+            status: 'warning',
+            reason: 'The backup is yours to confirm.',
+          },
+        ],
+        groups: [{ groupId: 0, synchronousStandby: true }],
+        visibilityDatabases: [],
+      })
+    },
+    startUpgrade: (c) => {
+      const u = upgradeOf(c.s)
+      const b = (c.body ?? {}) as S['StartUpgradeRequest']
+      const version = versionOf(b)
+      const errors: { field: string; message: string }[] = []
+      if (b.confirm !== version)
+        errors.push({ field: '/confirm', message: 'Type the target version.' })
+      if (b.confirmBackup !== true)
+        errors.push({ field: '/confirmBackup', message: 'Must be true.' })
+      if (errors.length > 0) throw validationFailed(errors)
+      if (
+        c.s.tasks.some(
+          (t) =>
+            t.task.kind === 'cluster.upgrade' &&
+            t.task.state !== 'done' &&
+            t.task.state !== 'failed',
+        )
+      )
+        throw problem('upgrade_in_progress')
+      if (u.state === 'mixed') throw problem('cluster_upgrade_in_progress')
+      return accepted(
+        createTask(c.s, {
+          kind: 'cluster.upgrade',
+          subject: { type: 'cluster', id: 'upgrade' },
+          steps: ['Preflight', 'Take a restore point', 'Final check', 'Clean the store'],
+          apply: () => {
+            u.state = 'none'
+            delete u.target
+          },
+        }),
+      )
+    },
+    pauseUpgrade: (c) => ok(runOf(c.s, c)),
+    resumeUpgrade: (c) => ok(runOf(c.s, c)),
+    cancelUpgrade: (c) => {
+      const run = runOf(c.s, c)
+      const b = (c.body ?? {}) as S['CancelUpgradeRequest']
+      const u = upgradeOf(c.s)
+      if (u.target && b.confirm !== u.target)
+        throw validationFailed([{ field: '/confirm', message: 'Type the target version.' }])
+      return ok(run)
+    },
+    declareUpgradeConsistent: (c) => {
+      const u = upgradeOf(c.s)
+      u.state = 'none'
+      delete u.target
+      return ok(status(c.s))
+    },
+    restoreUpgradePrimaries: (c) =>
+      accepted(
+        createTask(c.s, {
+          kind: 'replication.restorePreferredPrimaries',
+          subject: { type: 'replication', id: 'cluster' },
+          steps: ['Restore the preferred primaries'],
+          apply: () => undefined,
+        }),
+      ),
+    createUpgradeUpload: (c) => {
+      const b = (c.body ?? {}) as S['CreateUpgradeUploadRequest']
+      if (typeof b.fileName !== 'string' || !/^[A-Za-z0-9_+][A-Za-z0-9._+-]*$/.test(b.fileName))
+        throw validationFailed([{ field: '/fileName', message: 'A plain file name.' }])
+      const u = upgradeOf(c.s)
+      if (
+        b.fileName !== 'kingres-SHA256SUMS' &&
+        b.fileName !== 'kingres-SHA256SUMS.note' &&
+        !u.uploads.some((x) => x.fileName === 'kingres-SHA256SUMS.note')
+      )
+        throw problem('upgrade_upload_order')
+      const up: S['UpgradeUpload'] = {
+        uploadId: String(u.uploads.length + 1),
+        state: 'receiving',
+        fileName: b.fileName,
+        sizeBytes: b.sizeBytes,
+        offset: 0,
+        chunkBytesMax: 67108864,
+        chunkAlign: 65536,
+        sha256: null,
+      }
+      u.uploads.push(up)
+      return { status: 201, body: up }
+    },
+    getUpgradeUpload: (c) => {
+      const up = upgradeOf(c.s).uploads.find((x) => x.uploadId === c.params.uploadId)
+      if (!up) throw problem('not_found', 'No such upload.')
+      return ok(up)
+    },
+    uploadUpgradeChunk: (c) => {
+      const up = upgradeOf(c.s).uploads.find((x) => x.uploadId === c.params.uploadId)
+      if (!up) throw problem('not_found', 'No such upload.')
+      up.offset = up.sizeBytes
+      up.state = 'complete'
+      return { status: 204, headers: { 'Upload-Offset': String(up.offset) } }
+    },
+    deleteUpgradeUpload: (c) => {
+      const u = upgradeOf(c.s)
+      if (!u.uploads.some((x) => x.uploadId === c.params.uploadId))
+        throw problem('not_found', 'No such upload.')
+      u.uploads = u.uploads.filter((x) => x.uploadId !== c.params.uploadId)
+      return { status: 204 }
+    },
+    listUpgradeKeys: (c) => ok({ items: upgradeOf(c.s).keys }),
+    addUpgradeKey: (c) => {
+      const b = (c.body ?? {}) as S['AddUpgradeKeyRequest']
+      if (typeof b.key !== 'string' || b.key === '')
+        throw validationFailed([{ field: '/key', message: 'Required.' }])
+      const key: S['UpgradeKey'] = {
+        fingerprint: '0123456789abcdef'.repeat(4),
+        state: b.endorsement ? 'trusted' : 'pending',
+        endorsed: Boolean(b.endorsement),
+      }
+      upgradeOf(c.s).keys.push(key)
+      return { status: 201, body: key }
+    },
+    retireUpgradeKey: (c) => {
+      const key = upgradeOf(c.s).keys.find((k) => k.fingerprint === c.params.fingerprint)
+      if (!key) throw problem('not_found', 'No such key.')
+      const b = (c.body ?? {}) as S['RetireUpgradeKeyRequest']
+      if (typeof b.statement !== 'string' || b.statement === '') throw problem('statement_invalid')
+      key.state = 'retired'
+      return ok(key)
+    },
+  }
+}

@@ -15,6 +15,7 @@ import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
+import { upgradeHandlers } from './upgrade'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
@@ -1412,6 +1413,7 @@ export function createHandlers(): HttpHandler[] {
     ...importHandlers(),
     ...extensionHandlers(),
     ...warmupHandlers(),
+    ...upgradeHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),
