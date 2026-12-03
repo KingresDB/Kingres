@@ -427,7 +427,7 @@ A schema that an extension made for a role stays when the extension is dropped a
 
 ## 16. Authentication methods, languages, JIT and package sets (phase 16, in development)
 
-This chapter describes what the control plane does with the build options of phase 16. It is written for the release that carries them (0.3.0, contract 0.41.0, a placeholder number until the branch lands). **The packages of the released versions are built without Kerberos, LDAP, PAM, PL/Python, PL/Perl and JIT**; a server of such a build has none of what follows, and `kingres-cli server packages` says so. The packages that carry them, and their sizes, are published with that release.
+This chapter describes what the control plane does with the build options of phase 16. It is written for the release that carries them (0.3.0, contract 0.41.0, a placeholder number until the branch lands). **From release 0.3.0 the packages and images are built with Kerberos (GSSAPI), LDAP and PAM** (section 16.1; the package depends on `libgssapi-krb5`, `libldap` and `libpam`), and `kingres-cli server packages` shows it. **They are built without PL/Python, PL/Perl and JIT, and there is no package split yet** (owner decision of 2026-12-03): sections 16.3 to 16.5 describe what the control plane already does for those parts, which a later release builds. The packages of the earlier releases have none of the methods; a server of such a build writes the rule as `reject` and says so.
 
 ### 16.1 The methods `gss`, `ldap` and `pam` in the network rules
 
@@ -479,7 +479,7 @@ This is how PostgreSQL reads the option `ldapbindpasswd`; it was accepted by the
 
 A restart takes up every staged change of the instance, so the restart that you start for another reason (a preload change, a memory change) also takes up a changed keytab path; read the list of changes that the confirmation shows.
 
-### 16.3 Procedural languages and the confirmation
+### 16.3 Procedural languages and the confirmation (not in 0.3.0: no language is built yet)
 
 PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the extension registry that need their **optional package** (`plpython`, `plperl`) on **every** server, because a function in a language must exist on every node of the placement and on every standby. The registry of this revision has no language entry yet: the project owner approves the list, and the mechanics below work for whatever entries it gets.
 
@@ -491,11 +491,11 @@ PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the ex
 
 The workbench of the console does not run a statement that names the access-rule views or the functions that read files of the server (`pg_hba_file_rules`, `pg_read_file`, `pg_ls_*` and the like); this is a second line of defence, the first is that it refuses a role that may read server files.
 
-### 16.4 JIT
+### 16.4 JIT (not in 0.3.0)
 
 JIT is the optional package `jit`. A server without it ignores `jit = on` (the provider is not there, which PostgreSQL treats as JIT off). `jit`, `jit_above_cost`, `jit_inline_above_cost`, `jit_optimize_above_cost`, `jit_expressions` and `jit_tuple_deforming` can be set at every level and reload without a restart. `jit_provider` is refused (it loads code), and `jit_debugging_support`, `jit_dump_bitcode` and `jit_profiling_support` are refused as developer options. LLVM keeps compiled code in the memory of a long-lived backend, so backends that have used JIT are larger; for pooled connections raise `jit_above_cost` rather than leave the default. Whether `jit` is on by default is decided by the forced-JIT test run (question Q5); until that has passed, set it explicitly.
 
-### 16.5 Package sets, the alert and the new-server check
+### 16.5 Package sets, the alert and the new-server check (the optional packages come in a later release)
 
 The unit of installation is a **set**: the main package and every optional package that is installed on that server, all of the same version, in one transaction. Installing the main file alone while an optional package is installed is refused by the package manager (`--no-remove` on Debian); never use `-y` with a single file. List what is installed with `dpkg -l 'kingres*'` or `rpm -qa 'kingres*'`.
 

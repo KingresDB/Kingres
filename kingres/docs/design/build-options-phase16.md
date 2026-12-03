@@ -18,6 +18,16 @@ The three kinds of statement of architecture.md are kept apart: sourced facts ci
 **[Needs verification]** items are figures or behaviours that nothing in the repository settles and that a build will measure (the plan is
 section 6).
 
+## Scope of release 0.3.0 (owner decision of 2026-12-03)
+
+GSSAPI, LDAP and PAM are turned on in the main build of every package and image (`build.sh`: `-Dgssapi=enabled -Dldap=enabled -Dpam=enabled`; `share/BUILD-OPTIONS` is written and `bin/postgres` is checked to link the three libraries). The packages depend on `libgssapi-krb5`, `libldap` and `libpam`, which `dpkg-shlibdeps` and `rpm` find by themselves; the builders get the development packages. Everything already built in the control plane, the console and the command line ships: the methods in the network rules, `externalAuth` roles, the keytab check, the package state and its alerts, the stored LDAP bind password and its rotation, and the console and CLI parts.
+
+**Moved to a later release:** the split into packages (`packages.manifest`, `split-packages.sh` and `build-options.sh` stay as tested scripts; no package is built from them), `kingres-dev`, PL/Python, PL/Perl and JIT (the options stay off, `BUILD-OPTIONS` says so), the extension packages for the RPM targets, the G1 measurement of increment 1, and the language entries of the registry (the mechanics exist; the list needs the owner). Increments 1, 3, 5 (for the languages and JIT), 7, 8 and the parts of 2 and 9 that belong to the split are not part of 0.3.0.
+
+**What users get:** LDAP, Kerberos and PAM sign-in for SQL clients (the console sign-in stays by password), on every platform. **What they do not get yet:** PL/Python, PL/Perl, JIT, `kingres-dev`, a package set to check (there is one package), and third-party extension packages on the RPM targets.
+
+The rest of this document describes the whole phase; where it says that something ships in 0.3.0 (D6, section 9), read it with this section.
+
 ## Owner decisions of 2026-11-30
 
 | Question | Decision | Where it applies |

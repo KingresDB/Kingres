@@ -182,7 +182,7 @@ Increment 9b of phase 16 ships in 0.3.0 (the owner accepted the stored bind pass
 ### 3.7 Packaging order
 
 1. **Phase 19's helper** (exists on its branch; takes a set, ADR 0046).
-2. **Phase 16's packages** (five packages per platform, the two images per major) after the helper takes a set; increments 1, 2, 4, 6, 9b (code and unit tests), 10 do not wait.
+2. **Phase 16's builds** (scope of 0.3.0 decided on 2026-12-03: the minimal one): GSSAPI, LDAP and PAM on in the main build of every package and image (one package, no split, so it no longer waits for the helper of phase 19 to take a set), the new runtime dependencies and the tests of them. The split into five packages, `kingres-dev`, PL/Python, PL/Perl, JIT, the RPM extension packages and the G1 measurement move to a later release. Increments 4, 6, 9b and 10 (code and unit tests) do not wait.
 3. **Phase 20's unit lines** (`ExecStartPre=+` of `systemd-tmpfiles`, `RequiresMountsFor=/var/lib/kingres/wal`, `/usr/lib/tmpfiles.d/kingres-wal.conf`, the root script for huge pages) go into phase 16's main package; they are on every server of 0.3.0 and give the service no new access.
 4. **Phase 21's images and charts** (`Dockerfile`, `release.sh`, `build-charts.sh`) after phase 16's two image tags exist (`image.variant`), because the chart selects `plain` or `full`.
 5. **Phase 22's helper `kingres-backup`** (0.4.0) is a file of the main package and of both images; it changes no line of the unit.

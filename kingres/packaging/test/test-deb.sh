@@ -143,6 +143,7 @@ fi
 grep -A8 'KingresDB is installed' "${tmp}/install.log" || true
 
 check_eq "package status" "install ok installed" "$(x dpkg-query -W -f '${Status}' kingres)"
+check "the package depends on the libraries of the three authentication methods (found by dpkg-shlibdeps)" bash -c 'd="$1"; grep -q libldap2 <<<"$d" && grep -q libgssapi-krb5-2 <<<"$d" && grep -q libpam0g <<<"$d"' _ "$(x dpkg-query -W -f '${Depends}' kingres)"
 check_eq "installed version carries the major" "${deb_version}" "$(x dpkg-query -W -f '${Version}' kingres)"
 check "the file name of the package carries the major" test "$(basename "${deb}")" = "kingres_${deb_version}_amd64.deb"
 check_eq "BUILD-INFO names the major" "${major}" "$(x sed -n 's/^PostgreSQL: .* (major \([0-9]*\))$/\1/p' /opt/kingres/share/BUILD-INFO)"
@@ -217,6 +218,7 @@ check "man pages are in the package" sh_ 'dpkg -L kingres | grep -q man8/kingres
 note "every KingresDB extension is installed, and a throw-away server of the package creates them"
 check_extension_files "package" docker exec "${name}"
 check_licence_files "package" docker exec "${name}"
+check_auth_build "package" docker exec "${name}"
 smoke="$(docker exec "${name}" runuser -u kingres -- bash /tmp/pg-smoke.sh /tmp/smoke 2>&1 || true)"
 echo "${smoke}"
 check_smoke_output "package" "${major}" "${smoke}"

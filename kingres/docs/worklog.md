@@ -7,6 +7,28 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p16-impl): phase 16, the scope of 0.3.0 is the minimal one (owner decision)
+
+### What was decided
+
+- On 2026-12-03 the owner decided that phase 16 in release 0.3.0 is the **minimal scope**: GSSAPI, LDAP and PAM turned on in the main build with `BUILD-OPTIONS` written and the runtime dependencies added on the deb, the RPMs and the image, plus everything already built in the control plane, the console and the command line. **Moved to a later release:** the split into packages, `kingres-dev`, PL/Python, PL/Perl, JIT, the RPM extension packages, the G1 measurement and the language entries of the registry.
+
+### What was done
+
+- Recorded first: a dated section "Scope of release 0.3.0" in the design, the paragraph in the roadmap of `architecture.md`, the integration plan (phase 16 no longer waits for the helper of phase 19), the CHANGELOG, chapter 16 of the operator guide (sections 16.3 to 16.5 say that they describe a later release), `limitations.md`, `packaging/README.md` and the wiki patch. The shipped status texts no longer promise the moved items.
+- Code: `build.sh` has `-Dgssapi/-Dldap/-Dpam=enabled`, writes `share/BUILD-OPTIONS` (`build-options.sh write`, languages and JIT disabled) and fails when `bin/postgres` does not link `libgssapi_krb5`, `libldap` and `libpam`; the Dockerfile build stage has `libldap-dev libkrb5-dev libpam0g-dev`; `rpm/builder-packages.sh` has `openldap-devel krb5-devel pam-devel`. The run-time dependencies need no line of their own: `dpkg-shlibdeps` (deb and image) and `rpm` (AutoReq) find them from the programs.
+- Tests (assertions added, not run): `check_auth_build` in `test/lib.sh` (BUILD-OPTIONS says the three methods are on and the languages and JIT are not built; `bin/postgres` finds the three libraries and none is missing), called from `test-deb.sh`, `test-rpm.sh` and `test-image.sh`; `test-deb.sh` checks the `Depends` field for `libldap2`, `libgssapi-krb5-2` and `libpam0g`, `test-rpm.sh` the `Requires` for the three sonames.
+
+### How it was verified
+
+- `bash -n` of every changed script; shellcheck shows no new finding of the kind that matters (the notes of `lib.sh` are the intended single-quoted `bash -c` bodies); the Go and web checks are unchanged by this commit. **Nothing was built:** the Docker builds, the package tests and the real LDAP and Kerberos tests wait for slots.
+
+### Still open (the heavy runs; the list is in the report of this change)
+
+- The RPM builder pins (`rpm/pins/*.txt`, `builder-pins.txt`) must be renewed for the three new `-devel` packages on each target before the RPM builder image can be made; the Ubuntu snapshot of the image build already carries the three Debian packages.
+- Docker builds of the deb, the four RPMs and the image for both majors, their package tests, the release gate, the instance rerun, the LDAP build and the tests B, C and D.
+
+---
 ## 2026-12-02 (branch p16-impl): phase 16, ready for its cluster runs
 
 ### What was done

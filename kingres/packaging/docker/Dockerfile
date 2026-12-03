@@ -50,6 +50,7 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
         build-essential meson ninja-build pkg-config bison flex perl python3 \
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \
+        libldap-dev libkrb5-dev libpam0g-dev \
         dpkg-dev file git curl xz-utils ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
