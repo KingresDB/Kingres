@@ -13,7 +13,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 - Cut the branch `r023-18` from `kingres-18-0.2` and took the fix of the branch `ks001` (the merge into `kingres-18`) onto it: `contrib/kingres_shard/src/node_admin.c` and `node_conn.c` (the session of `kingres.add_node()` to the node being added sends no catalog term claim; `new_node` is set before the remote transaction begins and cleared in `reset_xact_state`), `kingres/control-plane/internal/membership/add.go` (the task error keeps the message of PostgreSQL) with `cleanpg_test.go`, and the cluster tests (`failover_addserver_test.go`, the split of `foPrepare` in `failover_test.go`, `waitStandbysOf` in `standby_test.go`). The code files are those of the main branch.
 - The fix is C only: no SQL file, migration or released version script of any extension changed, and `default_version` of `kingres_shard` stays 0.10, because nothing in the SQL objects of the extension changed (the library is replaced with the package).
-- Version 0.2.3: `kingres_version` in `meson.build`, the `[0.2.3] - YYYY-MM-DD` section of the CHANGELOG (the date is set in the commit that is tagged), the status texts and file names in `README.md`, `kingres/README.md`, the guide (README, install, limitations, operator guide, quickstart, upgrade), the developer documents (releases, getting started, building extensions) and the packaging READMEs. The limitations page marks the `KS001` failure fixed in 0.2.3.
+- Version 0.2.3: `kingres_version` in `meson.build`, the `[0.2.3] - 2026-12-03` section of the CHANGELOG, the status texts and file names in `README.md`, `kingres/README.md`, the guide (README, install, limitations, operator guide, quickstart, upgrade), the developer documents (releases, getting started, building extensions) and the packaging READMEs. The limitations page marks the `KS001` failure fixed in 0.2.3.
 
 ### How it was verified
 
@@ -22,8 +22,8 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### Still open
 
-- The date of the release in the CHANGELOG heading and the texts above.
-- A second fix (a failover of the map group that does not finish) may still be added to 0.2.3.
+- The package and image gate of the release run; its results are added in a later documents-only commit.
+- 0.2.3 carries the KS001 fix only. A failover of the map group (group 0) that does not finish is not diagnosed and is open for a later release.
 
 
 ## 2026-12-02 (branch kingres-18-0.2): release 0.2.2 published
