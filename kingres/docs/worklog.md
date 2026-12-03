@@ -7,6 +7,24 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p22-impl): phase 22, the ledger part of a restore report (design 16, step 16, first half)
+
+### What was done
+
+- New package `internal/backup/restoreledger`: `Chain` (database, shard group, size of the published log, size of the restored chain, whether the publisher already stopped signing it), `Source` (reads the chains), `Build` and `Read`. A chain whose published log is longer than the restored chain, or that is diverged already, gets the line "N entries of the published log are not in the restored chain" and the exact acknowledgement to make (`POST /databases/{db}/ledger/chains/{group}/acknowledge`, `kingres_admin`, confirm and a reason); the restore **lists** the open acknowledgements and never makes them (design 16). A chain that is longer than its log or was never published needs none. A source that fails is said in the report (`unreadable`) and never guessed or fatal: a restore past its point of no return must finish.
+- `jobs`: the reports of an instance restore and of a cluster restore have a `ledger` member and fill `ledgerOpen` (the field existed and was never filled) when the hooks implement `LedgerHooks`; hooks that do not leave both empty and the existing note about the publisher stays. The report is free-form JSON in the contract, so there is no REST change.
+- Not built, by the rules of this part: the real `Chains` of the cluster hooks (it reads the published log sizes from the ledger publisher's store and the chain heads from the restored databases, which needs PostgreSQL), and the second half of step 16: the digests of the chains at the start of a backup stored in its catalogue object and checked by the verification restore (design 16, "needs verification" against the verifier's inputs).
+
+### How it was verified
+
+- Host Go: `go vet ./internal/backup/...` (linux), `gofmt`, and the new unit tests: four in `restoreledger` (order, lost entries, never published and longer chain, an unreadable source, the input not changed) and one in `jobs` (hooks that can and cannot read the chains). Mutant check by reading: with `Lost` computed in the other direction the first test fails.
+- Not run: any test on PostgreSQL.
+
+### Still open
+
+- The adapter and its tests on a real cluster (a cluster restore with a ledger database: the report shows the lost entries, the acknowledgement closes it and the publisher signs again), and step 16's second half.
+
+---
 ## 2026-12-03 (branch p22-impl): phase 22, the package carries the archive helper and the PostgreSQL tools of backup and restore (design 24, 24a, step 20)
 
 ### What was done

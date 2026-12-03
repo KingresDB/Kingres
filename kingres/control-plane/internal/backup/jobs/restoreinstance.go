@@ -18,6 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreledger"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -73,19 +74,21 @@ type RestoreInstanceInput struct {
 
 // restoreReport is what the task records when it ends.
 type restoreReport struct {
-	RestoredAt   time.Time      `json:"restoredAt"`
-	Group        int            `json:"group"`
-	Backup       string         `json:"backup"`
-	Server       string         `json:"server"`
-	Timeline     uint32         `json:"newTimeline"`
-	Reached      string         `json:"reachedLsn"`
-	Lost         string         `json:"lost"`
-	Resolve      *ResolveReport `json:"resolved,omitempty"`
-	FirstBackup  int64          `json:"firstBackupTask,omitempty"`
-	OldDirs      []oldDir       `json:"oldDirectories"`
-	Notes        []string       `json:"notes,omitempty"`
-	LedgerOpen   []string       `json:"ledgerOpen,omitempty"`
-	StepsOmitted []string       `json:"stepsLeftOut,omitempty"`
+	RestoredAt  time.Time      `json:"restoredAt"`
+	Group       int            `json:"group"`
+	Backup      string         `json:"backup"`
+	Server      string         `json:"server"`
+	Timeline    uint32         `json:"newTimeline"`
+	Reached     string         `json:"reachedLsn"`
+	Lost        string         `json:"lost"`
+	Resolve     *ResolveReport `json:"resolved,omitempty"`
+	FirstBackup int64          `json:"firstBackupTask,omitempty"`
+	OldDirs     []oldDir       `json:"oldDirectories"`
+	Notes       []string       `json:"notes,omitempty"`
+	LedgerOpen  []string       `json:"ledgerOpen,omitempty"`
+	// Ledger is what each ledger chain recorded after the point (design 16); absent when the hooks cannot read the chains.
+	Ledger       *restoreledger.Report `json:"ledger,omitempty"`
+	StepsOmitted []string              `json:"stepsLeftOut,omitempty"`
 }
 
 type oldDir struct {
@@ -632,6 +635,7 @@ func (t *Tasks) riFinish(ctx context.Context, env *task.Env) error {
 			rep.FirstBackup = id
 		}
 	}
+	rep.Ledger, rep.LedgerOpen = ledgerOf(ctx, t.Hooks)
 	rep.OldDirs = []oldDir{{Server: server}}
 	if sz, ok := t.oldSize(ctx, server, r, spec); ok {
 		rep.OldDirs[0].Bytes = sz

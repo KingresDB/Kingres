@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/clusterhooks"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreledger"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/seqmargin"
@@ -700,6 +701,8 @@ type clusterReport struct {
 	OldDirs      []oldDir       `json:"oldDirectories"`
 	Notes        []string       `json:"notes"`
 	LedgerOpen   []string       `json:"ledgerOpen,omitempty"`
+	// Ledger is what each ledger chain recorded after the point (design 16); absent when the hooks cannot read the chains.
+	Ledger *restoreledger.Report `json:"ledger,omitempty"`
 }
 
 func (t *Tasks) rcFinish(ctx context.Context, env *task.Env) error {
@@ -736,6 +739,7 @@ func (t *Tasks) rcFinish(ctx context.Context, env *task.Env) error {
 		"The sequences were raised above what the clients had been given; in an empty cluster the values after the point would be issued again.",
 		"The ledger chains went back to the point: the publisher refuses to sign until an administrator accepts the restore (see the ledger alert); this restore does not write that acceptance.",
 		"The old data directories are kept until backup.restore.cleanup removes them."}
+	rep.Ledger, rep.LedgerOpen = ledgerOf(ctx, r.hooks)
 	// the clients come back before the fence ends, and the first point and the first backup are the last acts
 	if err := r.hooks.Release(ctx); err != nil {
 		return fmt.Errorf("opening the cluster to its clients: %w", err)
