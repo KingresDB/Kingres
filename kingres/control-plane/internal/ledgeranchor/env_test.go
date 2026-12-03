@@ -132,7 +132,7 @@ func newEnv(t *testing.T, mutate ...func(*env)) *env {
 	e.s3 = newFakeS3()
 	e.s3.clock = e.clock.Now
 	t.Cleanup(e.s3.close)
-	e.dir = t.TempDir()
+	e.dir = tempDir(t)
 	for _, m := range mutate {
 		m(e)
 	}
@@ -346,7 +346,7 @@ func mustString(v any) string { return string(mustRaw(v)) }
 
 func writePassphraseWith(t *testing.T, text string) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "pass")
+	p := filepath.Join(tempDir(t), "pass")
 	if err := os.WriteFile(p, []byte(text+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -371,3 +371,20 @@ func checkMode(t *testing.T, p string) {
 func pageOf(n int) store.Page { return store.Page{Limit: n} }
 
 func writeFileMode(p, body string) error { return os.WriteFile(p, []byte(body), 0o600) }
+
+// tempDir is t.TempDir with a cleanup that runs before the one of TempDir and removes the directory again and again for a few seconds. On Windows
+// a file that was just written (a credential file renamed into place) can be held for a moment by the virus scanner or the indexer, which are not
+// ours and close nothing of ours: the delete stays pending, the directory is "not empty", and a single RemoveAll fails the test that passed. Every
+// handle and goroutine of the service is gone by then (a pass waits for its workers; the files are closed after each read and write).
+func tempDir(t testing.TB) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+			if os.RemoveAll(dir) == nil || time.Now().After(deadline) {
+				return
+			}
+		}
+	})
+	return dir
+}

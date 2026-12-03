@@ -40,7 +40,7 @@ func TestALeaderThatDoesNotSealGivesItsFilesToHoldersThatDo(t *testing.T) {
 		}
 	}
 	lead, _ := e.creds.Digest(tg.ID)
-	holder := newSealedStore(t, t.TempDir())
+	holder := newSealedStore(t, tempDir(t))
 	agent := &Agent{Creds: holder}
 	raw, _ := e.creds.Raw(tg.ID)
 	if !strings.Contains(string(raw), `"generation":3`) {
@@ -96,7 +96,7 @@ func TestTheAlertNamesWhyAHolderRefusedTheFile(t *testing.T) {
 
 // A server that has just got a passphrase file seals its own files in clear, so that it does not take itself for behind.
 func TestAServerThatJustGotAPassphraseFileSealsItsOwnFilesAndKeepsItsPlaceInTheOrdering(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	plain, err := NewCredStore(dir, "")
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestTheFirstFileOfAServerIsBoundedAgainstWhatTheSenderSaw(t *testing.T) {
 		return b
 	}
 	fresh := func() *CredStore {
-		s, _ := NewCredStore(t.TempDir(), "")
+		s, _ := NewCredStore(tempDir(t), "")
 		s.Iterations, s.MinIterations = 2000, 1000
 		return s
 	}
@@ -295,7 +295,7 @@ func TestTheLeadersReferenceReachesTheHolderThatHasNoFile(t *testing.T) {
 	e := newEnv(t)
 	file, _ := e.creds.Encode(creds2(), MaxLeaderJump+5, newStamp(t))
 	fresh := func() *Agent {
-		s, _ := NewCredStore(t.TempDir(), "")
+		s, _ := NewCredStore(tempDir(t), "")
 		s.Iterations, s.MinIterations = 2000, 1000
 		return &Agent{Creds: s}
 	}
