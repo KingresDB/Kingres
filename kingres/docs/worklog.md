@@ -7,6 +7,34 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p17-impl): phase 17, increment 2: safety limits, run plan, report generator
+
+### What was done
+
+- `internal/bench/safety.go`: the safety contract of design 5.3 as code. The itemised budget sum and its refusal at 60 percent of the budget; the hard maximum of 4 GiB; the Tier 0 request caps (scale, rows, clients, servers, instances, rate, loader rate, per-transaction logs, `GOMAXPROCS`); the watcher's judgement of a reading (stop new work at 65 percent, heal and stop at 75 percent, the outside-write line of 200 MB for `/`, `/tmp` and C:, the floors of C:, the memory lines, the history and collector caps); the process rules (no process over 2 GiB resident, at most 600 processes, at most 24 GiB written); a watcher loop over a `Sampler` interface that stops when the sampler fails; the checks of the environment, the core pattern, the install prefix and the destructive-host guard (which also refuses a WSL host); a registry of owned processes (id and start time, never `wsl.exe` or other host processes); `Wrap`, which puts a command under `timeout`, `prlimit --core=0:0`, `nice`, `ionice` and `taskset`.
+- `internal/bench/plan.go`: `rig.env` parser, the campaign plan and its validation (limits paragraph, no S5 in the first campaign, sizes against the registry, Tier 0 rigs run only the Tier 0 size), the interleaved run order with rotating first system and a reproducible distinct seed per run, the switch check of design 19.1, the coverage check of H9.
+- `internal/bench/report.go`: `summary.json` and `summary.md` generation, the figure format of design 14.4, the setup line under every table, the counts of valid and invalid runs, the publication field, the check of H10, the refusal of a publication that holds a descriptor with a missing field, a Tier 0 run or a client-bound run, and the verdict text that never prints a bare ratio.
+
+### How it was verified
+
+- `go vet` (host, `GOOS=linux`, `GOOS=windows`) and `go test -count=1 -race` of `internal/bench`: pass. The tests use fake samplers and synthetic descriptors only; the fill-on-purpose test fills a fake budget by 200 MB per reading and checks that the watcher stops new work first and heals at 75 percent before the budget is full. No PostgreSQL, no benchmark, no chaos run.
+- The first run of the tests found two things, both fixed: the percentage lines were compared as floating point numbers and 65 percent computed as a float fell just under the line (now integer arithmetic); and the design's own sum failed its own refusal (below).
+
+### Decisions and deviations
+
+- **Finding in the design.** Section 5.3 says the sum is "about 2,540 MB, 59 percent of 4 GiB" and that a run is refused above 60 percent (2.4 GiB). In binary units 2,540 MB is 62 percent of 4 GiB and the design's own sum would be refused. The sum is 59 percent only when MB is 10^6 bytes. Decided by recommendation, to be confirmed by the owner: the table is counted in MB of 10^6 bytes, as the design counts it, and the limit is 60 percent of the budget in bytes (2,577 MB); the margin is 37 MB, so any enlargement of an item needs the sum to be re-checked. The design text is not edited here.
+- The watcher reads C: floors before the outside-write drop when both apply, because the floor is the more useful reason.
+- Memory per process: `prlimit` cannot cap resident size on Linux, so the 2 GiB rule is enforced by the watcher (`process_memory`) and, where available, by the `MemoryMax` of a systemd scope (design rule 15); `Wrap` does not pretend to cap it.
+
+### Still open
+
+- The real sampler (reads `/proc`, `statfs`), the budget file system scripts and the trial of design step 3 are not built: they need the machine and are not run in this session.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03 (branch p17-impl): phase 17, increment 1: workloads, descriptor, statistics, comparison
 
 ### What was done
