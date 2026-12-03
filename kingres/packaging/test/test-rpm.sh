@@ -291,7 +291,7 @@ if [ "${node_down}" -eq 0 ]; then
 note "create a cluster through the API"
 flow_init_cluster "rpm-test"
 check "setup token removed after setup" sh_ '! test -e /var/lib/kingres/setup-token'
-flow_login
+flow_login || exit 1
 check_eq "instance process user" kingres "$(x ps -o user= -C postgres | sort -u | tr -d ' ')"
 check "instance socket is in /run/kingres" x test -S /run/kingres/1/.s.PGSQL.5432
 check "instance data below /var/lib/kingres, mode 0700" sh_ '[ "$(stat -c %a /var/lib/kingres/instances/1/pgdata)" = 700 ]'
