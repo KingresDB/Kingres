@@ -25,7 +25,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### Still open (the heavy runs; the list is in the report of this change)
 
-- The RPM builder pins (`rpm/pins/*.txt`, `builder-pins.txt`) must be renewed for the three new `-devel` packages on each target before the RPM builder image can be made; the Ubuntu snapshot of the image build already carries the three Debian packages.
+- **R0 done (2026-12-03): the RPM builder pins carry the three new -devel packages, append-only.** `rpm/pins/el9.txt` (496 to 510 packages), `el10.txt` (482 to 496), `fc44.txt` (554 to 568), `fc45.txt` (555 to 569): every old pin is unchanged except the packages that the new ones need at their own version (`krb5-libs` on all four; `openldap`, `pcre2`, `pcre2-syntax` on Fedora; on Fedora also `fontconfig`, `libdav1d`, `perl-libnet`, `perl-Module-CoreList` and `-tools` on fc44 and `perl-Text-Balanced`, `pyproject-srpm-macros`, the same two CoreList packages on fc45, because Fedora no longer has the old builds on its mirrors). **No pin of gcc, binutils or glibc changed** (a full renewal showed that they had not moved), so the bytes of the bundled extensions are not expected to change. Each file was proved the way `pin-builder.sh` proves one: a fresh container of the pinned base image installs exactly the set and the installed packages equal it.
 - Docker builds of the deb, the four RPMs and the image for both majors, their package tests, the release gate, the instance rerun, the LDAP build and the tests B, C and D.
 
 ---
