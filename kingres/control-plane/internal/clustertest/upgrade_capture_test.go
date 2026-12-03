@@ -169,7 +169,39 @@ func dumpFailoverState(t *testing.T, c *clustertest.Cluster) {
 	}
 	t.Logf("the failover state:\n%s", out.String())
 	for _, nd := range c.Nodes {
+		// the lines of the log that tell what the servers did (before the stacks fill the end of the file): every line that is not a request and not the repeating repair line
+		var keep []string
+		for _, l := range strings.Split(nd.Log(), "\n") {
+			if l == "" || strings.Contains(l, `"msg":"request"`) || strings.Contains(l, "the repair of switchovers cannot read the cluster") || strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\t") || !strings.HasPrefix(l, "{") {
+				continue
+			}
+			keep = append(keep, l)
+		}
+		if len(keep) > 400 {
+			keep = keep[len(keep)-400:]
+		}
+		t.Logf("the log lines of %s (not requests), last %d:\n%s", nd.Host, len(keep), strings.Join(keep, "\n"))
 		nd.DumpGoroutines()
-		t.Logf("the end of the log of %s after its stacks were written:\n%s", nd.Host, nd.LogTail(30000))
+		// the stacks of the goroutines of the task engine and of the failover and standby code, whole, from the file that the stacks were written to
+		var stacks, cur []string
+		for _, l := range strings.Split(nd.Log(), "\n") {
+			if strings.HasPrefix(l, "goroutine ") {
+				if len(cur) > 0 && strings.Contains(strings.Join(cur, "\n"), "control-plane/internal/") {
+					stacks = append(stacks, strings.Join(cur, "\n"))
+				}
+				cur = nil
+			}
+			cur = append(cur, l)
+		}
+		var b strings.Builder
+		for _, s := range stacks {
+			for _, key := range []string{"internal/task.", "internal/failover.", "internal/standby.", "internal/lease.", "cmd/kingresd", "main."} {
+				if strings.Contains(s, key) {
+					b.WriteString(s + "\n\n")
+					break
+				}
+			}
+		}
+		t.Logf("the stacks of the control plane of %s:\n%s", nd.Host, b.String())
 	}
 }
