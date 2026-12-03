@@ -124,6 +124,9 @@ func dumpFailoverState(t *testing.T, c *clustertest.Cluster) {
 		}
 	}
 	for _, nd := range c.Nodes {
+		if len(ports) > 0 {
+			break
+		}
 		ports[nd.PGPort] += " (first port of " + nd.Host + ")"
 	}
 	done := false
@@ -140,6 +143,13 @@ func dumpFailoverState(t *testing.T, c *clustertest.Cluster) {
 			db, err := nd.PGAt(ctx, port, "kingresd", strings.TrimSpace(string(pw)), "kingres_system")
 			if err != nil {
 				fmt.Fprintf(&out, "port %d (%s) with the credentials of %s: %v\n", port, what, nd.Host, err)
+				cancel()
+				continue
+			}
+			var has bool
+			if err := db.QueryRow(ctx, "SELECT to_regclass('kingres_cp.failover_run') IS NOT NULL").Scan(&has); err != nil || !has {
+				fmt.Fprintf(&out, "port %d (%s) is not the system database (%v)\n", port, what, err)
+				_ = db.Close(context.Background())
 				cancel()
 				continue
 			}
