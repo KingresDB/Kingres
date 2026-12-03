@@ -97,6 +97,10 @@ func Parse(raw []byte) (extregistry.File, error) {
 	if p := extregistry.Validate(f); len(p) > 0 {
 		return f, fmt.Errorf("extensions.yaml: %s", strings.Join(p, "\n  "))
 	}
+	// Every entry ships with a description (design, "Descriptions and conflicts between extensions").
+	if p := extregistry.ValidateDescriptions(f); len(p) > 0 {
+		return f, fmt.Errorf("extensions.yaml: %s", strings.Join(p, "\n  "))
+	}
 	return f, nil
 }
 
@@ -122,6 +126,14 @@ func GoSource(f extregistry.File) []byte {
 	fmt.Fprintf(&b, "// generated is the content of extensions.yaml.\nvar generated = File{Revision: %d, Entries: []Entry{\n", f.Revision)
 	for _, e := range f.Entries {
 		fmt.Fprintf(&b, "\t{\n\t\tName: %s, Summary: %s, Status: %s, Placement: %s,\n", q(e.Name), q(e.Summary), q(e.Status), q(e.Placement))
+		fmt.Fprintf(&b, "\t\tDescription: %s,\n", q(e.Description))
+		if len(e.ExtensionConflicts) > 0 {
+			b.WriteString("\t\tExtensionConflicts: []ExtensionConflict{\n")
+			for _, c := range e.ExtensionConflicts {
+				fmt.Fprintf(&b, "\t\t\t{Name: %s, Text: %s},\n", q(c.Name), q(c.Text))
+			}
+			b.WriteString("\t\t},\n")
+		}
 		fmt.Fprintf(&b, "\t\tClasses: %s,\n", strs(e.Classes))
 		if len(e.Versions) > 0 {
 			b.WriteString("\t\tVersions: []MajorVersions{\n")

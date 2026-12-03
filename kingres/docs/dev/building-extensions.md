@@ -100,6 +100,8 @@ A bundled entry of `extensions.yaml` says `bundled: true`, the tested version of
 `$extdir` is `<prefix>/extensions`, the directory next to `bin` that `kingresd` reads on every server before it switches an extension on (`KE009` when a file is missing or another build). A test (`TestTheRegistryAgreesWithTheRecipes`) checks that the registry and the recipes say the same: the versions are those of the control files of the pinned sources, the files listed are exactly the files the recipe ships, and every bundled entry has a folder.
 The text of the entry (`limits`, `placement`, `preload`, `workerSlots`) is the honest statement of what the extension does in a cluster; it is shown in the console. Write it from what the matrix of the extension showed, not from the documentation of the extension.
 
+Every entry also has a `description` (what the extension is and does, and what it needs in KingresDB: the generator fails without one) and, only where a relation is documented, `extensionConflicts` with another entry of the registry (listed on both sides). The fields are in the header of `extensions/extensions.yaml` and in the design of phase 15, "Descriptions and conflicts between extensions".
+
 ## 3. Building
 
 ```

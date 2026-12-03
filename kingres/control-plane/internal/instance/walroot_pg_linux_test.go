@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
@@ -78,7 +80,11 @@ func TestTheWalBelowTheRootWithTheRealProgramsOfThisMajor(t *testing.T) {
 		t.Fatalf("start of the instance with its WAL below the root: %v", err)
 	}
 	dsn := func(p int, db string) string {
-		return fmt.Sprintf("host=127.0.0.1 port=%d user=kingresd password=%s dbname=%s sslmode=disable", p, pgtest.Password, db)
+		s, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "127.0.0.1"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(p)}, pgconninfo.Pair{Key: "user", Value: "kingresd"}, pgconninfo.Pair{Key: "password", Value: pgtest.Password}, pgconninfo.Pair{Key: "dbname", Value: db}, pgconninfo.Pair{Key: "sslmode", Value: "disable"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
 	}
 	conn, err := pgx.Connect(ctx, dsn(port, "postgres"))
 	if err != nil {

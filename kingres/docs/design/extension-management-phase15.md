@@ -702,6 +702,51 @@ An entry with status `refused` (Citus, TimescaleDB, pg_partman and the others of
 
 **The unsupported-configuration banner.** While the key `extensions-allow-unlisted` is on in the configuration file of any server, every page of the console shows a red banner, "Unsupported configuration: untested extensions are allowed on server X", with a link to the Extensions page, where each extension installed that way is marked "not tested, installed by hand". The banner cannot be dismissed and the setting cannot be changed from the console.
 
+## Descriptions and conflicts between extensions (release 0.3.0)
+
+Status: decided by the project owner on 2026-12-02; built in release 0.3.0 (it is not part of the patch release 0.2.2). Two new fields of the registry, shown in the console and in `kingres-cli`. They add no behaviour of the server: nothing is allowed or refused because of them, and no entry and no status of the registry changes.
+
+**Why.** The catalogue says `summary`, one line. A person who meets `btree_gist`, `lo` or `pg_cron` in the list cannot tell from that line what it is for, what it needs in KingresDB (sharding on in the database, a superuser, a preload library and a restart, settings, which nodes have it) or what it must not be used for. The `conflicts` lines of an entry are about a feature of KingresDB (a row of the conflict matrix) and never about another extension. The two fields close the gap.
+
+### The fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `description` | text | A short paragraph in plain English, printable ASCII, one paragraph (no blank line), at most 1500 characters. What the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB. Required for every entry whose status is `supported`, `local-only` or `refused`. |
+| `extensionConflicts` | list of `{name, text}` | Other extensions **of the registry** that this one conflicts or overlaps with, and how. Optional, empty for most entries. |
+
+What the `description` says, only what is true for this entry (the classes, `placement`, `trustedOk`, `preload`, `settings`, `locks`, `accessMethods` and `limits` of the entry are the source, so the text never contradicts them):
+
+1. **What it is and what it does**, as the documentation of PostgreSQL or of the project says it, in one or two sentences, and its typical uses.
+2. **What it needs in KingresDB.** Every extension is switched on per database and needs **sharding on in that database** (the registry is applied through the sharding extension). A database owner can switch on an entry with `trustedOk: true`; any other entry needs a superuser (an administrator of KingresDB does it through the console or the REST operation, which `kingresd` runs). An entry with `preload` needs its library in the preload list of every server and a restart first; an entry with `settings` needs those settings set before the switch-on. Where the extension lives (`placement`): on every node, on the primary of the map group only, or per node with independent copies.
+3. **What is not allowed or not shipped.** For an entry that is not on every node (per node, map group): that its types, defaults and index methods cannot be used in distributed or reference tables (`KE005`); for an entry with index methods, which methods a distributed table may use; and any limit that the entry already lists.
+4. For a **refused** entry: what it is, and in a plain sentence that it is refused and which component of KingresDB it overlaps. `reason` and `overlaps` keep their meaning; the description does not replace them.
+
+`extensionConflicts` is for **real** relations between two entries of the registry and nothing else: a fact that the documentation of PostgreSQL or of the project states, or an overlap that KingresDB states about itself (its own component does the same job):
+
+- two extensions that **solve the same thing**, so that only one should be used (two columnar engines, two creators of partitions for which KingresDB offers kingres_timepart, two ways to reach another PostgreSQL server);
+- two extensions that **need the same hook or the same place** in the preload list, so that they cannot both do their job (both ask to be first in `shared_preload_libraries`).
+
+A dependency is **not** a conflict: an extension that needs another one first (earthdistance needs cube) says so in `requires`, which exists already, and the console shows it. A conflict with a **component of KingresDB** stays in `conflicts` (the matrix, with a feature). Nothing is listed on a guess: when the relation is not documented by PostgreSQL or by the project, it is left out.
+
+**A conflict is mutual.** If entry A lists B, then B lists A (the text can differ, it is said from each side). The generator checks this, so the console never shows the warning on one side only.
+
+### The generator and the contract
+
+- `Validate` (so the generator and every test that parses the file) fails when a `supported`, `local-only` or `refused` entry has an empty `description`, when a description is not printable ASCII, has a line break, a doubled space or a space at an end, or is longer than 1500 characters (the check of the descriptions is in the generator and not in `Validate`, so that a hand-made file of a test need not carry one; the check of the conflicts is in `Validate`), and when an `extensionConflicts` line names the entry itself, a name that is not an entry of the registry, the same name twice, has an empty text, or is not mutual. A test of the generator fails on each of these.
+- Both fields are part of the registry file, so they are in the revision (the digest) of the registry. They are written into the Go form (`registry_gen.go`). They are not written into the C header, apart from the revision constant that follows the digest: the sharding extension does not read texts.
+- REST, additive: `ExtensionCatalogEntry` and `DatabaseExtensionCatalogueEntry` get `description` (string) and `extensionConflicts` (a list of `{name, text}`), both always present (the list can be empty). The contract revision is taken from the table of [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md), section 2. No operation changes.
+
+### What the console and `kingres-cli` show
+
+- **Catalogue (Settings, Extensions) and the Extensions tab of a database.** The four pairs that the registry lists today are between refused entries, so the warning for an installed extension shows only for one that was installed by hand (the escape hatch); the catalogue shows the lines for all of them. Under the summary of each extension, a control "What it is" opens the description (collapsed by default, a real button that works with the keyboard and tells a screen reader whether it is open). Each line of `extensionConflicts` is a warning line that **names the other extension**: "Conflicts with citus: ...". A refused entry shows its lines too. In the Extensions tab, when the other extension is **installed in the same database** (the catalogue of the database says `installed`), the line is shown in full, in the warning colour and **before the switch** of the extension, because adding this one next to the installed one is what the line warns about. The switch is not disabled by it (a conflict between two registry entries is information; the guards are `locks`, `needsFree` and the refusal of an entry, and the server stays the guard).
+- **A database whose sharding is off.** Today every switch of the tab is disabled with the blocker `unsupportedHere` and no word about the cause. The tab says it in one notice above the list: "Extensions need sharding on in this database. Turn sharding on to add one." (the blocker `unsupportedHere` also covers a sharding extension that is too old to install cluster-wide, so the text says that too) with a button that opens the edit dialog of the database, where sharding is a setting. When sharding is on the notice is not shown. Nothing changes in what the server refuses.
+- **`kingres-cli extension show NAME`** prints, after the fields it prints today, the `description` as wrapped text and the `extensionConflicts` as one line each ("conflicts with NAME: text"). `--json` carries both fields as the server sends them. `extension catalog` keeps its columns.
+
+### Tests
+
+The generator tests of the rules above (each rule has a file that breaks it and the message that it must give); a test that every entry of the shipped registry has a description and that its conflicts are mutual; a test that the catalogue and the catalogue of a database carry both fields; the contract check; the console tests (the description is collapsed and expands, the warning names the other extension, the prominent warning when the other one is installed, the notice and the button of a database without sharding, in the mock too); the CLI test of `extension show` (description, conflicts, `--json`).
+
 ## REST contract revision 0.20.0 (additive; numbered 0.35.0 when it was merged)
 
 No operation, field or enum value of 0.19.0 changes meaning. New:

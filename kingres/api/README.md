@@ -439,6 +439,24 @@ None.
 
 The design is `kingres/docs/design/memory-warmup-phase20.md`. This revision carries the whole contract of the phase; the operations are answered as the build of each part lands, and until then an operation that is not built answers 422 `unsupported_operation`.
 
+### 0.38.0
+
+Revision for the descriptions of the extensions (release 0.3.0; [design](../docs/design/extension-management-phase15.md), "Descriptions and conflicts between extensions"). Summary for the panel:
+0 operations added (199 operations, 159 paths); one schema added, two members added to two existing schemas; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `ExtensionCatalogEntry.description` and `DatabaseExtensionCatalogueEntry.description` (always present): a short paragraph in plain English that says what the extension is, what it does and what it needs in KingresDB.
+- `ExtensionCatalogEntry.extensionConflicts` and `DatabaseExtensionCatalogueEntry.extensionConflicts` (always present, may be empty): `OtherExtensionConflict` lines (`name` of another entry of the registry, `text`). A relation is listed on both sides. It is information, never a refusal: a conflict with a component of KingresDB stays in `compatibility.conflicts` and a dependency in `requires`.
+
+#### Documentation
+
+The number 0.38.0 is the placeholder that the integration plan ([releases-0.3-0.4-integration.md](../docs/design/releases-0.3-0.4-integration.md), section 2.3) gives to this change; the merge takes the next free number.
+
 ### 0.37.0
 
 Full fix of the standby/preload race: the preload list is read and shown for every instance, not only the primary instance of each server. Summary for the panel:

@@ -8,15 +8,16 @@ package walserver_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
@@ -95,8 +96,11 @@ func newEnv(t *testing.T) *env {
 	if err := m.Start(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	e := &env{m: m, root: root, port: port,
-		dsn: fmt.Sprintf("host=127.0.0.1 port=%d user=kingresd password=%s dbname=postgres sslmode=disable", port, pgtest.Password)}
+	dsn, derr := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "127.0.0.1"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(port)}, pgconninfo.Pair{Key: "user", Value: "kingresd"}, pgconninfo.Pair{Key: "password", Value: pgtest.Password}, pgconninfo.Pair{Key: "dbname", Value: "postgres"}, pgconninfo.Pair{Key: "sslmode", Value: "disable"})
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	e := &env{m: m, root: root, port: port, dsn: dsn}
 	e.srv = &walserver.Server{Local: walcheck.Local{Host: fakeHost{root: root}}, Manager: func() *instance.Manager { return m }, ServerID: "s1", Root: root}
 	e.srv.Conn = func(ctx context.Context, _ int) (*pgx.Conn, error) { return pgx.Connect(ctx, e.dsn) }
 	e.srv.VerifyWait = 3 * time.Second
