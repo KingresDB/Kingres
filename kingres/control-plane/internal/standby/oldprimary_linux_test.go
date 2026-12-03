@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,12 +58,15 @@ pg_rewind)
   for a in "$@"; do if [ "$a" = "--dry-run" ]; then if [ -f "$ROOT/dryrun-fail-once" ]; then rm "$ROOT/dryrun-fail-once"; echo "pg_rewind: error: target server must be shut down cleanly"; exit 1; fi; echo "pg_rewind: servers diverged at WAL location 0/3000060 on timeline 1"; echo "pg_rewind: need to copy 7 MB (total source directory size is 30 MB)"; exit 0; fi; done
   for a in "$@"; do case "$a" in --target-pgdata=*) T=${a#--target-pgdata=};; esac; done
   [ -f "$(dirname "$T")/kingres-copy-unfinished" ] && echo "mark present at rewind" >> "$ROOT/calls.log"
+  if [ -f "$ROOT/hold-rewind" ]; then touch "$ROOT/in-rewind"; while [ ! -f "$ROOT/go-on" ]; do sleep 0.05; done; fi
   [ -f "$ROOT/rewind-exit" ] && exit $(cat "$ROOT/rewind-exit")
   exit 0 ;;
 pg_basebackup)
   D=""
   while [ $# -gt 0 ]; do if [ "$1" = "-D" ]; then D=$2; fi; shift; done
-  mkdir -p "$D" && echo 18 > "$D/PG_VERSION"; exit 0 ;;
+  mkdir -p "$D"
+  if [ -f "$ROOT/hold-basebackup" ]; then touch "$ROOT/in-basebackup"; while [ ! -f "$ROOT/go-on-bb" ]; do sleep 0.05; done; fi
+  echo 18 > "$D/PG_VERSION"; exit 0 ;;
 pg_controldata)
   echo "Latest checkpoint location:           0/3100000"; echo "Database cluster state:               shut down"; exit 0 ;;
 esac
@@ -371,5 +375,90 @@ func TestTheDivergenceIsMeasuredAgainAfterTheCrashRecoveryOfTheFirstDryRun(t *te
 	}
 	if n := strings.Count(r.calls(), "--dry-run"); n != 2 {
 		t.Errorf("%d dry runs, want 2", n)
+	}
+}
+
+// A change that another writer makes while pg_rewind runs (the quota, the log directory, a setting in Extra) survives the rebuild: the standby fields are written on
+// the settings as they are when the rewind is done, not on the copy read before it.
+func TestAChangeMadeDuringTheRewindSurvivesTheRebuild(t *testing.T) {
+	changeDuringTheCopy(t, "hold-rewind", "in-rewind", "go-on", false, "pgRewind")
+}
+
+// The same for the base backup (pg_rewind failed): the copy takes minutes on a large server, and the standby fields are written on the settings as they are after it.
+func TestAChangeMadeDuringTheBaseBackupSurvivesTheRebuild(t *testing.T) {
+	changeDuringTheCopy(t, "hold-basebackup", "in-basebackup", "go-on-bb", true, "baseBackup")
+}
+
+func changeDuringTheCopy(t *testing.T, hold, in, goOn string, rewindFails bool, method string) {
+	t.Helper()
+	ctx := context.Background()
+	r := newFormerRig(t)
+	files := []string{hold}
+	if rewindFails {
+		files = append(files, "rewind-exit")
+	}
+	for _, f := range files {
+		body := []byte(nil)
+		if f == "rewind-exit" {
+			body = []byte("1")
+		}
+		if err := os.WriteFile(filepath.Join(r.root, f), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type result struct {
+		res CreateResponse
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := r.a.rebuild(ctx, r.e, true, 3)
+		done <- result{res, err}
+	}()
+	inRewind := filepath.Join(r.root, in)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(inRewind); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pg_rewind did not start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := r.m.Modify(1, func(s *instance.ManagedSettings) error {
+		s.MemoryMegabytes = 4096
+		s.LogDirectory = "/var/log/elsewhere"
+		s.Extra = maps.Clone(s.Extra)
+		s.Extra["set_by_another"] = "1"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.root, goOn), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := <-done
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	if out.res.OldPrimary == nil || out.res.OldPrimary.Method != method {
+		t.Fatalf("answer: %+v", out.res.OldPrimary)
+	}
+	s, err := r.m.Settings(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.MemoryMegabytes != 4096 || s.LogDirectory != "/var/log/elsewhere" || s.Extra["set_by_another"] != "1" {
+		t.Errorf("a change made during the rewind was lost: %+v", s)
+	}
+	if s.Extra["hot_standby"] != "on" || s.Extra["primary_slot_name"] == "" || !strings.Contains(s.Extra["primary_conninfo"], "port=5434") {
+		t.Errorf("the standby fields are missing: %v", s.Extra)
+	}
+	if _, has := s.Extra["synchronous_standby_names"]; has {
+		t.Errorf("the synchronous list of the old primary is still there: %v", s.Extra)
+	}
+	if s.Extra["shared_buffers"] != "16MB" {
+		t.Errorf("a setting of the old primary was dropped: %v", s.Extra)
 	}
 }

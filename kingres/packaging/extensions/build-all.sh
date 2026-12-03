@@ -17,6 +17,7 @@
 #   --stage PREFIX  where the files are installed (default: --pg)
 #   --info DIR      writes ext-digests-<project>-pg<N>.yaml (the files of each extension for the registry), bundled-extensions
 #                   (one line "<project> <version> <licence>") and ext-check.txt (the result of the check)
+#   --jobs N        parallel compile jobs of every extension (default: every CPU, as build-extension.sh)
 #   the other options are those of build-extension.sh
 #
 # Environment:
@@ -34,7 +35,7 @@ kingres_dir="$(cd "${here}/../.." && pwd)"
 die() { printf 'build-all.sh: error: %s\n' "$*" >&2; exit 1; }
 
 pg=""; major=""; stage=""; work="${HOME}/kingres-ext-work"; doc_out=""; info=""; epoch="${SOURCE_DATE_EPOCH:-1}"
-ext_root="${kingres_dir}/extensions"; cache=""; extbuild="${KINGRES_EXTBUILD:-}"; no_tests=()
+ext_root="${kingres_dir}/extensions"; cache=""; extbuild="${KINGRES_EXTBUILD:-}"; no_tests=(); jobs=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --pg)        pg="$2"; shift 2 ;;
@@ -48,10 +49,12 @@ while [ "$#" -gt 0 ]; do
         --cache)     cache="$2"; shift 2 ;;
         --extbuild)  extbuild="$2"; shift 2 ;;
         --no-tests)  no_tests=(--no-tests); shift ;;
+        --jobs)      jobs="$2"; shift 2 ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
     esac
 done
 [ -n "${pg}" ] && [[ "${major}" =~ ^[0-9]+$ ]] || die "needs --pg and --major"
+[ -z "${jobs}" ] || [[ "${jobs}" =~ ^[1-9][0-9]*$ ]] || die "--jobs needs a positive number"
 stage="${stage:-${pg}}"
 mkdir -p "${work}" "${stage}"
 [ -z "${info}" ] || mkdir -p "${info}"
@@ -80,6 +83,7 @@ for p in "${projects[@]}"; do
     [ -z "${doc_out}" ] || args+=(--doc-out "${doc_out}/extensions")
     [ -z "${info}" ] || args+=(--digests-out "${info}/ext-digests-${p}-pg${major}.yaml")
     [ -z "${cache}" ] || args+=(--cache "${cache}")
+    [ -z "${jobs}" ] || args+=(--jobs "${jobs}")
     args+=("${no_tests[@]}")
     "${here}/build-extension.sh" "${args[@]}"
     if [ -n "${info}" ]; then

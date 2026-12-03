@@ -29,7 +29,7 @@ D=""
 while [ $# -gt 0 ]; do if [ "$1" = "-D" ]; then D=$2; fi; shift; done
 pid="$D/postmaster.pid"
 case "$cmd" in
-status) [ -f "$pid" ] && exit 0; exit 3 ;;
+status) [ -f "$D/PG_VERSION" ] || exit 4; [ -f "$pid" ] && exit 0; exit 3 ;;
 start) echo 1 > "$pid"; exit 0 ;;
 stop) rm -f "$pid"; exit 0 ;;
 esac
@@ -53,6 +53,9 @@ exit 0
 	dir, _ := m.Dir(id)
 	data, _ := m.DataDir(id)
 	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "PG_VERSION"), []byte("18"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mk, _ := json.Marshal(instance.Marker{NodeID: id, Port: 5433, CreatedAt: time.Now(), Magic: "kingresd-instance-v1"})

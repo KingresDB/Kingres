@@ -83,6 +83,10 @@ func renderValue(c *Ctx, s Spec, v any) {
 			}
 			return
 		}
+		if s.Detail != nil {
+			s.Detail(c.Out(), m)
+			return
+		}
 		renderDetail(c.Out(), m, s.Cols)
 		return
 	}

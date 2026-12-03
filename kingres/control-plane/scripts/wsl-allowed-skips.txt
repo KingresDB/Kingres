@@ -40,3 +40,4 @@ TestPgCronAndPgauditSwitchOnThroughTheAPIOnAOneServerInstall REAL-EXTENSION TEST
 TestPgauditSwitchOnThroughTheAPI REAL-EXTENSION TESTS SKIPPED: the installation has no files of the bundled extensions of a release build; the release gate runs it with KINGRES_TEST_REAL_EXTENSIONS=1 (docs/dev/releases.md)
 TestTheRecipesOfTheRepositoryAreValid the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestTheRegistryAgreesWithTheRecipes the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
+TestNoWriterOutsideThePackageWritesBackWhatItRead a source scan of the control plane: a prebuilt test binary outside the tree has no source; the unit run of internal/instance in the tree makes the check

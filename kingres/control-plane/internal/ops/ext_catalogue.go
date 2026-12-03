@@ -76,7 +76,7 @@ func nzs(s []string) []string {
 
 func toAPIEntry(e extregistry.Entry) api.ExtensionCatalogEntry {
 	out := api.ExtensionCatalogEntry{
-		Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Classes: nzs(e.Classes), Placement: e.Placement,
+		Name: e.Name, Summary: e.Summary, Description: e.Description, ExtensionConflicts: otherConflicts(e), Status: apiStatus(e.Status), Classes: nzs(e.Classes), Placement: e.Placement,
 		Versions: []api.ExtensionVersions{}, PreloadLibraries: nzs(e.Preload), NeedsPreload: e.NeedsPreload, Requires: nzs(e.Requires),
 		Locks: nzs(e.Locks), NeedsFree: nzs(e.NeedsFree), Limits: nzs(e.Limits), TrustedOK: e.TrustedOK, Network: e.Network, Bundled: e.Bundled,
 		Compatibility: compat(e),
@@ -112,6 +112,15 @@ func apiStatus(s string) string {
 		return "localOnly"
 	}
 	return s
+}
+
+// otherConflicts are the lines of the registry that name another extension (never nil: the contract always has the list).
+func otherConflicts(e extregistry.Entry) []api.OtherExtensionConflict {
+	out := []api.OtherExtensionConflict{}
+	for _, c := range e.ExtensionConflicts {
+		out = append(out, api.OtherExtensionConflict{Name: c.Name, Text: c.Text})
+	}
+	return out
 }
 
 func compat(e extregistry.Entry) api.ExtensionCompatibility {
@@ -932,7 +941,7 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 	o.installAvailable(ctx, db, &install)
 	for _, e := range r.Entries() {
 		item := api.DatabaseExtensionCatalogueEntry{
-			Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
+			Name: e.Name, Summary: e.Summary, Description: e.Description, ExtensionConflicts: otherConflicts(e), Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
 			Compatibility: compat(e), Scope: "database",
 		}
 		if e.Reason != "" {

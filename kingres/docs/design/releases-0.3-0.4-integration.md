@@ -36,7 +36,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | Exclusion codes (SQLSTATE) | `KX001` to `KX009` | the `p19-upgrade` design names `KX010` and `KX011` | The placeholders `KX-P<phase>-<letter>` of phases 20, 22, 23, 24 are not valid SQLSTATEs (five characters); the real codes are in 2.3 |
 | `kingres_shard` version | 0.10 (`kingres_shard.control`) | phase 8 designs name **0.11** (gate "every node reports 0.11") | the owner decided (R-INT-1, 2026-11-30) that phase 8 **gives the numbers up**: versions are taken in merge order, phase 23 takes 0.11, phase 8 takes the next at its own merge (section 2.3) |
 | `kingres_ledger` version | 0.3 | phase 8 designs name **0.4** (multi-node ledger) | no new version in 0.4.0 (phase 23's ledger function is not built there, R-P23-2); phase 8 takes the next free at its own merge |
-| ADR numbers | `0001` to `0037`, `0041` to `0058` | `p19-upgrade`: `0038`, `0039`; `p18-anchors`: `0040` | `0038` to `0040` are kept for those branches; the next free for the others is `0059` |
+| ADR numbers | `0001` to `0037`, `0041` to `0060` (`0059` phase 18 task 1, `0060` the failover of a vanished server) | `p19-upgrade`: `0038`, `0039`; `p18-anchors`: `0040` | `0038` to `0040` are kept for those branches; the next free for the others is `0061` |
 | Task kinds, alert kinds, audit actions | the closed enums of `openapi.yaml` 0.35.0 | the branches add their own | each phase appends its own at the end of each enum (3.3 to 3.6) |
 
 ### 2.3 The table, by release
@@ -51,6 +51,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.3.0 | 2 | 0.39.0 | 21 (additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
 | 0.3.0 | 3 | 0.40.0 | 20 |
 | 0.3.0 | 4 | 0.41.0 | 16 |
+| 0.3.0 | 5 | 0.38.0 (taken by landing first; p19 renumbers its own) | `ext-descriptions`: the fields `description` and `extensionConflicts` of the extension catalogue (additive, no operation; taken on 2026-12-02 as the next free number, because 0.42.0 to 0.44.0 are held for release 0.4.0; the numbers are taken in merge order, so at the merge it takes the next free entry of the block and the table is edited, rule 2.1.2) |
 | 0.4.0 | 1 | 0.42.0 | 22 |
 | 0.4.0 | 2 | 0.43.0 | 23 |
 | 0.4.0 | 3 | 0.44.0 | 24 |
@@ -92,7 +93,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 
 The update script of a new version names its two ends (`kingres_shard--0.10--0.11.sql`), and the full install script carries the whole. The order of work on one extension is **one line at a time**: 20 (header), then 22 if it changes the extension, then 23, then 8. Phase 8 has given up its claim on 0.11 and 0.4 (R-INT-1): it renames its scripts to the next free version when it merges.
 
-**ADR numbers.** The next free from `0059`, in merge order; `0038` to `0040` are held for phases 19 and 18.
+**ADR numbers.** The next free from `0061`, in merge order (`0059` and `0060` are taken); `0038` and `0039` are held for phase 19 (phase 18 took `0059` instead of `0040`, which stays unused).
 
 **Task kinds and subjects** (appended to `TaskKind`; the subject decides "one unfinished task per subject", which counts a paused task).
 
@@ -372,3 +373,7 @@ What is still open:
 4. **When the ledger function of phase 23 ships.** It ships with the release that calls it, together with the decision L-1 (clone of a database with an empty ledger); that release and decision are not set, and the next `kingres_ledger` version is taken then.
 
 Requirements on other lines of work that are not owner points (section 5): phase 19 (container variant, `backup.restore.cluster` and `transfer.abandon` in `mixed` and in its stop state, the wording of its allow-list, two preflight messages; none of it holds 0.3.0, because with R-P21-4 the operator ships without upgrades if it is late) and phase 8 (gate on its own objects, next free versions at its merge, its migration numbers).
+
+## Landing note of branch p23-impl (2026-12-03)
+
+Branch `p23-impl` was merged with `kingres-18` on 2026-12-03. It keeps its placeholders: REST contract **0.43.0** (kingres-18 stands at 0.38.0; 0.39.0 to 0.41.0 are held for release 0.3.0, 0.42.0 for phase 22) and `kingres_shard` **0.11** (`kingres_shard--0.10--0.11.sql`; phase 22 or phase 8 may take 0.11 first, then phase 23 renumbers its script and its tests in merge order, rule 2.1.2). The changelog of the contract keeps 0.43.0 above 0.38.0. At landing the numbers are taken in merge order and this table is edited.
