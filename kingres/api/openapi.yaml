@@ -12073,12 +12073,19 @@ components:
     ExtensionCatalogEntry:
       type: object
       description: Added in 0.35.0. One entry of the reviewed extension registry.
-      required: [name, summary, status, classes, placement, reason, sqlState, overlaps, versions, preloadLibraries, needsPreload, schema, requires, locks, needsFree, limits, compatibility, trustedOk, network, bundled, testedVersion]
+      required: [name, summary, description, extensionConflicts, status, classes, placement, reason, sqlState, overlaps, versions, preloadLibraries, needsPreload, schema, requires, locks, needsFree, limits, compatibility, trustedOk, network, bundled, testedVersion]
       properties:
         name: { $ref: '#/components/schemas/ExtensionName' }
         summary:
           type: string
           description: One line for the console.
+        description:
+          type: string
+          description: 'Added in 0.38.0. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it.'
+        extensionConflicts:
+          type: array
+          items: { $ref: '#/components/schemas/OtherExtensionConflict' }
+          description: Added in 0.38.0. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`.
         status: { $ref: '#/components/schemas/ExtensionStatus' }
         classes:
           type: array
@@ -12174,6 +12181,16 @@ components:
         text:
           type: string
           description: What happens to the feature while the extension is on.
+    OtherExtensionConflict:
+      type: object
+      description: Added in 0.38.0. A conflict or overlap between two extensions of the registry, said from one side.
+      required: [name, text]
+      properties:
+        name:
+          $ref: '#/components/schemas/ExtensionName'
+        text:
+          type: string
+          description: How the other extension conflicts or overlaps with this one.
     ExtensionCompatibility:
       type: object
       description: |
@@ -12418,10 +12435,17 @@ components:
     DatabaseExtensionCatalogueEntry:
       type: object
       description: Added in 0.35.0. One switch of the catalogue of a database.
-      required: [name, summary, status, reason, sqlState, overlaps, preloadLibraries, installed, version, targetVersion, servers, compatibility, scope, switch, bundled, digestState]
+      required: [name, summary, description, extensionConflicts, status, reason, sqlState, overlaps, preloadLibraries, installed, version, targetVersion, servers, compatibility, scope, switch, bundled, digestState]
       properties:
         name: { $ref: '#/components/schemas/ExtensionName' }
         summary: { type: string }
+        description:
+          type: string
+          description: 'Added in 0.38.0. As in `ExtensionCatalogEntry`. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it.'
+        extensionConflicts:
+          type: array
+          items: { $ref: '#/components/schemas/OtherExtensionConflict' }
+          description: Added in 0.38.0. As in `ExtensionCatalogEntry`. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`.
         status: { $ref: '#/components/schemas/ExtensionStatus' }
         reason:
           type: [string, 'null']

@@ -73,6 +73,8 @@ type Spec struct {
 	Confirm string
 	// Cols are the columns of a list or the rows of a detail view.
 	Cols []Col
+	// Detail, when set, prints a detail answer (an object, not a list) instead of the generic view; --json is not affected.
+	Detail func(w io.Writer, obj map[string]any)
 	// Items is the member that holds the list in the answer: "items" for a list answer.
 	Items string
 	// Paged adds --limit, --cursor and --all.

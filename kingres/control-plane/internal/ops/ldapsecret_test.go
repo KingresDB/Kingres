@@ -782,7 +782,9 @@ func TestLdapTlsFailsClosedWithoutAState(t *testing.T) {
 		t.Fatal("a missing state must not count as verified")
 	}
 	// only a verified read restores
-	o.HostFacts = func() api.ServerPackageState { return api.ServerPackageState{LdapTLS: api.LdapTLSState{Verified: true, Request: "demand"}} }
+	o.HostFacts = func() api.ServerPackageState {
+		return api.ServerPackageState{LdapTLS: api.LdapTLSState{Verified: true, Request: "demand"}}
+	}
 	if _, _ = o.RecheckLdapTLS(ctx); !o.LdapVerified() || g.applied != 1 {
 		t.Fatalf("not restored: %+v", g)
 	}

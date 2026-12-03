@@ -163,6 +163,28 @@ By the task numbers of [design/build-options-phase16.md](design/build-options-ph
 ---
 
 
+
+---
+
+## 2026-12-02 (branch ext-descriptions): ready to land
+
+### What was done
+
+- Merged the newest `kingres-18` (e471c2c529) into `ext-descriptions`; no conflicts. The branch holds descriptions and conflicts of the registry (contract 0.38.0 since 2026-12-03, the next free number on main; it was the placeholder 0.45.0) and no new extension: the list of extensions itself still needs the owner's approval, and nothing was added to the registry or to a package.
+- The `kingres-cli` part was checked and is complete: `extension show` prints the description and the conflicts (`render_ext.go`, `commands_ext.go`, tests in `render_ext_test.go`), the CLI README table names it, and this commit adds the same words to the operator guide.
+
+### How it was verified
+
+- Windows host: `go build ./...` and `go vet` of the touched packages exit 0; `go test` of extregistry (3 packages), cli, ops and api all ok; `check-contract.mjs`: all rules hold (159 paths, 199 operations).
+- Web: `npm ci`; typecheck 0, lint 0, `api:check` 0, vitest 127 files, 2281 tests passed.
+- PostgreSQL-backed tests (WSL, private installation copies, lane xd): PostgreSQL 19, `ops`, `extregistry`, `api`, `cli`: exit 0 (before the last merge, which changed documents and packaging only). PostgreSQL 18 on an installation without the extensions: 28 failures, all of the kind "extension_missing: the package of server s1 does not contain kingres_timepart" in the partition-policy and storage tests (nothing to do with this branch, the installation lacked the extensions). A rerun on an installation with the five extensions built (`~/kw-p16/e18`, `e19`) was queued and was lost when WSL stopped answering (Wsl/Service/0x8007274c) on 2026-12-02 evening; WSL was not restarted by this line.
+
+### Still open
+
+- PostgreSQL 18 rerun (2026-12-03, installation with the five extensions, `kingres_shard` rebuilt from this branch because its registry differs): `ops`, `extregistry`, `api`, `cli` 479 passed, 2 skipped, 1 failed; the failure was `TestIntegrationClusterExtAgainstTheShardingExtension` (the library had the registry digest of another tree), and it passes (exit 0) on the installation built from this branch. PostgreSQL 19 was run before the last merge (exit 0).
+- The owner approves the list of extensions (phase 15 rules); nothing here changes it.
+
+---
 ## 2026-12-02: release 0.2.2 recorded on the main branch
 
 ### What was done

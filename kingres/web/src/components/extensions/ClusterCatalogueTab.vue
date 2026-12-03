@@ -11,6 +11,7 @@ import QueryBoundary from '../QueryBoundary.vue'
 import PartialNotice from '../PartialNotice.vue'
 import SafeName from '../SafeName.vue'
 import ExtensionChip from './ExtensionChip.vue'
+import ExtensionAbout from './ExtensionAbout.vue'
 import { useExtensionCatalog, useExtensionPackages } from '@/api/queries'
 import {
   OVERLAP_LABEL,
@@ -35,7 +36,9 @@ const shown = computed(() =>
     (e) =>
       (status.value === '' || e.status === status.value) &&
       (search.value.trim() === '' ||
-        `${e.name} ${e.summary}`.toLowerCase().includes(search.value.trim().toLowerCase())),
+        `${e.name} ${e.summary} ${e.description}`
+          .toLowerCase()
+          .includes(search.value.trim().toLowerCase())),
   ),
 )
 
@@ -123,6 +126,11 @@ function filesOf(name: string): DigestState {
                 <p class="muted summary">
                   <SafeName :value="e.summary" kind="text" :max="200" multiline />
                 </p>
+                <ExtensionAbout
+                  :name="e.name"
+                  :description="e.description"
+                  :conflicts="e.extensionConflicts"
+                />
               </th>
               <td>
                 <span class="badge" :class="`tone-${STATUS[e.status].tone}`">

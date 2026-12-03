@@ -18,6 +18,12 @@ type ExtensionConflict struct {
 	Text    string `json:"text"`
 }
 
+// OtherExtensionConflict is a conflict or overlap between two extensions of the registry, said from one side (contract 0.38.0).
+type OtherExtensionConflict struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
 // ExtensionCompatibility is the static colour of an entry.
 type ExtensionCompatibility struct {
 	Colour    string              `json:"colour"`
@@ -27,29 +33,31 @@ type ExtensionCompatibility struct {
 
 // ExtensionCatalogEntry is one entry of the registry.
 type ExtensionCatalogEntry struct {
-	Name             string                 `json:"name"`
-	Summary          string                 `json:"summary"`
-	Status           string                 `json:"status"`
-	Classes          []string               `json:"classes"`
-	Placement        string                 `json:"placement"`
-	Reason           *string                `json:"reason"`
-	SQLState         *string                `json:"sqlState"`
-	Overlaps         *string                `json:"overlaps"`
-	Versions         []ExtensionVersions    `json:"versions"`
-	PreloadLibraries []string               `json:"preloadLibraries"`
-	NeedsPreload     bool                   `json:"needsPreload"`
-	PreloadRank      *int                   `json:"preloadRank,omitempty"`
-	Schema           *string                `json:"schema"`
-	Requires         []string               `json:"requires"`
-	Locks            []string               `json:"locks"`
-	NeedsFree        []string               `json:"needsFree"`
-	Limits           []string               `json:"limits"`
-	Compatibility    ExtensionCompatibility `json:"compatibility"`
-	TrustedOK        bool                   `json:"trustedOk"`
-	Network          bool                   `json:"network"`
-	Bundled          bool                   `json:"bundled"`
-	TestedVersion    *string                `json:"testedVersion"`
-	Notes            []string               `json:"notes,omitempty"`
+	Name               string                   `json:"name"`
+	Summary            string                   `json:"summary"`
+	Description        string                   `json:"description"`
+	ExtensionConflicts []OtherExtensionConflict `json:"extensionConflicts"`
+	Status             string                   `json:"status"`
+	Classes            []string                 `json:"classes"`
+	Placement          string                   `json:"placement"`
+	Reason             *string                  `json:"reason"`
+	SQLState           *string                  `json:"sqlState"`
+	Overlaps           *string                  `json:"overlaps"`
+	Versions           []ExtensionVersions      `json:"versions"`
+	PreloadLibraries   []string                 `json:"preloadLibraries"`
+	NeedsPreload       bool                     `json:"needsPreload"`
+	PreloadRank        *int                     `json:"preloadRank,omitempty"`
+	Schema             *string                  `json:"schema"`
+	Requires           []string                 `json:"requires"`
+	Locks              []string                 `json:"locks"`
+	NeedsFree          []string                 `json:"needsFree"`
+	Limits             []string                 `json:"limits"`
+	Compatibility      ExtensionCompatibility   `json:"compatibility"`
+	TrustedOK          bool                     `json:"trustedOk"`
+	Network            bool                     `json:"network"`
+	Bundled            bool                     `json:"bundled"`
+	TestedVersion      *string                  `json:"testedVersion"`
+	Notes              []string                 `json:"notes,omitempty"`
 	// Package is the optional package that carries the files of the entry; UntrustedLanguage marks an untrusted procedural language and
 	// UntrustedLanguageText names its confirmation text (contract 0.41.0).
 	Package               *string `json:"package,omitempty"`
@@ -140,22 +148,24 @@ type ExtensionServerState struct {
 
 // DatabaseExtensionCatalogueEntry is one switch of the catalogue of a database.
 type DatabaseExtensionCatalogueEntry struct {
-	Name             string                 `json:"name"`
-	Summary          string                 `json:"summary"`
-	Status           string                 `json:"status"`
-	Reason           *string                `json:"reason"`
-	SQLState         *string                `json:"sqlState"`
-	Overlaps         *string                `json:"overlaps"`
-	PreloadLibraries []string               `json:"preloadLibraries"`
-	Installed        bool                   `json:"installed"`
-	Bundled          bool                   `json:"bundled"`
-	DigestState      string                 `json:"digestState"`
-	Version          *string                `json:"version"`
-	TargetVersion    *string                `json:"targetVersion"`
-	Servers          []ExtensionServerState `json:"servers"`
-	Compatibility    ExtensionCompatibility `json:"compatibility"`
-	Scope            string                 `json:"scope"`
-	Switch           ExtensionSwitch        `json:"switch"`
+	Name               string                   `json:"name"`
+	Summary            string                   `json:"summary"`
+	Description        string                   `json:"description"`
+	ExtensionConflicts []OtherExtensionConflict `json:"extensionConflicts"`
+	Status             string                   `json:"status"`
+	Reason             *string                  `json:"reason"`
+	SQLState           *string                  `json:"sqlState"`
+	Overlaps           *string                  `json:"overlaps"`
+	PreloadLibraries   []string                 `json:"preloadLibraries"`
+	Installed          bool                     `json:"installed"`
+	Bundled            bool                     `json:"bundled"`
+	DigestState        string                   `json:"digestState"`
+	Version            *string                  `json:"version"`
+	TargetVersion      *string                  `json:"targetVersion"`
+	Servers            []ExtensionServerState   `json:"servers"`
+	Compatibility      ExtensionCompatibility   `json:"compatibility"`
+	Scope              string                   `json:"scope"`
+	Switch             ExtensionSwitch          `json:"switch"`
 }
 
 // DatabaseExtensionCatalogue is the catalogue of switches of a database.

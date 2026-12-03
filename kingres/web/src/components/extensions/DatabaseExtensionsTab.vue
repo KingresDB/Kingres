@@ -17,6 +17,8 @@ import TaskActionDialog from '../TaskActionDialog.vue'
 import SafeName from '../SafeName.vue'
 import GateButton from '../GateButton.vue'
 import ExtensionChip from './ExtensionChip.vue'
+import ExtensionAbout from './ExtensionAbout.vue'
+import ExtensionInstalledConflicts from './ExtensionInstalledConflicts.vue'
 import ExtensionSwitch from './ExtensionSwitch.vue'
 import BlockerList from './BlockerList.vue'
 import ExtensionSwitchDialog from './ExtensionSwitchDialog.vue'
@@ -36,6 +38,7 @@ import {
   unknownFeatures,
   unknownText,
   hasNewerTested,
+  installedNames,
   lackingServers,
   needsConfirmation,
   onEveryServer,
@@ -45,7 +48,15 @@ import { completenessOf } from '@/lib/partial'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
 import type { DatabaseExtensionCatalogueEntry, ExtensionSwitchPlan, PreloadPlan } from '@/api/types'
 
-const props = defineProps<{ name: string }>()
+const props = withDefaults(
+  defineProps<{
+    name: string
+    /** Sharding is on in the database; extensions are made through the sharding extension, so with it off nothing can be switched on. */
+    shardingOn?: boolean
+  }>(),
+  { shardingOn: true },
+)
+const emit = defineEmits<{ editDatabase: [] }>()
 
 const catalogue = useExtensionCatalogue(() => props.name)
 const features = useFeatureSet(() => props.name)
@@ -56,6 +67,8 @@ const mayChange = (e: DatabaseExtensionCatalogueEntry): boolean =>
   session.can(e.installed ? 'removeDatabaseExtension' : 'installDatabaseExtension')
 const roleId = (e: DatabaseExtensionCatalogueEntry): string => `ext-role-${e.name}`
 const items = computed(() => catalogue.data.value?.items ?? [])
+/** The extensions that are installed in this database: a conflict with one of them is shown before the switch. */
+const installed = computed(() => installedNames(items.value))
 const completeness = computed(() => completenessOf(catalogue.data.value))
 useCompletenessAnnouncement(completeness, 'list of extensions')
 const locks = computed(() => featureLocks(features.data.value))
@@ -157,6 +170,22 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
 
     <section aria-labelledby="ext-list-h" class="stack">
       <h2 id="ext-list-h">Extensions</h2>
+      <div v-if="!shardingOn" class="notice tone-warn" role="status" data-testid="sharding-off">
+        <span aria-hidden="true">&#9650;</span>
+        <span>
+          Extensions need sharding on in this database: they are switched on, updated and off
+          through the sharding extension of the database, on every node, and a sharding extension
+          too old to do that blocks them in the same way (update it). Turn sharding on to add one.
+        </span>
+        <GateButton
+          op="updateDatabase"
+          small
+          data-testid="sharding-off-edit"
+          @click="emit('editDatabase')"
+        >
+          Edit the database
+        </GateButton>
+      </div>
       <PartialNotice
         :completeness="completeness"
         consequence="No switch can be turned on while a server cannot be read."
@@ -186,6 +215,11 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
             <tbody>
               <tr v-for="e in items" :key="e.name" :data-testid="`ext-${e.name}`">
                 <td class="switch-cell">
+                  <ExtensionInstalledConflicts
+                    :name="e.name"
+                    :conflicts="e.extensionConflicts"
+                    :installed="installed"
+                  />
                   <ExtensionSwitch
                     :on="switchView(e).on"
                     :disabled="switchView(e).disabled || planning !== null || !mayChange(e)"
@@ -222,6 +256,12 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                   <p class="muted summary">
                     <SafeName :value="e.summary" kind="text" :max="200" multiline />
                   </p>
+                  <ExtensionAbout
+                    :name="e.name"
+                    :description="e.description"
+                    :conflicts="e.extensionConflicts"
+                    :installed="installed"
+                  />
                   <span
                     v-if="e.status !== 'refused'"
                     class="badge"
