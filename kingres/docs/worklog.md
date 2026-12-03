@@ -6,6 +6,26 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-03: phase 24, increment 15: the guide of the push as built, and the PG tests written and not run
+
+### What was done
+
+- `docs/guide/live-transfer.md`: what a push is, what to do before it, how to start and abandon it, what each step does, and a marker on every part that is not built; linked from the guide index, the operator guide (section 16) and the limitations page. Design choice B29.
+- `internal/livetransfer/out_pg_test.go`: three tests against real servers, written and **not run** (no slot was free): the statements of the source side, a push between two servers with TLS verify-full, and an abandon at the start of a copy. They compile and vet, and skip without `KINGRES_PG_BIN`.
+
+### How it was verified
+
+- `go vet` for the test package and `go test ./internal/livetransfer/` (the three tests skip). The links of the guide page were checked by path. **The PG tests have not been run on PostgreSQL 18 or 19.**
+
+### Still open
+
+- The first run of the three tests, PG18 and PG19, about 10 minutes each (they start two instances with TLS). The wiki copy of the guide page is made at the merge, with the other pages of the release.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: phase 24, increment 14: the pure parts of the incoming direction
 
 ### What was done

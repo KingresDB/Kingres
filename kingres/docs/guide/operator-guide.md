@@ -424,3 +424,7 @@ A schema that an extension made for a role stays when the extension is dropped a
 **Extensions you build yourself.** An extension that is not in the registry can be made only on one node, only by a superuser, and only when `kingres_shard.allow_unlisted_extensions` is on (a line in a configuration file written by hand, with a restart). It is then `unmanaged`: not copied, not updated by the cluster, reported by `check_cluster`, with a red banner in the console. It never overrides a refusal or a lock.
 
 **Open.** Pushdown of the functions of an extension (pgvector distance operators, PostGIS) is not built, and the table rules do not look at tables of a distributed schema. The first real extensions (pgvector, pg_cron and pgaudit) are in the registry and ship with the server (pg_cron was withheld from 0.2.0 and is bundled again from 0.2.1: switching it on needs two restarts and the settings of the order above, see [limitations](limitations.md)).
+
+## 16. Live transfer of a database
+
+The outgoing push of a database to another PostgreSQL server (16 to 19), its settings, connections, preflight, abandon and limits, is described in [live-transfer.md](live-transfer.md) with what is built and what is not. In this release line a start answers 503: the service that runs the steps against real servers is not built yet.
