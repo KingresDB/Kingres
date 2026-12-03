@@ -7,6 +7,34 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p17-impl): phase 17, increment 6: the shell scripts of the rig and the nemeses
+
+### What was done
+
+- `kingres/bench/rig/`: `common.sh` (dry-run aware `run`, the guard of design 5.3 rule 10, the dead-man timer), `budget-fs.sh` (the size-limited file system of at most 4 GiB: created once, never re-created or grown, free-space floors on `/` and C:), `launch.sh` (empty environment plus the paths inside the budget, hard core limit of zero, `nice`, `ionice`, CPU set, `GOMAXPROCS` 2, mandatory timeout, a memory limit under systemd, refusal of a root without the marker), `clean.sh` (a dry run unless `--yes`, refuses a root without the marker and `/`), `describe.sh` (read-only description of the machine).
+- `kingres/bench/chaos/`: `partition.sh` (N4), `netem.sh` (N5), `ballast.sh` (N7), `clock.sh` (N8), `power.sh` (N3). Each calls the guard (host listed in `rig.env`, marker present, not WSL), arms a dead-man timer, carries the marker comment `kingres-chaos`, and has `--dry-run`. None is run on the developer machine.
+- `kingres/bench/test/scripts-test.sh` and `golden-dryrun.txt`: dry-run output against a golden file, the refusals, no host-wide command in the Tier 0 scripts, the guard in every nemesis script, licence headers and strict mode, and the behaviour of `clean.sh` and `launch.sh` on a scratch directory.
+- `bench/harness.md` lists the scripts.
+
+### How it was verified
+
+- `bash -n` of every script: pass. `test/scripts-test.sh` (dry runs and a scratch directory only; no `iptables`, `tc`, `date`, mount or `fallocate` was executed): ok. `shellcheck` is not installed on this machine, so it was not run; the scripts were written with every expansion quoted and need a `shellcheck` pass when the tool is available.
+- The first run of the test found four defects in the scripts, all fixed: the dead-man timer re-ran a relative script path (now the absolute path of the script); the ballast dry run printed `fallocate -l 0` (now a placeholder, and a real run refuses zero free space); `budget-fs.sh umount` demanded a file; and the dry-run flag was read after `--` by `launch.sh` in the test (the flag goes before `--`).
+
+### Decisions and deviations
+
+- To be confirmed by the owner: the marker paths (`/etc/kingres-bench-host` for a rig host, `.kingres-bench-root` inside the budget root) and the location of `rig.env` (`/etc/kingres-bench/rig.env`); all can be overridden by environment variables for a test, and the guard is skipped only in a dry run, in which nothing is executed.
+- `prepare-host.sh` (which writes the marker and tests the dead-man mechanism on a rig host) is not written: it changes a rented host and is part of the rig step.
+
+### Still open
+
+- The commands in the nemesis scripts are those of the design and need to be verified on the image of the rented rig; a `shellcheck` pass.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03 (branch p17-impl): phase 17, increment 5: the real sampler and the `kingres-bench` command
 
 ### What was done

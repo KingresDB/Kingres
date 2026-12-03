@@ -13,7 +13,7 @@ What is built so far, and what is not:
 | Fault catalogue, schedule generator, live budget class, scheduler | `control-plane/internal/chaos` | built, unit-tested with fakes |
 | History reader and the checker for C1 to C5 and H-mono | `control-plane/internal/chaos` | built, tested with model-generated controls |
 | `kingres-bench` (the commands below that read and print) | `control-plane/cmd/kingres-bench` | built |
-| Scripts of the rig, the Tier 0 budget file system and the nemeses | `rig/`, `chaos/` | written, checked with `bash -n` and `shellcheck` only; never run |
+| Scripts of the rig, the Tier 0 budget file system and the nemeses | `rig/`, `chaos/`, `test/` | written; checked with `bash -n` and by `test/scripts-test.sh` (dry runs only); `shellcheck` was not available; never run for real |
 | The driver that runs loads, the monitors and the real nemeses | | not built |
 | The scripts of the workloads and of the systems S1 to S5 | | not built |
 
@@ -71,3 +71,18 @@ JSON lines. A line is an operation (`rec: "op"`, with `workload`, `op`, `key`, `
 ## Safety on the developer machine
 
 Everything a Tier 0 run writes lives in one size-limited file system of at most 4 GiB (`rig/budget-fs.sh`), the watcher stops a run at 65 and 75 percent of it, no process of a run may pass 2 GiB resident, every command runs under a timeout, and the harness never signals a process it did not start and never touches `wsl.exe`. The rules and their reasons are in section 5.3 of the design. Nothing in this directory runs a benchmark or a fault by itself.
+
+## The scripts
+
+All scripts have `set -euo pipefail` and the licence header. The scripts that change the machine have `--dry-run`, which prints the commands and runs none of them.
+
+| Script | Tier | What it does |
+|---|---|---|
+| `rig/budget-fs.sh` | 0 | Creates once, mounts, unmounts and reports the size-limited file system of at most 4 GiB. Refuses a larger size, an existing file (never re-created or grown), a root of `/`, and low free space on `/` and C:. |
+| `rig/launch.sh` | 0 | Starts a command with an empty environment plus the paths inside the budget, a hard core limit of zero, `nice`, `ionice`, a CPU set of at most half the CPUs, `GOMAXPROCS` 2, a timeout (required) and, where systemd exists, a memory limit. Refuses a root without the marker file. |
+| `rig/clean.sh` | 0 | Removes what a run left below the root. A dry run unless `--yes`; refuses a root without the marker and `/`. |
+| `rig/describe.sh` | both | Prints the machine as `key=value` lines, read-only; the output is hashed into the run descriptor. |
+| `rig/common.sh` | both | Sourced: `run` (dry-run aware), the guard, the dead-man timer. |
+| `chaos/partition.sh`, `netem.sh`, `ballast.sh`, `clock.sh`, `power.sh` | 1 only | The nemeses N4, N5, N7, N8 and N3 on the real rig. Each calls the guard (host listed in `rig.env`, marker present, not a WSL machine; any one refusal is enough), arms a dead-man timer, and carries the marker comment `kingres-chaos`. `netem.sh` refuses `lo`; `clock.sh` refuses a step above 600 seconds. |
+
+The Tier 0 scripts hold none of the host-wide commands (`iptables`, `nft`, `tc`, `dmsetup`, `sysrq`, `date -s`, `fallocate`); `test/scripts-test.sh` checks that, compares the dry-run output with `test/golden-dryrun.txt`, and checks the refusals. The commands of the nemesis scripts are those of design 12.4 and are to be verified on the image of the rented rig before the first chaos run.
