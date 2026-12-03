@@ -6,6 +6,25 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-03: phase 24, increment 14: the pure parts of the incoming direction
+
+### What was done
+
+- `innames.go`, `inapply.go`, `inrun.go` in `internal/livetransfer`: the names and replication commands of the source side, the decision and fence rules of the applier, the acknowledgement rule, the batch statements, the preflight of a source as a pure function and `InRun.Prepare` and `Teardown` over fakes. Design choice B28, which also lists what is not built.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 12 test functions (names and commands as golden text, `Decide` on the boundaries, the fence and its statements, the acknowledgement rule, the batch statements with a hostile column name and refused types, the preflight with 13 blocker cases, the keyless acknowledgement per table, the order of `Prepare` and `Teardown`, an own publication that is never dropped, a slot that cannot be dropped stopping the teardown). vet and gofmt.
+
+### Still open
+
+- The copier, the receiver, the applier loop, the structure and the distribution assistant, and the incoming direction as a whole until V4 passes (T-j). Heavy tests owed, PG15 to 19 for the source side and PG18 and PG19 for the cluster.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: phase 24, increment 13: Recover over fakes
 
 ### What was done
