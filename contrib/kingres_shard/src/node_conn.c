@@ -2756,6 +2756,8 @@ reset_xact_state(KsConn *kc)
 {
 	kc->xact_depth = 0;
 	kc->sync_exempt = false;
+	/* The claim of the catalog term is skipped for the add_node transaction only (see begin_xact); the node is a member once it ended. */
+	kc->new_node = false;
 	kc->nstatements = 0;
 	kc->tz_applied[0] = '\0';
 	kc->fwd_applied[0] = '\0';

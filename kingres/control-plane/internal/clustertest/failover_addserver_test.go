@@ -104,7 +104,7 @@ func termLines(c *clustertest.Cluster) string {
 	var sb strings.Builder
 	for _, n := range c.Nodes {
 		_ = filepath.Walk(n.Dir, func(p string, fi os.FileInfo, err error) error {
-			if err != nil || fi.IsDir() || !(strings.HasSuffix(p, ".log") || strings.Contains(p, "/log/") || strings.Contains(p, "postgresql")) || strings.HasSuffix(p, "kingresd.log") {
+			if err != nil || fi.IsDir() || !(strings.HasSuffix(p, ".log") || strings.Contains(filepath.ToSlash(p), "/log/") || strings.Contains(p, "postgresql")) || strings.HasSuffix(p, "kingresd.log") {
 				return nil
 			}
 			fmt.Fprintf(&sb, "file %s\n", strings.TrimPrefix(p, n.Dir))
