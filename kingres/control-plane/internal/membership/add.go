@@ -113,9 +113,9 @@ type addInput struct {
 	MemoryCustom  *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
 	// WalDirectory is the WAL root the new server chose at the join (phase 20).
 	WalDirectory string `json:"walDirectory,omitempty"`
-	Fingerprint   string                  `json:"seenFingerprint,omitempty"`
-	Pinned        bool                    `json:"fingerprintPinned"`
-	Via           string                  `json:"via"` // "addServer" or "joinCluster"
+	Fingerprint  string `json:"seenFingerprint,omitempty"`
+	Pinned       bool   `json:"fingerprintPinned"`
+	Via          string `json:"via"` // "addServer" or "joinCluster"
 }
 
 // introduction is what the first contact produced.
