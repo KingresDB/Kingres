@@ -1795,8 +1795,13 @@ kingres_add_node_body(PG_FUNCTION_ARGS)
 		staged_schemas = stage_schemas_on_node(host, port, fcxt, &late_scripts, &nlate, &has_progress);
 		kingres_shard_fault_point("add_node_staged");
 		kc = kingres_shard_get_conn(host, port, false, NULL);
-		kingres_shard_begin_write_xact(kc);
+		/*
+		 * Marked before the transaction begins: a node that is being made part of the cluster is sent no claim of the catalog term (node_conn.c).  It holds
+		 * a term-0 catalog of its own until the push at the end of this function, so a claim of a later term (any cluster that has had a promotion) would
+		 * be refused by it with KS001 and add_node() would fail for good.
+		 */
 		kc->new_node = true;
+		kingres_shard_begin_write_xact(kc);
 		check_acl_roles_on_node(kc, host, port);
 		res = kingres_shard_exec(kc, "CREATE EXTENSION IF NOT EXISTS kingres_shard");
 		PQclear(res);
