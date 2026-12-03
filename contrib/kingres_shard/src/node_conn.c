@@ -1495,7 +1495,8 @@ kingres_shard_begin_xact(KsConn *kc)
 		kc->fwd_applied[0] = '\0';
 		append_timezone_setting(&sql);
 		append_dtx_label(&sql);
-		kingres_shard_append_term_claim(&sql);
+		if (!kc->new_node)
+			kingres_shard_append_term_claim(&sql);
 		exec_internal(kc, sql.data);
 		kc->sync_forced = false;
 		pfree(sql.data);

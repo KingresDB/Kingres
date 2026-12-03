@@ -7,6 +7,27 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03: adding a server after a failover failed with KS001 (ks001)
+
+### What was done
+
+- Found the cause of the failure that the phase 21 kind run met (scale-up from 3 to 4 servers after a failover, task step "Register the server in every sharded database", `SQLSTATE KS001`). `kingres.add_node()` opens a session to the new server and sends the term of its own catalog as a claim at the start of the remote transaction (`kingres_shard_append_term_claim`, `node_conn.c`). The new server holds a catalog of term 0 until the catalog is pushed to it; once any promotion has raised the term, the claim (1 or more) is checked by the new server (`kingres_shard_check_claimed_term`, `term.c`) and refused ("the catalog of this node (term 0) is older than the sender's (term 1)"): the node cannot fetch a newer catalog because it knows no peer. Before the first failover both terms are 0, so the add worked. The PostgreSQL log of the new server and of the sender show the same error; the debug detail of a test build showed the new server with its own node row (local node 7 of 7) and term 0.
+- Fix, in the extension C code only (no SQL, no new extension version): the sessions of `add_node()` to the node it is making part of the cluster send no term claim (`kc->new_node` is set before the remote transaction begins in `node_admin.c`, and `kingres_shard_begin_xact` in `node_conn.c` skips the claim for such a session). Every other session keeps the check.
+- `registerNodeOn` (and the unregister in `remove.go`) keep the message of PostgreSQL in the task error (`cleanPG` in `membership/add.go` now returns `SQLSTATE <code>: <message>`), so the operator sees the cause.
+- New cluster tests (`failover_addserver_test.go`): `TestAddServerWithoutAFailoverRegistersItInEveryDatabase` (control) and `TestAddServerAfterTheAutomaticFailoverOfAGroup` (three servers, a group's server killed and failed over by the automatic failover, the old server comes back, a fourth server is added). The cluster helper `foClusterOf` was split so that a cluster of three joined servers can have a fourth started and not joined (`foPrepare`, `waitStandbysOf`).
+- Released versions: the code of 0.1.1 and 0.2.2 is the same on both points (the claim is appended in `kingres_shard_begin_xact` and `new_node` is set after the transaction begins), so 0.1.1 to 0.2.2 have the defect on a cluster that has had a failover; recorded in CHANGELOG and in the limitations. Not a SQL change: the released SQL is untouched.
+
+### How it was verified
+
+- PG18, before the fix (extension built from the unfixed tree): `TestAddServerAfterTheAutomaticFailoverOfAGroup` failed with the KS001 message, the control passed. PG19, unfixed (mutant): failed with the same message.
+- PG18, fixed: both new tests pass; then the suites `TestAddServer|TestAutomaticFailover|TestFailover|TestRemove|TestLeave|TestFingerprint|TestStandby|TestRegisterServer|TestDirectory|TestMember` of `internal/clustertest`: 36 tests passed, none failed, exit 0.
+- PG19, fixed: the two new tests and `TestAutomaticFailover*` (4 tests): 6 passed, exit 0.
+
+### Still open
+
+- Whether to cut 0.2.3 from the maintenance branches (the fix is C only and small, and the defect is in every release since 0.1.1): the owner decides.
+- The kind run of phase 21 has to be repeated on a build with this fix.
+
 ## 2026-12-02: release 0.2.2 recorded on the main branch
 
 ### What was done
