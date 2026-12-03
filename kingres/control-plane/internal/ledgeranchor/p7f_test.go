@@ -38,7 +38,7 @@ func newStamp(t *testing.T) string {
 // infoOfFile is what a server that holds the file raw says about it.
 func (e *env) infoOfFile(raw []byte, id int64) CopyInfo {
 	e.t.Helper()
-	other, err := NewCredStore(e.t.TempDir(), "")
+	other, err := NewCredStore(tempDir(e.t), "")
 	if err != nil {
 		e.t.Fatal(err)
 	}
