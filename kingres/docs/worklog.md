@@ -6,6 +6,25 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-03: phase 24, increment 9: the preflight of an outgoing push as a pure function
+
+### What was done
+
+- `internal/livetransfer/outpreflight.go`: `PreflightOut(facts, acknowledgements)` gives the report of section 13 (blockers, acknowledgements, notes, a digest of the input, `CanStart`): container refusal, target major 16 to 19, encoding, existing target tables and adoption, `wal_level`, slots and senders per publishing group against `1 + sync workers`, WAL headroom against the retention cap, replica identity on every leaf (with the statement printed, never run), a running rebalance, large objects, columnar order, the trusted target, and the notes. Design choice B23.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 8 test functions (the good case, 13 blocker cases, adoption of an empty table, a group that publishes nothing, the replica identity rule and its printed statement with a hostile name, acknowledgements, the digest stale on a change and not on an acknowledgement); gofmt and vet.
+
+### Still open
+
+- Reading the facts from the groups and the target (cluster test, PG18 and PG19) and the REST operation that returns the report.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: phase 24, increment 8: the names and the source-side statements of an outgoing push
 
 ### What was done

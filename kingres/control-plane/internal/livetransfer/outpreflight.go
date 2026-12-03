@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package livetransfer
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+)
+
+// The preflight of an outgoing push (design sections 12 and 13), as a pure function of the facts that the keeper reads from the groups
+// and from the target. It reads nothing and runs nothing: a test builds the facts, and the report is the same every time for the same
+// facts. Every item has a severity: a blocker stops the transfer, an acknowledgement lets it start when the request names the item's
+// id, a note only informs.
+
+// Severity of a report item.
+type Severity string
+
+const (
+	Blocker     Severity = "blocker"
+	Acknowledge Severity = "acknowledge"
+	Note        Severity = "note"
+)
+
+// The ids of the items. An acknowledgement is given by naming its id.
+const (
+	ItemContainer          = "not_available_in_container"
+	ItemTargetVersion      = "target_not_ready"
+	ItemTargetTables       = "target_tables_exist"
+	ItemTargetEncoding     = "target_encoding"
+	ItemWALLevel           = "wal_level_not_logical"
+	ItemSlots              = "slots_insufficient"
+	ItemWALHeadroom        = "wal_headroom"
+	ItemReplicaIdentity    = "replica_identity_missing"
+	ItemRebalance          = "rebalance_running"
+	ItemLargeObjects       = "large_objects_present"
+	ItemColumnarOrder      = "columnar_order"
+	ItemTrustedTarget      = "trusted_target"
+	ItemNoFailoverSlots    = "no_failover_slots"
+	ItemTruncateNotCarried = "truncate_not_carried"
+	ItemLedgerAsData       = "ledger_as_data"
+	ItemNotCarried         = "not_carried"
+)
+
+// Item is one line of the report.
+type Item struct {
+	ID       string   `json:"id"`
+	Severity Severity `json:"severity"`
+	Subject  string   `json:"subject,omitempty"` // a group, a table or a leaf, in the form the console prints
+	Detail   string   `json:"detail,omitempty"`  // a sentence made of codes and numbers, never the text of another server
+	// Statement is the statement an administrator may run to remove a blocker; the transfer never runs it.
+	Statement string `json:"statement,omitempty"`
+	// Given is true for an acknowledgement that the request named.
+	Given bool `json:"given,omitempty"`
+}
+
+// Report is the result of the preflight. It is valid only for its Digest of the input (preflight_stale otherwise).
+type Report struct {
+	Digest   string `json:"digest"`
+	Items    []Item `json:"items"`
+	CanStart bool   `json:"canStart"`
+}
+
+// GroupFacts is what the keeper read on one group's primary.
+type GroupFacts struct {
+	Group          int
+	Major          int
+	WALLevel       string
+	MaxSlots       int // max_replication_slots
+	UsedSlots      int
+	MaxWALSenders  int
+	UsedWALSenders int
+	WALFreeBytes   int64 // free space of the volume that holds the group's WAL
+	WALDeviceBytes int64
+}
+
+// LeafFacts is the replica identity of one leaf (a bucket partition or a plain table) on one group.
+type LeafFacts struct {
+	Group        int
+	Schema, Name string // the leaf, as it is named on the group
+	Root         string // the table of the transfer that it belongs to, in the form the console prints
+	Identity     byte   // pg_class.relreplident: 'd' default, 'n' nothing, 'f' full, 'i' index
+	HasPrimary   bool   // the leaf has a primary key (what 'd' uses)
+	IndexUsable  bool   // for 'i': the chosen index is unique, immediate and over NOT NULL columns
+}
+
+// TargetTable is a table of the transfer that already exists on the target.
+type TargetTable struct {
+	Schema, Name string
+	Empty        bool
+}
+
+// TargetFacts is what the connection test and the target's catalog gave.
+type TargetFacts struct {
+	Major         int
+	SyncWorkers   int // max_sync_workers_per_subscription
+	EncodingMatch bool
+	Existing      []TargetTable
+}
+
+// OutInput is everything the report depends on, apart from the acknowledgements.
+type OutInput struct {
+	Database      string
+	Tables        []Table
+	Groups        []GroupFacts
+	MapGroup      int
+	Leaves        []LeafFacts
+	Target        TargetFacts
+	Container     bool
+	Rebalance     bool // a rebalance is running (T-h)
+	LargeObjects  int  // the number of large objects over every group
+	Columnar      []string
+	LedgerTables  []string
+	FailoverSlots bool // liveTransfer failover slots are on (T-g)
+	AdoptTables   []string
+
+	MaxRetainedWALBytes int64 // liveTransfer.maxRetainedWalBytes
+	WALFreeMinPercent   int   // liveTransfer.walFreeMinPercent
+}
+
+// Digest is the identity of the input: the report is valid for it only. The acknowledgements are not in it, so that a person can give
+// one without making the report stale.
+func (in OutInput) Digest() string {
+	b, _ := json.Marshal(in)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// ReplicaIdentityOK says whether the stream can find the row of an update or delete on a leaf (P7).
+func ReplicaIdentityOK(l LeafFacts) bool {
+	switch l.Identity {
+	case 'f':
+		return true
+	case 'i':
+		return l.IndexUsable
+	case 'd':
+		return l.HasPrimary
+	}
+	return false
+}
+
+// PreflightOut evaluates the facts. acks are the ids that the request named.
+func PreflightOut(in OutInput, acks []string) Report {
+	given := map[string]bool{}
+	for _, a := range acks {
+		given[a] = true
+	}
+	var items []Item
+	add := func(it Item) { items = append(items, it) }
+
+	if in.Container {
+		add(Item{ID: ItemContainer, Severity: Blocker, Detail: "a cluster formed by the Kubernetes chart or operator cannot run a live transfer"})
+	}
+	if in.Target.Major < 16 || in.Target.Major > 19 {
+		add(Item{ID: ItemTargetVersion, Severity: Blocker, Subject: "target", Detail: fmt.Sprintf("major %d; a push target is PostgreSQL 16 to 19", in.Target.Major)})
+	}
+	if !in.Target.EncodingMatch {
+		add(Item{ID: ItemTargetEncoding, Severity: Blocker, Subject: "target", Detail: "the target database has another encoding than the cluster's"})
+	}
+	adopt := map[string]bool{}
+	for _, a := range in.AdoptTables {
+		adopt[a] = true
+	}
+	for _, t := range in.Target.Existing {
+		name := t.Schema + "." + t.Name
+		switch {
+		case !adopt[name]:
+			add(Item{ID: ItemTargetTables, Severity: Blocker, Subject: name, Detail: "the table exists on the target; nothing is written into data that is there unless the request adopts it"})
+		case !t.Empty:
+			add(Item{ID: ItemTargetTables, Severity: Blocker, Subject: name, Detail: "an adopted table must be empty"})
+		}
+	}
+
+	need := 1 + in.Target.SyncWorkers
+	groupIDs := make([]int, len(in.Groups))
+	for i, g := range in.Groups {
+		groupIDs[i] = g.Group
+	}
+	placed, perr := PlacePublications(in.Tables, groupIDs, in.MapGroup)
+	if perr != nil {
+		add(Item{ID: ItemSlots, Severity: Blocker, Detail: "the tables cannot be placed on the groups"})
+	}
+	groups := append([]GroupFacts(nil), in.Groups...)
+	sort.Slice(groups, func(i, j int) bool { return groups[i].Group < groups[j].Group })
+	for _, g := range groups {
+		subj := fmt.Sprintf("group %d", g.Group)
+		if g.WALLevel != "logical" {
+			add(Item{ID: ItemWALLevel, Severity: Blocker, Subject: subj, Detail: "wal_level is " + g.WALLevel})
+		}
+		if perr != nil || len(placed[g.Group]) == 0 {
+			continue // a group that publishes nothing needs no slot and holds no WAL for this transfer
+		}
+		if g.MaxSlots-g.UsedSlots < need || g.MaxWALSenders-g.UsedWALSenders < need {
+			add(Item{ID: ItemSlots, Severity: Blocker, Subject: subj,
+				Detail: fmt.Sprintf("needs %d slots and %d senders, free %d and %d", need, need, g.MaxSlots-g.UsedSlots, g.MaxWALSenders-g.UsedWALSenders)})
+		}
+		reserve := g.WALDeviceBytes / 100 * int64(in.WALFreeMinPercent)
+		if g.WALDeviceBytes > 0 && g.WALFreeBytes-reserve < in.MaxRetainedWALBytes*int64(need) {
+			add(Item{ID: ItemWALHeadroom, Severity: Blocker, Subject: subj,
+				Detail: fmt.Sprintf("the slots may hold %d bytes each (%d slots); free %d, reserved %d", in.MaxRetainedWALBytes, need, g.WALFreeBytes, reserve)})
+		}
+	}
+
+	leaves := append([]LeafFacts(nil), in.Leaves...)
+	sort.Slice(leaves, func(i, j int) bool {
+		if leaves[i].Group != leaves[j].Group {
+			return leaves[i].Group < leaves[j].Group
+		}
+		if leaves[i].Schema != leaves[j].Schema {
+			return leaves[i].Schema < leaves[j].Schema
+		}
+		return leaves[i].Name < leaves[j].Name
+	})
+	for _, l := range leaves {
+		if ReplicaIdentityOK(l) {
+			continue
+		}
+		it := Item{ID: ItemReplicaIdentity, Severity: Blocker, Subject: fmt.Sprintf("group %d: %s.%s", l.Group, l.Schema, l.Name),
+			Detail: "an update or delete of table " + l.Root + " would fail once it is published"}
+		if q, err := sqlx.QualifiedIdent(l.Schema, l.Name); err == nil {
+			it.Statement = "ALTER TABLE " + q.String() + " REPLICA IDENTITY FULL"
+		}
+		add(it)
+	}
+
+	if in.Rebalance {
+		add(Item{ID: ItemRebalance, Severity: Blocker, Detail: "a rebalance is running; an outgoing transfer cannot give way to a bucket move"})
+	}
+	if in.LargeObjects > 0 {
+		it := Item{ID: ItemLargeObjects, Severity: Blocker, Detail: fmt.Sprintf("%d large objects are not carried", in.LargeObjects)}
+		if given[ItemLargeObjects] {
+			it.Severity, it.Given = Acknowledge, true
+		}
+		add(it)
+	}
+	if len(in.Columnar) > 0 {
+		add(Item{ID: ItemColumnarOrder, Severity: Acknowledge, Subject: joinSorted(in.Columnar), Given: given[ItemColumnarOrder],
+			Detail: "columnar tables are decoded from inserts only and the order of their changes against other tables of one transaction is not statement order"})
+	}
+	add(Item{ID: ItemTrustedTarget, Severity: Acknowledge, Subject: "target", Given: given[ItemTrustedTarget],
+		Detail: "the target's administrators hold the replication login of the cluster and see the subscription text"})
+
+	if !in.FailoverSlots {
+		add(Item{ID: ItemNoFailoverSlots, Severity: Note, Detail: "a failover of a group ends the transfer"})
+	}
+	add(Item{ID: ItemTruncateNotCarried, Severity: Note, Detail: "TRUNCATE is not carried; the comparison at the cutover finds a table that was truncated meanwhile"})
+	if len(in.LedgerTables) > 0 {
+		add(Item{ID: ItemLedgerAsData, Severity: Note, Subject: joinSorted(in.LedgerTables), Detail: "ledger tables are carried as data; the copy has no history that proves the data was not changed before"})
+	}
+	add(Item{ID: ItemNotCarried, Severity: Note, Detail: "roles, grants, ownership, functions, triggers, views and the time-partition policies are not carried"})
+
+	can := true
+	for _, it := range items {
+		if it.Severity == Blocker || (it.Severity == Acknowledge && !it.Given) {
+			can = false
+		}
+	}
+	return Report{Digest: in.Digest(), Items: items, CanStart: can}
+}
+
+// Stale reports whether a report was made for another input than the one that is current now (preflight_stale).
+func (r Report) Stale(in OutInput) bool { return r.Digest != in.Digest() }
+
+func joinSorted(s []string) string {
+	c := append([]string(nil), s...)
+	sort.Strings(c)
+	return strings.Join(c, ", ")
+}
