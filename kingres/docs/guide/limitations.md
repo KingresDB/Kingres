@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# Limitations of release 0.2.2
+# Limitations of release 0.2.3
 
-Read this before you decide what to run on KingresDB. Each item is a boundary that the design or a review stated, not an accident. Items marked **Open** are left open by the design. The state is that of release 0.2.2 (REST contract 0.37.0).
+Read this before you decide what to run on KingresDB. Each item is a boundary that the design or a review stated, not an accident. Items marked **Open** are left open by the design. The state is that of release 0.2.3 (REST contract 0.37.0).
 
 ## Consistency
 
@@ -28,7 +28,8 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 
 ## High availability
 
-- **Adding a server to a cluster that has had a failover fails with `KS001` in 0.1.1 to 0.2.2; fixed on the main branch for the next release.** After any promotion the catalog term is 1 or more, and the task "Register the server in every sharded database" of a server add then fails on every attempt with "the catalog of this node (term 0) is older than the sender's (term 1)" (the task showed only the code `KS001` before the fix). A cluster that has had no failover is not affected. The failed add can be started again and the server is not part of the cluster until it succeeds; no workaround is known other than the release that has the fix.
+- **Adding a server to a cluster that has had a failover failed with `KS001` in 0.1.1 to 0.2.2; fixed in 0.2.3.** After any promotion the catalog term is 1 or more, and the task "Register the server in every sharded database" of a server add failed on every attempt with "the catalog of this node (term 0) is older than the sender's (term 1)" (the task showed only the code `KS001` before the fix). A cluster that had no failover was not affected. In 0.2.3 the session that the leader opens to the server it is adding sends no term claim, and the task error keeps the message of PostgreSQL. Until the leader runs 0.2.3, the failed add can be started again and the server is not part of the cluster until it succeeds.
+- **An orphaned failover could wait behind a long task in the 0.2 line up to 0.2.2; fixed in 0.2.3.** The leader polled for orphaned tasks with one loop that ran each task it claimed to its end, so while it ran a long one (a standby rebuild, a rebalance move, a server add, an import) a `server.failover` whose runner had died was not claimed, and the group had no failover for as long as the long task ran. In 0.2.3 the failover kinds have a polling loop of their own.
 - Failover, planned switchover (also of the map group), a hard failover of the map group while its server is alive, restore of preferred primaries and automatic failover are built into `kingresd`. Failover is new in this release: test your recovery procedure on your own cluster before you rely on it.
 - The escrow of the certificate authority key is **off until an administrator switches it on** and is switched on and off on the Certificate authority tab of the Security page (or by REST). A server that holds a copy can become the authority, so only switch it on when the servers that host standbys of the map group are as trusted as the leader. Without it, after a failover of the map group the new leader raises a critical alert until the operator restores `pki/ca.key` and `pki/revoked.json` from a backup of the old leader ([operator-guide.md](operator-guide.md), section 6).
 - A hard failover or a planned switchover of the map group whose candidate then dies cannot be released through REST when the map group has **only one** standby (every REST call answers 503, and the declaration `lostServerId` needs a second copy of the system database to show that nothing was promoted). The way out is the local command `kingresd -release-map-hold -lost <serverId> -accept-data-loss` on the server of the old leader, with `kingresd` stopped (operator guide, section 6); it needs your word that the loss of data is accepted, and the lost server must never be started again with its old data directory. The console's failover dialog of the map group has a field to declare the candidate lost (`lostServerId`).
@@ -103,7 +104,7 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 - No automated backup, no point-in-time recovery archive configuration, and no backup of the certificate authority key ([operator-guide.md](operator-guide.md), section 7). Phase 22 plans backups and restores ([../architecture.md](../architecture.md#phase-22-backup-and-restore-added-2026-11-29)); phase 21 plans a Helm chart and an operator for Kubernetes, for which nothing exists today ([../architecture.md](../architecture.md#phase-21-kingresdb-on-kubernetes-a-helm-chart-and-an-operator-added-2026-11-29)).
 - The compose cluster is for development; its test does not exercise removing a server, failover, switchover or rebalance.
 - No NLS, GSSAPI, LDAP, PAM, JIT or procedural languages other than PL/pgSQL are built in. Phase 16 plans them as build options and optional packages ([../architecture.md](../architecture.md#phase-16-build-options-of-the-released-packages-and-extension-packages-added-2026-11-29)); nothing of it is decided or built.
-- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). Release 0.2.2 is tagged `kingres-0.2.2-pg18` and `kingres-0.2.2-pg19`; the releases 0.1.0, 0.1.1, 0.2.0 and 0.2.1 are superseded.
+- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). Release 0.2.3 is tagged `kingres-0.2.3-pg18` and `kingres-0.2.3-pg19`; the releases 0.1.0, 0.1.1, 0.2.0, 0.2.1 and 0.2.2 are superseded.
 
 ## Outside the code
 
