@@ -129,6 +129,26 @@ func (s *PGStore) Claim(ctx context.Context, holder string, lease time.Duration)
 	return &t, err
 }
 
+// kindCond is the condition of claimSQL for a kind filter; the kinds are the parameter $3.
+func kindCond(f KindFilter) string {
+	if f.Exclude {
+		return "NOT (kind = ANY($3::text[]))"
+	}
+	return "kind = ANY($3::text[])"
+}
+
+// ClaimKinds implements KindClaimStore: Claim for the tasks that the filter lets through.
+func (s *PGStore) ClaimKinds(ctx context.Context, holder string, lease time.Duration, f KindFilter) (*Task, error) {
+	if len(f.Kinds) == 0 {
+		return s.Claim(ctx, holder, lease)
+	}
+	t, err := scan(s.db.QueryRow(ctx, fmt.Sprintf(claimSQL, kindCond(f)), holder, lease.Seconds(), f.Kinds))
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return &t, err
+}
+
 // ClaimID implements Store.
 func (s *PGStore) ClaimID(ctx context.Context, id int64, holder string, lease time.Duration) (*Task, error) {
 	t, err := scan(s.db.QueryRow(ctx, fmt.Sprintf(claimSQL, "id = $3"), holder, lease.Seconds(), id))

@@ -7,6 +7,33 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03: an orphaned failover is reclaimed while a long task runs (ha-reclaim)
+
+### What was done
+
+- Verified the defect from the audit. `kingresd` polls for tasks with one goroutine on the manager leader (`runEngineOnLeader` in `cmd/kingresd/main.go`, then `runEngineLoop` in `cmd/kingresd/internal.go`, then `Engine.RunOnce`, which claims one task and runs it in the same goroutine). `PGStore.Claim` (`internal/task/pgstore.go`, `claimSQL`, `ORDER BY id`, `FOR UPDATE SKIP LOCKED`) is the only path that takes back an orphan: a running task whose lease is over, a pending task that was behind the closed gate, a resumed one. Tasks that a request starts (`RunNow`, the failover service, `ops.StartTask`) run in their own goroutines, so only orphans depend on the loop. While the loop runs an orphaned long task (a standby create or rebuild, a rebalance move or drain, a server add, an import), an orphaned `server.failover` (for example the one whose runner's `kingresd` died) was not claimed, and `Leader.round` (`cmd/kingresd/failover.go`, `busyGroups`) skips a group that has a failover task: the group had no failover for the whole length of the long task, minutes to hours. The same code is in 0.2.2.
+- Fix (option A of the audit): a second polling loop on the leader for the HA kinds only. `Engine.RunOnceKinds(ctx, task.KindFilter)` claims by kind through the new optional store interface `task.KindClaimStore` (`ClaimKinds`, implemented by `PGStore`, `MemStore`, `FileStore`). In PostgreSQL the filter is one more condition in `claimSQL` (`kind = ANY($3::text[])` or `NOT (kind = ANY($3::text[]))`); the lease, the epoch increment, the guard advisory lock, the order and the gate are exactly those of `Claim`. `runEngineLoop` now starts the HA loop (kinds of `failover.HACriticalKinds`) and the normal loop (every other kind) with the same leader check, the same idle time (2 s) and the same error logging; each loop runs one task at a time. `onTick` (the hourly sweep of abandoned pending servers) stays on the normal loop only: it is not HA work.
+- The list is written once, `failover.HACriticalKinds` in `internal/failover/types.go`: `server.failover` (also the planned switchover, mode graceful) and `replication.restorePreferredPrimaries` (a switchover per group). The map group has no task kind of its own: its failover and its bootstrap are steps of `server.failover`. `standby.reconcile` is not in the list: it reacts after a failover and can be long. `TestHACriticalKindsHoldEveryFailoverKind` reads the source of `internal/` and fails for a string that has the shape of a task kind and "failover" or "switchover" in it, and for any `Kind...` constant of the failover package, that is not in the list.
+- No new class of concurrency: `RunNow` already runs a failover task in a goroutine next to the task that the poll loop runs (the failover service, the automatic failover, `ops.StartTask`). `claimMu` is a read lock taken for the claim only, by both loops, against `SubmitHeld`; the per-subject exclusion is made when a task is created (the unique index and `excluded()`), not when it is claimed, so nothing that the single loop implied is lost. The fencing counters (`fenced`) are per task.
+
+### How it was verified
+
+- On the host, without PostgreSQL: `go build` and `go vet` of `internal/task`, `internal/failover`, `cmd/kingresd` (linux and windows), `gofmt`, `TestKindFilterMatches`, `TestClaimSQLForAKindFilter` (internal/task), `TestHACriticalKindsHoldEveryFailoverKind` (internal/failover), `TestAHATaskIsClaimedWhileANormalTaskKeepsTheOtherLoop` (two loops claim the HA task while the normal loop is held; the mutant case, one loop for every kind, does not, which is the failing side), `TestTheKindFilterOfTheLoops`, and the two older loop tests of `cmd/kingresd` (`TestAStepThatWaitsFreesTheOnlyLoopForTheTaskItWaitsFor`, `TestTheEngineLoopSurvivesTheErrorsOfARestartingStore`).
+- Written, not run (they need PostgreSQL): `TestPGStoreAnOrphanedFailoverIsReclaimedWhileALongTaskRuns` in `internal/task/pgstore_test.go`. Mutant: polling for both kinds on the one loop makes it fail at the claim of the failover.
+
+- Why only the two failover kinds are on the HA loop. `server.remove` and `server.leave` are not: they are operator or planned membership changes, never the recovery of a group that has lost its primary, and a wait of a task period costs nothing there. `standby.reconcile` is not: it rebuilds standbys after a failover, can take ten minutes, and a second long task on the HA loop would block the very failover that the loop exists for. The two kinds that are on it are short or bounded and are the only ones the group's availability waits for.
+- The `cluster.upgrade` note is confirmed: its wait step on the normal loop is the phase 19 variant of the same block. It is not an HA kind and is not changed here; it stays a separate item.
+- A store that cannot claim by kind (none in the tree: `PGStore`, `MemStore` and `FileStore` all can) makes the loops log one warning at the start and run the single loop of every kind (`TestAStoreThatCannotClaimByKindFallsBackToOneLoop`), not an error at every poll.
+
+- PG-backed run of the whole `./internal/task` package (`scripts/run-integration.ps1 -Packages ./internal/task -Lane hareclaim`, against private copies of the PG18 and PG19 installs): PG18 90 passed, 0 failed, 0 skipped, exit 0; PG19 90 passed, 0 failed, 0 skipped, exit 0. `TestPGStoreAnOrphanedFailoverIsReclaimedWhileALongTaskRuns` passed on both (6.8 s and 7.1 s), as did `TestPGStoreRunsTasksLikeTheMemStore`, `TestPGStoreLeaseUsesTheDatabaseClock`, `TestPGStoreRecordSettleReserveAndOrphans` and `TestMarkIsKeptAndShownToTheHookPGStore`.
+- Mutant on PG18: `PGStore.ClaimKinds` made to ignore the kind filter (every poll serves every kind, as one loop does); the new test failed with "the normal loop took the orphaned failover: true" (exit 1). The code was restored (`git checkout`) and the run above is of the restored code.
+
+### Still open
+
+- A backport to the 0.2 maintenance branches (0.2.3) is for the owner to decide.
+- The `cluster.upgrade` wait step of phase 19 is the same kind of block on the normal loop; it is not an HA kind and is not changed here.
+
+---
 ## 2026-12-03: adding a server after a failover failed with KS001 (ks001)
 
 ### What was done
