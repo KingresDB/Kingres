@@ -5,6 +5,26 @@
 The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
+---
+## 2026-12-03: phase 24, increment 8: the names and the source-side statements of an outgoing push
+
+### What was done
+
+- `internal/livetransfer/outnames.go`: the names of the publication, role, slots, cut, subscription and table marker (what reaches another server carries the cluster identity and the random part), the parse of a marker and the test that a marker is exactly this transfer's, and the recognition of a tablesync slot by the recorded subscription OID.
+- `internal/livetransfer/outplan.go`: the group that publishes each table (hash on every group, reference on the map group only, schema and local on their own group), and the statements for a group's primary: the role (SCRAM verifier only, routing off, no `GRANT SET`), the publication (insert, update and delete, no truncate, through the root), the slot (the failover argument from 17), and the abandon (NOLOGIN and end of sessions, slot drop, objects drop). Design choice B22.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 13 tests (golden statements, hostile identifiers quoted, a clear or `md5` password refused, a prefix of another subscription OID not matched, markers of another cluster or record not taken as ours, failover on 16 refused); gofmt and `go vet`.
+
+### Still open
+
+- Running these statements on real primaries (PG18 and PG19, cluster test), the target-side statements, the preflight and the tasks.
+
+### Core patches
+
+- None.
+
 
 ---
 ## 2026-12-02: phase 24, fixes after the review of the connection REST increment
