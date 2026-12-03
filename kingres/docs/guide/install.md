@@ -17,7 +17,7 @@ The bases are PostgreSQL 18.7 (`kingres-18`, upstream tag `REL_18_7`) and Postgr
 
 ## Download a release
 
-The current release is KingresDB 0.2.3 (2026-12-03). Install 0.2.3, not 0.1.0, 0.1.1, 0.2.0, 0.2.1 or 0.2.2: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing), and 0.2.1 those that the `[0.2.2]` section lists (a change to the settings of a server lost when two writers change them at once, the failed build of the image on a clean cache), and 0.2.2 the one that the `[0.2.3]` section lists (adding a server after a failover failed with `KS001`); they are superseded. Each major has its own release page on GitHub:
+The current release is KingresDB 0.2.3 (2026-12-04). Install 0.2.3, not 0.1.0, 0.1.1, 0.2.0, 0.2.1 or 0.2.2: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing), and 0.2.1 those that the `[0.2.2]` section lists (a change to the settings of a server lost when two writers change them at once, the failed build of the image on a clean cache), and 0.2.2 the one that the `[0.2.3]` section lists (adding a server after a failover failed with `KS001`); they are superseded. Each major has its own release page on GitHub:
 
 | | Release page | Tag |
 |---|---|---|
