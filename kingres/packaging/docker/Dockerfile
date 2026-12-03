@@ -50,6 +50,7 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
         build-essential meson ninja-build pkg-config bison flex perl python3 \
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \
+        libldap-dev libkrb5-dev libpam0g-dev \
         dpkg-dev file git curl xz-utils ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
@@ -113,9 +114,12 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
 RUN groupadd --gid 10001 kingres \
  && useradd --uid 10001 --gid kingres --home-dir /var/lib/kingres \
         --no-create-home --shell /usr/sbin/nologin kingres \
- && install -d -o kingres -g kingres -m 0750 /var/lib/kingres
+ && install -d -o kingres -g kingres -m 0750 /var/lib/kingres \
+ && install -d -o kingres -g kingres -m 0700 /var/lib/kingres/secrets
 
 COPY --from=build /work/stage/opt/kingres /opt/kingres
+# The PAM service of the pam method: denies everything until the operator replaces it (phase 16).
+COPY --from=build /src/kingres/packaging/deb/kingres.pam /etc/pam.d/kingres
 # Licences: the text of the AGPL, the lists of the third-party modules and the
 # copyright file that says which licence covers which files (the same one as in
 # the Debian package).

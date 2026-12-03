@@ -17,6 +17,7 @@ func (s *Server) extensionHandlers() map[string]handlerFunc {
 		"listExtensionCatalog":          s.listExtensionCatalog,
 		"getExtensionCatalogEntry":      s.getExtensionCatalogEntry,
 		"getExtensionPackages":          s.getExtensionPackages,
+		"getServerPackages":             s.getServerPackages,
 		"listDatabaseExtensions":        s.listDatabaseExtensions,
 		"getDatabaseExtensionCatalogue": s.getDatabaseExtensionCatalogue,
 		"planDatabaseExtensionSwitch":   s.planDatabaseExtensionSwitch,
@@ -55,6 +56,16 @@ func (s *Server) getExtensionCatalogEntry(_ *call, w http.ResponseWriter, r *htt
 		return err
 	}
 	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// getServerPackages is getServerPackages (contract 0.40.0): the build options, the optional packages and the authentication files of every server.
+func (s *Server) getServerPackages(_ *call, w http.ResponseWriter, r *http.Request) error {
+	o, err := s.needOps()
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, o.GetServerPackages(r.Context()))
 	return nil
 }
 
@@ -209,7 +220,7 @@ func (s *Server) removeDatabaseExtension(c *call, w http.ResponseWriter, r *http
 		s.writeJSON(w, r, http.StatusOK, out)
 		return nil
 	}
-	in, err := o.PrepareRemoveExtension(r.Context(), c.session.Username, db, name)
+	in, err := o.PrepareRemoveExtensionWithReason(r.Context(), c.session.Username, db, name, r.URL.Query().Get("reason"))
 	if err != nil {
 		return err
 	}

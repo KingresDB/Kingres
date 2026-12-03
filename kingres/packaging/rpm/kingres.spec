@@ -189,6 +189,9 @@ getent passwd kingres >/dev/null || \
 %else
     useradd -r -g kingres -d /var/lib/kingres -M -s /usr/sbin/nologin -c "KingresDB server" kingres
 %endif
+# The sealed store of the secrets is a directory that root makes and owns the mode of: a symbolic link there (planted by the service account, which owns
+# /var/lib/kingres) would be followed by the chown and chmod of the file list, so it is removed first (review of 2026-12-03).
+[ ! -L /var/lib/kingres/secrets ] || rm -f /var/lib/kingres/secrets
 exit 0
 
 %post
@@ -240,10 +243,14 @@ exit 0
 %dir %attr(0755,root,root) /etc/kingres
 %config(noreplace) %attr(0644,root,root) /etc/kingres/kingresd.json
 %config(noreplace) %attr(0600,root,root) /etc/kingres/kingresd.env
+%config(noreplace) %attr(0644,root,root) /etc/pam.d/kingres
 # The node's state.  Owned by the service user, not readable by others: it holds the
 # setup token, the certificate authority key and the databases.  The directory is
 # listed so that rpm makes it with the right owner and label; what is inside is not.
 %dir %attr(0750,kingres,kingres) /var/lib/kingres
+# The sealed store of the secrets that kingresd hands to a server process (phase 16): owner only, outside every instance directory and every backup of the data.
+# Only the directory is listed; the key and the sealed files are made by kingresd and are never owned or verified by the package.
+%dir %attr(0700,kingres,kingres) /var/lib/kingres/secrets
 %dir /usr/share/doc/kingres
 %license /usr/share/doc/kingres/AGPL-3.0.txt
 %license /usr/share/doc/kingres/copyright

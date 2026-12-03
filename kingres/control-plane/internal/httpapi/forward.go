@@ -78,6 +78,8 @@ var leaderBoundReads = map[string]bool{
 	// The staged files of the data transfer and their records are on the leader (contract 0.19.0). The other operations of the tag
 	// change something and go to the leader as every mutating operation does; the two streaming ones are relayed.
 	"getDataUpload": true, "listDataExports": true, "getDataExport": true, "downloadDataExport": true,
+	// The records of the stored LDAP bind passwords (phase 16) are rows of the leader's system database: another server has none of them and would answer 404 for a reference that exists.
+	"listLdapBindSecrets": true, "getLdapBindSecretStatus": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating
@@ -140,7 +142,7 @@ func (s *Server) tryForward(c *call, w http.ResponseWriter, r *http.Request) (bo
 		if err != nil {
 			s.log.Warn("manager leader unknown", "request_id", stateOf(r).id, "error", err)
 		}
-		return true, problem.New(problem.ServiceUnavailable, "The manager leader is not known; the cluster cannot change now.").WithRetryAfter(5)
+		return true, problem.New(problem.ServiceUnavailable, "The manager leader is not known; this request needs the leader. Try again in a few seconds.").WithRetryAfter(5)
 	}
 	if self {
 		return false, nil
@@ -179,7 +181,7 @@ func (s *Server) tryForward(c *call, w http.ResponseWriter, r *http.Request) (bo
 	if err != nil {
 		s.log.Warn("forwarding to the manager leader failed", "request_id", stateOf(r).id, "leader", leaderID, "error", err)
 		c.details = map[string]any{"forwardedTo": leaderID}
-		return true, problem.New(problem.ServiceUnavailable, "The manager leader cannot be reached; the cluster cannot change now.").WithRetryAfter(5)
+		return true, problem.New(problem.ServiceUnavailable, "The manager leader cannot be reached; this request needs the leader. Try again in a few seconds.").WithRetryAfter(5)
 	}
 	// The leader audited the operation; this server must not do it again.
 	c.audit = false

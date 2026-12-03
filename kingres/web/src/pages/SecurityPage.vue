@@ -9,6 +9,7 @@ import TabBar from '@/components/TabBar.vue'
 import RolesPanel from '@/components/security/RolesPanel.vue'
 import GrantsPanel from '@/components/security/GrantsPanel.vue'
 import NetworkPanel from '@/components/security/NetworkPanel.vue'
+import LdapSecretsPanel from '@/components/security/LdapSecretsPanel.vue'
 import AuditPanel from '@/components/security/AuditPanel.vue'
 import CaEscrowPanel from '@/components/security/CaEscrowPanel.vue'
 import { useSessionStore } from '@/stores/session'
@@ -34,7 +35,10 @@ const tabs = computed(() => [
   <div :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`">
     <RolesPanel v-if="tab === 'roles'" />
     <GrantsPanel v-else-if="tab === 'access'" />
-    <NetworkPanel v-else-if="tab === 'network'" />
+    <template v-else-if="tab === 'network'">
+      <NetworkPanel />
+      <LdapSecretsPanel />
+    </template>
     <CaEscrowPanel v-else-if="tab === 'ca'" />
     <AuditPanel v-else />
   </div>
