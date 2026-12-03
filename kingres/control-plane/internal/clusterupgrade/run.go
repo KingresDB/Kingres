@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -60,7 +60,6 @@ func Definition(d Deps) task.Definition {
 	if d.Clock.Now == nil || d.Clock.Sleep == nil {
 		d.Clock = RealClock()
 	}
-	waits := &waitBook{since: map[string]time.Time{}}
 	return task.Definition{
 		Kind: Kind,
 		Dynamic: func(raw json.RawMessage) ([]task.Step, error) {
@@ -68,7 +67,7 @@ func Definition(d Deps) task.Definition {
 			if err != nil {
 				return nil, err
 			}
-			return (&run{d: d, in: in, waits: waits}).steps(), nil
+			return (&run{d: d, in: in}).steps(), nil
 		},
 		// A cancel that comes after the point of no return pauses the task instead of ending it (Committed); before it the cancel ends the run, and the REST
 		// layer decides what the cluster state is (it stays mixed once a server was installed). OnFail touches nothing.
@@ -103,38 +102,37 @@ func committed(t task.Task) (string, bool) {
 // run is the state of one run of the step list: the input and the dependencies. It has no state of its own that survives a step; what has to is in the cluster or in
 // the task's mark.
 type run struct {
-	d     Deps
-	in    Input
-	waits *waitBook
+	d  Deps
+	in Input
 }
 
-// waitBook remembers when each wait of a run began. A wait does not hold the polling loop of the task engine (it ends the step with task.Later and the step runs again
-// a poll later), so the start of the wait cannot live on the stack of the step. It lives here, per definition, keyed by the task and the step; a process that restarts begins
-// the wait again, which gives the server the whole timeout once more, and the end of a wait (done, paused or failed) forgets it.
-type waitBook struct {
-	mu    sync.Mutex
-	since map[string]time.Time
-}
+// A wait does not hold the polling loop of the task engine: it ends the step with task.Later and the step runs again a poll later, on this server or on another one (the loop of
+// the engine of another server may claim the task). The start of a wait therefore lives in the durable state of the task, not on the stack of the step and not in the memory of a
+// process: the detail of the task, which task.Later records, ends with a stamp "[wait <kind>/<id> began <time>]" that the next read of the same wait finds in the task it claimed.
+// A stamp of another wait (another step or another server) is not this wait's, and a pause or a resume replaces the detail, so a resumed run gives the server the whole timeout
+// again. Nothing is kept in memory, so there is nothing to leak when a task is cancelled or loses its lease. If the detail cannot be recorded the wait begins again at each read
+// (the engine logs it); the timeout then does not fire, which is the safe side.
+var waitStampRE = regexp.MustCompile(`\[wait (\S+) began (\S+)\]\s*$`)
 
-func (b *waitBook) start(key string, now time.Time) time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if t, ok := b.since[key]; ok {
-		return t
+// waitSince is the start of the wait wk: the stamp in the detail of the task when it is this wait's, otherwise now.
+func (r *run) waitSince(env *task.Env, wk string) time.Time {
+	if m := waitStampRE.FindStringSubmatch(env.Task.Detail); m != nil && m[1] == wk {
+		if t, err := time.Parse(time.RFC3339, m[2]); err == nil {
+			return t
+		}
 	}
-	b.since[key] = now
-	return now
+	return r.d.Clock.Now()
 }
 
-func (b *waitBook) done(key string) {
-	b.mu.Lock()
-	delete(b.since, key)
-	b.mu.Unlock()
+// later ends a wait step for one poll: the loop of the engine goes on to claim the tasks that the wait may depend on (the failover of a group that this run waits for is one of
+// them), and the step runs again after the poll time. The reason ends with the stamp of the wait.
+func (r *run) later(wk string, since time.Time, reason string) error {
+	// the engine keeps 2000 bytes of a detail: a long reason is cut (on a character) so that the stamp at the end always fits
+	if len(reason) > 1500 {
+		reason = strings.ToValidUTF8(reason[:1500], "")
+	}
+	return task.Later(r.d.Timing.Poll, fmt.Sprintf("%s [wait %s began %s]", reason, wk, since.UTC().Format(time.RFC3339)))
 }
-
-// later ends a wait step for one poll: the loop of the engine goes on to claim the tasks that the wait may depend on (the failover of a group that this run waits for is one of them),
-// and the step runs again after the poll time.
-func (r *run) later(reason string) error { return task.Later(r.d.Timing.Poll, reason) }
 
 func (r *run) steps() []task.Step {
 	var out []task.Step
@@ -295,39 +293,32 @@ func (r *run) install(ctx context.Context, env *task.Env, position int, s Server
 	return r.awaitInstall(ctx, env, s, key)
 }
 
-// waitKey is the key of one wait of the run in the book of the waits.
-func waitKey(env *task.Env, kind, id string) string {
-	return fmt.Sprintf("%d/%s/%s", env.Task.ID, kind, id)
-}
+// waitKey names one wait of the run: its kind and the server (or the check) it waits for.
+func waitKey(kind, id string) string { return kind + "/" + id }
 
 // awaitInstall reads the state of the key once. While the install runs it ends the step with a wait of one poll (task.Later): the loop of the task engine is free meanwhile (a
 // task that only the poll can claim, such as the failover of a group that the run waits for, must not wait behind this step), and the step asks again a poll later. The wait
 // is bounded from the first read.
 func (r *run) awaitInstall(ctx context.Context, env *task.Env, s Server, key string) error {
-	wk := waitKey(env, "install", s.ID)
-	since := r.waits.start(wk, r.d.Clock.Now())
+	wk := waitKey("install", s.ID)
+	since := r.waitSince(env, wk)
 	st, err := r.d.Cluster.InstallStatus(ctx, s, key)
 	if err == nil {
 		switch st {
 		case InstallDone:
-			r.waits.done(wk)
 			return nil
 		case InstallInterrupted:
-			r.waits.done(wk)
 			return task.Pause(fmt.Sprintf("the install on server %s was interrupted. Run `kingres-upgrade-helper recover` as root on that server, then resume the run.", s.ID))
 		case InstallFailed:
-			r.waits.done(wk)
 			return fail(CodeInstallFailed, "the install on server %s failed; see the install log of its helper", s.ID)
 		}
 	} else if he, ok := asHelper(err); ok && !retryable[he.Code] {
-		r.waits.done(wk)
 		return fail(CodeInstallFailed, "%s", he.Error())
 	}
 	if !r.d.Clock.Now().Before(since.Add(r.d.Timing.WaitTimeout)) {
-		r.waits.done(wk)
 		return task.Pause(fmt.Sprintf("the install on server %s has not ended after %s. Look at its helper, then resume the run.", s.ID, r.d.Timing.WaitTimeout))
 	}
-	return r.later(fmt.Sprintf("waiting for the install on server %s to end", s.ID))
+	return r.later(wk, since, fmt.Sprintf("waiting for the install on server %s to end", s.ID))
 }
 
 // wait is the step after an install: the server is back as the design requires (every instance running, the standbys in sync, its kingresd at the target, its leases held),
@@ -335,27 +326,24 @@ func (r *run) awaitInstall(ctx context.Context, env *task.Env, s Server, key str
 // poll (task.Later), so that the loop of the engine is free to claim other tasks meanwhile (the failover of the group that this very wait depends on is one); the wait is bounded
 // from the first read.
 func (r *run) wait(ctx context.Context, env *task.Env, s Server) error {
-	wk := waitKey(env, "wait", s.ID)
-	since := r.waits.start(wk, r.d.Clock.Now())
+	wk := waitKey("wait", s.ID)
+	since := r.waitSince(env, wk)
 	last := ""
 	h, err := r.d.Cluster.Observe(ctx, s)
 	switch {
 	case err != nil:
 		last = err.Error()
 	case h.StoppedOnPurpose:
-		r.waits.done(wk)
 		return task.Pause(fmt.Sprintf("server %s is stopped on purpose. An upgrade does not start it. Start it, then resume the run.", s.ID))
 	case h.Ready():
-		r.waits.done(wk)
 		return nil
 	default:
 		last = h.Detail
 	}
 	if !r.d.Clock.Now().Before(since.Add(r.d.Timing.WaitTimeout)) {
-		r.waits.done(wk)
 		return task.Pause(fmt.Sprintf("server %s %s within %s (%s). The next server is not touched. Look at it, then resume the run.", s.ID, unfixableTimeoutText, r.d.Timing.WaitTimeout, last))
 	}
-	return r.later(fmt.Sprintf("waiting for server %s: %s", s.ID, last))
+	return r.later(wk, since, fmt.Sprintf("waiting for server %s: %s", s.ID, last))
 }
 
 // migrate is the migration of the system database, after the last install and before any step that uses the new schema, on the current primary of group 0.
@@ -411,21 +399,18 @@ func (r *run) primaries(ctx context.Context, env *task.Env) error {
 // failover hands it to the reconcile loop and does not wait for it), the check is made again every poll until the wait timeout, with the detail that says so. After the
 // timeout the run pauses and names what to do. Any other finding ends the step at once.
 func (r *run) finalCheck(ctx context.Context, env *task.Env) error {
-	wk := waitKey(env, "final", "check")
-	since := r.waits.start(wk, r.d.Clock.Now())
+	wk := waitKey("final", "check")
+	since := r.waitSince(env, wk)
 	if err := r.d.Cluster.FinalCheck(ctx, r.in); err != nil {
 		var sr *StandbysRebuilding
 		if !errors.As(err, &sr) {
-			r.waits.done(wk)
 			return fail(CodeCheckFailed, "the final check failed: %v", err)
 		}
 		if !r.d.Clock.Now().Before(since.Add(r.d.Timing.WaitTimeout)) {
-			r.waits.done(wk)
 			return task.Pause(fmt.Sprintf("the standbys of %s were not ready within %s (%s). The leader rebuilds them by itself: wait until GET /replication/topology shows them streaming, or start the rebuild by hand with POST /standby/rebuild on that server, then resume the run.", strings.Join(sr.Servers, ", "), r.d.Timing.WaitTimeout, sr.Detail))
 		}
-		return r.later("waiting for the standbys of " + strings.Join(sr.Servers, ", ") + " to be rebuilt by the leader (automatic, it takes minutes): " + sr.Detail)
+		return r.later(wk, since, "waiting for the standbys of "+strings.Join(sr.Servers, ", ")+" to be rebuilt by the leader (automatic, it takes minutes): "+sr.Detail)
 	}
-	r.waits.done(wk)
 	if err := r.d.Cluster.ClearMixed(ctx); err != nil {
 		return fmt.Errorf("clearing the state of the cluster: %w", err)
 	}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The Upgrade page (contract 0.38.0, a placeholder number of phase 19): the servers, the check for a release, the preflight, the start with the version typed again, the
+// The Upgrade page (contract 0.39.0, phase 19): the servers, the check for a release, the preflight, the start with the version typed again, the
 // banner while the cluster is mixed, and what a read-only user can do.
 import { describe, expect, it } from 'vitest'
 import { screen, within, waitFor } from '@testing-library/vue'

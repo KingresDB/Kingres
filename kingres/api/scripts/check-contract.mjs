@@ -790,7 +790,7 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   if (JSON.stringify(Object.keys(schemas.ExtensionCatalogEntry?.properties ?? {}).filter((k) => /url|download/i.test(k))) !== '[]') fail('ExtensionCatalogEntry', 'has no download or URL member');
   if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
 }
-// 0.39.0 rules, upgrade of a cluster from the console (phase 19, placeholder number; additive only).
+// 0.39.0 rules, upgrade of a cluster from the console (phase 19; additive only).
 {
   const ADDED = {
     getUpgradeStatus: ['get', 'kingres_readonly'], getUpgradeSettings: ['get', 'kingres_readonly'], updateUpgradeSettings: ['put', 'kingres_admin'],

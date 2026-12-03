@@ -346,6 +346,14 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-03 (branch p19-upgrade), twenty-second part: the start of a wait is in the task, not in the memory of a process
+
+The landing review found a medium defect in the change of the twentieth part: the start of each wait was kept in a map in the memory of the process. After `task.Later` the step can be claimed by the engine of another server (it then began the wait again and gave the server the whole timeout once more), a pause and a resume could carry an old start (an instant false timeout), and a cancelled or deposed run left entries behind.
+
+- **The change** (`clusterupgrade/run.go`): the map is gone. `task.Later` records its reason as the detail of the task, and the reason now ends with a stamp, `[wait <kind>/<server> began <time>]`; the next read of the same wait finds the stamp in the task it claimed, on any server. A stamp of another wait (another step or server) is not taken; a pause and a resume replace the detail, so a resumed run gets a whole new timeout; the reason is cut to 1500 bytes so that the stamp always fits the 2000 bytes the engine keeps. Nothing is in memory, so nothing can leak. If the detail cannot be recorded the wait begins again at each read and does not time out (the safe side; the engine logs the failed write).
+- **Tests** (`clusterupgrade/wait_loop_test.go`, two engines over one store, one fake cluster and one clock): the timeout counts across the cycles of `Later` (15 minutes from the first read, not more, not less); it counts across a hop to the other engine after 10 minutes on the first (a start in memory would make the pause 10 minutes late); a resume after a pause gets a fresh full timeout, also on the other engine; the stamp of another wait is not taken. Mutants, all killed: the start never read back from the task (the first three tests fail); the key of the wait not compared (the stamp test fails); the wait sleeping inside the step again (the test of the twentieth part fails).
+- **Placeholder words** that were left for phase 19 in `api/openapi.yaml` (the tag text), `check-contract.mjs`, the CHANGELOG and two web test comments are gone.
+
 ## 2026-12-03 (branch p19-upgrade), twenty-first part: the numbers of the landing
 
 The placeholders of phase 19 became real numbers, after the highest numbers on the main branch (`eca84136a9`) and the integration plan ([design/releases-0.3-0.4-integration.md](design/releases-0.3-0.4-integration.md)):
@@ -369,7 +377,7 @@ The cause is in phase 19: the three waiting steps of the run slept inside the st
 
 ### The change
 
-`internal/clusterupgrade/run.go`: the wait for the end of an install (`awaitInstall`), the step "Wait for server" (`wait`) and the wait of the final check for rebuilt standbys read once and end the step with `task.Later` for one poll; the engine's loop claims other tasks meanwhile and asks the run again. The start of each wait is kept in a book per definition (key: task, wait, server), so the timeout of 15 minutes counts from the first read; a restarted process begins the wait again (the whole timeout once more), and the end of a wait forgets it. Not changed: the retry of a refused helper call (`helperCall`, at most 30 seconds in all with the default timing) and the long steps that are one call (the receive of a set, the update of the extensions); they hold the loop for their own time, not for a wait on another server.
+`internal/clusterupgrade/run.go`: the wait for the end of an install (`awaitInstall`), the step "Wait for server" (`wait`) and the wait of the final check for rebuilt standbys read once and end the step with `task.Later` for one poll; the engine's loop claims other tasks meanwhile and asks the run again. The start of each wait is kept in the durable state of the task (see the twenty-second part), so the timeout of 15 minutes counts from the first read on any server. Not changed: the retry of a refused helper call (`helperCall`, at most 30 seconds in all with the default timing) and the long steps that are one call (the receive of a set, the update of the extensions); they hold the loop for their own time, not for a wait on another server.
 Tests: `TestTheWaitOfTheRunDoesNotHoldTheLoopOfTheEngine` (a task that only the poll can claim runs while the run waits); the rig of the package now runs the engine as its polling loop does (it claims the task again after each wait, advancing the clocks), and the 40 older tests pass unchanged. Mutant: the wait sleeping again inside the step (the old loop) fails the new test.
 
 ## 2026-12-02 (branch p19-upgrade), nineteenth part: the review findings checked and the merge of the main branch
