@@ -25,9 +25,12 @@ in [dev/documentation.md](dev/documentation.md).
 - The `cluster.upgrade` note is confirmed: its wait step on the normal loop is the phase 19 variant of the same block. It is not an HA kind and is not changed here; it stays a separate item.
 - A store that cannot claim by kind (none in the tree: `PGStore`, `MemStore` and `FileStore` all can) makes the loops log one warning at the start and run the single loop of every kind (`TestAStoreThatCannotClaimByKindFallsBackToOneLoop`), not an error at every poll.
 
+- PG-backed run of the whole `./internal/task` package (`scripts/run-integration.ps1 -Packages ./internal/task -Lane hareclaim`, against private copies of the PG18 and PG19 installs): PG18 90 passed, 0 failed, 0 skipped, exit 0; PG19 90 passed, 0 failed, 0 skipped, exit 0. `TestPGStoreAnOrphanedFailoverIsReclaimedWhileALongTaskRuns` passed on both (6.8 s and 7.1 s), as did `TestPGStoreRunsTasksLikeTheMemStore`, `TestPGStoreLeaseUsesTheDatabaseClock`, `TestPGStoreRecordSettleReserveAndOrphans` and `TestMarkIsKeptAndShownToTheHookPGStore`.
+- Mutant on PG18: `PGStore.ClaimKinds` made to ignore the kind filter (every poll serves every kind, as one loop does); the new test failed with "the normal loop took the orphaned failover: true" (exit 1). The code was restored (`git checkout`) and the run above is of the restored code.
+
 ### Still open
 
-- The PG-backed test has to run on a test slot on PG18 and PG19. A backport to the 0.2 maintenance branches (0.2.3) is for the owner to decide.
+- A backport to the 0.2 maintenance branches (0.2.3) is for the owner to decide.
 - The `cluster.upgrade` wait step of phase 19 is the same kind of block on the normal loop; it is not an HA kind and is not changed here.
 
 ---
