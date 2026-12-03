@@ -56,8 +56,54 @@ export function parseList(text: string): string[] {
 
 // --- comparing rule sets -------------------------------------------------------------------
 
+// --- the options of the methods gss and ldap (contract 0.40.0) -------------------------------
+
+/** The methods whose rules carry options. */
+export const METHODS_WITH_OPTIONS = ['gss', 'ldap'] as const
+
+/** The methods that authenticate outside the database: a role needs externalAuth, and the console sign-in does not use them. */
+export const EXTERNAL_METHODS = ['gss', 'ldap', 'pam'] as const
+
+export const isExternalMethod = (m: string): boolean =>
+  (EXTERNAL_METHODS as readonly string[]).includes(m)
+
+export const hasOptions = (m: string): boolean =>
+  (METHODS_WITH_OPTIONS as readonly string[]).includes(m)
+
+/** The options as the field shows them: compact JSON, empty for none. */
+export function formatOptions(o: NetworkAccessRule['options']): string {
+  return o && Object.keys(o).length > 0 ? JSON.stringify(o) : ''
+}
+
+export type ParsedOptions =
+  | { ok: true; value: NonNullable<NetworkAccessRule['options']> | undefined }
+  | { ok: false; error: string }
+
+/** Reads the field. The server validates every member; this only says whether the text is one JSON object. */
+export function parseOptions(text: string): ParsedOptions {
+  const t = text.trim()
+  if (t === '') return { ok: true, value: undefined }
+  let v: unknown
+  try {
+    v = JSON.parse(t)
+  } catch {
+    return {
+      ok: false,
+      error: 'The options must be a JSON object, for example {"includeRealm": false}.',
+    }
+  }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+    return {
+      ok: false,
+      error: 'The options must be a JSON object, for example {"includeRealm": false}.',
+    }
+  }
+  return { ok: true, value: v as NonNullable<NetworkAccessRule['options']> }
+}
+
 export function describeRule(r: NetworkAccessRule): string {
-  const base = `${r.type} ${formatList(r.databases)} ${formatList(r.users)} ${r.address} ${r.method}`
+  const opts = formatOptions(r.options)
+  const base = `${r.type} ${formatList(r.databases)} ${formatList(r.users)} ${r.address} ${r.method}${opts ? ` ${opts}` : ''}`
   return r.comment ? `${base} (${r.comment})` : base
 }
 
@@ -65,6 +111,7 @@ const same = (a: NetworkAccessRule, b: NetworkAccessRule): boolean =>
   a.type === b.type &&
   a.address === b.address &&
   a.method === b.method &&
+  formatOptions(a.options) === formatOptions(b.options) &&
   (a.comment ?? '') === (b.comment ?? '') &&
   a.databases.length === b.databases.length &&
   a.users.length === b.users.length &&

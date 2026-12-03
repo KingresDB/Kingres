@@ -29,6 +29,7 @@
 #   /usr/bin/kingres-psql, kingresd ...  symbolic links to /opt/kingres/bin
 #   /usr/lib/systemd/system/kingres.service
 #   /etc/kingres/kingresd.json, kingresd.env     (config, noreplace)
+#   /etc/pam.d/kingres                   the PAM service of the pam method, denying everything (config, noreplace)
 #   /usr/share/doc/kingres/...           copyright, AGPL-3.0.txt, README.rpm, dependency lists
 #   /var/lib/kingres                     owned by the package, empty
 
@@ -138,6 +139,7 @@ grep -qx "LimitCORE=0" "${unit}" || die "the unit lost LimitCORE=0"
 
 install -D -m 0644 "${deb}/kingresd.json" "${root}/etc/kingres/kingresd.json"
 install -D -m 0600 "${deb}/kingresd.env" "${root}/etc/kingres/kingresd.env"
+install -D -m 0644 "${deb}/kingres.pam" "${root}/etc/pam.d/kingres"
 mkdir -p "${root}/var/lib/kingres"
 doc="${root}/usr/share/doc/kingres"
 # The Debian copyright file (machine-readable) says which licence covers which files; it

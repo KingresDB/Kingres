@@ -55,8 +55,8 @@ var notCovered = map[string]string{
 	// Rare or structured administration.
 	"updateDatabase": reasonRare, "getApproximateAggregates": reasonRare, "configureApproximateAggregates": reasonRare,
 	"createGrant": reasonRare, "revokeGrants": reasonRare, "applyGrantTemplate": reasonRare, "updateRole": reasonRare,
-	"replaceNetworkAccess": reasonRare, "updateClusterSettings": reasonRare,
-	"getCaEscrow": reasonRare, "setCaEscrow": reasonRare, "rotateCaEscrow": reasonRare, "renewServerCertificates": reasonRare, "revokeServerCertificates": reasonRare,
+	"updateClusterSettings": reasonRare,
+	"getCaEscrow":           reasonRare, "setCaEscrow": reasonRare, "rotateCaEscrow": reasonRare, "renewServerCertificates": reasonRare, "revokeServerCertificates": reasonRare,
 	// Ledger administration.
 	"acknowledgeLedgerDivergence": reasonLedgerAdmin, "createLedgerAnchorTarget": reasonLedgerAdmin, "updateLedgerAnchorTarget": reasonLedgerAdmin, "deleteLedgerAnchorTarget": reasonLedgerAdmin,
 	"getLedgerAnchorTarget": reasonLedgerAdmin, "createLedgerBundle": reasonLedgerAdmin, "getLedgerBundle": reasonLedgerAdmin, "createLedgerSigningKey": reasonLedgerAdmin,

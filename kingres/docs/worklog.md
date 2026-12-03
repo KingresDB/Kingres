@@ -7,6 +7,235 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p16-impl): phase 16, run D (Kerberos logins)
+
+### What was done
+
+- `TestGssLogins` passes on PostgreSQL 18 (19 s) and 19 (23 s). A throw-away MIT KDC in a container (`auth-fixtures.sh kdc-up`, name prefix `kw-p16`) and a second container (`kw-p16-gss18`, `kw-p16-gss19`, an Ubuntu 24.04 with the host network) that holds the test binary, its `kingresd` and the server built with GSSAPI (R5, mounted read-only at its own path): inside it root places the keytab at `/etc/kingres/krb5.keytab` (owner root, group `kingres`, mode 0640), so no root step is needed on the host, and the test runs as the user `kingres`. The test makes a cluster of three servers with a client entry point (the instances have TLS only then), a role `alice` with `externalAuth`, and a rule `hostssl ... gss` with `includeRealm` false and `krbRealm`; `psql` of the installation signs in with a valid ticket (the role is `alice`, the realm dropped), refuses an expired ticket and refuses the same ticket under a rule for another realm.
+- The fixture script was corrected on the way: a `krb5.conf` realm needs its braces on separate lines (a one-line realm made `kinit` look the KDC up in the DNS), the KDC is waited for, and the container names carry a prefix that the caller gives (`KINGRES_FIXTURE_PREFIX`, default `kingres-test`).
+
+### Not covered
+
+- A missing or wrong keytab, and the instance that still starts with the rule when the keytab is wrong (design 7.3, row GSSAPI): not run (the keytab check has unit tests). `hostgssenc` and the three `gssencmode` values: not run.
+
+---
+## 2026-12-03 (branch p16-impl): phase 16, run C (real LDAP logins)
+
+### What was done
+
+- A throw-away OpenLDAP with TLS (`auth-fixtures.sh ldap-up`, a container named `kw-p16-ldap-...`, the prefix set with `KINGRES_FIXTURE_PREFIX`) and the servers built with LDAP (R5): `TestLdapLogins` and `TestLdapTlsCheckFollowsTheConfiguration` pass on PostgreSQL 18 and 19 (exit 0). `TestLdapLogins` covers the simple bind (login, wrong password, unknown user), the search without a bind DN against a directory that refuses an anonymous search (refused), the stored bind password (login, wrong password, unknown user, a filter that matches two entries), the rotation (the stage changes nothing, the old rendered password fails once the directory has the new one, the activation makes it work) and `ldaps` to a name that the certificate does not carry (refused).
+
+### What C found
+
+- **A real fault, fixed:** the check of the LDAP TLS settings looked for `ldaprc` in `instances/*/data`, a directory that no instance has (the data directory is `pgdata`), so an `ldaprc` with `TLS_REQCERT never` in the data directory of an instance (which the guide and the design name as a source) was never seen: no `ldapTlsUnverified`, no reject, and the logins went on without verification. `cmd/kingresd/hostfacts.go` now reads `instances/*/pgdata` (`instanceDataDirs`); test `TestLdaprcInTheDataDirectoryOfAnInstanceIsSeen` (a mutant that restores `data` fails it); the cluster test `TestLdapTlsCheckFollowsTheConfiguration` shows the alert, the reject and the restore.
+- **A fact for the guide:** the instances are started by `pg_ctl` with a short environment (`PATH`, `LANG`, `LC_ALL`, `HOME`, `LD_LIBRARY_PATH`), so `LDAPTLS_CACERT` of the service does not reach them. The CA of the directory must be in the `ldap.conf` of the system (the guide says so already); the tests give it through an `ldaprc` in each data directory.
+- Test corrections: the instance has TLS only in a formed cluster of three servers with the client entry point, so the login goes through that entry point over TLS; the directory password of the service account is put back at the start and the end of the test (a rerun on the same directory started with the rotated one); `ldappasswd` runs through `ldapi:///`.
+
+---
+## 2026-12-03 (branch p16-impl): phase 16, the cluster runs R4, R0, R5 and B
+
+### What was done
+
+- **R4** (instance package, PostgreSQL 18 and 19, after the security fixes): exit 0, 127 passed, 2 skipped, 0 failed on both.
+- **R0** (RPM builder pins): see the entry above; append-only on el9, el10, fc44 and fc45, no pin of gcc, binutils or glibc changed.
+- **R5** (a server built with LDAP, GSSAPI and PAM): `~/kw-p16/ldap18/inst` (18.7) and `ldap19/inst` (19.0) from the archives of kingres-18 and kingres-19, with the five extensions; `postgres` links libgssapi_krb5, libldap and libpam, and `share/BUILD-OPTIONS` says so.
+- **B** (the stored bind password on a cluster of three, `KINGRES_TEST_LDAP_BUILD=1`), both majors: `TestStoredLdapBindPasswordRotation` (stage, activation, restart, a server down, a wrong generation, no password in any file, task, log or audit answer), `TestStoredLdapBindPasswordInCopies` and `TestStoredLdapBindPasswordSurvivesTheLeader` all pass.
+
+### What B found
+
+- **A real fault, fixed:** the status and the list of the stored bind passwords (`getLdapBindSecretStatus`, `listLdapBindSecrets`) were answered by the server that was asked. The record is a row of the leader's system database, so a server that does not lead answered 404 for a reference that exists (and the console of a user who signed in on such a server would have shown no reference). The two reads now go to the leader, like the writes (`leaderBoundReads` in `httpapi/forward.go`). Test `TestStoredPasswordReadsGoToTheLeader` (a mutant that drops the two entries fails it); the cluster test reads the status from a follower.
+- **Test expectations that were wrong, corrected:** an activation is refused while a server is down (409 `secret_servers_unavailable`, or 503 `leader_unavailable` when no server leads), so `SurvivesTheLeader` checks that no activation is accepted while the leader is away and that the cluster converges to one generation when it is back (a leader change to another server needs a standby of the map group and was not tested); the access files of the standby copies appear a moment after the rule, so `InCopies` waits for them (up to three minutes) and prints what every access file holds when they do not.
+
+### Still open
+
+- **C** (real LDAP logins) and **D** (Kerberos, in the systemd test image) need Docker and wait for their slot; the Docker builds R1 to R3 run once as the release-candidate gate.
+
+---
+## 2026-12-03 (branch p16-impl): phase 16, the scope of 0.3.0 is the minimal one (owner decision)
+
+### What was decided
+
+- On 2026-12-03 the owner decided that phase 16 in release 0.3.0 is the **minimal scope**: GSSAPI, LDAP and PAM turned on in the main build with `BUILD-OPTIONS` written and the runtime dependencies added on the deb, the RPMs and the image, plus everything already built in the control plane, the console and the command line. **Moved to a later release:** the split into packages, `kingres-dev`, PL/Python, PL/Perl, JIT, the RPM extension packages, the G1 measurement and the language entries of the registry.
+
+### What was done
+
+- Recorded first: a dated section "Scope of release 0.3.0" in the design, the paragraph in the roadmap of `architecture.md`, the integration plan (phase 16 no longer waits for the helper of phase 19), the CHANGELOG, chapter 16 of the operator guide (sections 16.3 to 16.5 say that they describe a later release), `limitations.md`, `packaging/README.md` and the wiki patch. The shipped status texts no longer promise the moved items.
+- Code: the PAM service file `/etc/pam.d/kingres` (`deb/kingres.pam`, denying everything) is a conffile of the deb and a `%config(noreplace)` file of the RPM and is copied into the image, as the guide already said; `build.sh` has `-Dgssapi/-Dldap/-Dpam=enabled`, writes `share/BUILD-OPTIONS` (`build-options.sh write`, languages and JIT disabled) and fails when `bin/postgres` does not link `libgssapi_krb5`, `libldap` and `libpam`; the Dockerfile build stage has `libldap-dev libkrb5-dev libpam0g-dev`; `rpm/builder-packages.sh` has `openldap-devel krb5-devel pam-devel`. The run-time dependencies need no line of their own: `dpkg-shlibdeps` (deb and image) and `rpm` (AutoReq) find them from the programs.
+- Tests (assertions added, not run): `check_auth_build` in `test/lib.sh` (the PAM file denies; BUILD-OPTIONS says the three methods are on and the languages and JIT are not built; `bin/postgres` finds the three libraries and none is missing), called from `test-deb.sh`, `test-rpm.sh` and `test-image.sh`; `test-deb.sh` checks the `Depends` field for `libldap2`, `libgssapi-krb5-2` and `libpam0g`, `test-rpm.sh` the `Requires` for the three sonames.
+
+### How it was verified
+
+- `bash -n` of every changed script; shellcheck shows no new finding of the kind that matters (the notes of `lib.sh` are the intended single-quoted `bash -c` bodies); the Go and web checks are unchanged by this commit. **Nothing was built:** the Docker builds, the package tests and the real LDAP and Kerberos tests wait for slots.
+
+### Still open (the heavy runs; the list is in the report of this change)
+
+- **R0 done (2026-12-03): the RPM builder pins carry the three new -devel packages, append-only.** `rpm/pins/el9.txt` (496 to 510 packages), `el10.txt` (482 to 496), `fc44.txt` (554 to 568), `fc45.txt` (555 to 569): every old pin is unchanged except the packages that the new ones need at their own version (`krb5-libs` on all four; `openldap`, `pcre2`, `pcre2-syntax` on Fedora; on Fedora also `fontconfig`, `libdav1d`, `perl-libnet`, `perl-Module-CoreList` and `-tools` on fc44 and `perl-Text-Balanced`, `pyproject-srpm-macros`, the same two CoreList packages on fc45, because Fedora no longer has the old builds on its mirrors). **No pin of gcc, binutils or glibc changed** (a full renewal showed that they had not moved), so the bytes of the bundled extensions are not expected to change. Each file was proved the way `pin-builder.sh` proves one: a fresh container of the pinned base image installs exactly the set and the installed packages equal it.
+- Docker builds of the deb, the four RPMs and the image for both majors, their package tests, the release gate, the instance rerun, the LDAP build and the tests B, C and D.
+
+---
+## 2026-12-02 (branch p16-impl): phase 16, ready for its cluster runs
+
+### What was done
+
+- **Merged the newest `kingres-18`** (db36071816: the vanished-server failover, the stuck standby fix) into `p16-impl`. Two conflicts, both additive and kept on both sides: the `[Unreleased]` part of the CHANGELOG (the phase 16 entries, then the "Fixed" entry of the standby) and the top of this work log.
+- **The cluster tests that were owed are written, compile and are vetted on Windows and Linux; none was run** (no cluster lane yet, no Docker yet). Files in `control-plane/internal/clustertest`:
+  - `p16_factsalert_test.go`: `TestServerFactsUnreadableAlert`. Three servers, scheduler interval 3 s (the check runs every 15 s), a follower stopped; no alert at five minutes; the alert (warning, subject `server:<id>`) is open after the bound of ten minutes, not earlier than 9.5 minutes, one alert, only for the stopped server; the server is started again and the alert is `resolved`. About 14 minutes. Needs no build option.
+  - `p16_ldapsecret_test.go` (needs an installation built with LDAP, `KINGRES_TEST_LDAP_BUILD=1`; no directory server): `TestStoredLdapBindPasswordRotation` (stage: staged slot on every server and no file with the password; activation; a rule that names the reference renders exactly one `ldap` line with generation 1; the reference in use cannot be deleted; the second stage changes no access file and leaves no file with the new password; a follower restart between stage and activation; a server down refuses the activation and is named; a wrong generation is refused; activation renders the new password everywhere and no file of any server holds the old one; no password in any log, task, step or audit answer), `TestStoredLdapBindPasswordSurvivesTheLeader` (the leader stops between stage and activation, the new leader takes the activation, the old leader catches up, one generation everywhere), `TestStoredLdapBindPasswordInCopies` (the standby copies hold the clear password in their access file and no `.tmp` file with it; nothing of the secret directory is inside an instance directory; the accepted exposure of R-P16-1 as a test).
+  - `p16_ldap_linux_test.go` (same build, and the directory: `KINGRES_TEST_LDAP_ENV`): `TestLdapLogins` (simple bind: login, wrong password, unknown user; anonymous search against a directory that refuses it; the stored bind password: login, wrong password, unknown user, a filter that matches two entries; rotation: the stage changes nothing, after the directory password changed the old rendered one fails, after the activation the login works; `ldaps` to a name the certificate lacks is refused) and `TestLdapTlsCheckFollowsTheConfiguration` (`ldaprc` with `TLS_REQCERT never` in the data directory turns the rules to reject and raises `ldapTlsUnverified`; removing it restores both).
+  - `p16_gss_linux_test.go` (a build with GSSAPI, `KINGRES_TEST_GSS_BUILD=1`, the KDC, `KINGRES_TEST_KDC_ENV`, and the keytab at its fixed path `/etc/kingres/krb5.keytab`, placed by the operator as root): `TestGssLogins` (valid ticket logs in with the realm dropped, an expired ticket and a rule for another realm are refused; the client is the `psql` of the installation).
+  - Each test skips with a message that says which part is missing, so a run on an ordinary installation proves nothing and says so.
+- **`packaging/test/auth-fixtures.sh`** (`ldap-up DIR`, `kdc-up DIR`, `down DIR`): the throw-away OpenLDAP with TLS (a CA of its own, a certificate with the address 127.0.0.1 only, the people subtree closed to anonymous clients, a service account, two users, two entries with the same `uid`) and the MIT KDC (realm `KINGRES.TEST`, the service principal `postgres/localhost`, a valid and an expired ticket). Base image the one of the product images. `bash -n` and shellcheck are clean. Not run (Docker).
+- The design (7.3) says where the tests are.
+
+### Everything still open for phase 16 (from the entries of `grep -n p16 docs/worklog.md` and the design)
+
+1. **Cluster runs** (below): the alert test, the three tests of the stored password, the LDAP and Kerberos logins.
+2. **An installation built with LDAP and GSSAPI.** The private installations of this machine have neither (`pg_config --configure` has no `--with-ldap`; WSL has no `libldap-dev`, `libkrb5-dev`, `slapd` or a KDC, and installing them needs root). The LDAP and Kerberos part of item 1 therefore waits for increments 2 and 3 (the build with the options and the packages), which need Docker and the helper of phase 19. The unit tests of the same rules (the sealed store, the tuple, the render to `reject`, the activation refusals, the TLS check) pass without it.
+3. **Docker increments** 1 (the D3 measurement), 2, 3, 5 (the feature tests per option, the forced-JIT run), 7 (`kingres-dev`), 8 (extension packages for the RPM targets), 9 (the images). They wait for the kind runs of phase 21.
+4. **Increment 11:** the wiki chapter and the independent security review of section 8 with its fixes. The guide chapter 16 and `limitations.md` are written.
+5. **Console:** a link from the network rule form to the page of the reference is not built (the page shows the state of the reference only). Decided by recommendation on 2026-12-02, owner may overrule: not built for 0.3.0. Options: (a) build it now, (b) leave it, (c) drop the page. Recommendation (b): the reference name is typed in the rule and checked by the server, nothing is unsafe without the link.
+6. **The contract number 0.40.0 and any migration number** are placeholders; the coordinator renumbers at landing (`ext-descriptions` uses 0.45.0 and lands first).
+7. **Known and accepted:** with the system database down, a hold in force keeps the reject (design). `TestSecretDirectoryIsOutsideEveryCopy` of the design table is the last assertion of `TestStoredLdapBindPasswordInCopies` (it needs a running cluster with replicas).
+
+### How it was verified
+
+- Merged `kingres-18` twice (db36071816, then e471c2c529; the second merge had conflicts in `limitations.md` and this log, both kept on both sides). `go build ./...` and `go vet ./...` exit 0 on Windows.
+- Windows unit tests of the packages the merge touches (instance, localsettings, peerclient, httpapi, standby, failover, ops, secretstore, hostfacts, cmd/kingresd, cli): all ok except one `TempDir RemoveAll` cleanup failure per run in `instance` and `ops`, a different test each time and passing on rerun (the known Windows flake).
+- Web: typecheck 0, `api:check` 0, `check-contract.mjs` all rules hold (164 paths, 206 operations), vitest 128 files, 2282 tests passed.
+- Cluster lane B, `TestServerFactsUnreadableAlert`, PostgreSQL 18, first run: FAIL after 500 s. At the five-minute check `GET /alerts` on the leader answered 500 (`backing store unavailable`): the group lease of group 0 had been lost on the leader (`lastRoundStartedAgo` 7 s) while a heavy PostgreSQL test suite of this line ran on the same machine, and its system database socket was gone. The test was made tolerant (the alert call is repeated for three minutes) and rerun; that rerun and the PostgreSQL 19 run were lost when WSL stopped answering (Wsl/Service/0x8007274c). The lease loss with one of three servers stopped is an observation for the HA owner, not a finding of this test.
+- PostgreSQL-backed unit runs (lane p16, installations `~/kw-p16/e18`, `e19` with the five extensions built): started, lost with WSL. An earlier run on installations without the extensions showed `TestLifecycle`, `TestEnsureConfigBringsThePreloadUpToDate` and the partition/storage integration tests failing with `extension_missing`, as noted before this merge; they are environment, not code.
+
+### The cluster and LDAP runs that are owed, with the exact commands
+
+All from `kingres\control-plane` in PowerShell, with the private installations `~/kw-p16/i18` (PostgreSQL 18) and `~/kw-p16/i19` (PostgreSQL 19), the lane that the coordinator passes as LANE, and only when `pgrep -fc '_internal_clustertest.test'` in WSL says 0 or 1.
+
+1. The alert (about 15 minutes per major, one cluster of three servers each):
+   `.\scripts\run-integration.ps1 -Lane LANE -Install ~/kw-p16/i18 -Packages ./internal/clustertest -Run '^TestServerFactsUnreadableAlert$'` and the same with `-Install ~/kw-p16/i19`. Expect PASS and no skip line.
+2. The stored password on a cluster (needs the LDAP build; once the installation exists, say `~/kw-p16/ldap18` and `ldap19`, a copy of the installation of the packages with a `share/BUILD-OPTIONS` that names `ldap=enabled`): `-Install ~/kw-p16/ldap18 -TestEnv 'KINGRES_TEST_LDAP_BUILD=1' -Packages ./internal/clustertest -Run '^TestStoredLdapBindPassword'`. Three tests, about 25 minutes per major (rotation 8 to 12, leader 6 to 10, copies 6 to 8). The first run may need the count of access files in `TestStoredLdapBindPasswordInCopies` tuned (it asserts at least servers plus one, an assumption about the standby sync of the rule).
+3. Real LDAP (after Docker is free): in WSL `kingres/packaging/test/auth-fixtures.sh ldap-up ~/kw-p16/fx-ldap`, then `-Install ~/kw-p16/ldap18 -TestEnv 'KINGRES_TEST_LDAP_BUILD=1;KINGRES_TEST_LDAP_ENV=/home/kingres/kw-p16/fx-ldap/ldap.env' -Packages ./internal/clustertest -Run '^(TestLdapLogins|TestLdapTlsCheckFollowsTheConfiguration)$'`, then `auth-fixtures.sh down ~/kw-p16/fx-ldap`. About 15 minutes per major.
+4. Kerberos (after Docker is free): `auth-fixtures.sh kdc-up ~/kw-p16/fx-kdc`, copy `postgres.keytab` to `/etc/kingres/krb5.keytab` as root (owner root, group `kingres`, mode 0640), then `-TestEnv 'KINGRES_TEST_GSS_BUILD=1;KINGRES_TEST_KDC_ENV=/home/kingres/kw-p16/fx-kdc/kdc.env' -Packages ./internal/clustertest -Run '^TestGssLogins$'` (about 4 minutes per major), then `down` and remove the keytab. Recommendation: run this one inside the systemd test image of the packages instead, where root is free.
+5. The phase 16 part of the release gate (increments 5 and 9) is the real proof of the packages; the above does not replace it.
+
+Total on one lane, both majors: about 30 minutes for item 1 (it runs today), about 50 minutes for item 2 and 35 minutes for items 3 and 4 once Docker and the LDAP build exist.
+
+### Decisions taken by recommendation (2026-12-02, owner may overrule)
+
+- The cluster tests of the stored password need an LDAP build and skip otherwise (the alternative, a faked `BUILD-OPTIONS` on an installation without LDAP, makes the reload of `pg_hba.conf` fail, because PostgreSQL refuses an `ldap` line without the library).
+- The Kerberos test uses the fixed keytab path and a root step (the alternative, a settable path, would weaken the decision of Q7 that the path is fixed).
+- The console link from the rule form to a reference: not built (item 5 above).
+
+---
+
+## 2026-12-02 (branch p16-impl): phase 16, the alert for a server whose facts cannot be read
+
+### What was done
+
+- The alert `serverFactsUnreadable` (contract 0.40.0 placeholder, additive): `warning`, subject `server:<id>`, raised by the package-alert job of the manager leader when the facts of a server (`POST /host/facts`: build options, packages, keytab file, LDAP TLS state) could not be read for ten minutes of checks in a row, cleared at the first check that reads the server again or when it leaves the cluster. This closes the item left open by the fail-closed change (an unreadable peer made the rule set refuse with 422 but nothing was shown). The text names the server and the remedy (running, reachable, release 0.3.0 or later).
+- The contract (`AlertKind` enum and description, the 0.40.0 revision text with the count of alert kinds, `check-contract.mjs`), the generated types, the console label of the kind (`status.ts`) and its test, the operator guide, the design (section 4.5) and the CHANGELOG. `kingres-cli` lists alerts by the text and kind of the contract and needs no change (it holds no table of kinds).
+
+### Design choices
+
+- **The bound is ten minutes of checks in a row, kept in memory.** The leader keeps the first and last check at which a server was unreadable. A gap of more than thirty minutes between two checks (another leader, a paused job) starts the count again, so a stale first sighting never raises the alert; a change of leader also starts it again. Nothing is stored, as for the other package alerts. A server that was read, or is no longer a member, loses its count.
+- **Warning, not critical.** The data path is not affected by the alert itself; what fails closed (the `ldap` rules, the 422) has its own refusal text.
+- **The existing rule stays:** while a server is unreadable the other alerts of that server are neither raised nor cleared.
+
+### How it was verified
+
+- Unit tests `TestAServerWhoseFactsStayUnreadableRaisesAnAlertAndClearsItWhenRead` and `TestAStaleFirstSightingOfAnUnreadableServerDoesNotRaise`; three mutants killed (no bound, never raised, no gap rule); the fourth (never clear) is equivalent, because the loop already skips a subject that is unreadable.
+
+### Still open
+
+- Cluster test owed: stop one server of three, wait past ten minutes (the check interval is five times the partition scheduler interval), see the alert; start it, see it clear.
+
+---
+
+## 2026-12-01 (branch p16-impl): phase 16, increment 9b, the stored LDAP bind password, second part
+
+### What was done
+
+The sealed store (`internal/secretstore`), the bindDn/bindPasswordRef pairing, the render from the active slot and the workbench denylist were the first part. This part, by the order of the task:
+
+- **Contract first.** Contract 0.40.0 (placeholder): the rule members `bindDn`, `bindPasswordRef`, `acknowledgeClearPassword`; the six operations of design A.7; the alert kinds `ldapBindPasswordChangeDue` and `ldapRoleNameUnsafe` (`ldapBindSecretStale` was reserved); the task kinds `ldapSecret.stage`, `.activate` and `.delete` (subject type `ldapSecret`, id the reference); the problem codes `secret_generation_mismatch`, `secret_in_use` and `secret_servers_unavailable` (409). `check-contract.mjs` checks that no schema that an answer reaches has a password member and that the request member is `writeOnly`. Go and web tables regenerated. Handlers (`httpapi/handlers_ldapsecret.go`), `kingres-cli ldap-secret ...` (the password from a file of mode 0600, `-` or the environment, never an argument), the console panel, the mock handlers.
+- **The backend.** `ops/ldapsecret.go`: the record (one JSON value per reference in `kingres_cp.cluster_setting`), the generation taken from the servers under the lock of the leader, the three tasks with the exclusion of the subject, the password handed to the steps through the secrets of the task engine (`SubmitHeld`, the way the first administrator's password travels) and never in an input, a step or a log; the slot calls between servers (`POST /secret/state`, `/fetch`, `/install`, `/promote`, `/delete`; `membership/secrets.go`); activation with a required generation (promote on all servers, then the record, then render and reload; every step idempotent; 409 on a mismatch, a missing staged slot or a server down; the member list is fixed at the call and compared again before the first promotion); the reconcile of every server (`ops/ldapsecret_reconcile.go`: fetch of both slots, the catch-up promotion, the tombstone by generation, an unreadable file moved aside after a holder has the secret, a lost key recovered only when every secret could be fetched).
+- **Wiring.** `instance.Manager.SetRenderPolicy` (the resolver of the store and the LDAP TLS check) is used by `WriteHBA`, by the render at instance creation, by the refilter at every start and by `SyncAccess`; `kingresd` sets it before any instance starts. `pg_hba.conf` and its copies are written with `O_EXCL`, 0600 and fsync, and a stale temp file is removed at every write and every start.
+- **Alerts, TLS re-check, role monitor.** `CheckSecretAlerts` (critical `ldapBindSecretStale`), the reminders (`ldapBindPasswordChangeDue` for a delete, `removeServer` and `leaveCluster`, cleared by the confirmation), `CheckLdapRoleNames` (every 60 seconds; critical for a simple bind), `RecheckLdapTLS` (60 seconds, two failed reads before a reject, a textual turn that needs no database and writes the copy of a held instance, never the hold file; the restore is a render). The facts read `LDAPCONF`, `ldaprc` in the data directory and report an unreadable file.
+- **Packaging files only.** `/var/lib/kingres/secrets` (0700, `kingres`) in the deb postinst, the RPM file list and the Dockerfile, a check in `test-deb.sh`, a row in the packaging README. No package and no image was built.
+- **Documents.** The operator guide section 16.1a, `internal-api.md`, the CHANGELOG entry, this part.
+
+### Choices taken
+
+- **The record is a row of `kingres_cp.cluster_setting`** (key `ldapSecret:<reference>`, a JSON value): no migration, as the integration plan says for phase 16. The record holds the tuple (not a secret), its digest and the generations.
+- **The subject of the exclusion is type `ldapSecret`, id the reference** (the subject types of the contract are camelCase words); the design wrote `ldap-secret:<id>`. The effect is the same: a second call on the reference is 409 `operation_in_progress`.
+- **The refusals of a request are 422 `unprocessable`** with a field text that names the rule and never a value (the design says 422 for "use a new reference name" and for the acknowledgement); the shape errors of the body and an unsafe reference name stay 400.
+- **A server that cannot be read does not block a rule change** for the TLS check of an `ldap` rule (its own render rejects and the alert names it), but it blocks `setLdapBindSecret` and the activation (409 `secret_servers_unavailable`, naming it).
+- **The acknowledgement of a rule** is not needed when the reference is in the revision in force or was named by any stored revision (the rows of `network_rule`).
+- **`externalAuth` on a role with an unsafe name** needs no new refusal: the creation of a role through the API already requires `^[a-z_][a-z0-9_]{0,62}$`; the monitor covers the roles made by SQL.
+- **The delete does not wait for a server that is down**: one try per server, then the record holds the tombstone generation and the reconcile of that server removes its file (design A.5); the reminder is raised for every member.
+- **An error text that comes from another layer** is checked against the password before it can reach a task row (`scrubSecret`) and keeps its HTTP class, so that a final refusal is not retried for ten minutes.
+- **`ldaps` with `startTls`, and `ldap` without `startTls`, are refused** at the request (finding F15).
+- **A server whose TLS state cannot be established fails closed** (changed after the coordinator's review; it first counted as verified): with no facts reader, or with a missing or zero TLS state, the server is unverified at once and every `ldap` rule is rendered `reject` (at render, at start and at standby sync) until a verified read restores it; a facts reader that fails to read a file reports `unreadable` and keeps the hysteresis of two failed reads; a server with no `ldap` rule is not affected. A peer whose facts cannot be read (an older peer, or one that is down) makes a rule set fail with 422 `ldap_tls_unverified` naming it (test `TestLdapTlsFailsClosedWithoutAState`, two mutants killed). The alert for a peer whose facts cannot be read at all is `serverFactsUnreadable` (entry of 2026-12-02).
+
+### How it was verified
+
+- Windows host (Go 1.27.4): `secretstore` (the store tests of the first part and 5 new), `instance` (4 new tests of the policy and the hold, the whole package passes), `hostfacts` (2 new), `ops` (the whole package passes; 14 tests of the flows and 4 of the rules), `httpapi` (3 new; the contract and the README table tests), `cli` (1 new, the coverage tests), `membership`, `internalapi`, `cluster`, `contract`, `problem`. The web: `vue-tsc`, eslint and prettier on the new files, and the whole vitest run (2282 tests, the three counts that the new operations change were updated), including 5 new tests of the form of the password.
+- WSL (Ubuntu), the packages cross-built and run there against `~/kw-p16run/pg18` (ports 57400 to 57499) and `pg19` (57500 to 57599): the new tests all pass, including the file-mode tests that Windows skips (secretstore, instance, hostfacts, cli, ops 378 passed, httpapi 143, membership 72, cluster 34, internalapi 29); on pg19 the instance tests of the policy pass. The failures that the same run shows are PostgreSQL-backed tests that need what a private copy of the install lacks (the fixture scripts of the integration lane, the preload libraries of the product, a free port after many instances: `TestLifecycle` and `TestEnsureConfigBringsThePreloadUpToDate` fail the same way on the commit before this part); they belong to the lanes of `run-integration.ps1`. The test that the server reads a rendered bind password back as exactly one `ldap` rule **skips** on both installations, which are built without LDAP; it runs on a build that has it.
+- Mutants (the rule broken, the test fails, restored): no subject exclusion; the body of the activation ignored; no membership re-check; no catch-up promotion; the generation taken without the servers; a tuple change allowed; the TLS refusal skipped at the request and at the render; delete while referenced; no scrub of a remote error; the rule tuple not compared; no acknowledgement; role names not checked; the monitor skipped; the turn to reject skipped for a start, for the standby sync and for the copy of a held instance; an ignored `LDAPCONF`, an ignored `ldaprc` of the data directory and an unreadable file read as nothing.
+
+### What is left
+
+- The cluster tests (restart with the system database down, the leader changes during a store and during a rotation, a stale server is promoted, `remove_node` leaves the reminder) need `internal/clustertest` and wait for the gate; the slapd tests of the table of 7.3 need Docker.
+- `TestAcceptedCopiesStillHoldTheClearPassword` and `TestSecretDirectoryIsOutsideEveryCopy` (base backup, standby copy, quiesce copy) need a running instance with a backup; they are for the cluster run.
+- The page for each server's secret state in the console shows the state of the reference only; a link from the rule form to the reference is not built.
+
+## 2026-12-01 (branch p16-impl): phase 16, the control-plane parts that need no Docker
+
+### What was done
+
+By the task numbers of [design/build-options-phase16.md](design/build-options-phase16.md) (the increments of its section 9):
+
+- **Increment 4, authentication in the rules.** Contract 0.40.0 (placeholder number of the integration plan; no migration). `instance/hbaauth.go` renders `gss`, `ldap` and `pam` with validated, quoted options (no double quote, backslash or control character in a value; `ldap` only over `ldaps` or `startTls`; `pamservice=kingres` always); `instance/buildopts.go` reads `share/BUILD-OPTIONS` (missing or unparsable: no external method) and rewrites a rule of a missing method into a `reject` rule with the same type, databases, users and address, at `WriteHBA`, at instance creation, at every start (`refilterHBA`, also the copy that a quiesced instance keeps) and at `SyncAccess`. `ops/network.go` refuses a rule set that brings a method into use that a server lacks, checks the console lock-out from `127.0.0.1` for a rule set that uses a new method, and reports `rejectedRules`. `externalAuth` roles; the managed `krb_server_keyfile` (path `/etc/kingres/krb5.keytab`, always written); `internal/hostfacts` (keytab owner, mode and size only; PAM service file; effective `TLS_REQCERT` from `ldap.conf`, `.ldaprc` and `LDAPTLS_REQCERT`); the internal call `POST /host/facts`.
+- **Increment 6, languages and package state.** `getServerPackages`; `CheckPackageAlerts` (a job of the manager leader next to the extension alerts); the registry fields `package`, `untrustedLanguage`, `revokePublicUsage` and their validation; the confirmation and the reason in `PrepareInstallExtension` (400 with the field names), the audit events, the package in the KE004 refusal and in the `packageMissing` blocker, the revoke of USAGE from PUBLIC in the read back of every server. **No entry was added to `extensions.yaml`** (the owner approves that list); the tests add entries to a copy of the registry.
+- **Increment 10, JIT.** The developer options of the provider are refused; the console says on the Servers page which servers have the JIT package.
+- **kingres-cli and the console.** `network set`, `server packages`, `role create --external-auth`, the install flags for a language; the options and the three methods in the network panel, the external-authentication box of the role dialog, the packages table, the confirmation text and the reason of a language in the switch dialog.
+- **Increments 2 and 3, only the parts without Docker.** `packaging/build/packages.manifest`, `split-packages.sh` (every file in exactly one package, a required package never empty), `build-options.sh` (`BUILD-OPTIONS`, the link checks, `share/packages/<name>.json`) and `packaging/test/test-split.sh`. `build.sh`, the deb and RPM scripts and the images are not changed.
+
+### How it was verified
+
+- Go unit tests of `instance`, `hostfacts`, `ops`, `pgconfig`, `cli`, `httpapi`, `membership`, `cmd/kingresd` on Windows; `test-split.sh` in WSL (43 checks) and shellcheck of the three scripts; `check-contract.mjs`, `gen-api` and the console type check, lint and tests.
+
+### Decisions and deviations
+
+- The `scope` option of the design is **not** offered: `pg_hba.conf` has no `ldapscope` (only an `ldapurl` carries it), so the search scope is PostgreSQL's default.
+- The options are one closed object for all methods, validated by method on the server (a `oneOf` cannot be discriminated by the method of the rule that holds it).
+- `gss` with `map` accepts a name only: the maps of `pg_ident.conf` are not managed (an unknown map refuses the login). The map name follows the same pattern as the `cert` map.
+- A server that cannot be read does not block a rule change; the alert covers it later. `addServer` and the creation of a standby compare the new host (the packages that installed extensions need, the methods that rules use) through `Ops.PreflightServer`; a server that cannot be read is not refused, and there is no confirm option for a missing method (the contract has none), so it is refused.
+- The install already ran as the service role, so the step of D4 item 2 needed no change; the new audit event for an untrusted language is written when the request is accepted, not when the task ends.
+- **externalAuth in the role list** is read from pg_authid in a second statement after the role query, because pg_roles always masks the password and pg_authid is superuser-only. The connection of kingresd is the service role (a superuser), so the product sees it; a store opened with another role gets no answer and marks no role (nothing fails, nothing is widened, no hash is read: only names with a null verifier come back). A SECURITY DEFINER function was not chosen: it needs a migration, and the plan has none for phase 16.
+- The confirmation is the identifier of its text (`untrusted-language-v1`, `public-usage-language-v1`); the console shows the words.
+
+### Increment 9b, the parts the early reviews cleared (store, write path, tuple check, reject rendering)
+
+- `internal/secretstore`: the sealed store (design 4.3a A.1): the key (`O_EXCL`, 0600), two slots per secret with the slot kind in the associated data, the canonical tuple, staging that refuses an older or rival generation and a tuple change, promotion by a re-seal, tombstones, stale temp files removed first, `Password` that prints as [redacted]. Tests on Windows and, for the modes and the umask, on Linux (the Linux test binary run in WSL); mutants killed: older generation, tuple change, lost key, tombstone, slot kind. One equivalent mutant (an empty password is also refused by the character check).
+- `instance`: `bindDn` and `bindPasswordRef` only together, a filter must contain `$username`, `RenderHBAForBuildSecrets` writes the password of the active slot only when its authenticated tuple equals the tuple of the rule, and otherwise (missing, unreadable, another tuple, not writable) a reject line, never an empty password; the rest of the file is written.
+- **Not done yet:** the operations (set, delete, status, list, confirmation) and the contract members, activation and the catch-up, the reconcile loop, the TLS re-check and the role-name monitor, the CLI and console for them, the fetch of a slot between servers.
+
+### Still open
+
+- Increment 9b (the stored LDAP bind password, the shared credential store, `ldapBindSecretStale`): not started; the design demands the early security review of 4.3 before its code merges.
+- The D3 measurement, `build.sh` with the six options on, the five packages, the images, the feature tests with KDC, OpenLDAP and PAM, `kingres-dev`, the extension packages of the RPM targets: all need Docker.
+- The wiki and the independent security review (increment 11). The guide chapter 16 of the operator guide and `limitations.md` are written.
+- A cluster test of the new rules on both majors and the PostgreSQL-backed tests of the role list (`externalAuth`).
+
+---
+
+
+
+---
+
+
+---
+
+
 ## 2026-12-03: an orphaned failover is reclaimed while a long task runs (ha-reclaim)
 
 ### What was done

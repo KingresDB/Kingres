@@ -68,6 +68,7 @@ type createParams struct {
 func (o *Ops) Definitions() []task.Definition {
 	defs := append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
 	defs = append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...)
+	defs = append(defs, o.secretDefinitions()...)
 	return append(defs, o.upgradeDefinitions()...)
 }
 

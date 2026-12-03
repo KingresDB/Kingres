@@ -821,3 +821,54 @@ func TestIntegrationKeysetPagingOfTablesRolesAndGrants(t *testing.T) {
 		}
 	}
 }
+
+// Contract 0.40.0: a role that can log in and has no password verifier is externalAuth; a role with a password, and a role that cannot log in, is not. pg_authid is
+// superuser-only, so the answer comes from a store whose connection is the service role (a superuser, as kingresd is); a store opened with a role that cannot read it
+// marks no role and fails nothing.
+func TestIntegrationExternalAuthRole(t *testing.T) {
+	plain := newTestStore(t)
+	c := pgtest.FixtureConnect(t, "postgres")
+	for _, q := range []string{
+		"DROP ROLE IF EXISTS cp_ext, cp_pw, cp_nologin",
+		"CREATE ROLE cp_ext LOGIN",
+		"CREATE ROLE cp_pw LOGIN PASSWORD 'a long enough password'",
+		"CREATE ROLE cp_nologin NOLOGIN",
+	} {
+		if _, err := c.Exec(ctx(t), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	t.Cleanup(func() {
+		cc := pgtest.FixtureConnect(t, "postgres")
+		_, _ = cc.Exec(context.Background(), "DROP ROLE IF EXISTS cp_ext, cp_pw, cp_nologin")
+	})
+	super, err := New(Options{DSN: c.Config().ConnString(), Logger: slog.New(slog.DiscardHandler), PanelPort: "8091", Version: "test", Started: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(super.Close)
+	read := func(s *Store) map[string]api.Role {
+		page, err := s.Roles(ctx(t), store.RoleFilter{}, store.Page{Limit: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]api.Role{}
+		for _, r := range page.Items {
+			got[r.Name] = r
+		}
+		return got
+	}
+	got := read(super)
+	if !got["cp_ext"].ExternalAuth {
+		t.Errorf("cp_ext = %+v", got["cp_ext"])
+	}
+	if got["cp_pw"].ExternalAuth || got["cp_nologin"].ExternalAuth {
+		t.Errorf("cp_pw = %+v, cp_nologin = %+v", got["cp_pw"], got["cp_nologin"])
+	}
+	// the store of a role that may not read pg_authid lists the roles all the same, and marks none
+	for name, r := range read(plain) {
+		if r.ExternalAuth {
+			t.Errorf("%s is marked by a store that cannot read pg_authid", name)
+		}
+	}
+}

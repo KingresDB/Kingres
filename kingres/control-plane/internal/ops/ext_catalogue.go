@@ -96,6 +96,15 @@ func toAPIEntry(e extregistry.Entry) api.ExtensionCatalogEntry {
 	if e.TestedVersion != "" {
 		out.TestedVersion = strp(e.TestedVersion)
 	}
+	if e.Package != "" {
+		out.Package = strp(e.Package)
+	}
+	if e.UntrustedLanguage {
+		out.UntrustedLanguage = true
+	}
+	if id := e.NeedsLanguageConfirmation(); id != "" {
+		out.UntrustedLanguageText = strp(id)
+	}
 	if len(e.Preload) > 0 {
 		r := e.PreloadRank
 		out.PreloadRank = &r
@@ -632,7 +641,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 			fmt.Sprintf("Set the setting to %s for the cluster on the Configuration page (the cluster level), restart the servers that wait for it, then try again; to use the extension in another database, name that database instead.", f.db), ke004, "servers", wrongDB...))
 	}
 	if len(missingPkg) > 0 {
-		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server.", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
+		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server"+inPackage(e)+".", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
 	}
 	if len(filesMissing) > 0 {
 		out = append(out, mkBlocker(blkFilesMissing, "A bundled file of the extension is missing on a server.", "Reinstall the KingresDB package on that server.", ke004, "servers", filesMissing...))

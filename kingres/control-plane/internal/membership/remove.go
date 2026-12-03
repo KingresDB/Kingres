@@ -324,6 +324,7 @@ func (m *Manager) stepRemoveForget(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	_ = m.Peers.Delete(in.ServerID)
+	m.Ops.NoteServerGone(ctx, in.ServerID) // the reminder to change the directory password (phase 16, design 4.3a A.5)
 	if err := m.distributePeers(ctx, env, in.ServerID); err != nil {
 		return err
 	}
