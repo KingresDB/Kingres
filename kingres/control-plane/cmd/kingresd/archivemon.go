@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -180,6 +181,8 @@ func startArchiveMonitor(ctx context.Context, wg *sync.WaitGroup, svc *cluster.S
 // newBackupService makes the service of the Backup operations that read the catalogue and change the settings and the repositories. It works on the system database of
 // this server (the primary of the map group when it runs here, the local copy otherwise: a read on another server reads what replication gave it, and the operations
 // that change something are forwarded to the manager leader before they reach it).
+// KINGRES_BACKUP_HELPER names another path of the archive helper (a development and test setting: the cluster tests run kingresd from a build directory, where the
+// package path does not exist); empty means the path of the package.
 func newBackupService(svc *cluster.Service, node *setup.Manager, dataDir, binDir string) *service.Service {
 	return &service.Service{
 		Sys: func(ctx context.Context, f func(c *pgx.Conn) error) error {
@@ -190,7 +193,7 @@ func newBackupService(svc *cluster.Service, node *setup.Manager, dataDir, binDir
 			defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 			return f(c)
 		},
-		Engine:    native.New(native.Options{DataDir: dataDir, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}),
+		Engine:    native.New(native.Options{Helper: os.Getenv("KINGRES_BACKUP_HELPER"), DataDir: dataDir, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}),
 		ClusterID: func() string { return node.Snapshot().ClusterID },
 		DataDir:   dataDir,
 	}

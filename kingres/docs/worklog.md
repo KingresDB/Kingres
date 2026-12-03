@@ -7,6 +7,25 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p22-impl): phase 22, the cluster tests of backup and restore, written and NOT RUN (design 26)
+
+### What was done
+
+- `internal/clustertest/backup_helpers_test.go` and `backup_test.go`: 15 cluster tests on the three-server cluster of the failover tests (database `fo`, table `items`), compiled with `go vet` for linux and **never run**. They use the REST operations only. Each names the rule or finding it holds:
+  `TestBackupEnableArchivesAcrossAFailover` (T3, T22), `TestIncrementalChainIsRecordedAndVerifies` (T6, T17), `TestTwoRestorePointsAtOnceAreSerialised` (R-INT-3, T18), `TestRestoreTableComesBackUnderANewName`, `TestRestoreDatabaseComesBackUnderANewName`, `TestRestoreInstanceToTheEndOfItsWal`, `TestRestoreClusterInPlaceKeepsWhatWasBeforeThePoint` (includes M1: a client that connects while the cluster is held fails the test), `TestARestoreOfATableOrDatabaseNeedsTheRightToReadWhatIsRestored` (M8, N5), `TestSequencesAreRaisedInTheirOwnDirectionAfterAClusterRestore` (M6, N1), `TestARollbackOfARunningOrFinishedRestoreIsRefused` (H2), `TestAKilledExecutorLeavesThePausedRestoreThatARollbackEnds` (H2, M2, M3, M9), `TestAPausedRestoreIsResumedAndTwoRollbacksAtOnceAreRefusedOnce` (H2), `TestAClusterRestoreWithAServerDownChangesNothing` (M9, N2), `TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups` (M7) and `TestRestoreReportsTheLedgerEntriesThatWentBack`, which **skips** until the ledger adapter exists (see the entry about `restoreledger`).
+- To make the tests able to run at all, `kingresd` reads `KINGRES_BACKUP_HELPER` (a development and test setting; empty means the package path `/opt/kingres/bin/kingres-backup`), `run-integration.ps1` builds and stages `kingres-backup`, and `run-wsl-tests.sh` exports the variable when the file is there. Without it every test skips with the reason. `KINGRES_TEST_BACKUP_DIR` may name the directory for the repository (a directory outside the data disk that every server can reach); the default is a temporary directory.
+
+### What is known to be weak
+
+- The kill tests find the point to cut by polling the names of the steps of the task; they are timing-dependent and may need a fault point in the code (none for backup exists).
+- Assumptions that the first run will confirm or break: the answers of the restore operations carry the task in `id`; the list of restores has `taskId`; the rollback word is `rollback`; the real S3 store is not used (a directory repository is); the S3 and fault-matrix tests of the plan are not among these.
+- The tests of the ledger report (adapter missing), the real S3 tests and the fault matrix are still owed.
+
+### How it was verified
+
+- `go vet ./internal/clustertest` with GOOS=linux, gofmt clean, `go build ./cmd/kingresd` for linux. **Not run:** every test of this entry.
+
+---
 ## 2026-12-03 (branch p22-impl): phase 22, what is not built and the heavy tests that are owed
 
 ### What is not built (against the build order of design 28)
