@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package livetransfer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+)
+
+// The steps of an outgoing push (design sections 10 and 12): prepare, observe, cut, compare and the teardown that both finish and
+// abandon end with. Each step is a method of OutRun over four seams (the journal of the objects, the groups, the target and the
+// password), so that the order of the steps, what is recorded before it is made and what is left when a side is unreachable are tested
+// with fakes and without PostgreSQL. A task of the keeper calls one step; none of them waits for a person or for a long time.
+
+// The sides, kinds and states of the records of live_transfer_object.
+const (
+	SideSource = "source"
+	SideTarget = "target"
+
+	KindRole         = "role"
+	KindPublication  = "publication"
+	KindSlot         = "slot"
+	KindSubscription = "subscription"
+	KindTable        = "table"
+
+	ObjPlanned = "planned"
+	ObjCreated = "created"
+	ObjDropped = "dropped"
+	ObjLeft    = "left"
+)
+
+// Object is one thing that the transfer made, written before it is made.
+type Object struct {
+	Side  string
+	Kind  string
+	Name  string // the name on its server; a table is schema.name
+	Group int    // -1 when the object is not of one group
+	OID   uint32 // the OID of a subscription, read right after it is made
+	State string
+}
+
+func (o Object) key() string { return fmt.Sprintf("%s/%s/%s/%d", o.Side, o.Kind, o.Name, o.Group) }
+
+// Journal is the record of the objects and the state of the transfer.
+type Journal interface {
+	Objects(ctx context.Context) ([]Object, error)
+	// Plan records an object as planned and does nothing when the record is already there.
+	Plan(ctx context.Context, o Object) error
+	Mark(ctx context.Context, o Object, state string) error
+	// SetOID records the OID of a subscription in the step that made it.
+	SetOID(ctx context.Context, o Object, oid uint32) error
+	Transition(ctx context.Context, state, detail string) error
+}
+
+// Source reaches the groups of the cluster.
+type Source interface {
+	// Exec runs one statement on the primary of a group.
+	Exec(ctx context.Context, group int, st Stmt) error
+	// ListSlots names the slots of the group that could be this transfer's (the main slot and the tablesync slots).
+	ListSlots(ctx context.Context, group int) ([]string, error)
+	// SlotStates reads the confirmed position of the main slot of every group and the WAL each one holds.
+	SlotStates(ctx context.Context) ([]SlotState, map[int]int64, error)
+	// RestorePoint creates the cut and returns its position on every group.
+	RestorePoint(ctx context.Context, name string) (map[int]LSN, error)
+	// Count counts the rows of a table through the router.
+	Count(ctx context.Context, t Table) (int64, error)
+}
+
+// Target reaches the other server. Every method has a deadline of its own and returns codes, never the text of the server.
+type Target interface {
+	Exec(ctx context.Context, st Stmt) error
+	QueryOID(ctx context.Context, st Stmt) (uint32, error)
+	QueryText(ctx context.Context, st Stmt) (string, error)
+	TableStates(ctx context.Context) ([]TableState, error)
+	Count(ctx context.Context, t Table) (int64, error)
+}
+
+// GroupPlan is what the prepare needs to know of one group.
+type GroupPlan struct {
+	Group     int
+	Major     int
+	Endpoints []Endpoint
+}
+
+// OutRun is one outgoing push.
+type OutRun struct {
+	Identity    Identity
+	Database    string
+	Tables      []Table
+	Groups      []GroupPlan
+	MapGroup    int
+	Verifier    string // the SCRAM verifier of the replication password
+	Password    string // the password itself, for the subscriptions only
+	ValidUntil  time.Time
+	SyncWorkers int
+	Failover    bool
+	RootCert    string
+	TargetMajor int
+	TargetSuper bool
+	// Structure gives the statements that make one table on the target (the structure of the normaliser without the bucket level); the marker
+	// comment is added by Prepare.
+	Structure func(Table) ([]Stmt, error)
+	// Adopt names the tables, schema.name, that exist empty on the target and are filled as they are: nothing is made, marked or dropped.
+	Adopt       map[string]bool
+	MaxRetained int64
+
+	Journal Journal
+	Source  Source
+	Target  Target
+}
+
+func (r *OutRun) groupIDs() []int {
+	ids := make([]int, len(r.Groups))
+	for i, g := range r.Groups {
+		ids[i] = g.Group
+	}
+	return ids
+}
+
+// done is the set of objects already made, by key.
+func (r *OutRun) done(ctx context.Context) (map[string]Object, error) {
+	objs, err := r.Journal.Objects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]Object, len(objs))
+	for _, o := range objs {
+		m[o.key()] = o
+	}
+	return m, nil
+}
+
+// make records an object as planned, runs f and marks it created. An object that is already created is not made again, so a step that
+// is run again after a crash goes on where it stopped.
+func (r *OutRun) make(ctx context.Context, have map[string]Object, o Object, f func() error) error {
+	if have[o.key()].State == ObjCreated {
+		return nil
+	}
+	o.State = ObjPlanned
+	if err := r.Journal.Plan(ctx, o); err != nil {
+		return err
+	}
+	if err := f(); err != nil {
+		return err
+	}
+	return r.Journal.Mark(ctx, o, ObjCreated)
+}
+
+// Prepare makes the role, the publication and the slot on every group that publishes something, then the subscriptions on the target.
+// The state goes to copying when all of it exists.
+func (r *OutRun) Prepare(ctx context.Context) error {
+	if err := r.Journal.Transition(ctx, StatePreparing, ""); err != nil {
+		return err
+	}
+	have, err := r.done(ctx)
+	if err != nil {
+		return err
+	}
+	placed, err := PlacePublications(r.Tables, r.groupIDs(), r.MapGroup)
+	if err != nil {
+		return err
+	}
+	limit, err := ConnectionLimit(len(r.Groups), r.SyncWorkers)
+	if err != nil {
+		return err
+	}
+	role, _ := RoleName(r.Identity.ID)
+	pub, _ := PublicationName(r.Identity.ID)
+	for _, g := range r.Groups {
+		ts := placed[g.Group]
+		if len(ts) == 0 {
+			continue
+		}
+		slot, err := SlotName(r.Identity.ID, g.Group)
+		if err != nil {
+			return err
+		}
+		roleStmts, err := CreateRole(RoleSpec{ID: r.Identity.ID, Database: r.Database, SCRAMVerifier: r.Verifier, ConnLimit: limit, ValidUntil: r.ValidUntil, Tables: ts})
+		if err != nil {
+			return err
+		}
+		pubStmt, err := CreatePublication(r.Identity.ID, ts)
+		if err != nil {
+			return err
+		}
+		slotStmt, err := CreateSlot(r.Identity.ID, g.Group, g.Major, r.Failover)
+		if err != nil {
+			return err
+		}
+		steps := []struct {
+			o     Object
+			stmts []Stmt
+		}{
+			{Object{Side: SideSource, Kind: KindRole, Name: role, Group: g.Group}, roleStmts},
+			{Object{Side: SideSource, Kind: KindPublication, Name: pub, Group: g.Group}, []Stmt{pubStmt}},
+			{Object{Side: SideSource, Kind: KindSlot, Name: slot, Group: g.Group}, []Stmt{slotStmt}},
+		}
+		for _, s := range steps {
+			s := s
+			if err := r.make(ctx, have, s.o, func() error {
+				for _, st := range s.stmts {
+					if err := r.Source.Exec(ctx, g.Group, st); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.makeTargetTables(ctx, have); err != nil {
+		return err
+	}
+	for _, g := range r.Groups {
+		if len(placed[g.Group]) == 0 {
+			continue
+		}
+		if err := r.subscribe(ctx, have, g); err != nil {
+			return err
+		}
+	}
+	return r.Journal.Transition(ctx, StateCopying, "")
+}
+
+func (r *OutRun) subscribe(ctx context.Context, have map[string]Object, g GroupPlan) error {
+	name, err := SubscriptionName(r.Identity, g.Group)
+	if err != nil {
+		return err
+	}
+	role, _ := RoleName(r.Identity.ID)
+	spec := SubscriptionSpec{Identity: r.Identity, Group: g.Group, Endpoints: g.Endpoints, Database: r.Database, Role: role, Password: r.Password,
+		RootCert: r.RootCert, Major: r.TargetMajor, Failover: r.Failover}
+	create, err := CreateSubscription(spec)
+	if err != nil {
+		return err
+	}
+	oidStmt, err := ReadSubscriptionOID(r.Identity, g.Group)
+	if err != nil {
+		return err
+	}
+	o := Object{Side: SideTarget, Kind: KindSubscription, Name: name, Group: g.Group}
+	return r.make(ctx, have, o, func() error {
+		for _, st := range SessionHardening(r.TargetSuper) {
+			if err := r.Target.Exec(ctx, st); err != nil {
+				return err
+			}
+		}
+		if err := r.Target.Exec(ctx, create); err != nil {
+			return err
+		}
+		oid, err := r.Target.QueryOID(ctx, oidStmt)
+		if err != nil {
+			return err
+		}
+		// The OID is recorded in the same step as the subscription: it names the tablesync slots.
+		return r.Journal.SetOID(ctx, o, oid)
+	})
+}
+
+// Status is what one pass of the observer found.
+type Status struct {
+	Copying    bool // a table of a subscription is not ready
+	Retention  map[int]Cap
+	Stop       []int // groups whose slot passed the cap
+	NotReady   []string
+	SlotsAhead map[int]LSN
+}
+
+// Observe reads the slots and the tables of the target once. A slot at its cap is reported in Stop; the caller drops it and breaks the
+// transfer. A transfer is streaming only when no table is copying (the position alone is never the proof).
+func (r *OutRun) Observe(ctx context.Context) (Status, error) {
+	slots, retained, err := r.Source.SlotStates(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	states, err := r.Target.TableStates(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st := Status{Retention: map[int]Cap{}, SlotsAhead: map[int]LSN{}}
+	for _, s := range slots {
+		st.SlotsAhead[s.Group] = s.Confirmed
+	}
+	for g, n := range retained {
+		c := CheckRetention(n, r.MaxRetained)
+		st.Retention[g] = c
+		if c == CapStop {
+			st.Stop = append(st.Stop, g)
+		}
+	}
+	sort.Ints(st.Stop)
+	for _, t := range states {
+		if t.State != 'r' {
+			st.Copying = true
+			st.NotReady = append(st.NotReady, fmt.Sprintf("group %d: %s.%s", t.Group, t.Schema, t.Name))
+		}
+	}
+	return st, nil
+}
+
+// expected lists the tables each group publishes, in the form the level test compares.
+func (r *OutRun) expected() (map[int][]string, error) {
+	placed, err := PlacePublications(r.Tables, r.groupIDs(), r.MapGroup)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int][]string{}
+	for g, ts := range placed {
+		for _, t := range ts {
+			out[g] = append(out[g], t.Schema+"."+t.Name)
+		}
+	}
+	return out, nil
+}
+
+// Cut makes the restore point and reports whether the target is level at it. The caller keeps the cut positions and asks again with
+// LevelNow until it is level or the cutover's time is over.
+func (r *OutRun) Cut(ctx context.Context) (map[int]LSN, error) {
+	name, err := CutName(r.Identity.ID)
+	if err != nil {
+		return nil, err
+	}
+	cuts, err := r.Source.RestorePoint(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if len(cuts) == 0 {
+		return nil, errors.New("livetransfer: the restore point gave no position")
+	}
+	return cuts, nil
+}
+
+// LevelNow reads the slots and the tables and applies the rule of the level.
+func (r *OutRun) LevelNow(ctx context.Context, cuts map[int]LSN) (LevelResult, error) {
+	slots, _, err := r.Source.SlotStates(ctx)
+	if err != nil {
+		return LevelResult{}, err
+	}
+	states, err := r.Target.TableStates(ctx)
+	if err != nil {
+		return LevelResult{}, err
+	}
+	exp, err := r.expected()
+	if err != nil {
+		return LevelResult{}, err
+	}
+	return LevelAtCut(cuts, slots, exp, states), nil
+}
+
+// Mismatch is a table whose counts differ.
+type Mismatch struct {
+	Table         string
+	Source, Found int64
+}
+
+// Compare counts every table on both sides. A difference is verification_failed naming the tables. There is no mode that skips it.
+func (r *OutRun) Compare(ctx context.Context) ([]Mismatch, error) {
+	var out []Mismatch
+	for _, t := range r.Tables {
+		a, err := r.Source.Count(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		b, err := r.Target.Count(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if a != b {
+			out = append(out, Mismatch{Table: t.Schema + "." + t.Name, Source: a, Found: b})
+		}
+	}
+	return out, nil
+}
+
+// TeardownOptions say what an abandon was asked to do. A finish never removes tables of the target.
+type TeardownOptions struct {
+	RemoveTargetTables bool
+	DropUntracked      []string
+	Finished           bool
+}
+
+// Remaining is what a teardown could not remove; it is retried at the next pass and raised as an alert.
+type Remaining struct {
+	Slots     []string // "group N: name"
+	Untracked []string // slots of the form of a tablesync slot that no record claims, listed and never guessed at
+	Target    []string // target objects left because the target was unreachable
+}
+
+// Empty says that nothing of the transfer is left. A slot that no record claims is listed for the administrator and does not keep the
+// transfer from ending: it is not the transfer's.
+func (m Remaining) Empty() bool {
+	return len(m.Slots) == 0 && len(m.Target) == 0
+}
+
+// Teardown removes what the transfer made, in the order that keeps the groups safe:
+//  1. stop the target from reconnecting (disable the subscriptions, when it is reachable) and, whether or not it is, make the role
+//     NOLOGIN and end its sessions on every group;
+//  2. drop the main slot and every tablesync slot of a recorded subscription OID on every group;
+//  3. on the target, detach and drop the subscriptions, then drop the tables that carry this transfer's marker when asked;
+//  4. drop the publications and the role.
+//
+// A step that fails does not stop the others on the other side: the groups are made safe first, because a slot that holds WAL is the
+// danger. The transfer ends in finished or abandoned only when nothing is left.
+func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, error) {
+	var rem Remaining
+	end := StateAbandoned
+	if opt.Finished {
+		end = StateFinished
+	} else if err := r.Journal.Transition(ctx, StateAbandoning, ""); err != nil {
+		return rem, err
+	}
+	objs, err := r.Journal.Objects(ctx)
+	if err != nil {
+		return rem, err
+	}
+	var subs []Object
+	var oids []uint32
+	for _, o := range objs {
+		if o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjDropped {
+			subs = append(subs, o)
+			if o.OID != 0 {
+				oids = append(oids, o.OID)
+			}
+		}
+	}
+	targetUp := true
+	// 1. stop the target and the role
+	for _, s := range subs {
+		stop, err := StopSubscription(r.Identity, s.Group)
+		if err == nil && targetUp {
+			if err := r.Target.Exec(ctx, stop); err != nil {
+				targetUp = false
+			}
+		}
+	}
+	dis, err := DisableRole(r.Identity.ID)
+	if err != nil {
+		return rem, err
+	}
+	for _, g := range r.Groups {
+		for _, st := range dis {
+			_ = r.Source.Exec(ctx, g.Group, st) // a group that is down is found again at the slot step
+		}
+	}
+	// 2. the slots
+	tracked := map[string]bool{}
+	for _, o := range objs {
+		if o.Side == SideSource && o.Kind == KindSlot {
+			tracked[fmt.Sprintf("%d/%s", o.Group, o.Name)] = true
+		}
+	}
+	asked := map[string]bool{}
+	for _, n := range opt.DropUntracked {
+		asked[n] = true
+	}
+	for _, g := range r.Groups {
+		names, err := r.Source.ListSlots(ctx, g.Group)
+		if err != nil {
+			rem.Slots = append(rem.Slots, fmt.Sprintf("group %d: unreadable", g.Group))
+			continue
+		}
+		main, _ := SlotName(r.Identity.ID, g.Group)
+		for _, n := range names {
+			ours := (n == main && tracked[fmt.Sprintf("%d/%s", g.Group, n)]) || IsTablesyncSlot(n, oids)
+			switch {
+			case ours || (IsUntrackedTablesyncSlot(n, oids) && asked[n]):
+				failed := false
+				for _, st := range DropSlot(n) {
+					if err := r.Source.Exec(ctx, g.Group, st); err != nil {
+						failed = true
+						break
+					}
+				}
+				if failed {
+					rem.Slots = append(rem.Slots, fmt.Sprintf("group %d: %s", g.Group, n))
+				} else if n == main {
+					_ = r.Journal.Mark(ctx, Object{Side: SideSource, Kind: KindSlot, Name: n, Group: g.Group}, ObjDropped)
+				}
+			case IsUntrackedTablesyncSlot(n, oids):
+				rem.Untracked = append(rem.Untracked, fmt.Sprintf("group %d: %s", g.Group, n))
+			}
+		}
+	}
+	// 3. the target
+	for _, s := range subs {
+		drop, err := DropSubscription(r.Identity, s.Group)
+		if err != nil || !targetUp {
+			rem.Target = append(rem.Target, s.Name)
+			continue
+		}
+		ok := true
+		for _, st := range drop {
+			if err := r.Target.Exec(ctx, st); err != nil {
+				ok = false
+				targetUp = false
+				break
+			}
+		}
+		if ok {
+			_ = r.Journal.Mark(ctx, s, ObjDropped)
+		} else {
+			rem.Target = append(rem.Target, s.Name)
+		}
+	}
+	for _, o := range objs {
+		if o.Side != SideTarget || o.Kind != KindTable || o.State == ObjDropped {
+			continue
+		}
+		if !opt.RemoveTargetTables || opt.Finished || !targetUp {
+			if o.State != ObjLeft {
+				_ = r.Journal.Mark(ctx, o, ObjLeft)
+			}
+			continue
+		}
+		schema, name := splitTable(o.Name)
+		rm, err := ReadMarker(schema, name)
+		if err != nil {
+			continue
+		}
+		c, err := r.Target.QueryText(ctx, rm)
+		if err != nil || !r.Identity.OwnsMarker(c) {
+			_ = r.Journal.Mark(ctx, o, ObjLeft) // a table without this transfer's marker is never dropped
+			continue
+		}
+		dt, _ := DropTable(schema, name)
+		if err := r.Target.Exec(ctx, dt); err != nil {
+			_ = r.Journal.Mark(ctx, o, ObjLeft)
+			continue
+		}
+		_ = r.Journal.Mark(ctx, o, ObjDropped)
+	}
+	// 4. the publications and the role, only when the slots are gone
+	if len(rem.Slots) == 0 {
+		objs2 := []Object{}
+		for _, o := range objs {
+			if o.Side == SideSource && o.Kind == KindPublication {
+				objs2 = append(objs2, o)
+			}
+		}
+		drops, err := DropObjects(r.Identity.ID, r.Database)
+		if err != nil {
+			return rem, err
+		}
+		for _, g := range r.Groups {
+			for _, st := range drops {
+				if err := r.Source.Exec(ctx, g.Group, st); err != nil {
+					rem.Slots = append(rem.Slots, fmt.Sprintf("group %d: role", g.Group))
+					break
+				}
+			}
+		}
+		for _, o := range objs2 {
+			_ = r.Journal.Mark(ctx, o, ObjDropped)
+		}
+	}
+	if rem.Empty() {
+		return rem, r.Journal.Transition(ctx, end, "")
+	}
+	return rem, nil
+}
+
+func splitTable(s string) (schema, name string) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '.' {
+			return s[:i], s[i+1:]
+		}
+	}
+	return "public", s
+}
+
+// makeTargetTables makes each table of the transfer on the target once, with the marker comment, and records it before it is made. A
+// table that exists and was adopted is not touched.
+func (r *OutRun) makeTargetTables(ctx context.Context, have map[string]Object) error {
+	for _, t := range r.Tables {
+		name := t.Schema + "." + t.Name
+		if r.Adopt[name] {
+			continue
+		}
+		if r.Structure == nil {
+			return errors.New("livetransfer: the structure of the tables is not available")
+		}
+		o := Object{Side: SideTarget, Kind: KindTable, Name: name, Group: -1}
+		t := t
+		if err := r.make(ctx, have, o, func() error {
+			stmts, err := r.Structure(t)
+			if err != nil {
+				return err
+			}
+			mk, err := SetMarker(r.Identity, t.Schema, t.Name)
+			if err != nil {
+				return err
+			}
+			for _, st := range append(stmts, mk) {
+				if err := r.Target.Exec(ctx, st); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

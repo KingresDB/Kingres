@@ -6,6 +6,25 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-03: phase 24, increment 12: the steps of an outgoing push over fakes
+
+### What was done
+
+- `internal/livetransfer/outrun.go`: `OutRun` with `Prepare` (role, publication and slot on each publishing group; the tables and their marker on the target; the subscriptions with their OID; the session hardened first), `Observe` (copying against streaming, the caps of R8), `Cut` and `LevelNow`, `Compare` (counts on both sides, the tables that differ named) and `Teardown` (abandon and finish, in the order of the design). Seams: `Journal`, `Source`, `Target`, `Structure`. Design choice B26.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 11 tests with fakes that record every statement in order: the order of the steps and that each object is planned before it is made, the resume after a failed step (no object made twice), the missing structure, the adopted tables, copying against streaming and the cap, the cut and the level, the comparison, the abandon order (groups safe first, tablesync slots of the recorded OID dropped, an untracked slot only when named, a foreign slot never touched), the target down, a slot that cannot be dropped keeps the role, tables without the marker kept, and a finish that never drops a table. vet for linux and windows.
+
+### Still open
+
+- The real `Journal` (live_transfer_object over the system database), `Source` (primaries of the groups, the router for counts, `create_restore_point`) and `Target` (pgx with the guard, fixed formats), the tasks and the keeper that call the steps, the `Recover` step, the structure from the normaliser, the sequences at the finish: next. Heavy tests owed for all of them, PG18 and PG19.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: phase 24, increment 11: the outgoing push over REST (contract, handlers, CLI, console)
 
 ### What was done
