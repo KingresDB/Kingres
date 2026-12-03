@@ -244,3 +244,35 @@ func TestTheKindFilterOfTheLoops(t *testing.T) {
 		t.Fatalf("the HA loop claimed %+v (%v)", got, err)
 	}
 }
+
+// plainStore has only the methods of task.Store: it cannot claim by kind.
+type plainStore struct{ task.Store }
+
+// A store that cannot claim by kind does not make the loops fail at every poll: the one loop of every kind runs, and the task is claimed.
+func TestAStoreThatCannotClaimByKindFallsBackToOneLoop(t *testing.T) {
+	ran := make(chan struct{})
+	defs := []task.Definition{{Kind: "test.once", Steps: []task.Step{{Name: "run", Run: func(context.Context, *task.Env) error { close(ran); return nil }}}}}
+	eng, err := task.NewEngine(plainStore{task.NewMemStore()}, defs, task.Options{Holder: "A", Poll: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eng.CanClaimByKind() {
+		t.Fatal("the plain store claims by kind")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := eng.Submit(ctx, "test.once", task.Subject{Type: "x", ID: "1"}, nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	go func() {
+		runEngineLoop(ctx, eng, func(context.Context) bool { return true }, nil, 5*time.Millisecond, slog.New(slog.DiscardHandler))
+		close(finished)
+	}()
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Error("the task was not claimed by the single loop")
+	}
+	cancel()
+	<-finished
+}
