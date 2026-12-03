@@ -42,7 +42,7 @@ var (
 	ErrNoSuchState = errors.New("the state is not none or mixed")
 )
 
-// Repo is the part of the system database that the service uses (migration 0071).
+// Repo is the part of the system database that the service uses (migration 0048).
 type Repo interface {
 	// State returns "none" or "mixed" and the target of a mixed state.
 	State(ctx context.Context) (state, target string, err error)

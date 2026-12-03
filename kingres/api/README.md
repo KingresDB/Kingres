@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.39.0, a placeholder number of phase 19, renumbered when it merges) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.39.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -170,8 +170,8 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `networkAccess.apply` | `networkAccess` | `network-access` |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
-| `cluster.upgrade` (0.38.0, placeholder) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
-| `upgrade.fetch` (0.38.0, placeholder) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
+| `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
+| `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
 | `standby.reconcile` (0.7.0) | `replication` | `standbys`: adds, removes and rebuilds standby instances until every group has `defaultReplicaCount` of them; the step `standby.register_in_catalog` ends in the step state `skipped` (0.9.0; `done` before) with the task `detail` `skipped: needs kingres_shard 0.5` until `kingresd` registers standbys in the sharding catalog |
@@ -419,8 +419,8 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ### 0.39.0
 
-Placeholder revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). The number is a placeholder: 0.38.0 is the revision of the main branch (the descriptions of the extensions; 0.37.0 added `resumeTask`) and the
-number is renumbered when this revision merges. Summary for the panel: 20 operations added (219 operations, 175 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
+Revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). 0.38.0 is the revision of the descriptions of the extensions (0.37.0 added `resumeTask`), so this revision is the next one.
+Summary for the panel: 20 operations added (219 operations, 175 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
 The four operations of the chunked upload of release files (for a cluster that cannot reach GitHub) are in this revision: `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk` (`x-streams: upload`, the third streaming operation) and `deleteUpgradeUpload`; the problem code `upgrade_upload_order` says that the sums and the note must be uploaded first.
 
 #### Breaking

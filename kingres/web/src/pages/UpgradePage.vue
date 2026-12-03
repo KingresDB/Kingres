@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Upgrade of the cluster from the console (contract 0.39.0, a placeholder number of phase 19). One page: the state of the cluster and what every server runs, the
+// Upgrade of the cluster from the console (contract 0.39.0, phase 19). One page: the state of the cluster and what every server runs, the
 // newer release and its verification, the checks of the preflight with the expected pause of every group, the start (the version typed again, the backup
 // confirmed), the progress of the run with pause, resume and cancel, and the release keys. Reading needs kingres_readonly; every change needs kingres_admin (the buttons
 // say so). The notes of a release are text from GitHub and are shown as text, never as markup.

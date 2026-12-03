@@ -15,8 +15,8 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
 
-// The repository on the tables of migration 0071, against PostgreSQL: the state, the settings, the releases, the keys and the request to pause.
-func TestThePGRepositoryOnMigration0071(t *testing.T) {
+// The repository on the tables of migration 0048, against PostgreSQL: the state, the settings, the releases, the keys and the request to pause.
+func TestThePGRepositoryOnMigration0048(t *testing.T) {
 	in := pgtest.Start(t, nil)
 	ctx := context.Background()
 	if _, err := in.Connect(t, "postgres").Exec(ctx, "CREATE DATABASE kingres_system"); err != nil {

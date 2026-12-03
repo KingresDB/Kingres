@@ -11,7 +11,7 @@ import (
 )
 
 // CheckRoutingRecord is the contract of the record of the routing settings that every repository keeps: the first writer wins, a second record changes nothing, and the clear
-// empties it. The memory repository runs it here and the PostgreSQL one in the test of migration 0071.
+// empties it. The memory repository runs it here and the PostgreSQL one in the test of migration 0048.
 func CheckRoutingRecord(t *testing.T, r upgradesvc.Repo) {
 	t.Helper()
 	ctx := context.Background()

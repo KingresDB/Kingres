@@ -1433,7 +1433,7 @@ func (e *Engine) SubmitHeld(ctx context.Context, kind string, subj Subject, inpu
 func (e *ExcludedError) Problem() *problem.Problem {
 	switch {
 	case upgradeTargetRE.MatchString(e.Other):
-		// KX010 and KX011 (migration 0071, phase 19): the detail is the target version of the upgrade that left the cluster mixed
+		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
 		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")

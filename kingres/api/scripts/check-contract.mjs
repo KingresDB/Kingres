@@ -392,7 +392,7 @@ const MUST_MENTION = {
   '0.37.0': ['resumeTask', 'PreloadInstanceState', 'instances', 'operation_in_progress', 'additive'],
   '0.36.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
   '0.35.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
-  '0.39.0': ['createUpgradeUpload', 'uploadUpgradeChunk', 'upgrade_upload_order', 'getUpgradeStatus', 'startUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'addUpgradeKey', 'retireUpgradeKey', 'cluster.upgrade', 'cluster_upgrade_in_progress', 'use_cancel_upgrade', 'clusterMixed', 'placeholder', 'additive'],
+  '0.39.0': ['createUpgradeUpload', 'uploadUpgradeChunk', 'upgrade_upload_order', 'getUpgradeStatus', 'startUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'addUpgradeKey', 'retireUpgradeKey', 'cluster.upgrade', 'cluster_upgrade_in_progress', 'use_cancel_upgrade', 'clusterMixed', 'additive'],
   '0.18.0': ['abandonMapGroupBootstrap', 'skipped', 'mapGroup', 'additive'],
   '0.26.0': ['getCaEscrow', 'setCaEscrow', 'rotateCaEscrow', 'additive'],
   '0.14.0': ['previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'table_not_eligible', 'dependentViews', 'additive'],
@@ -423,7 +423,7 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   if (!m) fail('README.md', `the changelog summary of ${version} must state "N operations added (M operations, P paths)"`);
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
-if (doc.info?.version !== '0.39.0') fail('info.version', 'the contract is revision 0.39.0 (placeholder of phase 19, renumbered when merged)');
+if (doc.info?.version !== '0.39.0') fail('info.version', 'the contract is revision 0.39.0');
 
 // 0.38.0 rules: the descriptions of the extensions and the conflicts between them (additive; information only).
 {

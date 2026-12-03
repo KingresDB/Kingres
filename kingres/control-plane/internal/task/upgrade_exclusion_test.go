@@ -12,7 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// The in-process store follows the trigger of migration 0071: the same refusals, the same detail, on creation and on the resume of a paused task.
+// The in-process store follows the trigger of migration 0048: the same refusals, the same detail, on creation and on the resume of a paused task.
 func TestMemStoreRefusesWhatTheUpgradeStateRefuses(t *testing.T) {
 	m := task.NewMemStore()
 	ctx := context.Background()

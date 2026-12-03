@@ -14,7 +14,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// Migration 0071 (placeholder number of phase 19): while the state of the cluster is mixed, the kinds that change the layout, the tables, the extensions or the
+// Migration 0048 (phase 19): while the state of the cluster is mixed, the kinds that change the layout, the tables, the extensions or the
 // membership by an addition are refused by the database (KX010), a run for another target is refused (KX011), and the allow-list is not refused.
 func TestTheUpgradeStateExcludesTasksInTheDatabase(t *testing.T) {
 	in := pgtest.Start(t, nil)

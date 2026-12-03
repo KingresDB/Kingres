@@ -346,6 +346,16 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-03 (branch p19-upgrade), twenty-first part: the numbers of the landing
+
+The placeholders of phase 19 became real numbers, after the highest numbers on the main branch (`eca84136a9`) and the integration plan ([design/releases-0.3-0.4-integration.md](design/releases-0.3-0.4-integration.md)):
+
+- **REST contract 0.39.0** (placeholder 0.38.0; 0.38.0 went to `ext-descriptions`). The contract holds 219 operations and 175 paths. The generated files (console types, operation roles, the Go operation table) were regenerated with the repository generators.
+- **Migration 0048** (placeholder 0071): `0048_cluster_upgrade.sql`; the highest on the main branch is `0047`, and the plan gives `0048` to phase 19. The file number is the only place of the number besides comments and test names (`TestThePGRepositoryOnMigration0048`); older entries of this log keep the number that was true when they were written.
+- **KX010 and KX011 stay**: they are free on the main branch (it uses `KX001` to `KX009`) and the plan reserves them for phase 19.
+- **ADR 0038 and 0039 stay**: they are free on the main branch (`0001` to `0037`, `0041` to `0060`) and the plan keeps them for this branch; the next free number for others is `0061`.
+- The words "placeholder" and "renumbered when merged" are gone from the contract text, the code comments, the READMEs, the CHANGELOG and the design of phase 19; the integration plan says that phase 19 has 0.39.0, that phase 21 changes no contract as built, and that the fields of the container variant are not built in 0.3.0.
+
 ## 2026-12-03 (branch p19-upgrade), twentieth part: the Wait steps held the loop of the task engine
 
 ### The finding
