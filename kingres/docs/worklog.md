@@ -19,7 +19,7 @@ in [dev/documentation.md](dev/documentation.md).
 ### Still open
 
 - Phase 19's update run (T7, T35) and storage classes (T12, not possible on kind); the run against the real Docker Hub (manual, before the release); `test-guide-kubernetes.sh` (the guide's commands as a test) is not written; kind 1.35 was run with PostgreSQL 18 only; a run on k3d was not repeated.
-- The `Degraded` reading on 1.35.8 above.
+- The `Degraded` reading on 1.35.8 above: no status, task or operator output of that check was kept (the operator log of that run starts after the check), so the group or standby is unknown; the run script now dumps the cluster status, servers, tasks, alerts, pods, events and the kingresd and operator logs on any failed check, and keeps its logs per Kubernetes version; for the next rerun. The late start of the vanished-server failover on pg18 1.37 (+116 s against 32 to 42 s elsewhere) cannot be told apart (decision or task start) from what was kept: the kingresd log of that run was overwritten by the next run; the script now also prints the first failover log lines of kdb-0 with their times.
 
 ---
 ## 2026-12-02: phase 21 merged with the newest main; kind runs of failover and scale-up on branch images (not ready to land: one defect on main and two runs open)
