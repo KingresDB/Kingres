@@ -136,6 +136,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
 | this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
 | SQL | `query` (runs as the signed-in role) |
+| upgrade (phase 19, contract 0.39.0) | `upgrade status`, `check`, `settings show`, `settings set`, `release list`, `release fetch`, `preflight`, `start`, `show`, `pause`, `resume`, `cancel`, `state clear`, `state restore-primaries`, `key list`, `key add`, `key retire` (the chunked upload and the local commands of the helper, run by root, are not part of this tool) |
 | extensions (phase 15) | `extension catalog`, `extension show` (with the description and the conflicts with other extensions), `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
 | any operation | `api list`, `api call OPERATION` |
 
@@ -152,6 +153,8 @@ kingres-cli database export sales --out sales.kdb && kingres-cli database valida
 kingres-cli database extension plan-switch sales pg_trgm --state on
 kingres-cli database extension install sales pg_trgm --wait
 kingres-cli preload plan --libraries auto_explain
+kingres-cli upgrade preflight 0.3.0
+kingres-cli upgrade start 0.3.0 --confirm 0.3.0 --confirm-backup --wait
 kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json
 kingres-cli --json task list --state failed | jq '.items[].id'
 ```

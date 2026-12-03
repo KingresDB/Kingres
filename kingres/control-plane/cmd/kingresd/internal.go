@@ -71,6 +71,8 @@ type internalDeps struct {
 	lastLeader *leaderMemory
 	// calls dispatches the internal calls of the features of high availability.
 	calls *callTable
+	// upgradeReceive stores a release file that the leader sends (nil without the upgrade).
+	upgradeReceive func(ctx context.Context, peer string, f internalapi.UpgradeFrame, body io.Reader) (any, error)
 	// fault is the fault-injection hook of the tests (nil in production).
 	fault *fault.Hook
 	// fence is the memory of fenced task runs (package fence).
@@ -136,15 +138,16 @@ func serveInternal(ctx context.Context, d internalDeps) {
 			return st
 		},
 		// The leader is the server holding the primary of shard group 0.
-		Leader:     leaderOf(d),
-		PeerLeader: peerLeaderOf(d),
-		Self:       me,
-		Gather:     d.gather,
-		Revoked:    d.svc.RevokedSerials,
-		CRLNumber:  func() int64 { return pki.HeldCRLNumber(d.svc.PKIDir()) },
-		Handle:     handleCall(d),
-		Bootstrap:  d.receiver.Bootstrap,
-		Joining:    d.svc.Joining,
+		Leader:         leaderOf(d),
+		PeerLeader:     peerLeaderOf(d),
+		Self:           me,
+		Gather:         d.gather,
+		Revoked:        d.svc.RevokedSerials,
+		CRLNumber:      func() int64 { return pki.HeldCRLNumber(d.svc.PKIDir()) },
+		Handle:         handleCall(d),
+		UpgradeReceive: d.upgradeReceive,
+		Bootstrap:      d.receiver.Bootstrap,
+		Joining:        d.svc.Joining,
 		// An instance held back until its group lease is won (the fence marker, or the wait marker
 		// of an instance that was not running when kingresd started) cannot read the catalog: its
 		// callers get 503 service_unavailable and wait, not 403 not_leader.

@@ -42,6 +42,10 @@ const (
 	ApplyExtensionCheck = "extension.check"
 	// ApplyExtensionInstall: CREATE EXTENSION IF NOT EXISTS, or ALTER EXTENSION UPDATE when it is installed at another version.
 	ApplyExtensionInstall = "extension.install"
+	// ApplyExtensionUpgrade: the update of an extension of the project that is installed in the database, for the run of the upgrade (phase 19): the five extensions
+	// of KingresDB, each through its own path (the ledger through the operation of the ledger client, the others through the update path of the extension steps); a database that
+	// does not have the extension is left alone.
+	ApplyExtensionUpgrade = "extension.upgrade"
 	// ApplyExtensionVerify: the installed version equals Version and, for kingres_sketch, self_test() equals Hash.
 	ApplyExtensionVerify = "extension.verify"
 	// ApplyDatabaseSettings: ALTER DATABASE ... SET (or RESET, for an empty value) of the settings of the closed list.
@@ -439,6 +443,20 @@ func (o *Ops) applyExtensionKind(ctx context.Context, kind string, raw []byte) (
 		return true, err
 	}
 	switch kind {
+	case ApplyExtensionUpgrade:
+		var p extensionOp
+		if err := strictJSON(raw, &p); err != nil {
+			return true, err
+		}
+		if !dbNameRE.MatchString(p.Database) || protectedDB[p.Database] && p.Database != "postgres" {
+			return true, errors.New("this database cannot be changed")
+		}
+		err := o.extUpgradeLocal(ctx, p)
+		var ee *extError
+		if errors.As(err, &ee) {
+			return true, ee.callError()
+		}
+		return true, err
 	case ApplyExtensionCheck, ApplyExtensionInstall, ApplyExtensionVerify:
 		var p extensionOp
 		if err := strictJSON(raw, &p); err != nil {

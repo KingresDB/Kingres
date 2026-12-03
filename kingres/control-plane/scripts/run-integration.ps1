@@ -89,6 +89,14 @@ try {
         & go build -o (Join-Path $stage "kingres-watchdog") ./cmd/kingres-watchdog
         if ($LASTEXITCODE -ne 0) { throw "go build kingres-watchdog failed" }
     }
+    # The helper of the upgrade as a test binary: the real helper code with a stand-in package manager (cluster tests of phase 19).
+    Push-Location (Join-Path (Split-Path $module -Parent) 'verifier')
+    try { & go build -o (Join-Path $stage 'kingres-upgrade-helper-teststub') ./cmd/kingres-upgrade-helper-teststub } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw 'go build kingres-upgrade-helper-teststub failed' }
+    # The release tool, for the endorsement of a second key (tests 13 and 20 of the cluster list).
+    Push-Location (Join-Path (Split-Path $module -Parent) 'verifier')
+    try { & go build -o (Join-Path $stage 'kingres-release-tool') ./cmd/kingres-release-tool } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw 'go build kingres-release-tool failed' }
     Remove-Item Env:GOOS, Env:GOARCH
     # Fixtures and the contract the tests read.
     New-Item -ItemType Directory (Join-Path $stage 'fixtures') | Out-Null
@@ -107,7 +115,7 @@ try {
     # Copy into WSL so that the binaries run from the native file system.
     $wslStage = ConvertTo-WslPath $stage
     $wslScript = ConvertTo-WslPath (Join-Path $PSScriptRoot 'run-wsl-tests.sh')
-    & wsl.exe -d $Distro -u $WslUser bash -c "rm -rf ~/kw-cp/test/bin$laneSuffix && mkdir -p ~/kw-cp/test/bin$laneSuffix && cp '$wslStage'/kingresd '$wslStage'/kingres-verify '$wslStage'/*.test '$wslStage'/openapi.yaml '$wslStage'/README.md '$wslStage'/operations_gen.go.txt '$wslStage'/wsl-allowed-skips.txt ~/kw-cp/test/bin$laneSuffix/ && cp -r '$wslStage'/fixtures '$wslStage'/src '$wslStage'/cli-golden ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/*.test ~/kw-cp/test/bin$laneSuffix/kingresd ~/kw-cp/test/bin$laneSuffix/kingres-verify && { if [ -f '$wslStage'/kingres-watchdog ]; then cp '$wslStage'/kingres-watchdog ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-watchdog; fi; }"
+    & wsl.exe -d $Distro -u $WslUser bash -c "rm -rf ~/kw-cp/test/bin$laneSuffix && mkdir -p ~/kw-cp/test/bin$laneSuffix && cp '$wslStage'/kingresd '$wslStage'/kingres-verify '$wslStage'/*.test '$wslStage'/openapi.yaml '$wslStage'/README.md '$wslStage'/operations_gen.go.txt '$wslStage'/wsl-allowed-skips.txt ~/kw-cp/test/bin$laneSuffix/ && cp -r '$wslStage'/fixtures '$wslStage'/src '$wslStage'/cli-golden ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/*.test ~/kw-cp/test/bin$laneSuffix/kingresd ~/kw-cp/test/bin$laneSuffix/kingres-verify && { if [ -f '$wslStage'/kingres-upgrade-helper-teststub ]; then cp '$wslStage'/kingres-upgrade-helper-teststub ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-upgrade-helper-teststub; fi; } && { if [ -f '$wslStage'/kingres-release-tool ]; then cp '$wslStage'/kingres-release-tool ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-release-tool; fi; } && { if [ -f '$wslStage'/kingres-watchdog ]; then cp '$wslStage'/kingres-watchdog ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-watchdog; fi; }"
     if ($Install -and $Install -notmatch '^[A-Za-z0-9_./~$-]+$') { throw "-Install must be a plain path inside WSL, got '$Install'" }
     $envInstall = "export KINGRES_TEST_BIN=`$HOME/kw-cp/test/bin$laneSuffix; "
     if ($Install) { $envInstall += "export KINGRES_INSTALL=$Install; " }
