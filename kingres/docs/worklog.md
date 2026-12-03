@@ -7,6 +7,36 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p17-impl): phase 17, increment 3: chaos fault catalogue, schedule generator, live budget class, scheduler
+
+### What was done
+
+- New package `control-plane/internal/chaos`. It injects nothing: the real nemeses will sit behind the `Nemesis` interface and are not written yet.
+- `catalogue.go`: the faults N1 to N11 and N8b of design 12.4 as data (mechanisms, selectors, the command on the real rig, the Tier 0 form, heal bounds, weight, whether the fault can reach an automatic failover decision, whether it needs the watchdog, whether it is host-wide). On Tier 0 only the faults with a Tier 0 form run (N1, N2, N4, N7, N8, N9); power off, `tc`, `dmsetup`, large clock steps, suspend and the stopped watchdog never do (design 5.3 rules 7 and 8). N8b is listed apart and is drawn only when asked for by name.
+- `schedule.go`: the schedule file and its generator, a pure function of the seed (PCG of `math/rand/v2`): weights fall with use so every mechanism gets its turn, events that can reach an automatic failover on the same group are at least the cool-down plus a stable-cluster allowance apart, optional triggered events (a bucket move phase) and compound events (two faults at once), a heal for every event, validation that refuses an unknown nemesis, one not allowed on the tier, a selector the nemesis does not support, a group outside the topology or unsorted timed events, and `Shrink` for the minimisation of a failing schedule.
+- `budget.go`: the live budget class of design 12.5 (within budget until the first event applied with no streaming synchronous standby in the target group, no majority, durability other than sync, or an earlier recovery not complete; the mark names the event and the observation and never moves back), the C3 excuse rule (only after the named event and only up to the announced bound), and the label of the mechanism from what was observed.
+- `runner.go`: the scheduler. It refuses a schedule with an unregistered nemesis or a nemesis not allowed on the tier before anything runs; waits for a stable cluster before each event (timeout 10 minutes, then marks the run beyond budget and applies); resolves selectors at the moment of the event and skips an event whose target no longer exists; heals each fault at its time, so compound faults heal independently; heals a partial apply at once; heals everything applied when the context is cancelled, on a context that survives the cancellation; counts automatic failovers from observation.
+
+### How it was verified
+
+- `go vet` (host, `GOOS=linux`, `GOOS=windows`) and `go test -count=1 -race` of `internal/chaos` and `internal/bench`: 75 tests pass. Every test uses fakes (a fake nemesis, a fake environment with a fake clock) and generated schedules. No process was killed or paused, no rule or device touched, no PostgreSQL started.
+
+### Decisions and deviations
+
+- Decided by recommendation, to be confirmed by the owner: the bucket move phases used by a triggered event are a parameter of the generator, not a constant, because the design names the phases in one place (five phases in F7) and the exact list is to be checked against `kingres.bucket_move.phase` when the real nemesis is written.
+- The scheduler applies an event after the stable-cluster timeout in a run marked beyond budget (design 12.5 reads "applies the next event only in a run marked beyond budget"); this reading is to be confirmed by the owner.
+- The history, the checker and the checks C1 to C5 (design 13) are not built in this increment.
+
+### Still open
+
+- Real nemeses (processes, hook, tiny file system) and the real `Env` (monitor, topology, trigger), which need `clustertest` and the budget file system.
+- The history reader and the checker with the controls of design 13.8; the `kingres-bench` command; the scripts under `kingres/bench/`.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03 (branch p17-impl): phase 17, increment 2: safety limits, run plan, report generator
 
 ### What was done
