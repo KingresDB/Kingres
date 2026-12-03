@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -114,14 +115,29 @@ type run struct {
 // (the engine logs it); the timeout then does not fire, which is the safe side.
 var waitStampRE = regexp.MustCompile(`\[wait (\S+) began (\S+)\]\s*$`)
 
-// waitSince is the start of the wait wk: the stamp in the detail of the task when it is this wait's, otherwise now.
-func (r *run) waitSince(env *task.Env, wk string) time.Time {
-	if m := waitStampRE.FindStringSubmatch(env.Task.Detail); m != nil && m[1] == wk {
-		if t, err := time.Parse(time.RFC3339, m[2]); err == nil {
-			return t
-		}
+// waitStamp is the stamp of the wait wk in the detail of the task, when the detail ends with one that is this wait's and can be read. A stamp that cannot be read is logged:
+// the wait is then written a new one by the Later of the same cycle, so that the next cycle has a bound.
+func waitStamp(env *task.Env, wk string) (time.Time, bool) {
+	m := waitStampRE.FindStringSubmatch(env.Task.Detail)
+	if m == nil || m[1] != wk {
+		return time.Time{}, false
 	}
-	return r.d.Clock.Now()
+	t, err := time.Parse(time.RFC3339, m[2])
+	if err != nil {
+		slog.Warn("the stamp of a wait of the upgrade run cannot be read; the wait begins again now", "task", env.Task.ID, "wait", wk, "stamp", m[2])
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// waitSince is the start of the wait wk: the stamp in the detail of the task when it is this wait's, otherwise now. A stamp in the future (the clocks of two servers differ)
+// counts as now, so that a skewed clock cannot make a wait longer than the timeout.
+func (r *run) waitSince(env *task.Env, wk string) time.Time {
+	now := r.d.Clock.Now()
+	if t, ok := waitStamp(env, wk); ok && !t.After(now) {
+		return t
+	}
+	return now
 }
 
 // later ends a wait step for one poll: the loop of the engine goes on to claim the tasks that the wait may depend on (the failover of a group that this run waits for is one of
@@ -248,6 +264,13 @@ func busyWords(code string) string {
 // kingresd that asks), interrupted pauses with the instruction, anything else starts the install. The state of the cluster becomes mixed before the first install.
 func (r *run) install(ctx context.Context, env *task.Env, position int, s Server) error {
 	key := RequestKey(env.Task.ID, position, s.ID)
+	// The step runs again after each wait of one poll (task.Later), on this server or on another. Once the install was sent, the detail of the task carries the stamp of this wait
+	// (only awaitInstall writes it, and only after the call of Install), and the step goes on in the wait and nowhere else: a status that cannot be read, or that the helper does
+	// not know after its own restart by the package, is waited out until the timeout, as the loop of the step did before, and the install is never started a second time. A pause
+	// or a resume replaces the detail, so a resumed step begins at the top and asks the helper.
+	if _, sent := waitStamp(env, waitKey("install", s.ID)); sent {
+		return r.awaitInstall(ctx, env, s, key)
+	}
 	var st string
 	if err := r.helperCall(ctx, s, func() (e error) { st, e = r.d.Cluster.InstallStatus(ctx, s, key); return e }); err != nil {
 		return fmt.Errorf("asking server %s about its install: %w", s.ID, err)

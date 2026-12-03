@@ -346,6 +346,15 @@ The independent review (2 high, 6 medium, 9 low, read only) was taken one findin
 ---
 
 
+## 2026-12-03 (branch p19-upgrade), twenty-third part: the install wait after the independent review of the wait steps
+
+The independent review of the wait steps (changes-needed) found a medium-high defect and three lows.
+
+- **The install wait lost what the old loop tolerated.** After `task.Later` the step "Install on server X" ran again from its top: its first status read went through the refusal rules of the helper calls (a status that could not be read, such as "the helper of server X does not answer" while the package restarts it, failed the step), and a helper that has no record of the key (it restarted) sent the step down the start path again (a false "Nothing was installed" pause, or a second `Install` with the same key). Now the stamp that only the install wait writes, and only after the call of `Install`, is the proof that the install was sent: with it, the step goes straight to the wait, which waits out an unreadable status and an unknown key until the same durable timeout, and never starts the install again; a pause or a resume replaces the detail, so a resumed step begins at the top and asks the helper (the helper answers a repeated key from its record). Tests (fake cluster, the status unreadable for three reads and the key unknown for three reads after the install was sent): the install is sent once and the run ends done; mutants: the shortcut removed (both tests fail).
+- **Clock skew (low):** a stamp in the future counts as now. Test and mutant (the clamp removed fails it).
+- **An unreadable stamp (low):** it is logged (a warning with the task and the wait) and the wait begins now; the `Later` of the same cycle writes a fresh stamp, so the next cycle has a bound. A test covers the value.
+- **Known, no change (low):** the stamp is lost when the lease of the task runs out between the moment the engine sets the step and the write of the detail; the wait then begins again at the next read (the safe side: no false timeout), and the engine logs the failed write.
+
 ## 2026-12-03 (branch p19-upgrade), twenty-second part: the start of a wait is in the task, not in the memory of a process
 
 The landing review found a medium defect in the change of the twentieth part: the start of each wait was kept in a map in the memory of the process. After `task.Later` the step can be claimed by the engine of another server (it then began the wait again and gave the server the whole timeout once more), a pause and a resume could carry an old start (an instant false timeout), and a cancelled or deposed run left entries behind.

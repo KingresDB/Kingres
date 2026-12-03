@@ -206,3 +206,51 @@ func TestTheStampOfAnotherWaitIsNotThisWaits(t *testing.T) {
 		t.Errorf("a detail without a stamp gave %v", got)
 	}
 }
+
+// An install that was sent is waited out on every later cycle of the step, as the loop of the step did: the helper that does not answer while the package replaces it, and a
+// helper that has no record of the key after its own restart, are "not yet", not a failure of the step and not a reason to install again. The install is sent once.
+func TestAnInstallThatWasSentSurvivesAStatusThatCannotBeReadOnReEntry(t *testing.T) {
+	f := newFake()
+	f.installEnd["10.0.0.1"] = InstallRunning
+	r := newRig(t, f, nil)
+	f.flipAfter = map[string]int{RequestKey(r.task.ID, 0, "10.0.0.1"): 8}
+	f.statusErrAfterInstall = 3
+	got := r.run()
+	if got.State != task.Done {
+		t.Fatalf("%s %q %+v", got.State, got.Detail, got.Error)
+	}
+	if f.count("Install 10.0.0.1") != 1 {
+		t.Errorf("the install was sent %d times: %v", f.count("Install 10.0.0.1"), f.calls())
+	}
+}
+
+func TestAnInstallThatWasSentSurvivesAnUnknownKeyOnReEntry(t *testing.T) {
+	f := newFake()
+	f.installEnd["10.0.0.1"] = InstallRunning
+	r := newRig(t, f, nil)
+	f.flipAfter = map[string]int{RequestKey(r.task.ID, 0, "10.0.0.1"): 8}
+	f.unknownAfterInstall = 3
+	got := r.run()
+	if got.State != task.Done {
+		t.Fatalf("%s %q %+v", got.State, got.Detail, got.Error)
+	}
+	if f.count("Install 10.0.0.1") != 1 || f.count("MarkMixed") != 3 {
+		t.Errorf("the start path ran again: %v", f.calls())
+	}
+}
+
+// A stamp in the future (a clock that is ahead on another server) counts as now.
+func TestAStampInTheFutureCountsAsNow(t *testing.T) {
+	clk := newFClock()
+	r := &run{d: Deps{Clock: clk.Clock(), Timing: DefaultTiming()}}
+	future := clk.Now().Add(3 * time.Hour)
+	env := &task.Env{Task: task.Task{Detail: "x [wait wait/10.0.0.1 began " + future.UTC().Format(time.RFC3339) + "]"}}
+	if got := r.waitSince(env, waitKey("wait", "10.0.0.1")); !got.Equal(clk.Now()) {
+		t.Errorf("a stamp three hours ahead gave %v, want now", got)
+	}
+	// and one that cannot be read begins now
+	env = &task.Env{Task: task.Task{Detail: "x [wait wait/10.0.0.1 began tomorrow]"}}
+	if got := r.waitSince(env, waitKey("wait", "10.0.0.1")); !got.Equal(clk.Now()) {
+		t.Errorf("an unreadable stamp gave %v, want now", got)
+	}
+}

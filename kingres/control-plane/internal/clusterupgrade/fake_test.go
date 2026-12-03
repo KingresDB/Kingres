@@ -29,6 +29,9 @@ type fake struct {
 	verifyErrs map[string][]error // server -> errors for the next calls
 	installErr map[string][]error
 	statusErr  []error
+	// after the install was sent (the key has a state): the next reads fail like a transport error (the helper does not answer while the package replaces it), or answer
+	// that the helper has no record of the key (it restarted), this many times.
+	statusErrAfterInstall, unknownAfterInstall int
 	// states of the install keys; Install sets "done" unless installEnds says otherwise (by server id).
 	state map[string]string
 	// flipAfter: a key that is running becomes done after that many reads of its status.
@@ -161,6 +164,16 @@ func (f *fake) InstallStatus(_ context.Context, s Server, key string) (string, e
 		e := f.statusErr[0]
 		f.statusErr = f.statusErr[1:]
 		return "", e
+	}
+	if f.state[key] != "" {
+		if f.statusErrAfterInstall > 0 {
+			f.statusErrAfterInstall--
+			return "", fmt.Errorf("the helper of server %s does not answer", s.ID)
+		}
+		if f.unknownAfterInstall > 0 {
+			f.unknownAfterInstall--
+			return InstallUnknown, nil
+		}
 	}
 	if f.state[key] == InstallRunning && f.flipAfter[key] > 0 {
 		if f.reads == nil {
