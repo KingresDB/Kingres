@@ -72,8 +72,8 @@ type Entry struct {
 	Detail    string
 }
 
-// Record is the outcome of a run of the scheduler.
-type Record struct {
+// RunRecord is the outcome of a run of the scheduler.
+type RunRecord struct {
 	Entries []Entry
 	Budget  BudgetState
 	// AutoFailovers counts events labelled A: only these count toward the
@@ -95,7 +95,7 @@ type pending struct {
 // Run applies the schedule through the nemeses. Every fault that was applied
 // is healed before Run returns, also when the context is cancelled or a nemesis
 // fails (the heal runs on a context that survives the cancellation).
-func Run(ctx context.Context, s *Schedule, nems map[NemesisID]Nemesis, env Env, opt Options) (*Record, error) {
+func Run(ctx context.Context, s *Schedule, nems map[NemesisID]Nemesis, env Env, opt Options) (*RunRecord, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func Run(ctx context.Context, s *Schedule, nems map[NemesisID]Nemesis, env Env, 
 	if opt.StableTimeoutMs <= 0 || opt.PollMs <= 0 || opt.PollMs > 500 {
 		return nil, errors.New("options: the stable timeout is positive and the poll interval is at most 500 ms")
 	}
-	rec := &Record{}
+	rec := &RunRecord{}
 	var live []pending
 	healCtx := context.WithoutCancel(ctx)
 

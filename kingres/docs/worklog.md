@@ -7,6 +7,33 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p17-impl): phase 17, increment 4: the history reader and the checker (C1 to C5, H-mono)
+
+### What was done
+
+- `internal/chaos/history.go`: the history file of design 13.1 as JSON lines with two record kinds, operations (`ok`, `fail`, `info`; `info` is never read as `fail`) and observations of the monitors. The reader refuses what it does not understand (unknown fields, kinds or types, a completion before its invocation), so a broken history cannot pass by being skipped.
+- `internal/chaos/check.go`: the checker, which reads a history file alone. C1: split brain suspected from overlapping probe windows widened by the clock error, a violation only when an acknowledged probe row is missing on the surviving primary; two servers with a valid lease claiming one group; a catalog term that goes back; instances that differ in term, map version or placement at quiescence. C2: no quiescence, prepared transactions left, half-committed, missing or phantom twin pairs, the bank sum with the incident rule of design 13.4 (an anomaly with no incident is a violation, an incident with no anomaly is informational, an incident never excuses an anomaly within budget). C3: lost acknowledged writes, phantoms and duplicates, with the loss excused only after the named event and only up to the announced bound of the failover plan in a beyond-budget run. C4: chain that does not verify, shorter than an exported digest without the alert, acknowledged ledger row missing. C5: repeated sequence values within a group (a violation within budget, bounded by the announced tail beyond it; values in two groups are informational). The stale-read check of H-mono.
+- The scheduler's outcome type in `runner.go` was renamed `RunRecord` because `Record` is now the history line.
+
+### How it was verified
+
+- `go vet` and `go test -count=1 -race` of `internal/chaos`: pass. The controls are generated from a model: a positive control with only legal `info` ambiguity passes; 17 negative controls (each injected defect of design 13.8 and the other kinds above) must flag exactly the one kind and nothing else; further tests cover the beyond-budget rules, the incident matching, the suspect without proof, a file round trip and the refusals of the reader.
+
+### Decisions and deviations
+
+- To be confirmed by the owner: the record layout of the history (the design lists the field names of an operation and leaves the observation payloads open); the payloads are the types in `check.go` and are the contract of the driver that will write them.
+- Full per-key linearizability (design step 14) is not built.
+- The probe check treats two acknowledged probe writes on different hosts of one group with windows that overlap, widened by the clock error, as suspect; this widening is a reading of design 13.3.
+
+### Still open
+
+- The driver that writes the histories, the monitors, and the real nemeses.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03 (branch p17-impl): phase 17, increment 3: chaos fault catalogue, schedule generator, live budget class, scheduler
 
 ### What was done
