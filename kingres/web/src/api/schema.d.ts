@@ -2473,7 +2473,7 @@ export interface paths {
          * @description Requests cancellation of a `pending`, `running` or `paused` task. Steps already completed are not
          *     undone unless the task kind defines compensation (create database cleans up). The task ends as
          *     `failed` with error code `cancelled`. A running task stops at its next step boundary (a rebalance stops like a stop, between moves, and its run is recorded with outcome `cancelled`, not `failed`); a paused task (a stopped rebalance) ends at once. A cancel is a person's decision: it raises no `taskFailed` alert. A `database.import` is cancellable in every step until its commit point (also in its last step and while it waits for a server that does not answer): it is undone as after a failure and ends as `failed` with code `cancelled`; a cancel that is recorded before its commit mark is written wins over the commit. A `database.import` that passed its commit point is never undone by a cancel: a running one is paused (its `detail` says it is committed and not finished), and a paused or pending one (committed or not) is ended as `failed` with code `cancelled` and, when committed, a message that names the database and the servers where it is open and where it is not, nothing being undone (the way out of an import that cannot be resumed). Returns 409 `task_not_cancellable` for a task that is already `done` or `failed` or that is past the point after which its kind accepts no cancel, and 409 `operation_in_progress` when the task changed state at each of five tries to record the cancel (read the task and try again).
-         *     Added in 0.38.0 (phase 19, placeholder): a task of kind `cluster.upgrade` is refused with 422 `use_cancel_upgrade`; `cancelUpgrade` (administrator, typed confirmation) is the only way to end it.
+         *     Added in 0.39.0 (phase 19, placeholder): a task of kind `cluster.upgrade` is refused with 422 `use_cancel_upgrade`; `cancelUpgrade` (administrator, typed confirmation) is the only way to end it.
          */
         post: operations["cancelTask"];
         delete?: never;
@@ -4676,7 +4676,7 @@ export interface paths {
         };
         /**
          * The state of the upgrade of the cluster
-         * @description Added in 0.38.0 (phase 19, placeholder number until the work lands; not released). What the Upgrade page shows: the cluster state (`none`, or `mixed` while the servers run
+         * @description Added in 0.39.0 (phase 19, placeholder number until the work lands; not released). What the Upgrade page shows: the cluster state (`none`, or `mixed` while the servers run
          *     different versions after an upgrade was started and until the versions agree again), the target version of the run that is on or stopped, the installed version, platform, package
          *     set and helper of every server, the newest release that the cluster may be upgraded to (when the check found one), and the run (a task of kind `cluster.upgrade`) when there is one.
          *     While the state is `mixed` the operations that the state refuses (rebalance, table operations, bucket moves, export and import, `config.restart`, `preload.*`, `extension.*`)
@@ -4700,12 +4700,12 @@ export interface paths {
         };
         /**
          * The settings of the check for a newer release
-         * @description Added in 0.38.0 (phase 19, placeholder). Whether the cluster asks GitHub for a newer release, how often, and whether it fetches one after a check found it. All three are off or at their defaults until an administrator changes them; nothing is ever installed by itself.
+         * @description Added in 0.39.0 (phase 19, placeholder). Whether the cluster asks GitHub for a newer release, how often, and whether it fetches one after a check found it. All three are off or at their defaults until an administrator changes them; nothing is ever installed by itself.
          */
         get: operations["getUpgradeSettings"];
         /**
          * Change the settings of the check for a newer release
-         * @description Added in 0.38.0 (phase 19, placeholder). Replaces the settings. `checkIntervalSeconds` is at least 3600. Audit action `updateUpgradeSettings`.
+         * @description Added in 0.39.0 (phase 19, placeholder). Replaces the settings. `checkIntervalSeconds` is at least 3600. Audit action `updateUpgradeSettings`.
          */
         put: operations["updateUpgradeSettings"];
         post?: never;
@@ -4726,7 +4726,7 @@ export interface paths {
         put?: never;
         /**
          * Ask GitHub now for a newer release
-         * @description Added in 0.38.0 (phase 19, placeholder). Makes the manager leader ask the releases of the project once, whatever the setting `checkEnabled` says. The request shows the address of the cluster
+         * @description Added in 0.39.0 (phase 19, placeholder). Makes the manager leader ask the releases of the project once, whatever the setting `checkEnabled` says. The request shows the address of the cluster
          *     to GitHub, and an unauthenticated request to the GitHub API is rate limited. Returns the releases that the cluster may be upgraded to (a published, not pre-release version of the
          *     cluster's PostgreSQL major that is newer than the oldest server). 409 `upgrade_check_unavailable` when the leader cannot reach GitHub (use an upload). Audit action `checkUpgrade`.
          */
@@ -4746,7 +4746,7 @@ export interface paths {
         };
         /**
          * The releases that the cluster may be upgraded to
-         * @description Added in 0.38.0 (phase 19, placeholder). The releases that the last check found or that were uploaded, with whether their files are in the store of every server and verified there.
+         * @description Added in 0.39.0 (phase 19, placeholder). The releases that the last check found or that were uploaded, with whether their files are in the store of every server and verified there.
          */
         get: operations["listUpgradeReleases"];
         put?: never;
@@ -4762,7 +4762,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description A release version (added in 0.38.0), three numbers separated by dots, for example 0.3.0. */
+                /** @description A release version (added in 0.39.0), three numbers separated by dots, for example 0.3.0. */
                 version: components["parameters"]["UpgradeVersion"];
             };
             cookie?: never;
@@ -4771,7 +4771,7 @@ export interface paths {
         put?: never;
         /**
          * Fetch a release into the store of every server
-         * @description Added in 0.38.0 (phase 19, placeholder). Starts the task `upgrade.fetch`: the manager leader fetches the sums, their signed note and the set of files of each platform in the cluster from
+         * @description Added in 0.39.0 (phase 19, placeholder). Starts the task `upgrade.fetch`: the manager leader fetches the sums, their signed note and the set of files of each platform in the cluster from
          *     the GitHub release, keeps them in its store, sends each server the files it needs, and every server verifies them with its own helper. Nothing is installed. 409 `upgrade_fetch_unavailable`
          *     when the leader cannot reach GitHub. Audit action `fetchUpgradeRelease`.
          */
@@ -4793,7 +4793,7 @@ export interface paths {
         put?: never;
         /**
          * The preflight of an upgrade (a dry run)
-         * @description Added in 0.38.0 (phase 19, placeholder). Runs the checks P1 to P14 of the design against the cluster and the release of `version` and changes nothing. Every check is `ok`, `warning` or `blocked`
+         * @description Added in 0.39.0 (phase 19, placeholder). Runs the checks P1 to P14 of the design against the cluster and the release of `version` and changes nothing. Every check is `ok`, `warning` or `blocked`
          *     with a reason; a `blocked` check refuses the start. Also lists, for every group, the expected pause of writes when its primary's server restarts (from the measured numbers, when there are
          *     any), and the databases in an atomic visibility mode above `off`.
          */
@@ -4815,7 +4815,7 @@ export interface paths {
         put?: never;
         /**
          * Start the upgrade of the cluster
-         * @description Added in 0.38.0 (phase 19, placeholder). Starts the task `cluster.upgrade` (subject `cluster`/`upgrade`). The start is refused, with the reason in the problem code, unless the preflight
+         * @description Added in 0.39.0 (phase 19, placeholder). Starts the task `cluster.upgrade` (subject `cluster`/`upgrade`). The start is refused, with the reason in the problem code, unless the preflight
          *     has no `blocked` check: 409 `upgrade_blocked` (the detail lists the checks), 409 `upgrade_in_progress` (a run is unfinished) and 409 `cluster_upgrade_in_progress` (the state is `mixed`
          *     and `version` is not the target of the run). `confirm` must be the target version (the console and the CLI ask for it to be typed); `confirmBackup` must be true (the task does not
          *     check that a backup exists and is restorable); `acceptOutageGroups` names the groups whose outage is accepted (a group without a synchronous standby); `acceptVisibilityGap` must be
@@ -4842,7 +4842,7 @@ export interface paths {
         put?: never;
         /**
          * Pause the upgrade between steps
-         * @description Added in 0.38.0 (phase 19, placeholder). Pauses the run `taskId` at the next step boundary; the steps that are done stay done. 409 `operation_in_progress` when it is not running. Audit action `pauseUpgrade`.
+         * @description Added in 0.39.0 (phase 19, placeholder). Pauses the run `taskId` at the next step boundary; the steps that are done stay done. 409 `operation_in_progress` when it is not running. Audit action `pauseUpgrade`.
          */
         post: operations["pauseUpgrade"];
         delete?: never;
@@ -4865,7 +4865,7 @@ export interface paths {
         put?: never;
         /**
          * Resume a paused upgrade
-         * @description Added in 0.38.0 (phase 19, placeholder). Resumes the paused run `taskId` from the step that paused (the step is idempotent). 409 `operation_in_progress` when it is not paused. Audit action `resumeUpgrade`.
+         * @description Added in 0.39.0 (phase 19, placeholder). Resumes the paused run `taskId` from the step that paused (the step is idempotent). 409 `operation_in_progress` when it is not paused. Audit action `resumeUpgrade`.
          */
         post: operations["resumeUpgrade"];
         delete?: never;
@@ -4888,7 +4888,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel or abandon an upgrade
-         * @description Added in 0.38.0 (phase 19, placeholder). The only way to end an upgrade run: `cancelTask` refuses the kind `cluster.upgrade` (422 `use_cancel_upgrade`), because it needs only
+         * @description Added in 0.39.0 (phase 19, placeholder). The only way to end an upgrade run: `cancelTask` refuses the kind `cluster.upgrade` (422 `use_cancel_upgrade`), because it needs only
          *     `kingres_ops`. `confirm` must be the target version. **Before the first install** the run ends and the state stays `none`. **After the first install** the run ends and the state
          *     **stays `mixed`**, so that the exclusion, the banner and the stored files stay until a new run reaches the end or `declareUpgradeConsistent` clears the state. **After the point of no
          *     return** (the first `ALTER EXTENSION ... UPDATE`) the operation is an abandon: it records a note, undoes nothing and leaves the state `mixed`. Audit action `cancelUpgrade`.
@@ -4911,7 +4911,7 @@ export interface paths {
         put?: never;
         /**
          * Clear the state "mixed" after the versions agree
-         * @description Added in 0.38.0 (phase 19, placeholder). Clears the state `mixed` and the recorded routing settings (it restores them first) when every server is at the target version and the final check
+         * @description Added in 0.39.0 (phase 19, placeholder). Clears the state `mixed` and the recorded routing settings (it restores them first) when every server is at the target version and the final check
          *     is clean; 409 `upgrade_not_consistent` otherwise, with the servers that differ. **The forced form** (`force: true`, `confirm` the target version, `servers` the names of the servers that
          *     are left out) is for servers that never return: each of them must be unreachable or no longer a member, and every other server must be at the target and healthy. Audit action
          *     `declareUpgradeConsistent`.
@@ -4934,7 +4934,7 @@ export interface paths {
         put?: never;
         /**
          * Restore the preferred primaries in the stop state
-         * @description Added in 0.38.0 (phase 19, placeholder). Starts the restore of the preferred primaries (the task `replication.restorePreferredPrimaries`) while the state is `mixed`, which the state allows. It is for the groups that failed over during a run that was cancelled.
+         * @description Added in 0.39.0 (phase 19, placeholder). Starts the restore of the preferred primaries (the task `replication.restorePreferredPrimaries`) while the state is `mixed`, which the state allows. It is for the groups that failed over during a run that was cancelled.
          */
         post: operations["restoreUpgradePrimaries"];
         delete?: never;
@@ -4952,13 +4952,13 @@ export interface paths {
         };
         /**
          * The release keys that the servers trust
-         * @description Added in 0.38.0 (phase 19, placeholder). Every release key with its fingerprint, whether it is endorsed, its state for the cluster (`pending` until every server has it, `trusted`, `retired`) and its state on each server, from the helpers.
+         * @description Added in 0.39.0 (phase 19, placeholder). Every release key with its fingerprint, whether it is endorsed, its state for the cluster (`pending` until every server has it, `trusted`, `retired`) and its state on each server, from the helpers.
          */
         get: operations["listUpgradeKeys"];
         put?: never;
         /**
          * Add a release key
-         * @description Added in 0.38.0 (phase 19, placeholder). With an `endorsement` (a statement of the project signed by a key that the servers trust, valid today) every server's helper adds the key. Without
+         * @description Added in 0.39.0 (phase 19, placeholder). With an `endorsement` (a statement of the project signed by a key that the servers trust, valid today) every server's helper adds the key. Without
          *     one the key is recorded as `pending` and trusted by no server until root has run `kingres-upgrade-helper keys add-local` on each server; the console says so and shows the fingerprint,
          *     which is then the only check. 409 `key_withdrawn` for a key that was retired or shipped once. Audit action `addUpgradeKey`.
          */
@@ -4974,7 +4974,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Fingerprint of a release key (added in 0.38.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
+                /** @description Fingerprint of a release key (added in 0.39.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
                 fingerprint: components["parameters"]["UpgradeKeyFingerprint"];
             };
             cookie?: never;
@@ -4983,7 +4983,7 @@ export interface paths {
         put?: never;
         /**
          * Retire a release key with the project's statement
-         * @description Added in 0.38.0 (phase 19, placeholder). Retires the key on every server on the strength of a retirement statement of the project, signed by another trusted key and valid today. **An
+         * @description Added in 0.39.0 (phase 19, placeholder). Retires the key on every server on the strength of a retirement statement of the project, signed by another trusted key and valid today. **An
          *     administrator's request alone does not retire a key** (ADR 0039, question Q17): without the statement root retires the key on each server. 422 `statement_invalid`. Audit action
          *     `retireUpgradeKey`.
          */
@@ -5005,7 +5005,7 @@ export interface paths {
         put?: never;
         /**
          * Start the upload of one file of a release
-         * @description Added in 0.38.0 (phase 19, placeholder). For a cluster that cannot reach GitHub: the files of a release (the sums `kingres-SHA256SUMS`, its signed note `kingres-SHA256SUMS.note`, the manifest
+         * @description Added in 0.39.0 (phase 19, placeholder). For a cluster that cannot reach GitHub: the files of a release (the sums `kingres-SHA256SUMS`, its signed note `kingres-SHA256SUMS.note`, the manifest
          *     `kingres-upgrade-<version>.json` and the package files of each platform's set) are sent one by one in chunks to the manager leader's store, the same shape as `createDataUpload`.
          *     `fileName` is a plain name of a release file (letters, digits, dot, dash, underscore, plus); a file that the signed sums do not list is refused when the sums and the note have been
          *     uploaded first (409 `upgrade_upload_order` when they are not there yet). `sha256`, when given, is checked when the last byte is in. The answer carries `chunkBytesMax` (at most 256 MiB, 64 MiB
@@ -5031,21 +5031,21 @@ export interface paths {
         };
         /**
          * Read an upload of a release file
-         * @description Added in 0.38.0 (phase 19, placeholder). The state of the upload and the offset at which the next chunk must start, read from the staged file, so it is right after a crash. 404 for an upload that does not exist or was lost.
+         * @description Added in 0.39.0 (phase 19, placeholder). The state of the upload and the offset at which the next chunk must start, read from the staged file, so it is right after a crash. 404 for an upload that does not exist or was lost.
          */
         get: operations["getUpgradeUpload"];
         put?: never;
         post?: never;
         /**
          * Delete an upload of a release file
-         * @description Added in 0.38.0 (phase 19, placeholder). Deletes the staged file and frees the reservation. 404 for an upload that does not exist; 409 `operation_in_progress` while a task uses it.
+         * @description Added in 0.39.0 (phase 19, placeholder). Deletes the staged file and frees the reservation. 404 for an upload that does not exist; 409 `operation_in_progress` while a task uses it.
          */
         delete: operations["deleteUpgradeUpload"];
         options?: never;
         head?: never;
         /**
          * Send one chunk of an upload of a release file
-         * @description Added in 0.38.0 (phase 19, placeholder). Appends one chunk; the rules of `uploadDataChunk` apply: `x-streams: upload` (the body is streamed to the manager leader, a follower relays it), the header
+         * @description Added in 0.39.0 (phase 19, placeholder). Appends one chunk; the rules of `uploadDataChunk` apply: `x-streams: upload` (the body is streamed to the manager leader, a follower relays it), the header
          *     `Upload-Offset` must equal the server's offset (409 `upload_offset_mismatch`), `Content-Length` is at most `chunkBytesMax` (413 `chunk_too_large`) and a multiple of 65536 unless the chunk is
          *     the last. After the last chunk the server checks the SHA-256 of the file against the signed sums that were uploaded first (422 `upload_checksum_mismatch`; the upload is deleted); a file whose
          *     name the sums do not list is refused at the creation. The answer is 204 with the new `Upload-Offset`.
@@ -8114,6 +8114,10 @@ export interface components {
             name: components["schemas"]["ExtensionName"];
             /** @description One line for the console. */
             summary: string;
+            /** @description Added in 0.38.0. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
+            description: string;
+            /** @description Added in 0.38.0. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
+            extensionConflicts: components["schemas"]["OtherExtensionConflict"][];
             status: components["schemas"]["ExtensionStatus"];
             classes: components["schemas"]["ExtensionClass"][];
             placement: components["schemas"]["ExtensionPlacement"];
@@ -8166,6 +8170,12 @@ export interface components {
         ExtensionConflict: {
             feature: components["schemas"]["FeatureName"];
             /** @description What happens to the feature while the extension is on. */
+            text: string;
+        };
+        /** @description Added in 0.38.0. A conflict or overlap between two extensions of the registry, said from one side. */
+        OtherExtensionConflict: {
+            name: components["schemas"]["ExtensionName"];
+            /** @description How the other extension conflicts or overlaps with this one. */
             text: string;
         };
         /**
@@ -8286,6 +8296,10 @@ export interface components {
         DatabaseExtensionCatalogueEntry: {
             name: components["schemas"]["ExtensionName"];
             summary: string;
+            /** @description Added in 0.38.0. As in `ExtensionCatalogEntry`. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
+            description: string;
+            /** @description Added in 0.38.0. As in `ExtensionCatalogEntry`. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
+            extensionConflicts: components["schemas"]["OtherExtensionConflict"][];
             status: components["schemas"]["ExtensionStatus"];
             /** @description Why the entry is refused or only local, as in ExtensionCatalogEntry; null for a supported one. A console shows it next to the disabled switch of a refused entry. */
             reason: string | null;
@@ -11430,7 +11444,7 @@ export interface components {
             /** @description New limit of running transfers. */
             maxConcurrent?: number;
         };
-        /** @description The settings of the check for a newer release (added in 0.38.0, phase 19, placeholder). */
+        /** @description The settings of the check for a newer release (added in 0.39.0, phase 19, placeholder). */
         UpgradeSettings: {
             /** @description The manager leader asks GitHub for a newer release at the interval. Default false. */
             checkEnabled: boolean;
@@ -11439,7 +11453,7 @@ export interface components {
             /** @description Fetch the files of a release that a check found. Nothing is installed by this. Default false. */
             fetchEnabled: boolean;
         };
-        /** @description One server as the Upgrade page shows it (added in 0.38.0). */
+        /** @description One server as the Upgrade page shows it (added in 0.39.0). */
         UpgradeServerState: {
             serverId: components["schemas"]["ServerId"];
             name?: string;
@@ -11457,7 +11471,7 @@ export interface components {
             /** @description The fingerprints of the keys the helper of this server trusts. */
             keys?: string[];
         };
-        /** @description A release that the cluster may be upgraded to (added in 0.38.0). */
+        /** @description A release that the cluster may be upgraded to (added in 0.39.0). */
         UpgradeRelease: {
             version: string;
             /** @enum {string} */
@@ -11481,7 +11495,7 @@ export interface components {
              */
             checkedAt?: string;
         };
-        /** @description The state of the upgrade of the cluster (added in 0.38.0, phase 19, placeholder). */
+        /** @description The state of the upgrade of the cluster (added in 0.39.0, phase 19, placeholder). */
         UpgradeStatus: {
             /**
              * @description `mixed` from the first install of a run until the versions agree and the final check is clean.
@@ -11931,9 +11945,9 @@ export interface components {
         PartitionRunId: number;
         /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
         UploadId: string;
-        /** @description A release version (added in 0.38.0), three numbers separated by dots, for example 0.3.0. */
+        /** @description A release version (added in 0.39.0), three numbers separated by dots, for example 0.3.0. */
         UpgradeVersion: string;
-        /** @description Fingerprint of a release key (added in 0.38.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
+        /** @description Fingerprint of a release key (added in 0.39.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
         UpgradeKeyFingerprint: string;
         /** @description Identifier of a staged export file (added in 0.19.0), a decimal string. A file of another role is 404. */
         ExportId: string;
@@ -18152,7 +18166,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A release version (added in 0.38.0), three numbers separated by dots, for example 0.3.0. */
+                /** @description A release version (added in 0.39.0), three numbers separated by dots, for example 0.3.0. */
                 version: components["parameters"]["UpgradeVersion"];
             };
             cookie?: never;
@@ -18429,7 +18443,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Fingerprint of a release key (added in 0.38.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
+                /** @description Fingerprint of a release key (added in 0.39.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
                 fingerprint: components["parameters"]["UpgradeKeyFingerprint"];
             };
             cookie?: never;

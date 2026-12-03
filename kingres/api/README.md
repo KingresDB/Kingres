@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.38.0, a placeholder number of phase 19, renumbered when it merges) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.39.0, a placeholder number of phase 19, renumbered when it merges) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -417,9 +417,9 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
-### 0.38.0
+### 0.39.0
 
-Placeholder revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). The number is a placeholder: 0.37.0 is the revision of the main branch (it added `resumeTask`) and the
+Placeholder revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). The number is a placeholder: 0.38.0 is the revision of the main branch (the descriptions of the extensions; 0.37.0 added `resumeTask`) and the
 number is renumbered when this revision merges. Summary for the panel: 20 operations added (219 operations, 175 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
 The four operations of the chunked upload of release files (for a cluster that cannot reach GitHub) are in this revision: `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk` (`x-streams: upload`, the third streaming operation) and `deleteUpgradeUpload`; the problem code `upgrade_upload_order` says that the sums and the note must be uploaded first.
 
@@ -442,6 +442,24 @@ None.
 
 - Validation of the Upgrade operations answers 400 `validation_failed` as everywhere; 422 is `unsupported_operation`, `statement_invalid` and `use_cancel_upgrade`. The text of the operations names the audit action (the operation id), and `operation_in_progress` is the answer of a pause of a run that is not going and of a resume of one that is not paused.
 - The task table has the two new kinds and the frozen step list of `cluster.upgrade`. While the cluster state is `mixed` the operations that the state refuses answer 409 `cluster_upgrade_in_progress` (the allow-list is in section 9 of the design).
+
+### 0.38.0
+
+Revision for the descriptions of the extensions (release 0.3.0; [design](../docs/design/extension-management-phase15.md), "Descriptions and conflicts between extensions"). Summary for the panel:
+0 operations added (199 operations, 159 paths); one schema added, two members added to two existing schemas; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `ExtensionCatalogEntry.description` and `DatabaseExtensionCatalogueEntry.description` (always present): a short paragraph in plain English that says what the extension is, what it does and what it needs in KingresDB.
+- `ExtensionCatalogEntry.extensionConflicts` and `DatabaseExtensionCatalogueEntry.extensionConflicts` (always present, may be empty): `OtherExtensionConflict` lines (`name` of another entry of the registry, `text`). A relation is listed on both sides. It is information, never a refusal: a conflict with a component of KingresDB stays in `compatibility.conflicts` and a dependency in `requires`.
+
+#### Documentation
+
+The number 0.38.0 is the placeholder that the integration plan ([releases-0.3-0.4-integration.md](../docs/design/releases-0.3-0.4-integration.md), section 2.3) gives to this change; the merge takes the next free number.
 
 ### 0.37.0
 

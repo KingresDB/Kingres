@@ -48,7 +48,7 @@ const canSeeAlerts = computed(() => session.can('listAlerts'))
 // and a server that does not know the operation yet shows nothing.
 const canSeeFailover = computed(() => session.isSignedIn && session.can('getFailoverStatus'))
 const failoverStatus = useFailoverStatus(canSeeFailover)
-// 0.38.0 (phase 19, placeholder): the cluster is mixed while an upgrade has started and has not ended. A role that may not read the state asks nothing.
+// 0.39.0 (phase 19, placeholder): the cluster is mixed while an upgrade has started and has not ended. A role that may not read the state asks nothing.
 const canSeeUpgrade = computed(() => session.isSignedIn && session.can('getUpgradeStatus'))
 const upgradeStatus = useUpgradeStatus(canSeeUpgrade)
 const upgradeMixed = computed(

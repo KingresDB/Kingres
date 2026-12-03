@@ -310,7 +310,7 @@ Until a pair is shown safe the run does **not** use a switchover.
 
 ## 13. Task 13: the interfaces
 
-**REST** (all additive; one contract revision, **placeholder 0.38.0**, renumbered when merged):
+**REST** (all additive; one contract revision, **placeholder 0.39.0**, renumbered when merged):
 
 | Operation | Method and path | Role | Does |
 |---|---|---|---|
@@ -392,7 +392,7 @@ Sizes are relative (S about a day, M a few days, L about a week or more). "Waits
 | P1 | Packaging: the helper, the units, the key and state directories, the scripts' rules, SELinux, in the Debian package and every RPM, **with the optional packages of phase 16 when they ship** | `packaging/deb`, `packaging/rpm`, `packaging/test` | M | **yes** | H1, R1 |
 | C1 | Control plane: the store, the GitHub client with its fake server, the upload, the internal calls (`LeaderOnly`, the size exemption, the idle body), the helper client, the key records and `cluster_upgrade_state` (migrations), the settings | `control-plane`, the system database | L | **yes** | H2 |
 | C2 | The task `cluster.upgrade`: preflight (14 checks), the steps, pause and resume, `cancelUpgrade`, the exclusion by state, the system database migration step **and the leader-acquisition duty**, the extension, ledger and settings steps with the durable record, the final check, the engine's check of step names on resume | `control-plane`, `internal/task` | L | **yes** | C1, M0, **R1 (the manifest format)** |
-| C3 | The REST contract (placeholder 0.38.0), generated types, roles, audit events, alerts | `api`, `control-plane` | M | **yes** | with C1 and C2 |
+| C3 | The REST contract (placeholder 0.39.0), generated types, roles, audit events, alerts | `api`, `control-plane` | M | **yes** | with C1 and C2 |
 | W1 | The console page Upgrade and the banner | `web` | M | **yes** | C3 |
 | L1 | The `kingres-cli upgrade` commands, tests, README | `control-plane/cmd/kingres-cli` | S | **yes** | C3 |
 | T1 | Cluster tests, the synthetic release, the internal API compatibility test, the key set tests (section 14) | `clustertest` | L | **yes** | C2, P1, R1 |

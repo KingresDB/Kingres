@@ -10,7 +10,7 @@ import (
 	"sort"
 )
 
-// The commands of the upgrade of a cluster of phase 19 (contract 0.38.0, a placeholder number): the state and the settings, the check for a release and the fetch
+// The commands of the upgrade of a cluster of phase 19 (contract 0.39.0, a placeholder number): the state and the settings, the check for a release and the fetch
 // of its files, the preflight, the run (start, show, pause, resume, cancel), the state "mixed" and the release keys. A change that starts a task answers with the
 // task, and --wait follows it as for every other command.
 // The local commands of the helper on a server (keys add-local, recover) are run by root and are not part of this tool.

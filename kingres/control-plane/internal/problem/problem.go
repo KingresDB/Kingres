@@ -151,7 +151,7 @@ const (
 	ArchiveStatementRefused      Code = "archive_statement_refused"
 	LedgerRestartNotAcknowledged Code = "ledger_restart_not_acknowledged"
 
-	// Contract 0.38.0, placeholder (phase 19, upgrade of a cluster).
+	// Contract 0.39.0, placeholder (phase 19, upgrade of a cluster).
 	ClusterUpgradeInProgress Code = "cluster_upgrade_in_progress"
 	UpgradeInProgress        Code = "upgrade_in_progress"
 	UpgradeBlocked           Code = "upgrade_blocked"

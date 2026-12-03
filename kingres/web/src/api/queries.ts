@@ -949,7 +949,7 @@ export const usePreloadLibraries = () =>
     refetchInterval: every(POLL.normal),
   })
 
-// --- upgrade of the cluster from the console (0.38.0, phase 19, placeholder number) ---------------------------------
+// --- upgrade of the cluster from the console (0.39.0, phase 19, placeholder number) ---------------------------------
 
 const upgradeKeys = {
   status: ['upgrade', 'status'] as const,

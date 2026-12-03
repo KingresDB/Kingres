@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The 16 operations of the tag `Upgrade` (contract 0.38.0, a placeholder number of phase 19) for the mock API. This is the
+// The 16 operations of the tag `Upgrade` (contract 0.39.0, a placeholder number of phase 19) for the mock API. This is the
 // small first form that the contract test needs: a status, the settings, one release, a preflight, a run that is a task,
 // the keys. The console page (increment W1) will extend it; what it answers is what the contract says.
 import type { components } from '@/api/schema'

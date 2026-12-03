@@ -13,7 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
 
-// The tag Upgrade (contract 0.38.0, a placeholder number of phase 19): the handlers are thin. They read the request, ask the service of internal/upgradesvc and write the
+// The tag Upgrade (contract 0.39.0, a placeholder number of phase 19): the handlers are thin. They read the request, ask the service of internal/upgradesvc and write the
 // answer; the roles are the contract's (x-required-role, checked before a handler runs), and every change is an audit event under the operation id with the details that
 // say what it was about (the target version, the fingerprint, the task).
 

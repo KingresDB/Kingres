@@ -1208,7 +1208,7 @@ export const endpoints = {
     }
   },
 
-  // --- upgrade of the cluster from the console (0.38.0, phase 19, placeholder number)
+  // --- upgrade of the cluster from the console (0.39.0, phase 19, placeholder number)
   getUpgradeStatus: () => j(api.GET('/upgrade')),
   getUpgradeSettings: () => j(api.GET('/upgrade/settings')),
   updateUpgradeSettings: (body: S['UpgradeSettings']) => j(api.PUT('/upgrade/settings', { body })),

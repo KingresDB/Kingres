@@ -118,7 +118,7 @@ func TestTheReadOfADatabaseImportIsCancellableWhileItIsUnfinished(t *testing.T) 
 	}
 }
 
-// Contract 0.38.0: cancelTask refuses a run of the upgrade (422 use_cancel_upgrade) in every state, because the state of the cluster depends on how it ends; the task is
+// Contract 0.39.0: cancelTask refuses a run of the upgrade (422 use_cancel_upgrade) in every state, because the state of the cluster depends on how it ends; the task is
 // not changed. Another kind is not affected.
 func TestCancelTaskRefusesAnUpgradeRun(t *testing.T) {
 	e, eng := cancelEnv(t, task.NewMemStore(), nil)

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
--- kingres_cp 71 (placeholder number of phase 19; renumbered when merged): the upgrade of a cluster from the console (contract 0.38.0, design cluster-upgrade-phase19.md).
+-- kingres_cp 71 (placeholder number of phase 19; renumbered when merged): the upgrade of a cluster from the console (contract 0.39.0, design cluster-upgrade-phase19.md).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
 -- Five things: the durable state of the cluster (none or mixed) that the exclusion reads, the settings of the check for a newer release, the releases that were found or
