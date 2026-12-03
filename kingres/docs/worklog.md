@@ -32,6 +32,17 @@ in [dev/documentation.md](dev/documentation.md).
 - Proof on a cluster. Proposed test: a fault point that makes the connections to one node (or the name of one server) fail while the step "Make the catalog follow" runs, held longer than `WaitBound` and shorter than 30 minutes, then lifted; the task must be paused with the prefix `[repeated automatically]`, resumed by the leader without a request, and end `done`, with an audit event per repetition and the alert cleared. A second run holds the fault past 30 minutes (or sets the bounds low) and checks that the alert text says the repetitions ended and that the operator's request still finishes the task.
 - The map group failover and the other task kinds are not covered (ADR 0061, consequences).
 
+### Review of aeabb823c4 and its fixes (branch ha-pause-fix)
+
+An independent review approved the change after fixes. All were made on `ha-pause-fix`, cut from `aeabb823c4`:
+
+- **Race (medium).** The loop listed a transient pause, an operator could resume the task, the step could pause again for a cause that needs a decision (`allowDataLoss`, quorum, `promote_unsafe`), and the loop then resumed that pause too, because `PGStore.Resume` only checked `state = 'paused'`. New store interface `task.CondResumeStore` (`ResumeIf`, `SetPausedDetailIf`, on `MemStore` and `PGStore`, and `Engine.ResumeIf`, `Engine.SetPausedDetailIf`): the update matches the pause that was read, its `updated_at` and its detail, in one statement; zero rows is `ErrNotPaused`. `Service.ResumeAutomatic` takes the `PausedTask` and uses it.
+- **Count and audit (low).** A repetition is counted and audited only after the resume was accepted; a refusal or a failure uses no try (the next look still waits the delay). The audit event has the resource type `server` and the server as the resource id (it had `shardGroup`/0, the map group), through `Service.AuditPauseRetry`.
+- **Stale prefix (low).** At the end the detail is rewritten (`EndedDetail`, `Service.EndPauseRepetitions`, conditional on the same pause) and the open alert is changed; when no `failoverBlocked` alert of the server is open one is raised with the subject `server:S|task:ID` and ended when the task is no longer paused (`Settled`).
+- **Leadership (low).** The port asks the leader resolver again right before `ResumeAutomatic`; the loop drops the rest of a pass on `ErrAutoNotLeader`.
+- **Tests (low).** `TestOnlyTheRecordedTransientPauseIsRepeated` takes the pauses from the real runner and from the real answers of `RunPromoteNode` and records them through a real engine; `TestAnOperatorResumeBetweenTheListAndTheResumeIsNotOverridden` is the race with the real runner, engine and memory store (it fails when the resume is made unconditional); also the end of the repetitions in the detail, only accepted repetitions counted, `ResumeAutomatic`, `EndPauseRepetitions`, `AuditPauseRetry`, and the conditional store calls on the memory store. Two tests need a PostgreSQL instance (`TestConditionalResumeOnThePGStore`, `TestPausedTasksReadsThePausedFailoversOnly`) and are skipped on this host (`KINGRES_PG_BIN` is not set); they compile and vet clean but have not run.
+- **Documents.** ADR 0061 says that with the defaults the 30-minute window ends the repetitions first (after 8, at about 27.5 minutes) and describes the conditional resume, the audit resource and the rewritten detail.
+
 ### Core patches
 
 - None.

@@ -869,6 +869,34 @@ func (e *Engine) Resume(ctx context.Context, id int64) error {
 	return ps.Resume(ctx, id)
 }
 
+// CondResumeStore is implemented by stores that can act on a paused task only while it is still in the pause that the caller saw (the same time and the same
+// detail). A task that was resumed meanwhile, and paused again, is another pause and is left alone (ErrNotPaused).
+type CondResumeStore interface {
+	// ResumeIf changes the paused task to Pending when it paused at pausedAt with this detail.
+	ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error
+	// SetPausedDetailIf replaces the detail of such a pause; the time of the pause does not change.
+	SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error
+}
+
+// ResumeIf makes a paused task pending only if it is still in the pause seen at pausedAt with this detail (ErrNotPaused otherwise). It is for a watcher that
+// acts on what it read; an operator's request uses Resume.
+func (e *Engine) ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error {
+	cs, ok := e.store.(CondResumeStore)
+	if !ok {
+		return errors.New("task: the store cannot resume a pause conditionally")
+	}
+	return cs.ResumeIf(ctx, id, pausedAt, detail)
+}
+
+// SetPausedDetailIf replaces the detail of the pause seen at pausedAt (ErrNotPaused when the task is not in that pause any more).
+func (e *Engine) SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	cs, ok := e.store.(CondResumeStore)
+	if !ok {
+		return errors.New("task: the store cannot change a pause conditionally")
+	}
+	return cs.SetPausedDetailIf(ctx, id, pausedAt, detail, newDetail)
+}
+
 // RunNowID claims and runs the task id like RunNow, for a caller that wants to
 // run it in the background right after Resume.
 func (e *Engine) RunNowID(ctx context.Context, id int64) error { return e.RunNow(ctx, id, nil) }

@@ -37,7 +37,7 @@ type PausedTask struct {
 	Server string
 	// Detail is the reason that the task recorded when it paused.
 	Detail string
-	// PausedAt is when the task paused (its last update).
+	// PausedAt is when the task paused (its last update). With Detail it names the pause: a repetition acts only on the pause that was read.
 	PausedAt time.Time
 }
 
@@ -45,13 +45,17 @@ type PausedTask struct {
 type PauseRetryPorts interface {
 	// Paused lists the paused tasks of the failover class. ErrAutoNotLeader when this server is not the manager leader (the loop then does nothing).
 	Paused(ctx context.Context) ([]PausedTask, error)
-	// Resume makes the task pending and runs it, as the repeated request does but with the options that the run already has. task.ErrNotPaused when somebody
-	// else resumed or ended it first.
-	Resume(ctx context.Context, id int64) error
+	// Resume makes the task pending and runs it, as the repeated request does but with the options that the run already has, only while the task is
+	// still in the pause that t describes (its time and its detail). task.ErrNotPaused when it is not (an operator resumed it, and it may have paused
+	// again for another cause). ErrAutoNotLeader when this server is not the leader any more.
+	Resume(ctx context.Context, t PausedTask) error
 	// Audit records one repetition, or the end of the repetitions.
-	Audit(ctx context.Context, taskID int64, details map[string]any)
-	// Alert raises the alert of the task's server (kind failoverBlocked).
-	Alert(ctx context.Context, server, message string)
+	Audit(ctx context.Context, t PausedTask, details map[string]any)
+	// GiveUp says, in the detail of the pause that t describes and in the alert failoverBlocked of its server (raised when none is open), that the
+	// automatic repetitions ended.
+	GiveUp(ctx context.Context, t PausedTask, message string)
+	// Settled ends the alert that GiveUp raised itself, when the task is no longer paused.
+	Settled(ctx context.Context, t PausedTask)
 	// Log is for the reasons.
 	Log(msg string, kv ...any)
 }
@@ -78,6 +82,9 @@ type retryState struct {
 	tries     int
 	next      time.Time
 	gaveUp    bool
+	settled   bool
+	// last is the pause as it was last seen, for the end of the alert that the give-up raised.
+	last PausedTask
 	// seen is the last look at which the task was paused for a transient cause.
 	seen time.Time
 }
@@ -102,7 +109,8 @@ func (a *PauseRetry) delay(n int) time.Duration {
 	return d
 }
 
-// Step is one look at the paused tasks and, for each one that is due, one repetition. It returns the ids that it resumed, for the tests.
+// Step is one look at the paused tasks and, for each one that is due, one repetition. It returns the ids that it resumed, for the tests. A repetition is
+// counted and audited only when the resume was accepted.
 func (a *PauseRetry) Step(ctx context.Context) ([]int64, error) {
 	list, err := a.P.Paused(ctx)
 	if err != nil {
@@ -125,8 +133,7 @@ func (a *PauseRetry) Step(ctx context.Context) ([]int64, error) {
 		a.tasks = map[int64]*retryState{}
 	}
 	live := map[int64]bool{}
-	var due []PausedTask
-	var ended []PausedTask
+	var due, ended []PausedTask
 	var endedWhy []string
 	for _, t := range list {
 		if !task.IsTransientPause(t.Detail) {
@@ -138,7 +145,7 @@ func (a *PauseRetry) Step(ctx context.Context) ([]int64, error) {
 			st = &retryState{firstSeen: now, next: now.Add(a.delay(1))}
 			a.tasks[t.ID] = st
 		}
-		st.seen = now
+		st.seen, st.last = now, t
 		if st.gaveUp || now.Before(st.next) {
 			continue
 		}
@@ -148,41 +155,56 @@ func (a *PauseRetry) Step(ctx context.Context) ([]int64, error) {
 			endedWhy = append(endedWhy, fmt.Sprintf("%d repetitions in %s", st.tries, now.Sub(st.firstSeen).Round(time.Second)))
 			continue
 		}
-		st.tries++
+		// The next look at this task is after the delay of the next repetition, whether this one is accepted or not, so that a refusal does not make the loop
+		// ask at every look; a refusal is not counted.
 		st.next = now.Add(a.delay(st.tries + 1))
 		due = append(due, t)
 	}
+	var settled []PausedTask
 	for id, st := range a.tasks {
-		if !live[id] && now.Sub(st.seen) > window {
+		if live[id] {
+			continue
+		}
+		if st.gaveUp && !st.settled {
+			st.settled = true
+			settled = append(settled, st.last)
+		}
+		if now.Sub(st.seen) > window {
 			// The task has not been paused for a transient cause for a whole window: it ended, or it moved on. A task that is running again after a
 			// repetition keeps its count meanwhile, so that its pauses share one bound.
 			delete(a.tasks, id)
 		}
 	}
-	tries := map[int64]int{}
-	for _, t := range due {
-		tries[t.ID] = a.tasks[t.ID].tries
-	}
 	a.mu.Unlock()
 
+	for _, t := range settled {
+		a.P.Settled(ctx, t)
+	}
 	for i, t := range ended {
-		msg := fmt.Sprintf("Task %d of server %s stays paused: the automatic repetitions ended after %s. Repair what the reason of the task names, then repeat the failover request.", t.ID, t.Server, endedWhy[i])
-		a.P.Alert(ctx, t.Server, msg)
-		a.P.Audit(ctx, t.ID, map[string]any{"task": t.ID, "server": t.Server, "retry": "ended", "detail": endedWhy[i]})
+		msg := fmt.Sprintf("The automatic repetitions ended after %s.", endedWhy[i])
+		a.P.GiveUp(ctx, t, msg)
+		a.P.Audit(ctx, t, map[string]any{"task": t.ID, "server": t.Server, "retry": "ended", "detail": endedWhy[i]})
 		a.P.Log("failover paused task: automatic repetitions ended", "task", t.ID, "server", t.Server)
 	}
 	var resumed []int64
 	for _, t := range due {
-		n := tries[t.ID]
-		a.P.Audit(ctx, t.ID, map[string]any{"task": t.ID, "server": t.Server, "retry": n, "of": maxTries, "reason": t.Detail})
-		a.P.Log("failover paused task: repeating the step", "task", t.ID, "server", t.Server, "try", n, "of", maxTries)
-		if err := a.P.Resume(ctx, t.ID); err != nil {
-			if errors.Is(err, task.ErrNotPaused) {
-				continue // the operator was first
+		if err := a.P.Resume(ctx, t); err != nil {
+			if errors.Is(err, ErrAutoNotLeader) {
+				break
 			}
-			a.P.Log("failover paused task: the repetition failed", "task", t.ID, "error", err.Error())
+			if !errors.Is(err, task.ErrNotPaused) { // an operator that was first needs no word
+				a.P.Log("failover paused task: the repetition failed", "task", t.ID, "error", err.Error())
+			}
 			continue
 		}
+		a.mu.Lock()
+		st := a.tasks[t.ID]
+		st.tries++
+		n := st.tries
+		st.next = a.now().Add(a.delay(n + 1))
+		a.mu.Unlock()
+		a.P.Audit(ctx, t, map[string]any{"task": t.ID, "server": t.Server, "retry": n, "of": maxTries, "reason": t.Detail})
+		a.P.Log("failover paused task: repeated the step", "task", t.ID, "server", t.Server, "try", n, "of", maxTries)
 		resumed = append(resumed, t.ID)
 	}
 	return resumed, nil
