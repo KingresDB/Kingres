@@ -298,29 +298,65 @@ func TestStoredLdapBindPasswordSurvivesTheLeader(t *testing.T) {
 		}
 	})
 	other := c.Nodes[1]
-	// The call is repeated until a new leader answers; the activation of a generation that is staged is idempotent.
+	// With the old leader down no activation is accepted (every server must hold the staged generation and be reachable): the answer names the server, and nothing
+	// is promoted. The call is repeated while another server is still taking over (503 or no answer).
 	var last string
-	waitFor(t, c, "a new leader to take the activation", 5*time.Minute, func() bool {
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last answer of the activation call: %s", last)
+		}
+	})
+	// For a minute no activation may be accepted by any server: the answer is the refusal that names the server that is down (409 secret_servers_unavailable, when
+	// another server leads) or 503 leader_unavailable (no server leads while the old leader is away). A 202 would be a half activation.
+	refused := 0
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(5 * time.Second) {
 		st, body := activateSecret(other, "dir", 2)
 		last = fmt.Sprintf("%d %v", st, body)
-		return st == 202
-	})
-	_ = last
-	waitFor(t, c, "the two servers that run to hold generation 2", 3*time.Minute, func() bool {
-		for _, n := range c.Nodes[1:] {
-			if !strings.Contains(hbaOf(t, n), "ldapbindpasswd=\""+pw2+"\"") {
-				return false
-			}
+		if st == 202 {
+			t.Fatalf("an activation was accepted with a server down: %s", last)
 		}
-		return true
-	})
-	// The old leader comes back and catches up: one generation everywhere.
+		if st == 503 || (st == 409 && code(body) == "secret_servers_unavailable") {
+			refused++
+		}
+	}
+	if refused == 0 {
+		t.Errorf("no refusal of the activation was seen while a server was down; the last answer: %s", last)
+	}
+	for _, n := range c.Nodes[1:] {
+		if h := hbaOf(t, n); !strings.Contains(h, "ldapbindpasswd=\""+pw1+"\"") || strings.Contains(h, pw2) {
+			t.Errorf("node %d: the refused activation changed the access file", n.Index)
+		}
+	}
+	// The old leader comes back; the activation is then taken (by whichever server leads) and every server ends on one generation.
 	leader.Start()
 	if !leader.Login(clustertest.AdminUser, clustertest.AdminPass) {
 		t.Fatalf("cannot sign in on the restarted server\n%s", leader.LogTail(2000))
 	}
+	var task any
+	waitFor(t, c, "the activation to be accepted after the old leader is back", 8*time.Minute, func() bool {
+		st, body := activateSecret(other, "dir", 2)
+		last = fmt.Sprintf("%d %v", st, body)
+		if st == 202 {
+			task = clustertest.TaskID(body)
+			return true
+		}
+		return false
+	})
+	other.WaitTaskDone(task, 5*time.Minute)
+	// The record of the reference is a row of the system database of the server that leads: the status is read from a server that does not lead, which forwards the read
+	// to the leader (found by this test: it first answered 404 for a reference that exists). It is read for up to five minutes.
 	waitFor(t, c, "every server to hold generation 2", 5*time.Minute, func() bool {
-		states := secretStates(t, other, "dir")
+		st, body := other.Do("GET", "/settings/ldap-bind-secrets/dir", nil, nil)
+		last = fmt.Sprintf("%d %v", st, body)
+		if st != 200 {
+			return false
+		}
+		states := map[string]string{}
+		list, _ := body["servers"].([]any)
+		for _, x := range list {
+			m, _ := x.(map[string]any)
+			states[fmt.Sprint(m["serverId"])] = fmt.Sprintf("%v/%v/%v", m["state"], m["activeGeneration"], m["stagedGeneration"])
+		}
 		if len(states) != 3 {
 			return false
 		}
@@ -329,8 +365,14 @@ func TestStoredLdapBindPasswordSurvivesTheLeader(t *testing.T) {
 				return false
 			}
 		}
-		return strings.Contains(hbaOf(t, leader), "ldapbindpasswd=\""+pw2+"\"")
+		for _, n := range c.Nodes {
+			if !strings.Contains(hbaOf(t, n), "ldapbindpasswd=\""+pw2+"\"") {
+				return false
+			}
+		}
+		return true
 	})
+	_ = last
 }
 
 // TestStoredLdapBindPasswordInCopies (R-P16-1, the accepted exposure, and F3): the copies of an instance that the product makes (the standby copies of a cluster
@@ -349,6 +391,17 @@ func TestStoredLdapBindPasswordInCopies(t *testing.T) {
 	}
 	useSecretInARule(t, leader, "dir")
 
+	// The standby copies get the access file with the next sync of the rules: wait for it (up to three minutes), and say what every access file holds when it does not come.
+	var inventory []string
+	waitDeadline := time.Now().Add(3 * time.Minute)
+	for {
+		var h int
+		h, inventory = hbaHolders(c, pw)
+		if h >= len(c.Nodes)+1 || time.Now().After(waitDeadline) {
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
 	holders := 0
 	for _, n := range c.Nodes {
 		inst := filepath.Join(n.DataDir, "instances")
@@ -388,6 +441,36 @@ func TestStoredLdapBindPasswordInCopies(t *testing.T) {
 	}
 	// The primary of every group and its standby have the rule: at least one access file per server holds the password, and the standbys add more.
 	if holders < len(c.Nodes)+1 {
-		t.Errorf("%d access files hold the password; the instances and at least one standby copy should (the accepted exposure of R-P16-1)", holders)
+		t.Errorf("%d access files hold the password; the instances and at least one standby copy should (the accepted exposure of R-P16-1). The access files:\n%s", holders, strings.Join(inventory, "\n"))
 	}
+}
+
+// hbaHolders counts the access files under the instance directories of every node that hold the password, and describes every access file (path, whether it holds the
+// password, its ldap lines without the password).
+func hbaHolders(c *clustertest.Cluster, pw string) (int, []string) {
+	n := 0
+	var inv []string
+	for _, nd := range c.Nodes {
+		_ = filepath.WalkDir(filepath.Join(nd.DataDir, "instances"), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || d.Name() != "pg_hba.conf" {
+				return nil
+			}
+			b, e := os.ReadFile(p)
+			if e != nil {
+				return nil
+			}
+			has := bytes.Contains(b, []byte(pw))
+			if has {
+				n++
+			}
+			var ld []string
+			for _, l := range ldapLines(string(b)) {
+				ld = append(ld, strings.ReplaceAll(l, pw, "<password>"))
+			}
+			rej := strings.Count(string(b), " reject # ")
+			inv = append(inv, fmt.Sprintf("node %d %s: holds=%v ldapLines=%q rejectComments=%d", nd.Index, strings.TrimPrefix(p, nd.DataDir), has, ld, rej))
+			return nil
+		})
+	}
+	return n, inv
 }

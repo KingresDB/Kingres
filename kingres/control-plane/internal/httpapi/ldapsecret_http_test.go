@@ -101,3 +101,13 @@ func TestSecretAnswersMatchTheContract(t *testing.T) {
 		}
 	}
 }
+
+// TestStoredPasswordReadsGoToTheLeader (found by the cluster test of the leader, 2026-12-03): the records of the stored bind passwords are rows of the leader's
+// system database, so the two reads are run by the leader like the writes; a server that does not lead would answer 404 for a reference that exists.
+func TestStoredPasswordReadsGoToTheLeader(t *testing.T) {
+	for _, id := range []string{"listLdapBindSecrets", "getLdapBindSecretStatus", "setLdapBindSecret", "deleteLdapBindSecret", "activateLdapBindSecret"} {
+		if !forwardsToLeader(operationOf(t, id)) {
+			t.Errorf("%s is not run by the leader", id)
+		}
+	}
+}

@@ -7,6 +7,25 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p16-impl): phase 16, the cluster runs R4, R0, R5 and B
+
+### What was done
+
+- **R4** (instance package, PostgreSQL 18 and 19, after the security fixes): exit 0, 127 passed, 2 skipped, 0 failed on both.
+- **R0** (RPM builder pins): see the entry above; append-only on el9, el10, fc44 and fc45, no pin of gcc, binutils or glibc changed.
+- **R5** (a server built with LDAP, GSSAPI and PAM): `~/kw-p16/ldap18/inst` (18.7) and `ldap19/inst` (19.0) from the archives of kingres-18 and kingres-19, with the five extensions; `postgres` links libgssapi_krb5, libldap and libpam, and `share/BUILD-OPTIONS` says so.
+- **B** (the stored bind password on a cluster of three, `KINGRES_TEST_LDAP_BUILD=1`), both majors: `TestStoredLdapBindPasswordRotation` (stage, activation, restart, a server down, a wrong generation, no password in any file, task, log or audit answer), `TestStoredLdapBindPasswordInCopies` and `TestStoredLdapBindPasswordSurvivesTheLeader` all pass.
+
+### What B found
+
+- **A real fault, fixed:** the status and the list of the stored bind passwords (`getLdapBindSecretStatus`, `listLdapBindSecrets`) were answered by the server that was asked. The record is a row of the leader's system database, so a server that does not lead answered 404 for a reference that exists (and the console of a user who signed in on such a server would have shown no reference). The two reads now go to the leader, like the writes (`leaderBoundReads` in `httpapi/forward.go`). Test `TestStoredPasswordReadsGoToTheLeader` (a mutant that drops the two entries fails it); the cluster test reads the status from a follower.
+- **Test expectations that were wrong, corrected:** an activation is refused while a server is down (409 `secret_servers_unavailable`, or 503 `leader_unavailable` when no server leads), so `SurvivesTheLeader` checks that no activation is accepted while the leader is away and that the cluster converges to one generation when it is back (a leader change to another server needs a standby of the map group and was not tested); the access files of the standby copies appear a moment after the rule, so `InCopies` waits for them (up to three minutes) and prints what every access file holds when they do not.
+
+### Still open
+
+- **C** (real LDAP logins) and **D** (Kerberos, in the systemd test image) need Docker and wait for their slot; the Docker builds R1 to R3 run once as the release-candidate gate.
+
+---
 ## 2026-12-03 (branch p16-impl): phase 16, the scope of 0.3.0 is the minimal one (owner decision)
 
 ### What was decided

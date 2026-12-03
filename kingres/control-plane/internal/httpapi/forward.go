@@ -78,6 +78,8 @@ var leaderBoundReads = map[string]bool{
 	// The staged files of the data transfer and their records are on the leader (contract 0.19.0). The other operations of the tag
 	// change something and go to the leader as every mutating operation does; the two streaming ones are relayed.
 	"getDataUpload": true, "listDataExports": true, "getDataExport": true, "downloadDataExport": true,
+	// The records of the stored LDAP bind passwords (phase 16) are rows of the leader's system database: another server has none of them and would answer 404 for a reference that exists.
+	"listLdapBindSecrets": true, "getLdapBindSecretStatus": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating
