@@ -47,6 +47,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 - Go build and vet of the control plane for linux, gofmt, the unit tests of `internal/membership` that need no PostgreSQL, and the compile of `kingres_shard` against PostgreSQL 18 and 19, without warnings. No cluster test was run for this entry.
 - Cluster tests `TestAddServer|TestAutomaticFailover` of `internal/clustertest`, lane r023, `kingres_shard` built from the tree of each branch into a private copy of the installation: PG18 (r023-18) 6 of 6 passed, exit 0; PG19 (r023-19) 6 of 6 passed, exit 0. `test-release.sh` 202 of 202 passed (gate 6c).
+- On the final code (both fixes), one invocation per suite, lane r023, `kingres_shard` built from the tree of each branch: `TestAddServer|TestAutomaticFailover` 6 of 6, `TestFailover*` 18 of 18 (24 with subtests), `TestSwitchover*` 19 of 19, `./internal/task` 90 of 90 (159 with subtests), on PG18 (r023-18) and PG19 (r023-19), every invocation exit 0, no skip. The first attempt to run all four patterns in one invocation ran over its outer time limit and was discarded (it left no result).
 
 ### Still open
 
