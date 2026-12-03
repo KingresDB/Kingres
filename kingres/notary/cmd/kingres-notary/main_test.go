@@ -5,8 +5,11 @@ package main
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -93,10 +96,10 @@ func TestInitShowBackupRestore(t *testing.T) {
 	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh); code == 0 || !strings.Contains(e, "-last-height is required") {
 		t.Fatalf("restore without -last-height: %q", e)
 	}
-	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "0"); code == 0 {
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-no-peer-check", "-last-height", "0"); code == 0 {
 		t.Fatalf("restore with a zero height: %q", e)
 	}
-	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "500"); code != 0 {
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-no-peer-check", "-last-height", "500"); code != 0 {
 		t.Fatalf("restore: %q", e)
 	}
 	st, err := os.ReadFile(filepath.Join(nh, "data", "priv_validator_state.json"))
@@ -108,7 +111,7 @@ func TestInitShowBackupRestore(t *testing.T) {
 	if id1 != id2 {
 		t.Fatal("the restored node has another id")
 	}
-	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "500"); code == 0 || !strings.Contains(e, "not empty") {
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-no-peer-check", "-last-height", "500"); code == 0 || !strings.Contains(e, "not empty") {
 		t.Fatal("restore into a used directory")
 	}
 }
@@ -175,7 +178,7 @@ func TestRestoreNeedsAHeightAboveWhatTheValidatorHadSigned(t *testing.T) {
 	}
 	nh := filepath.Join(t.TempDir(), "r")
 	for _, h := range []string{"500", "900"} {
-		code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", h)
+		code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-no-peer-check", "-last-height", h)
 		if code == 0 || !strings.Contains(e, "not above 900") {
 			t.Fatalf("-last-height %s: %d %q", h, code, e)
 		}
@@ -183,7 +186,7 @@ func TestRestoreNeedsAHeightAboveWhatTheValidatorHadSigned(t *testing.T) {
 			t.Fatal("a refused restore left files behind")
 		}
 	}
-	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-last-height", "910"); code != 0 {
+	if code, _, e := runCmd(t, "restore", "-from", bk, "-home", nh, "-no-peer-check", "-last-height", "910"); code != 0 {
 		t.Fatalf("a height above: %q", e)
 	}
 	// a backup without the record (older version) restores with a warning
@@ -191,8 +194,82 @@ func TestRestoreNeedsAHeightAboveWhatTheValidatorHadSigned(t *testing.T) {
 		t.Fatal(err)
 	}
 	nh2 := filepath.Join(t.TempDir(), "r2")
-	code, out, e := runCmd(t, "restore", "-from", bk, "-home", nh2, "-last-height", "5")
+	code, out, e := runCmd(t, "restore", "-from", bk, "-home", nh2, "-no-peer-check", "-last-height", "5")
 	if code != 0 || !strings.Contains(out, "warning") {
 		t.Fatalf("%d %q %q", code, out, e)
+	}
+}
+
+// Review of p8-int, M3: a restore asks the running validators for the latest height and refuses a -last-height that is not above it.
+func TestRestoreIsCheckedAgainstTheLatestHeightOfTheRunningValidators(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "n")
+	if code, _, e := runCmd(t, "init", "-home", home); code != 0 {
+		t.Fatal(e)
+	}
+	if err := os.WriteFile(filepath.Join(home, "data", "priv_validator_state.json"), []byte(`{"height":"50","round":0,"step":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bk := filepath.Join(t.TempDir(), "bk")
+	if code, _, e := runCmd(t, "backup", "-home", home, "-out", bk); code != 0 {
+		t.Fatal(e)
+	}
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"result":{"sync_info":{"latest_block_height":"5000"}}}`))
+	}))
+	defer peer.Close()
+	nh := filepath.Join(t.TempDir(), "r")
+	restore := func(extra ...string) (int, string, string) {
+		return runCmd(t, append([]string{"restore", "-from", bk, "-home", nh}, extra...)...)
+	}
+	// no peer given and no -no-peer-check: refused, and nothing is left behind
+	if code, _, e := restore("-last-height", "9000"); code == 0 || !strings.Contains(e, "-peer-rpc is required") {
+		t.Fatalf("no peer: %d %q", code, e)
+	}
+	// a height above what the validator signed (50) but below the chain (5000): the case of the review, refused
+	if code, _, e := restore("-last-height", "100", "-peer-rpc", peer.URL); code == 0 || !strings.Contains(e, "not above 5000") {
+		t.Fatalf("a low height: %d %q", code, e)
+	}
+	if code, _, e := restore("-last-height", "5000", "-peer-rpc", peer.URL); code == 0 || !strings.Contains(e, "not above 5000") {
+		t.Fatalf("the same height: %d %q", code, e)
+	}
+	// nobody answers: refused
+	if code, _, e := restore("-last-height", "9000", "-peer-rpc", "http://127.0.0.1:1"); code == 0 || !strings.Contains(e, "no running validator answered") {
+		t.Fatalf("no answer: %d %q", code, e)
+	}
+	if _, err := os.Stat(nh); err == nil {
+		t.Fatal("a refused restore left files behind")
+	}
+	if code, _, e := restore("-last-height", "5010", "-peer-rpc", peer.URL); code != 0 {
+		t.Fatalf("a height above the chain: %q", e)
+	}
+}
+
+// Review of p8-int, M3: a backup into a directory that exists with a wider mode ends with the mode of the key it holds.
+func TestBackupIntoAnExistingDirectoryTightensItsMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("modes are not a thing on this system")
+	}
+	home := filepath.Join(t.TempDir(), "n")
+	if code, _, e := runCmd(t, "init", "-home", home); code != 0 {
+		t.Fatal(e)
+	}
+	bk := filepath.Join(t.TempDir(), "bk")
+	if err := os.MkdirAll(filepath.Join(bk, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bk, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, e := runCmd(t, "backup", "-home", home, "-out", bk); code != 0 {
+		t.Fatal(e)
+	}
+	for _, d := range []string{bk, filepath.Join(bk, "config")} {
+		if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v %v", d, fi.Mode(), err)
+		}
 	}
 }

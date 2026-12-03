@@ -133,6 +133,8 @@ type Service struct {
 	// verified says that the last pass read the notary and judged every log; only then may an alert of a disagreement or of a refusal be cleared (a pass on a
 	// new leader, or against a notary that could not be reached, has seen nothing and must not close what an earlier leader raised).
 	verified bool
+	// keptWarned says that the log line about a kept disagreement alert was written for this stretch of time without a notary to read.
+	keptWarned bool
 }
 
 type backoffState struct {
@@ -405,6 +407,15 @@ func (s *Service) serveOne(ctx context.Context, term scheduler.Term, cl *Client,
 	case r.Equivocating:
 		s.setPhase(l, PhaseEquivocating, "the notary recorded two checkpoints of one size signed with the key of this log and froze it")
 		return nil
+	case r.Closed && (r.Size != uint64(w.cp.Size) || r.Root != root): //nolint:gosec // a stored size
+		// A log the notary closed that this cluster still runs, at another head than the cluster's own: the closing did not come from this cluster's epoch
+		// start, or the cluster's history is not the one that was closed. Critical, like any other disagreement (review of p8-int, M2b).
+		phase := PhaseDiverged
+		if r.Size > uint64(w.cp.Size) { //nolint:gosec // a stored size
+			phase = PhaseAhead
+		}
+		s.setPhase(l, phase, fmt.Sprintf("the notary recorded the closing of this log at size %d, and this cluster still runs it at size %d with a different head: the closing is not this cluster's epoch change", r.Size, w.cp.Size))
+		return nil
 	case r.Closed:
 		s.setPhase(l, PhaseClosed, "the notary recorded the closing of this log")
 		return nil
@@ -574,11 +585,34 @@ func (s *Service) wanted(open map[[2]string]string) []wanted {
 	return out
 }
 
+// noteKeptEquivocation records, once for each time the notary is off or has no node, that an open alert of a disagreement stays open (review of p8-int, M2a).
+func (s *Service) noteKeptEquivocation(open []OpenAlert) {
+	s.mu.Lock()
+	blind := !s.status.Enabled || !s.status.Configured
+	kept := 0
+	for _, o := range open {
+		if o.Kind == AlertEquivocation {
+			kept++
+		}
+	}
+	warn := blind && kept > 0 && !s.keptWarned
+	s.keptWarned = blind && kept > 0
+	s.mu.Unlock()
+	if warn {
+		s.log.Warn("the notary is off or has no node, and the alert of a disagreement with it stays open until a pass has read the notary", "alerts", kept)
+	}
+}
+
 // mayClear says whether an open alert of this kind may be closed now. The switch off or no node configured closes everything of the notary;
 // the stall closes when the node answers and is fine; a disagreement or a refusal closes only after a pass that read the notary and judged every log.
 func (s *Service) mayClear(kind string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if kind == AlertEquivocation && (!s.status.Enabled || !s.status.Configured) {
+		// A disagreement with the notary is not closed by switching the notary off (or by taking its node away): nothing was read, so nothing was
+		// found to be fine. It stays until a pass has read the notary and judged every log (review of p8-int, M2a).
+		return false
+	}
 	if !s.status.Enabled {
 		return true
 	}
@@ -601,6 +635,7 @@ func (s *Service) reconcileAlerts(ctx context.Context) error {
 	for _, o := range open {
 		have[[2]string{o.Kind, o.Subject}] = o.Severity
 	}
+	s.noteKeptEquivocation(open)
 	want := s.wanted(have)
 	wantSet := map[[2]string]bool{}
 	cctx := context.WithoutCancel(ctx)

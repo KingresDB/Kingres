@@ -52,6 +52,7 @@ func (f *fakeNotary) tryClose(w http.ResponseWriter, body []byte) bool {
 		refuse(403, "not a declared successor")
 	default:
 		l.closed = true
+		l.successor, l.closedSize, l.closedRoot = c.New, c.Size, base64.StdEncoding.EncodeToString(c.Root[:])
 		f.registered[c.New] = &regLog{}
 		f.height++
 		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "height": f.height})
@@ -190,5 +191,117 @@ func TestClosedLogsThatNeedNothingAreIgnored(t *testing.T) {
 func TestCloseTxSpelling(t *testing.T) {
 	if got := string(CloseTx([]byte("abc"))); got != `{"v":1,"kind":"close","note":"YWJj"}` {
 		t.Fatal(got)
+	}
+}
+
+// Review of p8-int, M2a: switching the notary off does not close the alert of a disagreement with it.
+func TestADisagreementAlertSurvivesTheSwitchOffUntilANotaryPassFindsItFine(t *testing.T) {
+	e := newEnv(t)
+	e.pub.publish(3, e.clk.Now())
+	e.pass()
+	good := e.notary.registered[e.pub.log.Origin].root
+	e.notary.mu.Lock()
+	e.notary.registered[e.pub.log.Origin].root = "b3RoZXI=" // another root for the same size
+	e.notary.mu.Unlock()
+	e.pass()
+	if e.alerts.severity(AlertEquivocation) != "critical" {
+		t.Fatal("no alert of the disagreement")
+	}
+	if err := e.store.SetEnabled(bg, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	e.pass()
+	if e.alerts.severity(AlertEquivocation) != "critical" {
+		t.Fatal("switching the notary off closed an alert of a disagreement that nothing has shown to be gone")
+	}
+	// no node configured, switch on: still nothing was read
+	if err := e.store.SetEnabled(bg, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.cfg.Client = func() *Client { return nil }
+	e.pass()
+	if e.alerts.severity(AlertEquivocation) != "critical" {
+		t.Fatal("a pass without a node closed the alert")
+	}
+	// a pass that reads the notary and finds the same root closes it
+	e.svc.cfg.Client = func() *Client { return e.notary.client() }
+	e.notary.mu.Lock()
+	e.notary.registered[e.pub.log.Origin].root = good
+	e.notary.mu.Unlock()
+	e.pass()
+	if e.alerts.severity(AlertEquivocation) != "" {
+		t.Fatal("the alert stayed after a pass that read the notary and found the heads equal")
+	}
+}
+
+// Review of p8-int, M2b: a log the notary closed that the cluster still runs is a disagreement unless it is the same head.
+func TestAClosedLogThatIsStillActiveIsJudgedByItsHeadFirst(t *testing.T) {
+	e := newEnv(t)
+	e.pub.publish(5, e.clk.Now())
+	e.pass()
+	l := e.notary.registered[e.pub.log.Origin]
+	// the notary closed it at a smaller head than the cluster has now
+	e.notary.mu.Lock()
+	l.closed, l.size = true, 3
+	e.notary.mu.Unlock()
+	e.pass()
+	if ls := e.logState(); ls.Phase != PhaseDiverged || !strings.Contains(ls.LastError, "not this cluster's epoch change") {
+		t.Fatalf("%+v", ls)
+	}
+	if e.alerts.severity(AlertEquivocation) != "critical" {
+		t.Fatal("a closing at another head must raise the critical alert")
+	}
+	// at a larger head: ahead
+	e.notary.mu.Lock()
+	l.size = 9
+	e.notary.mu.Unlock()
+	e.pass()
+	if ls := e.logState(); ls.Phase != PhaseAhead {
+		t.Fatalf("%+v", ls)
+	}
+	// closed at exactly the head of the cluster: the old answer
+	e.notary.mu.Lock()
+	l.size = 5
+	e.notary.mu.Unlock()
+	e.pass()
+	if ls := e.logState(); ls.Phase != PhaseClosed {
+		t.Fatalf("%+v", ls)
+	}
+}
+
+// Review of p8-int, M2c: when the notary reports the log closed, what it recorded must be what the cluster's closing statement says.
+func TestAClosingTheNotaryRecordedWithAnotherSuccessorIsShownAndAlerted(t *testing.T) {
+	e := newEnv(t)
+	e.pub.publish(4, e.clk.Now())
+	e.pass()
+	e.pub.closeAggregate(4, successorOrigin)
+	l := e.notary.registered[e.pub.log.Origin]
+	e.notary.mu.Lock()
+	l.closed, l.successor, l.closedSize, l.closedRoot = true, "ledger.test/kingres/someone-else", 4, l.root
+	e.notary.mu.Unlock()
+	n := len(e.notary.txs)
+	e.pass()
+	ls := e.logState()
+	if ls.Phase != PhaseDiverged || !strings.Contains(ls.LastError, "someone-else") || len(e.notary.txs) != n {
+		t.Fatalf("%+v, %d new transactions", ls, len(e.notary.txs)-n)
+	}
+	if e.alerts.severity(AlertEquivocation) != "critical" {
+		t.Fatal("no critical alert for a closing with another successor")
+	}
+	// the same closing as the statement: forgotten, and the alert goes
+	e.notary.mu.Lock()
+	l.successor = successorOrigin
+	e.notary.mu.Unlock()
+	e.pass()
+	if len(e.svc.Status().Logs) != 0 || e.alerts.severity(AlertEquivocation) != "" {
+		t.Fatalf("%+v, alert %q", e.svc.Status().Logs, e.alerts.severity(AlertEquivocation))
+	}
+	// a notary that does not report what it recorded is not trusted to have closed it as said
+	e.notary.mu.Lock()
+	l.successor, l.closedSize, l.closedRoot = "", 0, ""
+	e.notary.mu.Unlock()
+	e.pass()
+	if ls := e.logState(); ls.Phase != PhaseDiverged {
+		t.Fatalf("%+v", ls)
 	}
 }

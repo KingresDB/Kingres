@@ -374,6 +374,12 @@ func cmdBackup(args []string, out io.Writer) error {
 	if err := os.MkdirAll(filepath.Join(*dst, "config"), 0o700); err != nil {
 		return err
 	}
+	// MkdirAll leaves an existing directory as it is: one that was made with a wider mode would hold the validator key for others to read
+	for _, d := range []string{*dst, filepath.Join(*dst, "config")} {
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
+	}
 	for _, f := range backupFiles {
 		b, err := os.ReadFile(filepath.Join(*home, f))
 		if err != nil {
@@ -407,6 +413,8 @@ func cmdRestore(args []string, out io.Writer) error {
 	from := fs.String("from", "", "backup directory")
 	home := fs.String("home", "", "new home directory (must be empty or absent)")
 	lastHeight := fs.Int64("last-height", 0, "REQUIRED: a height above anything this validator could have signed (the latest height of the chain plus a margin of several blocks); it signs nothing at or below it")
+	peers := fs.String("peer-rpc", "", "RPC addresses (http://HOST:PORT, comma separated) of validators that are running: the restore asks them for the latest height and refuses a -last-height that is not above it")
+	noPeers := fs.Bool("no-peer-check", false, "restore without asking a running validator for the latest height (the network is down or this is the only validator): the height is then on your own judgement")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -426,6 +434,22 @@ func cmdRestore(args []string, out io.Writer) error {
 		}
 	} else {
 		fmt.Fprintln(out, "warning: the backup has no record of the height the validator had signed (a backup of an older version): -last-height must be above the latest height of the chain")
+	}
+	// A -last-height below what the chain has reached lets the restored validator sign again at a height that it signed before the loss (a chain that
+	// stalled there is the case): the peers are asked, and the restore is refused unless the height is above what they report.
+	switch {
+	case *noPeers:
+		fmt.Fprintln(out, "warning: -no-peer-check: no running validator was asked for the latest height; -last-height must be above every height this validator may have signed")
+	case *peers == "":
+		return errors.New("-peer-rpc is required: give the RPC address of at least one running validator so that -last-height can be checked against the latest height of the chain, or -no-peer-check when none is running")
+	default:
+		top, err := latestPeerHeight(strings.Split(*peers, ","))
+		if err != nil {
+			return err
+		}
+		if *lastHeight <= top {
+			return fmt.Errorf("-last-height %d is not above %d, the latest height a running validator reports: a restored validator must start above the chain, or it can sign again at a height it signed before the loss; give %d plus a margin of several blocks", *lastHeight, top, top)
+		}
 	}
 	for _, f := range backupFiles {
 		b, err := os.ReadFile(filepath.Join(*from, f))
@@ -452,4 +476,57 @@ func cmdRestore(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "restored the keys and the configuration, and wrote a signing state at height %d: the validator signs nothing at or below it. It starts with an empty chain and syncs from its peers (set the trusted height and hash of the configuration first). Keep the height above the latest height of the chain at the moment of the restore.\n", *lastHeight)
 	return nil
+}
+
+// latestPeerHeight asks each RPC address for /status and returns the highest latest_block_height; at least one must answer.
+func latestPeerHeight(addrs []string) (int64, error) {
+	var top int64
+	answered := 0
+	cl := &http.Client{Timeout: 5 * time.Second}
+	var last error
+	for _, a := range addrs {
+		a = strings.TrimRight(strings.TrimSpace(a), "/")
+		if a == "" {
+			continue
+		}
+		u, err := url.Parse(a)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return 0, fmt.Errorf("-peer-rpc %q is not an http(s) address", a)
+		}
+		resp, err := cl.Get(a + "/status")
+		if err != nil {
+			last = err
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			last = fmt.Errorf("%s answered %d", a, resp.StatusCode)
+			continue
+		}
+		var st struct {
+			Result struct {
+				SyncInfo struct {
+					Height string `json:"latest_block_height"`
+				} `json:"sync_info"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(body, &st) != nil {
+			last = fmt.Errorf("%s did not answer with a status", a)
+			continue
+		}
+		h, err := strconv.ParseInt(st.Result.SyncInfo.Height, 10, 64)
+		if err != nil || h < 1 {
+			last = fmt.Errorf("%s reports no height", a)
+			continue
+		}
+		answered++
+		if h > top {
+			top = h
+		}
+	}
+	if answered == 0 {
+		return 0, fmt.Errorf("no running validator answered at -peer-rpc (%v): start one, or give -no-peer-check if none is running", last)
+	}
+	return top, nil
 }

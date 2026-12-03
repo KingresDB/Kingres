@@ -81,9 +81,22 @@ func (s *Service) closeOne(ctx context.Context, cl *Client, l ledgerpub.LogRow, 
 		return false, false, nil
 	}
 	r, ok := reg[l.Origin]
-	if !ok || r.Closed {
-		s.dropState(l.ID) // never registered (nothing to close) or closed (done)
+	if !ok {
+		s.dropState(l.ID) // never registered: nothing to close
 		return false, false, nil
+	}
+	if r.Closed {
+		// The notary closed it. Done only when what it recorded is what this cluster's closing statement says: the head and the successor. Anything else is
+		// a closing that is not this cluster's epoch change, and it is shown and alerted instead of forgotten (review of p8-int, M2c).
+		if r.Successor == c.New && r.ClosedSize == c.Size && r.ClosedRoot == base64.StdEncoding.EncodeToString(c.Root[:]) {
+			s.dropState(l.ID)
+			return false, false, nil
+		}
+		st := s.state(logWork{log: l})
+		st.RegisteredSize = int64(r.Size) //nolint:gosec // bounded by the notary's tree size
+		s.setPhase(st, PhaseDiverged, fmt.Sprintf("the notary closed this log with the successor %q at size %d, and this cluster's closing statement names the successor %q at size %d (the notary may not report what it recorded: both must be known and equal)",
+			r.Successor, r.ClosedSize, c.New, c.Size))
+		return true, false, nil
 	}
 	cp, err := s.cfg.Pub.Checkpoint(ctx, l.ID, int64(c.Size)) //nolint:gosec // a size of a stored statement
 	if errors.Is(err, ledgerpub.ErrNotFound) {

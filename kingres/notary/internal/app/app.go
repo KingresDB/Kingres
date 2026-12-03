@@ -389,6 +389,10 @@ type Summary struct {
 	Closed       bool   `json:"closed"`
 	Equivocating bool   `json:"equivocating"`
 	Refusals     int    `json:"refusals"`
+	// what the closing recorded (set only for a closed log): the successor and the head the statement named
+	Successor  string `json:"successor,omitempty"`
+	ClosedSize uint64 `json:"closed_size,omitempty"`
+	ClosedRoot string `json:"closed_root,omitempty"`
 }
 
 // Query answers "/entry" (data: the origin), "/logs" and "/state", for the height of the request (0: the last).
@@ -415,8 +419,12 @@ func (a *App) Query(_ context.Context, req *abci.RequestQuery) (*abci.ResponseQu
 		sort.Strings(origins)
 		for _, o := range origins {
 			e, _ := r.Lookup(o)
-			out = append(out, Summary{Origin: o, Size: e.State.Size, Root: e.State.Root, Epoch: e.State.Epoch, Height: e.Height, Closed: e.State.Closed != nil,
-				Equivocating: e.Equivocation != nil, Refusals: len(e.Refusals)})
+			sm := Summary{Origin: o, Size: e.State.Size, Root: e.State.Root, Epoch: e.State.Epoch, Height: e.Height, Closed: e.State.Closed != nil,
+				Equivocating: e.Equivocation != nil, Refusals: len(e.Refusals)}
+			if c := e.State.Closed; c != nil {
+				sm.Successor, sm.ClosedSize, sm.ClosedRoot = c.Successor, c.Size, c.Root
+			}
+			out = append(out, sm)
 		}
 		v = out
 	case "/state":

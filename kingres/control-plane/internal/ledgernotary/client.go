@@ -58,6 +58,10 @@ type RegisteredLog struct {
 	Closed       bool   `json:"closed"`
 	Equivocating bool   `json:"equivocating"`
 	Refusals     int    `json:"refusals"`
+	// what the closing of the log recorded (a closed log only): its successor and the head the closing statement named
+	Successor  string `json:"successor"`
+	ClosedSize uint64 `json:"closed_size"`
+	ClosedRoot string `json:"closed_root"`
 }
 
 // TxResult is what the notary answered to a transaction.

@@ -568,3 +568,46 @@ func registration(t *testing.T, chain string, ms []registry.Member, ks []ed25519
 	}
 	return registry.Tx{Kind: "register_log", Log: &cfg, Votes: votes}.Encode(), l.origin
 }
+
+// The list of logs says what the closing of a log recorded (the successor and the head the statement named), so that kingresd can compare it with its own
+// closing statement (review of p8-int, M2c).
+func TestLogsReportWhatTheClosingRecorded(t *testing.T) {
+	l := newLog("kingres.test/app")
+	const succ = "kingres.test/app-2"
+	g, _ := json.Marshal(registry.Genesis{Rules: registry.RulesVersion, Logs: []registry.LogConfig{{Origin: l.origin, Epochs: true, Successors: []string{succ},
+		Keys: []string{base64.StdEncoding.EncodeToString(l.priv.Public().(ed25519.PublicKey))}}}})
+	a, err := New(Options{Dir: t.TempDir(), SnapshotInterval: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.InitChain(ctx, &abci.RequestInitChain{AppStateBytes: g}); err != nil {
+		t.Fatal(err)
+	}
+	block(t, a, 1, l.submit(t, 0, 5))
+	logs := func() []Summary {
+		q, _ := a.Query(ctx, &abci.RequestQuery{Path: "/logs"})
+		var out []Summary
+		if err := json.Unmarshal(q.Value, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if s := logs()[0]; s.Closed || s.Successor != "" || s.ClosedSize != 0 || s.ClosedRoot != "" {
+		t.Fatalf("an open log reports a closing: %+v", s)
+	}
+	root := registry.Root(l.leaves[:5])
+	c := witness.Closing{Old: l.origin, Size: 5, Root: root, New: succ, Epoch: 2}
+	tx := registry.Tx{Kind: "close", Note: base64.StdEncoding.EncodeToString(witness.SignNote(l.priv, l.origin, []byte(c.Text())))}.Encode()
+	if r := block(t, a, 2, tx); r.TxResults[0].Code != 0 {
+		t.Fatalf("the closing was refused: %+v", r.TxResults[0])
+	}
+	var closed Summary
+	for _, s := range logs() {
+		if s.Origin == l.origin {
+			closed = s
+		}
+	}
+	if !closed.Closed || closed.Successor != succ || closed.ClosedSize != 5 || closed.ClosedRoot != base64.StdEncoding.EncodeToString(root[:]) {
+		t.Fatalf("%+v", closed)
+	}
+}

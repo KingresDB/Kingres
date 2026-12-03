@@ -179,6 +179,10 @@ type regLog struct {
 	root         string
 	equivocating bool
 	closed       bool
+	// what the closing recorded
+	successor  string
+	closedSize uint64
+	closedRoot string
 }
 
 func newFakeNotary(t *testing.T) *fakeNotary {
@@ -213,7 +217,8 @@ func (f *fakeNotary) handle(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1/logs":
 		var out []RegisteredLog
 		for o, l := range f.registered {
-			out = append(out, RegisteredLog{Origin: o, Size: l.size, Root: l.root, Height: f.height, Closed: l.closed, Equivocating: l.equivocating})
+			out = append(out, RegisteredLog{Origin: o, Size: l.size, Root: l.root, Height: f.height, Closed: l.closed, Equivocating: l.equivocating,
+				Successor: l.successor, ClosedSize: l.closedSize, ClosedRoot: l.closedRoot})
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	case "GET /v1/proof":
