@@ -526,6 +526,8 @@ function catalogue(s: MockState, db: string): S['DatabaseExtensionCatalogue'] {
       return {
         name: e.name,
         summary: e.summary,
+        description: e.description,
+        extensionConflicts: e.extensionConflicts,
         status: e.status,
         installed: Boolean(inst),
         version: inst?.version ?? null,

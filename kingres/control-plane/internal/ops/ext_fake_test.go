@@ -56,6 +56,9 @@ func fixtureRegistry(t *testing.T) *extregistry.Registry {
 	sig := base("fx_signed")
 	sig.Contrib, sig.Classes, sig.Preload, sig.PreloadRank, sig.NeedsPreload = false, []string{"preload"}, []string{"fxsig"}, 9, true
 	sig.Files = []extregistry.BundledFile{{Major: 18, Path: "$extdir/fx_signed/fxsig.so", SHA256: dGood}, {Major: 18, Path: "$extdir/fx_signed/fx_signed.control", SHA256: dGood}}
+	pure.Description = "A pure fixture: types and functions only."
+	pure.ExtensionConflicts = []extregistry.ExtensionConflict{{Name: "fx_files", Text: "Both do the same fixture job."}}
+	files.ExtensionConflicts = []extregistry.ExtensionConflict{{Name: "fx_pure", Text: "Both do the same fixture job, said from this side."}}
 	req := base("fx_req")
 	req.Requires = []string{"fx_pure"}
 	ref := extregistry.Entry{Name: "fx_refused", Summary: "refused", Status: extregistry.StatusRefused, Classes: []string{"refused"}, Overlaps: "sharding", Placement: extregistry.PlacementEverywhere,
