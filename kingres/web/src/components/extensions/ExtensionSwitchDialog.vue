@@ -34,7 +34,7 @@ const libraryOnly = computed(
     props.plan.restartPlan !== null &&
     props.plan.restartPlan.steps.length > 0,
 )
-// A language (phase 16, contract 0.41.0) is confirmed with its text and a reason, which the request carries and the audit keeps.
+// A language (phase 16, contract 0.40.0) is confirmed with its text and a reason, which the request carries and the audit keeps.
 const catalog = useExtensionCatalog()
 const entry = computed(() =>
   catalog.data.value?.items.find((e) => e.name === props.plan.extensionName),

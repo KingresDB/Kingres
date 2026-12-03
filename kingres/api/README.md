@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.40.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -168,7 +168,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
-| `ldapSecret.stage`, `ldapSecret.activate`, `ldapSecret.delete` (0.41.0) | `ldapSecret` | the reference name of the stored LDAP bind password: one unfinished task per reference (a second is 409 `operation_in_progress`). `ldapSecret.stage` steps: `Check the servers`, `Store the staged generation on server <id>` for each server; `ldapSecret.activate`: `Check the servers`, `Promote the staged generation on server <id>` for each server, `Record the activated generation`, `Write pg_hba.conf and reload on server <id>` for each server; `ldapSecret.delete`: `Check the rules`, `Delete on server <id>`, `Leave the reminders`. The password is never in the input or in a step. |
+| `ldapSecret.stage`, `ldapSecret.activate`, `ldapSecret.delete` (0.40.0) | `ldapSecret` | the reference name of the stored LDAP bind password: one unfinished task per reference (a second is 409 `operation_in_progress`). `ldapSecret.stage` steps: `Check the servers`, `Store the staged generation on server <id>` for each server; `ldapSecret.activate`: `Check the servers`, `Promote the staged generation on server <id>` for each server, `Record the activated generation`, `Write pg_hba.conf and reload on server <id>` for each server; `ldapSecret.delete`: `Check the rules`, `Delete on server <id>`, `Leave the reminders`. The password is never in the input or in a step. |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
 | `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
@@ -418,7 +418,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
-### 0.41.0
+### 0.40.0
 
 Revision for phase 16 (build options and package split): three more authentication methods in the network rules, roles that log in without a password, the package state of every server, the language entries of the registry (the mechanics: the package, the confirmation and the reason) and eight alert kinds. This is a placeholder number of the integration plan of releases 0.3 and 0.4; it is renumbered when the branch lands. Summary for the panel:
 7 operations added (226 operations, 180 paths): `getServerPackages`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `activateLdapBindSecret`, `deleteLdapBindSecret` and `confirmLdapBindPasswordChanged`; four schemas of the package state, one of the rule options and several members added to existing schemas; **no change that is not additive**.

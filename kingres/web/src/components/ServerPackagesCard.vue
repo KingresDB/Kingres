@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The packages of every server (contract 0.41.0, getServerPackages): the authentication methods that each build has, the optional
+// The packages of every server (contract 0.40.0, getServerPackages): the authentication methods that each build has, the optional
 // packages that are installed, and the state of the files that the administrator places on a server as root (the Kerberos keytab and
 // the PAM service file) and of the TLS check of the LDAP client library. A cluster must have the same optional packages everywhere.
 import { computed } from 'vue'

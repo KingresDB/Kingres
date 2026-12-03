@@ -8,7 +8,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Phase 16, authentication methods (owner decision of 2026-12-03, the minimal scope of release 0.3.0): GSSAPI, LDAP and PAM are turned on in the main build of every package and image (`build.sh`, `share/BUILD-OPTIONS`, new run-time dependencies on `libgssapi-krb5`, `libldap` and `libpam`), together with the control plane, console and command line of the phase. **Moved to a later release:** the split into packages, `kingres-dev`, PL/Python, PL/Perl, JIT, the extension packages of the RPM targets and the language entries of the registry. The contract is revision 0.41.0 (a placeholder of the integration plan, renumbered when the branch lands; no migration).
+Phase 16, authentication methods (owner decision of 2026-12-03, the minimal scope of release 0.3.0): GSSAPI, LDAP and PAM are turned on in the main build of every package and image (`build.sh`, `share/BUILD-OPTIONS`, new run-time dependencies on `libgssapi-krb5`, `libldap` and `libpam`), together with the control plane, console and command line of the phase. **Moved to a later release:** the split into packages, `kingres-dev`, PL/Python, PL/Perl, JIT, the extension packages of the RPM targets and the language entries of the registry. The contract is revision 0.40.0 (a placeholder of the integration plan, renumbered when the branch lands; no migration).
 
 ### Added (phase 19, upgrade of a cluster from the console; in progress, not released)
 

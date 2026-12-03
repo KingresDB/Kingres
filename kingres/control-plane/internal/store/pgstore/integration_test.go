@@ -822,7 +822,7 @@ func TestIntegrationKeysetPagingOfTablesRolesAndGrants(t *testing.T) {
 	}
 }
 
-// Contract 0.41.0: a role that can log in and has no password verifier is externalAuth; a role with a password, and a role that cannot log in, is not. pg_authid is
+// Contract 0.40.0: a role that can log in and has no password verifier is externalAuth; a role with a password, and a role that cannot log in, is not. pg_authid is
 // superuser-only, so the answer comes from a store whose connection is the service role (a superuser, as kingresd is); a store opened with a role that cannot read it
 // marks no role and fails nothing.
 func TestIntegrationExternalAuthRole(t *testing.T) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The six operations of the stored LDAP bind password (contract 0.41.0, phase 16, increment 9b) for the mock API. The mock keeps no password: it keeps the
+// The six operations of the stored LDAP bind password (contract 0.40.0, phase 16, increment 9b) for the mock API. The mock keeps no password: it keeps the
 // generations, as the server does, and refuses what the server refuses (an exposure that is not acknowledged, a reference that changes its tuple, an
 // activation that names another generation, a delete while a rule names the reference).
 import type { components } from '@/api/schema'

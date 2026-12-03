@@ -13,7 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
-// The stored LDAP bind password (contract 0.41.0, phase 16, design 4.3a A.7). Every operation is kingres_admin only (the contract table decides, the guard checks).
+// The stored LDAP bind password (contract 0.40.0, phase 16, design 4.3a A.7). Every operation is kingres_admin only (the contract table decides, the guard checks).
 // The password is in the request of setLdapBindSecret only and reaches the steps of the task in memory; the audit details are limited to the members below.
 
 func (s *Server) ldapSecretHandlers() map[string]handlerFunc {

@@ -14,7 +14,7 @@ type NetworkAccessRule struct {
 	Address string `json:"address"`
 	// Method is scram-sha-256, cert, reject, gss, ldap or pam.
 	Method string `json:"method"`
-	// Options are the options of a gss or ldap rule (contract 0.41.0).
+	// Options are the options of a gss or ldap rule (contract 0.40.0).
 	Options *NetworkRuleOptions `json:"options,omitempty"`
 	// Comment is free text.
 	Comment *string `json:"comment,omitempty"`
@@ -28,11 +28,11 @@ type NetworkApplyStatus struct {
 	AppliedRevision int64 `json:"appliedRevision"`
 	// Error is the error of the last attempt.
 	Error *string `json:"error"`
-	// RejectedRules are the positions (from 0) of the rules that this server writes as reject because its build lacks the method (contract 0.41.0).
+	// RejectedRules are the positions (from 0) of the rules that this server writes as reject because its build lacks the method (contract 0.40.0).
 	RejectedRules []int `json:"rejectedRules,omitempty"`
 }
 
-// NetworkRuleOptions are the options of a rule whose method needs them (contract 0.41.0).
+// NetworkRuleOptions are the options of a rule whose method needs them (contract 0.40.0).
 type NetworkRuleOptions struct {
 	IncludeRealm    *bool    `json:"includeRealm,omitempty"`
 	KrbRealm        string   `json:"krbRealm,omitempty"`
@@ -47,7 +47,7 @@ type NetworkRuleOptions struct {
 	SearchAttribute string   `json:"searchAttribute,omitempty"`
 	SearchFilter    string   `json:"searchFilter,omitempty"`
 	// BindDN and BindPasswordRef are the service account of a search and bind and the reference of its stored password; AcknowledgeClearPassword confirms that the
-	// password stands in clear text in pg_hba.conf (contract 0.41.0, phase 16).
+	// password stands in clear text in pg_hba.conf (contract 0.40.0, phase 16).
 	BindDN                   string `json:"bindDn,omitempty"`
 	BindPasswordRef          string `json:"bindPasswordRef,omitempty"`
 	AcknowledgeClearPassword bool   `json:"acknowledgeClearPassword,omitempty"`

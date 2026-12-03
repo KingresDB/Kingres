@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The stored LDAP bind password (contract 0.41.0, phase 16, increment 9b): the words of the exposure, the form of the password (the console part of
+// The stored LDAP bind password (contract 0.40.0, phase 16, increment 9b): the words of the exposure, the form of the password (the console part of
 // TestConsoleAndCliHandlingOfThePassword), and the mock API.
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'

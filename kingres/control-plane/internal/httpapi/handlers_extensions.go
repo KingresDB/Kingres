@@ -59,7 +59,7 @@ func (s *Server) getExtensionCatalogEntry(_ *call, w http.ResponseWriter, r *htt
 	return nil
 }
 
-// getServerPackages is getServerPackages (contract 0.41.0): the build options, the optional packages and the authentication files of every server.
+// getServerPackages is getServerPackages (contract 0.40.0): the build options, the optional packages and the authentication files of every server.
 func (s *Server) getServerPackages(_ *call, w http.ResponseWriter, r *http.Request) error {
 	o, err := s.needOps()
 	if err != nil {

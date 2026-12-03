@@ -56,7 +56,7 @@ export function parseList(text: string): string[] {
 
 // --- comparing rule sets -------------------------------------------------------------------
 
-// --- the options of the methods gss and ldap (contract 0.41.0) -------------------------------
+// --- the options of the methods gss and ldap (contract 0.40.0) -------------------------------
 
 /** The methods whose rules carry options. */
 export const METHODS_WITH_OPTIONS = ['gss', 'ldap'] as const

@@ -9,7 +9,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
-// The stored LDAP bind password (contract 0.41.0, phase 16, design 4.3a A.7). No answer type has a password member: the password enters through the write-only
+// The stored LDAP bind password (contract 0.40.0, phase 16, design 4.3a A.7). No answer type has a password member: the password enters through the write-only
 // request and is never returned.
 
 // LdapBindSecretTuple is where a stored bind password may be sent.

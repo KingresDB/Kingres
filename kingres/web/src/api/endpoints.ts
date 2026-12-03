@@ -1020,7 +1020,7 @@ export const endpoints = {
     j(api.GET('/extensions/{extensionName}', { params: { path: { extensionName } } })),
   getExtensionPackages: () => j(api.GET('/extensions/packages')),
   getServerPackages: () => j(api.GET('/servers/packages')),
-  // --- the stored LDAP bind password (0.41.0). The password is in setLdapBindSecret only and is never returned.
+  // --- the stored LDAP bind password (0.40.0). The password is in setLdapBindSecret only and is never returned.
   listLdapBindSecrets: () => j(api.GET('/settings/ldap-bind-secrets')),
   getLdapBindSecretStatus: (secretId: string) =>
     j(api.GET('/settings/ldap-bind-secrets/{secretId}', { params: { path: { secretId } } })),

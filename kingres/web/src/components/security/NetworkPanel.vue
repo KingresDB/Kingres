@@ -43,7 +43,7 @@ interface EditableRule {
   users: string
   address: string
   method: NetworkAccessRule['method']
-  /** The options of a gss or ldap rule as JSON text (contract 0.41.0). */
+  /** The options of a gss or ldap rule as JSON text (contract 0.40.0). */
   options: string
   comment: string
   /** The rule as the server has it; fields that were not edited are sent back untouched. */

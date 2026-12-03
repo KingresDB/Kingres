@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The stored LDAP bind passwords of the search-and-bind rules (contract 0.41.0, phase 16, increment 9b). The password is written once (it is staged: nothing
+// The stored LDAP bind passwords of the search-and-bind rules (contract 0.40.0, phase 16, increment 9b). The password is written once (it is staged: nothing
 // changes for the logins), the directory is changed by the administrator, then the staged generation is activated. The password field has
 // autocomplete="new-password", is cleared after the request, is never put in the URL or in the browser storage and is never shown again.
 import { computed, ref } from 'vue'

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Words for the package state of a server (contract 0.41.0, getServerPackages) and for the confirmation of a language.
+// Words for the package state of a server (contract 0.40.0, getServerPackages) and for the confirmation of a language.
 import type { ServerFileState, InstalledPackage } from '@/api/types'
 
 export const yesNo = (b: boolean): string => (b ? 'yes' : 'no')

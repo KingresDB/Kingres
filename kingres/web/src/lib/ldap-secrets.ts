@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The words of the stored LDAP bind password (contract 0.41.0, phase 16, increment 9b). The exposure is told plainly before the password is stored: decision
+// The words of the stored LDAP bind password (contract 0.40.0, phase 16, increment 9b). The exposure is told plainly before the password is stored: decision
 // R-P16-1 accepts that PostgreSQL reads the bind password in clear text from pg_hba.conf, so it is in the file of every server.
 
 /** The text that the administrator confirms before a password is stored (decision R-P16-1). */

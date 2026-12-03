@@ -49,13 +49,15 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.2.1 | 2 | 0.37.0 | `preload-standby`: the instances of the preload list (`PreloadInstanceState`) and `resumeTask` (taken at the landing of that branch; the numbers of 0.3.0 and 0.4.0 below are one higher than before) |
 | 0.3.0 | 1 | 0.39.0 | 19 (its 20 operations; the fields `awaitingServer`, `packaging`, `driver`, `approvedBy` that phase 21 asks for belong to the container variant G0, which is not built in 0.3.0) |
 | 0.3.0 | 2 | none (as built: phase 21 changes no contract; 0.39.0 went to phase 19) | 21 (planned, not built: additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
-| 0.3.0 | 3 | 0.40.0 | 20 |
-| 0.3.0 | 4 | 0.41.0 | 16 |
+| 0.3.0 | 3 | 0.40.0 (renumbered on 2026-12-03: phase 16 lands before phase 20) | 16 |
+| 0.3.0 | 4 | 0.41.0 (renumbered on 2026-12-03, was 0.40.0) | 20 |
 | 0.3.0 | 5 | 0.38.0 (taken by landing first; p19 renumbers its own) | `ext-descriptions`: the fields `description` and `extensionConflicts` of the extension catalogue (additive, no operation; taken on 2026-12-02 as the next free number, because 0.42.0 to 0.44.0 are held for release 0.4.0; the numbers are taken in merge order, so at the merge it takes the next free entry of the block and the table is edited, rule 2.1.2) |
 | 0.4.0 | 1 | 0.42.0 | 22 |
 | 0.4.0 | 2 | 0.43.0 | 23 |
 | 0.4.0 | 3 | 0.44.0 | 24 |
 | 0.4.0 | | none | 17 (it changes no contract) |
+
+**Landing order of 0.3.0 (decided 2026-12-03):** phase 19, `ext-descriptions`, phase 16, phase 21, phase 20; so phase 16 is contract 0.40.0 and phase 20 is 0.41.0.
 
 **Migrations of the system database.** Each phase adds the files named; its exclusion rules are a function and a trigger of their own.
 

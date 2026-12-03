@@ -3,7 +3,7 @@
 
 package api
 
-// The package state of a server (contract 0.41.0, phase 16): what its installation was built with, which optional packages are installed, and the state of
+// The package state of a server (contract 0.40.0, phase 16): what its installation was built with, which optional packages are installed, and the state of
 // the files that the administrator places on it.
 
 // The optional packages of a release.

@@ -20,7 +20,7 @@ import (
 // kerberosKeytabMissing, ldapTlsUnverified). Nothing here is stored: the state is read from the servers (the internal call POST /host/facts) when it is
 // asked for and by the job of the manager leader, which raises and clears the alerts.
 
-// The alert kinds of phase 16 (contract 0.41.0).
+// The alert kinds of phase 16 (contract 0.40.0).
 const (
 	AlertPackageSetDiffers     = "packageSetDiffers"
 	AlertAuthMethodUnavailable = "authMethodUnavailable"

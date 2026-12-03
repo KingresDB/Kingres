@@ -173,7 +173,7 @@ type Role struct {
 	MemberOf []string `json:"memberOf"`
 	// ClusterRoles are built-in cluster roles this role belongs to.
 	ClusterRoles []string `json:"clusterRoles"`
-	// ExternalAuth is true for a role that can log in and has no password verifier (contract 0.41.0).
+	// ExternalAuth is true for a role that can log in and has no password verifier (contract 0.40.0).
 	ExternalAuth bool `json:"externalAuth"`
 }
 

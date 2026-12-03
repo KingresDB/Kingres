@@ -124,7 +124,7 @@ const (
 	ExtensionHasDependents   Code = "extension_has_dependents"
 	FeatureLocked            Code = "feature_locked"
 	PreloadRolledBack        Code = "preload_rolled_back"
-	// The stored LDAP bind password (contract 0.41.0, phase 16).
+	// The stored LDAP bind password (contract 0.40.0, phase 16).
 	SecretGenerationMismatch Code = "secret_generation_mismatch"
 	SecretInUse              Code = "secret_in_use"
 	SecretServersUnavailable Code = "secret_servers_unavailable"

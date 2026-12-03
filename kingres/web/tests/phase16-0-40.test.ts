@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Contract 0.41.0 (phase 16): the options of the rules of the new authentication methods, the package state of the servers, the words of the
+// Contract 0.40.0 (phase 16): the options of the rules of the new authentication methods, the package state of the servers, the words of the
 // confirmation of a language, and the pages that show them.
 import { describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/vue'

@@ -31,7 +31,7 @@ import (
 // an audit record, a log line or an answer. The password reaches the steps of the task in memory only (the secrets of the task engine, as the password of the
 // first administrator does).
 
-// The kinds of the tasks and of the alerts of the stored bind password (contract 0.41.0).
+// The kinds of the tasks and of the alerts of the stored bind password (contract 0.40.0).
 const (
 	KindLdapSecretStage    = "ldapSecret.stage"
 	KindLdapSecretActivate = "ldapSecret.activate"

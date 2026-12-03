@@ -39,7 +39,7 @@ const form = reactive({
   name: r?.name ?? '',
   password: '',
   canLogin: r?.canLogin ?? true,
-  // A role that logs in with gss, ldap or pam: no password (contract 0.41.0). Only for a new role.
+  // A role that logs in with gss, ldap or pam: no password (contract 0.40.0). Only for a new role.
   externalAuth: r?.externalAuth ?? false,
   canCreateDatabase: r?.canCreateDatabase ?? false,
   canCreateRole: r?.canCreateRole ?? false,

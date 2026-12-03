@@ -388,7 +388,7 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
-  '0.41.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'getLdapBindSecretStatus', 'listLdapBindSecrets', 'bindPasswordRef', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe', 'serverFactsUnreadable', 'secret_generation_mismatch', 'additive'],
+  '0.40.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'getLdapBindSecretStatus', 'listLdapBindSecrets', 'bindPasswordRef', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe', 'serverFactsUnreadable', 'secret_generation_mismatch', 'additive'],
   '0.38.0': ['description', 'extensionConflicts', 'OtherExtensionConflict', 'additive'],
   '0.37.0': ['resumeTask', 'PreloadInstanceState', 'instances', 'operation_in_progress', 'additive'],
   '0.36.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
@@ -412,7 +412,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.38.0', '0.39.0', '0.41.0']) {  const changelog = changelogOf(version);
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.38.0', '0.39.0', '0.40.0']) {  const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
   for (const c of MUST_MENTION[version]) {
@@ -423,7 +423,7 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   if (!m) fail('README.md', `the changelog summary of ${version} must state "N operations added (M operations, P paths)"`);
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
-if (doc.info?.version !== '0.41.0') fail('info.version', 'the contract is revision 0.41.0');
+if (doc.info?.version !== '0.40.0') fail('info.version', 'the contract is revision 0.40.0');
 
 // 0.38.0 rules: the descriptions of the extensions and the conflicts between them (additive; information only).
 {
@@ -844,14 +844,14 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   if (schemas.LedgerPublicationAuditUpdate?.additionalProperties !== false) fail('LedgerPublicationAuditUpdate', 'must be closed (additionalProperties: false)');
   if (!opDesc('startLedgerVerification').includes('implemented')) fail('startLedgerVerification', 'the description of checks must say that anchors is implemented since 0.36.0');
 }
-// 0.41.0 rules, build options and package split (phase 16; additive only).
+// 0.40.0 rules, build options and package split (phase 16; additive only).
 {
   const o = opById.get('getServerPackages');
-  if (!o) fail('getServerPackages', 'operation of 0.41.0 does not exist');
+  if (!o) fail('getServerPackages', 'operation of 0.40.0 does not exist');
   else {
     if (o.method !== 'get') fail('getServerPackages', 'must be a GET');
     if (o.op['x-required-role'] !== 'kingres_readonly') fail('getServerPackages', 'must need kingres_readonly');
-    if (!opDesc('getServerPackages').includes('0.41.0')) fail('getServerPackages', 'the description must say "Added in 0.41.0"');
+    if (!opDesc('getServerPackages').includes('0.40.0')) fail('getServerPackages', 'the description must say "Added in 0.40.0"');
   }
   for (const k of ['packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapBindSecretStale', 'ldapTlsUnverified', 'serverFactsUnreadable']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
   for (const a of ['language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
@@ -866,15 +866,15 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   }
   for (const n of ['acknowledgeUntrustedLanguage', 'reason']) if ((schemas.InstallExtensionRequest?.required ?? []).includes(n)) fail('InstallExtensionRequest', n + ' must stay optional in the schema (the server requires it for an untrusted language)');
 }
-// 0.41.0 rules, the stored LDAP bind password (phase 16, 9b; additive only): six operations, admin only, never a password in an answer.
+// 0.40.0 rules, the stored LDAP bind password (phase 16, 9b; additive only): six operations, admin only, never a password in an answer.
 {
   const secretOps = { listLdapBindSecrets: ['get', '/settings/ldap-bind-secrets'], getLdapBindSecretStatus: ['get', '/settings/ldap-bind-secrets/{secretId}'], setLdapBindSecret: ['put', '/settings/ldap-bind-secrets/{secretId}'], deleteLdapBindSecret: ['delete', '/settings/ldap-bind-secrets/{secretId}'], activateLdapBindSecret: ['post', '/settings/ldap-bind-secrets/{secretId}/activation'], confirmLdapBindPasswordChanged: ['post', '/settings/ldap-bind-secrets/{secretId}/directory-confirmation'] };
   for (const [id, [method, path]] of Object.entries(secretOps)) {
     const o = opById.get(id);
-    if (!o) { fail(id, 'operation of 0.41.0 does not exist'); continue; }
+    if (!o) { fail(id, 'operation of 0.40.0 does not exist'); continue; }
     if (o.method !== method || o.path !== path) fail(id, `must be ${method.toUpperCase()} ${path}`);
     if (o.op['x-required-role'] !== 'kingres_admin') fail(id, 'must need kingres_admin');
-    if (!opDesc(id).includes('Added in 0.41.0')) fail(id, 'the description must say "Added in 0.41.0"');
+    if (!opDesc(id).includes('Added in 0.40.0')) fail(id, 'the description must say "Added in 0.40.0"');
     if (!(schemas.AuditAction?.enum ?? []).includes(id) && method !== 'get') fail('AuditAction', 'missing ' + id);
   }
   for (const id of ['setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret']) if (!respCodes(id).includes('202')) fail(id, 'must answer 202 with a task');

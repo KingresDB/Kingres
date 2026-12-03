@@ -2742,7 +2742,7 @@ export interface paths {
         };
         /**
          * List the stored LDAP bind passwords
-         * @description Added in 0.41.0 (phase 16). The metadata of every stored bind password of an `ldap` search-and-bind rule: the reference name, the active and the staged generation, the tuple that says where the password may be sent, and the state on every server. **There is no read-back of a password, ever**: no answer of this contract carries one. `kingres_admin` only.
+         * @description Added in 0.40.0 (phase 16). The metadata of every stored bind password of an `ldap` search-and-bind rule: the reference name, the active and the staged generation, the tuple that says where the password may be sent, and the state on every server. **There is no read-back of a password, ever**: no answer of this contract carries one. `kingres_admin` only.
          */
         get: operations["listLdapBindSecrets"];
         put?: never;
@@ -2765,12 +2765,12 @@ export interface paths {
         };
         /**
          * Get the state of a stored LDAP bind password
-         * @description Added in 0.41.0 (phase 16). Metadata only: the reference, the active and the staged generation, the tuple, who set it last and when, the rules that name it, and for every server the generation it holds and whether it is current, behind, only staged, missing or unreadable. The password is never in the answer. `kingres_admin` only.
+         * @description Added in 0.40.0 (phase 16). Metadata only: the reference, the active and the staged generation, the tuple, who set it last and when, the rules that name it, and for every server the generation it holds and whether it is current, behind, only staged, missing or unreadable. The password is never in the answer. `kingres_admin` only.
          */
         get: operations["getLdapBindSecretStatus"];
         /**
          * Store a new generation of an LDAP bind password (stage)
-         * @description Added in 0.41.0 (phase 16). The write-only call: it stores the new password as the **staged** generation in the sealed store of every server and renders nothing; the generation that is active keeps being rendered, so no login fails (two-phase rotation). `activateLdapBindSecret` renders it. The task ends when every server holds the staged generation; a server that cannot be reached blocks the call and is named (409 `secret_servers_unavailable`).
+         * @description Added in 0.40.0 (phase 16). The write-only call: it stores the new password as the **staged** generation in the sealed store of every server and renders nothing; the generation that is active keeps being rendered, so no login fails (two-phase rotation). `activateLdapBindSecret` renders it. The task ends when every server holds the staged generation; a server that cannot be reached blocks the call and is named (409 `secret_servers_unavailable`).
          *
          *     **The exposure is told first.** The bind password is written in clear text in the access file `pg_hba.conf` of every server, so it is also in every base backup and every standby copy, and any database superuser can read it with the view `pg_hba_file_rules`. This is how PostgreSQL reads it and it is a deliberate exception to "credentials are stored encrypted". Give the bind account read access to the user entries and nothing else, and change its password when a server is removed. `acknowledgeClearPassword` must be `true` on every write; without it the call is 422.
          *
@@ -2780,7 +2780,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a stored LDAP bind password
-         * @description Added in 0.41.0 (phase 16). Writes a tombstone generation to every server and removes both sealed slots there; a server that was down gets the tombstone by generation and does not bring an old file back, and a secret made again continues above it. Refused with 409 `secret_in_use` while a network rule references it. The call leaves the reminder alert `ldapBindPasswordChangeDue` (the directory password must be changed: the sealed files are gone, but a removed server, a base backup and the access files of earlier copies still hold the password), which stays until `confirmLdapBindPasswordChanged`. `kingres_admin` only.
+         * @description Added in 0.40.0 (phase 16). Writes a tombstone generation to every server and removes both sealed slots there; a server that was down gets the tombstone by generation and does not bring an old file back, and a secret made again continues above it. Refused with 409 `secret_in_use` while a network rule references it. The call leaves the reminder alert `ldapBindPasswordChangeDue` (the directory password must be changed: the sealed files are gone, but a removed server, a base backup and the access files of earlier copies still hold the password), which stays until `confirmLdapBindPasswordChanged`. `kingres_admin` only.
          */
         delete: operations["deleteLdapBindSecret"];
         options?: never;
@@ -2802,7 +2802,7 @@ export interface paths {
         put?: never;
         /**
          * Activate the staged generation of an LDAP bind password
-         * @description Added in 0.41.0 (phase 16). Promotes the staged slot to the active one on every server, records the activated generation, then renders `pg_hba.conf` and reloads every instance. `generation` is required: it is the staged generation that the administrator changed the directory for, and the call is 409 `secret_generation_mismatch` when the staged generation of any server differs (stage 7, stage 8, activate 7 is refused). It is refused with 409 `secret_servers_unavailable`, naming the server, while a server is down or lacks the staged generation, or when the membership of the cluster changed since the call began. Every step is idempotent, so the repeated call completes a half-done activation. The servers reload at slightly different moments: there is a window of seconds in which a server still renders the old password; it is zero only on the default route of two accounts (a new account, a new reference, a rule change, then the old account removed). `kingres_admin` only.
+         * @description Added in 0.40.0 (phase 16). Promotes the staged slot to the active one on every server, records the activated generation, then renders `pg_hba.conf` and reloads every instance. `generation` is required: it is the staged generation that the administrator changed the directory for, and the call is 409 `secret_generation_mismatch` when the staged generation of any server differs (stage 7, stage 8, activate 7 is refused). It is refused with 409 `secret_servers_unavailable`, naming the server, while a server is down or lacks the staged generation, or when the membership of the cluster changed since the call began. Every step is idempotent, so the repeated call completes a half-done activation. The servers reload at slightly different moments: there is a window of seconds in which a server still renders the old password; it is zero only on the default route of two accounts (a new account, a new reference, a rule change, then the old account removed). `kingres_admin` only.
          */
         post: operations["activateLdapBindSecret"];
         delete?: never;
@@ -2825,7 +2825,7 @@ export interface paths {
         put?: never;
         /**
          * Confirm that the directory password was changed
-         * @description Added in 0.41.0 (phase 16). The administrator says that the password of the service account was changed in the directory after a delete, a `removeServer` or a `leaveCluster`. It clears the reminders `ldapBindPasswordChangeDue` of the reference (one server with `serverId`, all of them without it). The reference need not exist: the reminder is made by the delete. Nothing is checked in the directory. `kingres_admin` only.
+         * @description Added in 0.40.0 (phase 16). The administrator says that the password of the service account was changed in the directory after a delete, a `removeServer` or a `leaveCluster`. It clears the reminders `ldapBindPasswordChangeDue` of the reference (one server with `serverId`, all of them without it). The reference need not exist: the reminder is made by the delete. Nothing is checked in the directory. `kingres_admin` only.
          */
         post: operations["confirmLdapBindPasswordChanged"];
         delete?: never;
@@ -3232,7 +3232,7 @@ export interface paths {
         };
         /**
          * Read the packages, the build options and the authentication files of every server
-         * @description Added in 0.41.0 (phase 16). For every server: the build options of its installation (`share/BUILD-OPTIONS`: which of GSSAPI, LDAP, PAM, PL/Python, PL/Perl and JIT the server has; a missing or unreadable file means none), the optional packages that are installed with their versions, the state of the Kerberos keytab file (`/etc/kingres/krb5.keytab`: its owner, mode and size are read, the keys never), the state of the PAM service file `/etc/pam.d/kingres` and the effective TLS verification setting of the LDAP client library. `requiredPackages` are the optional packages that an installed extension of a database needs; `differs` is true when two servers do not have the same optional packages or versions. A server that cannot be read is in `missingServers`. The leader reads its own server directly and the others through the internal API.
+         * @description Added in 0.40.0 (phase 16). For every server: the build options of its installation (`share/BUILD-OPTIONS`: which of GSSAPI, LDAP, PAM, PL/Python, PL/Perl and JIT the server has; a missing or unreadable file means none), the optional packages that are installed with their versions, the state of the Kerberos keytab file (`/etc/kingres/krb5.keytab`: its owner, mode and size are read, the keys never), the state of the PAM service file `/etc/pam.d/kingres` and the effective TLS verification setting of the LDAP client library. `requiredPackages` are the optional packages that an installed extension of a database needs; `differs` is true when two servers do not have the same optional packages or versions. A server that cannot be read is in `missingServers`. The leader reads its own server directly and the others through the internal API.
          */
         get: operations["getServerPackages"];
         put?: never;
@@ -8280,11 +8280,11 @@ export interface components {
             bundled: boolean;
             /** @description The tested version of the PostgreSQL 18 line (the version the package carries); null for a refused entry. */
             testedVersion: string | null;
-            /** @description Added in 0.41.0. The name of the optional package (`plpython`, `plperl`) that carries the files of the entry; null or absent for an entry of the main package. A server without the package has the blocker `packageMissing` and the install is refused with `KE004` before any SQL. */
+            /** @description Added in 0.40.0. The name of the optional package (`plpython`, `plperl`) that carries the files of the entry; null or absent for an entry of the main package. A server without the package has the blocker `packageMissing` and the install is refused with `KE004` before any SQL. */
             package?: string | null;
-            /** @description Added in 0.41.0. True for an untrusted procedural language. Only `kingres_admin` may switch it on, with `acknowledgeUntrustedLanguage` and `reason`; the install runs as the service role. */
+            /** @description Added in 0.40.0. True for an untrusted procedural language. Only `kingres_admin` may switch it on, with `acknowledgeUntrustedLanguage` and `reason`; the install runs as the service role. */
             untrustedLanguage?: boolean;
-            /** @description Added in 0.41.0. The identifier of the confirmation text of an untrusted language (the value of `acknowledgeUntrustedLanguage`); null for the other entries. */
+            /** @description Added in 0.40.0. The identifier of the confirmation text of an untrusted language (the value of `acknowledgeUntrustedLanguage`); null for the other entries. */
             untrustedLanguageText?: string | null;
         };
         /** @description Added in 0.35.0. The registry. */
@@ -8344,7 +8344,7 @@ export interface components {
             partial?: boolean;
             missingServers?: components["schemas"]["MissingServer"][];
         };
-        /** @description Added in 0.41.0. The options the installation of a server was built with (`share/BUILD-OPTIONS`). */
+        /** @description Added in 0.40.0. The options the installation of a server was built with (`share/BUILD-OPTIONS`). */
         ServerBuildOptions: {
             /** @description The server has the method gss. */
             gssapi: boolean;
@@ -8359,7 +8359,7 @@ export interface components {
             /** @description The build has JIT (its files are in the optional package jit). */
             jit: boolean;
         };
-        /** @description Added in 0.41.0. An optional package that is installed on a server. */
+        /** @description Added in 0.40.0. An optional package that is installed on a server. */
         InstalledPackage: {
             /**
              * @description The package.
@@ -8369,7 +8369,7 @@ export interface components {
             /** @description The version of the package (<version>+pg<major>-<revision>). */
             version: string;
         };
-        /** @description Added in 0.41.0. The state of a file that the administrator places on the server as root. */
+        /** @description Added in 0.40.0. The state of a file that the administrator places on the server as root. */
         ServerFileState: {
             /**
              * @description For the keytab: ok, missing, notReadable (the service user cannot read it), wrongOwner, tooOpen (a mode wider than 0640) or empty. For the PAM service file: default (the file of the package, which denies everything), modified, missing or unreadable. unknown when the check could not run.
@@ -8379,7 +8379,7 @@ export interface components {
             /** @description The path that was checked. */
             path?: string;
         };
-        /** @description Added in 0.41.0. What the LDAP client library will verify. */
+        /** @description Added in 0.40.0. What the LDAP client library will verify. */
         LdapTlsState: {
             /** @description False when the effective setting does not verify the certificate of the directory (never, allow, try). */
             verified: boolean;
@@ -8388,7 +8388,7 @@ export interface components {
             /** @description The file or variable that decided: ldap.conf, LDAPTLS_REQCERT, .ldaprc or default. */
             source?: string;
         };
-        /** @description Added in 0.41.0. The package state of one server. */
+        /** @description Added in 0.40.0. The package state of one server. */
         ServerPackageState: {
             serverId: components["schemas"]["ServerId"];
             buildOptions: components["schemas"]["ServerBuildOptions"];
@@ -8397,7 +8397,7 @@ export interface components {
             pamService: components["schemas"]["ServerFileState"];
             ldapTls: components["schemas"]["LdapTlsState"];
         };
-        /** @description Added in 0.41.0. The package state of every server. */
+        /** @description Added in 0.40.0. The package state of every server. */
         ServerPackages: {
             items: components["schemas"]["ServerPackageState"][];
             /** @description The optional packages that an installed extension needs. */
@@ -8540,9 +8540,9 @@ export interface components {
             version?: string;
             /** @description The schema for the objects; omitted: the registry's schema for the extension, or `public`. */
             schema?: string;
-            /** @description Added in 0.41.0. Required for an untrusted language (`untrustedLanguage` of the catalogue entry): the identifier of the confirmation text that the catalogue entry names in `untrustedLanguageText`. 400 `validation_failed` when missing or not that identifier. */
+            /** @description Added in 0.40.0. Required for an untrusted language (`untrustedLanguage` of the catalogue entry): the identifier of the confirmation text that the catalogue entry names in `untrustedLanguageText`. 400 `validation_failed` when missing or not that identifier. */
             acknowledgeUntrustedLanguage?: string;
-            /** @description Added in 0.41.0. Required with `acknowledgeUntrustedLanguage`: why the language is switched on. It goes into the audit record. */
+            /** @description Added in 0.40.0. Required with `acknowledgeUntrustedLanguage`: why the language is switched on. It goes into the audit record. */
             reason?: string;
         };
         /** @description Added in 0.35.0. The version to update to. */
@@ -8816,7 +8816,7 @@ export interface components {
             memberOf: string[];
             /** @description Built-in cluster roles this role is a member of. */
             clusterRoles: components["schemas"]["ClusterRoleName"][];
-            /** @description Added in 0.41.0. True for a role that can log in and has no password verifier, so that only an external method of the network access (`gss`, `ldap`, `pam`) or a certificate can authenticate it. Such a role cannot sign in to the console. */
+            /** @description Added in 0.40.0. True for a role that can log in and has no password verifier, so that only an external method of the network access (`gss`, `ldap`, `pam`) or a certificate can authenticate it. Such a role cannot sign in to the console. */
             externalAuth?: boolean;
         };
         /** @description A page of roles. */
@@ -8835,7 +8835,7 @@ export interface components {
              */
             password?: string;
             /**
-             * @description Added in 0.41.0. Make a role that logs in with an external method (`gss`, `ldap`, `pam`): no password is accepted or stored. The role cannot sign in to the console.
+             * @description Added in 0.40.0. Make a role that logs in with an external method (`gss`, `ldap`, `pam`): no password is accepted or stored. The role cannot sign in to the console.
              * @default false
              */
             externalAuth?: boolean;
@@ -8960,7 +8960,7 @@ export interface components {
         /** @description One pg_hba-style rule. Rules are evaluated in list order, first match wins. */
         NetworkAccessRule: {
             /**
-             * @description Connection type. `hostgssenc` (0.41.0) matches only connections that GSSAPI encrypts and is valid for the method `gss` only; `ldap` and `pam` need `hostssl` because the password reaches the server in clear; `host` and `hostnossl` are refused for `gss`, `ldap` and `pam`.
+             * @description Connection type. `hostgssenc` (0.40.0) matches only connections that GSSAPI encrypts and is valid for the method `gss` only; `ldap` and `pam` need `hostssl` because the password reaches the server in clear; `host` and `hostnossl` are refused for `gss`, `ldap` and `pam`.
              * @enum {string}
              */
             type: "host" | "hostssl" | "hostnossl" | "hostgssenc";
@@ -8971,7 +8971,7 @@ export interface components {
             /** @description Client network in CIDR notation, or `all`. */
             address: string;
             /**
-             * @description Authentication method; `cert` requires a client certificate. 0.41.0 adds `gss` (Kerberos), `ldap` and `pam`. A server whose build lacks the method writes the rule as `reject` (the users of the rule are refused there, never admitted by a later rule) and the alert `authMethodUnavailable` is raised; a rule set that uses a method is refused (422) while a server of the cluster lacks it. Roles that sign in with these methods are made with `externalAuth`; the console sign-in stays password based.
+             * @description Authentication method; `cert` requires a client certificate. 0.40.0 adds `gss` (Kerberos), `ldap` and `pam`. A server whose build lacks the method writes the rule as `reject` (the users of the rule are refused there, never admitted by a later rule) and the alert `authMethodUnavailable` is raised; a rule set that uses a method is refused (422) while a server of the cluster lacks it. Roles that sign in with these methods are made with `externalAuth`; the console sign-in stays password based.
              * @enum {string}
              */
             method: "scram-sha-256" | "cert" | "reject" | "gss" | "ldap" | "pam";
@@ -8979,7 +8979,7 @@ export interface components {
             /** @description Free text. */
             comment?: string | null;
         };
-        /** @description Added in 0.41.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. **Search and bind with a service account (0.41.0, the stored bind password):** `bindDn` and `bindPasswordRef` are accepted only together; the password itself is never in a rule, it is stored with `setLdapBindSecret` and the rule names it by reference. A rule that names a reference must carry exactly the tuple of the reference (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`), otherwise 422; the first rule that uses a reference needs `acknowledgeClearPassword: true`, because the password stands in clear text in `pg_hba.conf`. A `searchFilter` must contain `$username` at least once and at most eight times. A rule for `ldap` is refused with 422 while a role that it can match has a name outside letters, digits and `. _ - @`. */
+        /** @description Added in 0.40.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. **Search and bind with a service account (0.40.0, the stored bind password):** `bindDn` and `bindPasswordRef` are accepted only together; the password itself is never in a rule, it is stored with `setLdapBindSecret` and the rule names it by reference. A rule that names a reference must carry exactly the tuple of the reference (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`), otherwise 422; the first rule that uses a reference needs `acknowledgeClearPassword: true`, because the password stands in clear text in `pg_hba.conf`. A `searchFilter` must contain `$username` at least once and at most eight times. A rule for `ldap` is refused with 422 while a role that it can match has a name outside letters, digits and `. _ - @`. */
         NetworkRuleOptions: {
             /** @description gss: keep the realm in the name that is passed to the user name map (PostgreSQL's default is true: the role name must then contain the realm). `false` needs `krbRealm`: without it a principal of any realm is accepted. */
             includeRealm?: boolean;
@@ -9008,14 +9008,14 @@ export interface components {
             searchAttribute?: string;
             /** @description ldap search and bind: an LDAP filter in which `$username` stands for the user name; exclusive with `searchAttribute`. */
             searchFilter?: string;
-            /** @description ldap search and bind: the DN of the service account that searches (0.41.0). Accepted only together with `bindPasswordRef`; without both the search is anonymous. */
+            /** @description ldap search and bind: the DN of the service account that searches (0.40.0). Accepted only together with `bindPasswordRef`; without both the search is anonymous. */
             bindDn?: string;
-            /** @description ldap search and bind: the reference of the stored bind password (0.41.0, see `setLdapBindSecret`). The password is never part of a rule. */
+            /** @description ldap search and bind: the reference of the stored bind password (0.40.0, see `setLdapBindSecret`). The password is never part of a rule. */
             bindPasswordRef?: string;
-            /** @description ldap search and bind: must be true on the rule that first names a reference (0.41.0): the bind password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. Rules that were stored before need not repeat it. */
+            /** @description ldap search and bind: must be true on the rule that first names a reference (0.40.0): the bind password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. Rules that were stored before need not repeat it. */
             acknowledgeClearPassword?: boolean;
         };
-        /** @description Added in 0.41.0. Where a stored bind password may be sent: the directory servers, the scheme, the port, startTls, the bind DN and the base DN. A rule that names the reference must carry exactly this tuple (host names compare lower-cased, the port default made explicit); every server checks it again at render, from the authenticated sealed file. */
+        /** @description Added in 0.40.0. Where a stored bind password may be sent: the directory servers, the scheme, the port, startTls, the bind DN and the base DN. A rule that names the reference must carry exactly this tuple (host names compare lower-cased, the port default made explicit); every server checks it again at render, from the authenticated sealed file. */
         LdapBindSecretTuple: {
             /** @description The directory servers, host names or IPv4 addresses, in order. */
             servers: string[];
@@ -9033,7 +9033,7 @@ export interface components {
             /** @description The base of the search; may be empty. */
             baseDn: string;
         };
-        /** @description Added in 0.41.0. The write-only request of `setLdapBindSecret`. `password` is accepted here and never returned by any operation. */
+        /** @description Added in 0.40.0. The write-only request of `setLdapBindSecret`. `password` is accepted here and never returned by any operation. */
         LdapBindSecretWriteRequest: {
             /**
              * Format: password
@@ -9053,7 +9053,7 @@ export interface components {
             /** @description Must be true: the administrator has read that the password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. */
             acknowledgeClearPassword: boolean;
         };
-        /** @description Added in 0.41.0. The request of `activateLdapBindSecret`. */
+        /** @description Added in 0.40.0. The request of `activateLdapBindSecret`. */
         LdapBindSecretActivationRequest: {
             /**
              * Format: int64
@@ -9061,16 +9061,16 @@ export interface components {
              */
             generation: number;
         };
-        /** @description Added in 0.41.0. The optional body of `confirmLdapBindPasswordChanged`. */
+        /** @description Added in 0.40.0. The optional body of `confirmLdapBindPasswordChanged`. */
         LdapBindPasswordConfirmation: {
             serverId?: components["schemas"]["ServerId"];
         };
-        /** @description Added in 0.41.0. The reminders cleared by `confirmLdapBindPasswordChanged`. */
+        /** @description Added in 0.40.0. The reminders cleared by `confirmLdapBindPasswordChanged`. */
         LdapBindPasswordConfirmationResult: {
             /** @description The servers whose reminder was cleared. */
             cleared: components["schemas"]["ServerId"][];
         };
-        /** @description Added in 0.41.0. What one server holds of a reference. */
+        /** @description Added in 0.40.0. What one server holds of a reference. */
         LdapBindSecretServerState: {
             serverId: components["schemas"]["ServerId"];
             /**
@@ -9089,7 +9089,7 @@ export interface components {
              */
             stagedGeneration: number;
         };
-        /** @description Added in 0.41.0. The metadata of a stored LDAP bind password. **No member carries the password.** */
+        /** @description Added in 0.40.0. The metadata of a stored LDAP bind password. **No member carries the password.** */
         LdapBindSecret: {
             secretId: string;
             /**
@@ -9115,7 +9115,7 @@ export interface components {
             /** @description The servers for which `ldapBindPasswordChangeDue` is raised and not yet confirmed. */
             pendingReminders?: components["schemas"]["ServerId"][];
         };
-        /** @description Added in 0.41.0. Every reference. */
+        /** @description Added in 0.40.0. Every reference. */
         LdapBindSecretList: {
             items: components["schemas"]["LdapBindSecret"][];
         };
@@ -9140,7 +9140,7 @@ export interface components {
                 appliedRevision: number;
                 /** @description Error from the last attempt, if any. */
                 error: string | null;
-                /** @description Added in 0.41.0. The positions (from 0) of the rules that this server writes as `reject` because its build lacks the method; absent or empty when none. */
+                /** @description Added in 0.40.0. The positions (from 0) of the rules that this server writes as `reject` because its build lacks the method; absent or empty when none. */
                 rejectedRules?: number[];
             }[];
         };
@@ -9178,7 +9178,7 @@ export interface components {
          *     (a wrong setup token), `autoFailover` (a failover started by the manager, actor `system`). From 0.5.0 also `certificateRenewed` and `certificateRenewalFailed` (a server renewed its certificates by itself, or failed to; actor `system`). From 0.7.0 also `leaseLost`, `leaseFenced` and `leaseAcquired` (the lease of a shard group, actor `system`, resource type `shardGroup`, resource id the group id) and the operation `cancelStatement`; and the standby events `standbyCreated`, `standbyRemoved`, `standbyRebuilt` (resource type `standby`, by the leader), `standbyInstanceStarted`, `standbyInstanceRemoved`, `standbyInstanceRebuilt` (by the server that runs the instance), `synchronousStandbyNamesChanged` and `replicationSlotDropped` (by the server that runs the primary), all with actor `system` unless an administrator started the task. A denied
          *     or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
          *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event.
-         *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.41.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
+         *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
         AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload";
@@ -11233,7 +11233,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.41.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`) and `serverFactsUnreadable` (the facts of a server, its build options, packages, keytab file and LDAP TLS state, could not be read for ten minutes; the alerts that depend on them are neither raised nor cleared for it; `warning`; subject `serverId`; cleared when they can be read again). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.40.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`) and `serverFactsUnreadable` (the facts of a server, its build options, packages, keytab file and LDAP TLS state, could not be read for ten minutes; the alerts that depend on them are neither raised nor cleared for it; `warning`; subject `serverId`; cleared when they can be read again). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -16453,7 +16453,7 @@ export interface operations {
             query?: {
                 /** @description When true, answer 200 with the dependents and change nothing. */
                 dryRun?: boolean;
-                /** @description Added in 0.41.0. Why an untrusted language is switched off (1 to 500 characters); it goes into the audit record. Optional. */
+                /** @description Added in 0.40.0. Why an untrusted language is switched off (1 to 500 characters); it goes into the audit record. Optional. */
                 reason?: string;
             };
             header?: never;
