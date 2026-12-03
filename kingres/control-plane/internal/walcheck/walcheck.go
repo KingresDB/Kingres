@@ -19,6 +19,9 @@ const (
 	DataRoot = "/var/lib/kingres"
 	// RootMarker is the file that says which cluster and server the root was prepared for.
 	RootMarker = ".kingres-wal-root"
+	// ProbePrefix begins the name of the file of the write probe of a check. Several checks of one server can run at the same time (the move, the alerts and
+	// the console each ask), so every probe has its own name and a check never counts a probe file, its own or another one's, as something that is in the root.
+	ProbePrefix = ".kingres-wal-probe"
 	// InstanceMarker is the file that says which cluster and instance a directory below the root belongs to.
 	InstanceMarker = ".kingres-wal"
 )
@@ -208,6 +211,9 @@ func Check(h Host, o Options) Result {
 				marker = "unreadable"
 			}
 		default:
+			if strings.HasPrefix(n, ProbePrefix) {
+				continue // a probe of a check that runs now, or one that a kill left
+			}
 			dirs = append(dirs, n)
 		}
 	}

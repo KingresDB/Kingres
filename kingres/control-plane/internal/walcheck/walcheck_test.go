@@ -152,3 +152,12 @@ func TestTheRefusalNamesTheRootAndTheRemedy(t *testing.T) {
 		t.Errorf("text %q", f.Text)
 	}
 }
+
+// A probe file in the listing (of a check that runs now, or one that a kill left) is no foreign content of the root.
+func TestAProbeFileInTheListingIsNotForeignContent(t *testing.T) {
+	h := good()
+	h.names = append(h.names, ProbePrefix+".1a2b3c", ProbePrefix)
+	if r := (Local{Host: h}).Check(Options{Path: Root, ClusterID: "c1", ServerID: "s1"}); !r.OK() {
+		t.Fatalf("a probe file refused the root: %+v", r.Findings)
+	}
+}

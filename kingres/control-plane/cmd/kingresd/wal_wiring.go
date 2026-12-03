@@ -83,6 +83,16 @@ func (w walRemote) WalMove(ctx context.Context, server string, req wire.WalMoveR
 	return w.members.WalMove(ctx, server, req)
 }
 
+func (w walRemote) WalState(ctx context.Context, server string, req wire.WalMoveRequest) (wire.WalMoveResponse, error) {
+	if req.Phase != wire.WalMoveInspect && req.Phase != wire.WalMoveStatus {
+		return wire.WalMoveResponse{}, fmt.Errorf("the phase %q is not a read", req.Phase)
+	}
+	if server == w.self {
+		return w.local.WalMove(ctx, req)
+	}
+	return w.members.WalState(ctx, server, req)
+}
+
 // walAudit keeps the local recoveries until the audit log can be written (the system database may not be reachable at the start of the service) and
 // writes the event walMoveLocalRecovery for each.
 type walAudit struct {

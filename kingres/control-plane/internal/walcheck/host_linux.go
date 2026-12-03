@@ -7,11 +7,14 @@ package walcheck
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -140,9 +143,15 @@ func (SystemHost) List(root string) ([]string, error) {
 
 func (SystemHost) ReadFile(p string) ([]byte, error) { return os.ReadFile(p) }
 
-// Probe creates, syncs and removes a file in the root.
+// Probe creates, syncs and removes a file in the root. The name is its own (ProbePrefix and a random suffix), because checks of one server overlap; a
+// probe file that a kill left more than a minute ago is removed.
 func (SystemHost) Probe(root string) error {
-	f, err := os.OpenFile(path.Join(root, ".kingres-wal-probe"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	removeStaleProbes(root)
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path.Join(root, ProbePrefix+"."+hex.EncodeToString(rnd[:])), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -157,4 +166,20 @@ func (SystemHost) Probe(root string) error {
 		}
 	}
 	return nil
+}
+
+// removeStaleProbes removes the probe files that a kill left (older than a minute: a probe that runs now lives for milliseconds).
+func removeStaleProbes(root string) {
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), ProbePrefix) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > time.Minute {
+			_ = os.Remove(path.Join(root, e.Name()))
+		}
+	}
 }

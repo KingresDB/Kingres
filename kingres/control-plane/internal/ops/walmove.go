@@ -40,6 +40,9 @@ type WalRemote interface {
 	WalCheck(ctx context.Context, server string, req wire.WalCheckRequest) (wire.WalCheckResponse, error)
 	WalPrepare(ctx context.Context, server string, req wire.WalPrepareRequest) (wire.WalPrepareResponse, error)
 	WalMove(ctx context.Context, server string, req wire.WalMoveRequest) (wire.WalMoveResponse, error)
+	// WalState is WalMove for the phases inspect and status when no task run makes the call (the reads of the console and of the alerts): a call of a
+	// task carries the fence header of its run, a read has none.
+	WalState(ctx context.Context, server string, req wire.WalMoveRequest) (wire.WalMoveResponse, error)
 }
 
 // MoveWalRequest is the body of moveWalDirectory.
@@ -535,7 +538,7 @@ func (o *Ops) GetWalDirectory(ctx context.Context, server string) (WalDirectoryS
 	}
 	var move *WalDirectoryMove
 	for _, p := range list {
-		r, err := remote.WalMove(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
+		r, err := remote.WalState(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
 		if err != nil {
 			continue
 		}
@@ -547,7 +550,7 @@ func (o *Ops) GetWalDirectory(ctx context.Context, server string) (WalDirectoryS
 			in.Marker = &r.Marker
 		}
 		out.Instances = append(out.Instances, in)
-		if st, err := remote.WalMove(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveStatus, InstanceID: p.ID}); err == nil && st.Phase != "done" && st.Phase != "" && st.Phase != "inspect" && move == nil {
+		if st, err := remote.WalState(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveStatus, InstanceID: p.ID}); err == nil && st.Phase != "done" && st.Phase != "" && st.Phase != "inspect" && move == nil {
 			id := p.ID
 			move = &WalDirectoryMove{Phase: st.Phase, InstanceID: &id, State: st.State, PointOfNoReturnPassed: st.Passed}
 		}
@@ -595,7 +598,7 @@ func (o *Ops) WalDeviceFacts(ctx context.Context, server string) (free int64, in
 		}
 	}
 	for _, p := range list {
-		r, err := remote.WalMove(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
+		r, err := remote.WalState(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
 		if err != nil || r.Marker == "" {
 			continue // this instance keeps its WAL in its data directory
 		}

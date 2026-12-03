@@ -26,7 +26,7 @@
 #                var_lib_t, unlabeled_t, default_t and file_t (the label of the root of a file system that an administrator mounted there)
 # What this cannot show: that a running system has no AVC denial (no kernel with SELinux).
 #
-# Usage: test-rpm-selinux.sh --rpm FILE
+# Usage: test-rpm-selinux.sh --rpm FILE   (KINGRES_TEST_CONTAINER_NAME names the container, for a machine that shares its Docker)
 # Needs docker and network access to the distribution's repositories.  Takes about a minute.
 
 set -euo pipefail
@@ -46,7 +46,7 @@ read -r _ _ image _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${here}/
 [ -n "${image:-}" ] || { echo "test-rpm-selinux.sh: ${target} is not a target of rpm/targets.txt" >&2; exit 2; }
 
 echo "SELinux policy analysis of $(basename "${rpm_file}") on ${target} (${image})"
-exec docker run --rm -i --volume "${rpm_file}:/pkg.rpm:ro" "${image}" bash -s <<'INNER'
+exec docker run --rm -i ${KINGRES_TEST_CONTAINER_NAME:+--name "${KINGRES_TEST_CONTAINER_NAME}"} --volume "${rpm_file}:/pkg.rpm:ro" "${image}" bash -s <<'INNER'
 set -uo pipefail
 passed=0; failed=0
 pass() { printf 'PASS  %s\n' "$1"; passed=$((passed + 1)); }

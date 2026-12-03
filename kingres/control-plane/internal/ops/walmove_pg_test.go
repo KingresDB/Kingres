@@ -37,6 +37,8 @@ type walFake struct {
 	unreach   bool
 	belowRoot map[int]bool
 	markers   map[int]string // the answer of inspect: the marker of an instance whose WAL is below the root
+	// stateReads counts the reads that came through WalState (no fence header).
+	stateReads int
 }
 
 func newWalFake() *walFake {
@@ -61,6 +63,16 @@ func (f *walFake) WalPrepare(context.Context, string, wire.WalPrepareRequest) (w
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "prepare-root")
 	return wire.WalPrepareResponse{WalCheckResponse: wire.WalCheckResponse{OK: true, MountSource: "/dev/x", FilesystemType: "ext4"}}, nil
+}
+
+func (f *walFake) WalState(ctx context.Context, server string, req wire.WalMoveRequest) (wire.WalMoveResponse, error) {
+	if req.Phase != wire.WalMoveInspect && req.Phase != wire.WalMoveStatus {
+		return wire.WalMoveResponse{}, errors.New("not a read phase")
+	}
+	f.mu.Lock()
+	f.stateReads++
+	f.mu.Unlock()
+	return f.WalMove(ctx, server, req)
 }
 
 func (f *walFake) WalMove(_ context.Context, _ string, req wire.WalMoveRequest) (wire.WalMoveResponse, error) {
@@ -356,5 +368,30 @@ func TestTheFactsOfTheWalDevice(t *testing.T) {
 	r.fake.checkOK = false
 	if _, _, _, ok := r.o.WalDeviceFacts(ctx, "s1"); ok {
 		t.Fatal("a root that is not mounted gave facts")
+	}
+}
+
+// The reads of the console (getWalDirectory) and of the alerts (the facts of the device) are no run of a task, so their calls carry no fence header: they go
+// through WalState, because the internal API refuses POST /wal/move without the header. (The cluster test of the move found that the answer of
+// getWalDirectory had no instance for any server but the leader's.)
+func TestTheReadsOfTheWalDirectoryGoThroughTheCallWithoutAFence(t *testing.T) {
+	list := []PreloadInstance{{ID: 1, Port: 1, Role: "standby", Group: 1}, {ID: 101, Port: 2, Role: "standby", Group: 2}}
+	r := newWalRig(t, list, nil)
+	r.fake.markers = map[int]string{1: "ok", 101: "ok"}
+	ctx := context.Background()
+	st, err := r.o.GetWalDirectory(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Instances) != 2 {
+		t.Fatalf("the instances: %v", st.Instances)
+	}
+	if _, n, _, ok := r.o.WalDeviceFacts(ctx, "s1"); !ok || n != 2 {
+		t.Fatalf("the facts: %d %v", n, ok)
+	}
+	r.fake.mu.Lock()
+	defer r.fake.mu.Unlock()
+	if r.fake.stateReads == 0 {
+		t.Fatal("no read went through WalState")
 	}
 }

@@ -94,6 +94,8 @@ type Spec struct {
 	// WalMoveExitPoint ends this process (as a kill does) when the WAL move of an instance of this server reaches that point of its state machine
 	// (walmove.Fault names: "before:stopped", "copy:3", "swap:renamed", "before:started", "recover:finish", ...): the cluster tests of the move cut it at every point (tests only).
 	WalMoveExitPoint string `json:"walMoveExitPoint,omitempty"`
+	// WalMoveExitSkip lets that many reaches of the point pass before the process ends (the second instance of a move reaches the same points as the first).
+	WalMoveExitSkip int `json:"walMoveExitSkip,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -109,6 +111,9 @@ type Hook struct {
 	ledgerFor        string
 	ledgerSkip       int
 	ledgerSeen       int
+	walMoveFor       string
+	walMoveSkip      int
+	walMoveSeen      int
 	slowStopFired    bool
 	createDelayFired bool
 	// onceKey and onceFired count the firings of FailoverInjectionOnce for the fault that is in force.
@@ -242,7 +247,18 @@ func (h *Hook) WalMovePoint(point string) error {
 	if h == nil {
 		return nil
 	}
-	if sp := h.load(); sp.WalMoveExitPoint != "" && sp.WalMoveExitPoint == point {
+	sp := h.load()
+	if sp.WalMoveExitPoint == "" || sp.WalMoveExitPoint != point {
+		return nil
+	}
+	h.mu.Lock()
+	if h.walMoveFor != sp.WalMoveExitPoint || h.walMoveSkip != sp.WalMoveExitSkip {
+		h.walMoveFor, h.walMoveSkip, h.walMoveSeen = sp.WalMoveExitPoint, sp.WalMoveExitSkip, 0
+	}
+	h.walMoveSeen++
+	hit := h.walMoveSeen > h.walMoveSkip
+	h.mu.Unlock()
+	if hit {
 		os.Exit(137)
 	}
 	return nil

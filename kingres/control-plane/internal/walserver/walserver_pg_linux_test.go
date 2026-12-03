@@ -265,6 +265,19 @@ func TestARealInstanceRecoversLocallyFromACrashBeforeTheSwap(t *testing.T) {
 	if s, _ := e.m.Settings(1); s.WalRoot != "" {
 		t.Fatalf("the settings name a root after a rollback: %+v", s)
 	}
+	// The record of the ended move stays in the state file; a later move of the same instance (another task) is no less possible for it. The cluster test
+	// of the move found that every later prepare was refused with wal_move_in_progress.
+	again := e.req(wire.WalMovePrepare)
+	again.TaskID = 8
+	if r, err := e.srv.WalMove(context.Background(), again); err != nil || r.Phase != string(walmove.Prepared) {
+		t.Fatalf("a prepare of a later task after the rollback: %+v %v", r, err)
+	}
+	// ...but never while a move has not ended
+	other := e.req(wire.WalMovePrepare)
+	other.TaskID = 9
+	if _, err := e.srv.WalMove(context.Background(), other); err == nil {
+		t.Fatal("a prepare of a third task was accepted while the second move has not ended")
+	}
 }
 
 // A crash after the point of no return: the instance keeps the new directory, the recovery finishes the cleanup, and it starts on it.

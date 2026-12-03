@@ -19,10 +19,12 @@ type WalServer interface {
 	WalMove(ctx context.Context, req wire.WalMoveRequest) (wire.WalMoveResponse, error)
 }
 
-// handleWalCall answers POST /wal/check, /wal/prepare and /wal/move (all leader-only, see internalapi.Calls).
+// handleWalCall answers POST /wal/check, /wal/prepare, /wal/move and /wal/state (all leader-only, see internalapi.Calls). The first three that change
+// files need the fence header of a task run; /wal/state reads only (the phases inspect and status) and is made by the reads of the console and of the
+// alerts, which are no task.
 func (r *Receiver) handleWalCall(ctx context.Context, key string, body []byte) (any, bool, error) {
 	switch key {
-	case "POST /wal/check", "POST /wal/prepare", "POST /wal/move":
+	case "POST /wal/check", "POST /wal/prepare", "POST /wal/move", "POST /wal/state":
 	default:
 		return nil, false, nil
 	}
@@ -52,6 +54,9 @@ func (r *Receiver) handleWalCall(ctx context.Context, key string, body []byte) (
 		if err != nil {
 			return nil, true, err
 		}
+		if key == "POST /wal/state" && req.Phase != wire.WalMoveInspect && req.Phase != wire.WalMoveStatus {
+			return nil, true, &internalapi.CallError{Status: http.StatusBadRequest, Code: "invalid_phase", Message: "POST /wal/state answers the phases inspect and status only"}
+		}
 		out, err := w.WalMove(ctx, req)
 		if err != nil {
 			code := "wal_move_failed"
@@ -75,6 +80,14 @@ func (m *Manager) WalCheck(ctx context.Context, server string, req wire.WalCheck
 func (m *Manager) WalPrepare(ctx context.Context, server string, req wire.WalPrepareRequest) (wire.WalPrepareResponse, error) {
 	var out wire.WalPrepareResponse
 	err := m.do(ctx, server, "POST", "/wal/prepare", req, &out)
+	return out, err
+}
+
+// WalState asks a server for the state of the WAL of one of its instances (the phases inspect and status, no file changes): the call of a read that is no
+// run of a task, so it carries no fence header.
+func (m *Manager) WalState(ctx context.Context, server string, req wire.WalMoveRequest) (wire.WalMoveResponse, error) {
+	var out wire.WalMoveResponse
+	err := m.do(ctx, server, "POST", "/wal/state", req, &out)
 	return out, err
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -78,12 +79,19 @@ func TestTheWalMoveExitPointEndsTheProcessOnlyAtItsPoint(t *testing.T) {
 		if err := h.WalMovePoint("before:stopped"); err != nil {
 			os.Exit(3)
 		}
-		if err := h.WalMovePoint("copy:3"); err != nil {
-			os.Exit(3)
+		// the point twice (two instances of one move): the second reach is the one that ends the process when the file says skip 1
+		for i := 0; i < 2; i++ {
+			if err := h.WalMovePoint("copy:3"); err != nil {
+				os.Exit(3)
+			}
+			if i == 0 {
+				_, _ = os.Stdout.WriteString("first\n")
+			}
 		}
 		os.Exit(0)
 	}
 	dir := t.TempDir()
+	var lastOut string
 	run := func(spec string, nilHook bool) int {
 		if spec != "" {
 			if err := os.WriteFile(filepath.Join(dir, FileName), []byte(spec), 0o600); err != nil {
@@ -95,7 +103,8 @@ func TestTheWalMoveExitPointEndsTheProcessOnlyAtItsPoint(t *testing.T) {
 		if nilHook {
 			cmd.Env = append(cmd.Env, "KINGRES_FAULT_CHILD_NIL=1")
 		}
-		err := cmd.Run()
+		out, err := cmd.Output()
+		lastOut = string(out)
 		if err == nil {
 			return 0
 		}
@@ -111,6 +120,12 @@ func TestTheWalMoveExitPointEndsTheProcessOnlyAtItsPoint(t *testing.T) {
 	}
 	if got := run(`{"walMoveExitPoint":"copy:3"}`, false); got != 137 {
 		t.Fatalf("the named point: exit %d, want 137", got)
+	}
+	if got := run(`{"walMoveExitPoint":"copy:3","walMoveExitSkip":1}`, false); got != 137 || !strings.Contains(lastOut, "first") {
+		t.Fatalf("a skipped first reach: exit %d, output %q (the first reach must pass and the second end the process)", got, lastOut)
+	}
+	if got := run(`{"walMoveExitPoint":"copy:3","walMoveExitSkip":2}`, false); got != 0 {
+		t.Fatalf("a skip of 2 with two reaches: exit %d, want 0", got)
 	}
 	if got := run(`{"walMoveExitPoint":"copy:4"}`, false); got != 0 {
 		t.Fatalf("another point: exit %d, want 0", got)

@@ -8,6 +8,48 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch p20-impl): phase 20, the cluster tests that need a real WAL root, in Docker (four faults found and fixed)
+
+The tests that the earlier entries listed as owed ran in a container with a real mount at `/var/lib/kingres/wal` (`kingres/control-plane/scripts/run-walmove-docker.sh`, Ubuntu 24.04 image, `--memory 2g`, the capability SYS_ADMIN, one Docker volume; every kingresd of the cluster is started by `walmove-docker/kingresd-wrap` in a mount namespace of its own with a directory of the volume bind-mounted at the root, so each server has its own root and nothing is mounted on the WSL host). PostgreSQL 18 and 19 came from private copies mounted read-only. All objects were named `kw-p20-*` and were removed by exact name at the end.
+
+### New tests
+- `internal/clustertest/walmove_linux_test.go` (skips unless `KW_WALBASE` is set): three servers, one standby per group, writers on every entry point; the primary of the victim server is handed away first (a primary with a ready standby is refused, M18), then the move runs. `TestWalMoveHappyPath{Sync,SyncApply}` (E10: the longest pause between two acknowledged rows is logged), `TestWalMoveCrashBeforeThePointOfNoReturn{Sync,SyncApply}` (kingresd killed at `before:stopped`, `copy:1`, `before:swapping`, `swap:renamed`, each rolled back by the local recovery, the move asked again, and in the end the whole move), `TestWalMoveCrashAfterThePointOfNoReturn{Sync,SyncApply}` (`before:starting` then `before:started`), `TestWalMoveCrashAfterTheStart{Sync,SyncApply}` (`before:cleanup` then `before:remove-state`), `TestWalMoveCrashInTheRecovery{Sync,SyncApply}` (a kill in `recover:rollback`, and in `recover:finish` after the point of no return), and `TestWalMoveEndsWhenWarmupIsSwitchedOffDuringTheMove` (3.20 e). Each checks the layout of every instance (link below the root and its marker, or the own directory), that every standby streams, that the writers go on and that no acknowledged row is lost when read back through every entry point.
+- The fault file has `walMoveExitPoint` and `walMoveExitSkip` (internal/fault, wired into `walserver.Server.Fault` by kingresd): the process ends with status 137 at a named point of the move or of its recovery. `clustertest.Node.StartForExit` starts a node whose fault ends it while it starts. Unit test of the hook in a child process; mutants killed (the comparison inverted; the skip ignored).
+- `packaging/test/test-wal-mount.sh` (W-M1): the real `kingres.service` with a probe in place of kingresd in a systemd container, tmpfs mounted at the root.
+
+### Faults found and fixed (each with a test and a mutant, all killed)
+1. **`getWalDirectory` and the facts of the WAL device (the push warning and the alert) answered nothing for any server but the leader's.** They called `POST /wal/move` with the phases inspect and status outside a task; that call needs the fence header of a task run, so the internal API refused it and the loop skipped every instance. New leader-only internal call `POST /wal/state` (the two read phases only, no fence), `membership.Manager.WalState`, `ops.WalRemote.WalState`; the reads use it. Tests: the fence table (`TestTheWalMoveNeedsTheFenceHeaderAndTheWalStateDoesNot`) and `TestTheReadsOfTheWalDirectoryGoThroughTheCallWithoutAFence` (mutant: reads through `WalMove` again). The unit fakes accepted every phase without a fence, so only a real cluster could show it.
+2. **An instance whose move was rolled back could never be moved again.** The local recovery keeps the state file with its outcome (`Ended`); `prepare` of the next task refused it for ever with `wal_move_in_progress` "under another move". A record of an ended move is now no obstacle (the state saved by the new prepare replaces it); a move that has not ended still refuses. Test: `TestARealInstanceRecoversLocallyFromACrashBeforeTheSwap` now asks again with a later task (mutant: the refusal back, killed).
+3. **A check of the WAL root could refuse it as "not empty" because of the write probe of another check.** The probe file had one name, so overlapping checks (the move, the alerts, the console) failed one another with `EEXIST` or listed each other's file: "holds .kingres-wal-probe, which is not an instance directory". The probe has its own name per call, a check never counts a probe file, and a probe file that a kill left more than a minute ago is removed. Tests in `internal/walcheck` (eight overlapping probers, the stale file, the listing) and three mutants killed.
+4. (Harness, not product) the test image needs libnuma1, liburing2 and libxml2 for PostgreSQL 19; they are in its Dockerfile.
+
+### Results (rc 0 means all of the named test passed; one container per test)
+| Test | PG18 | PG19 |
+|---|---|---|
+| HappyPath sync | pass | pass |
+| HappyPath syncApply | pass | not run |
+| CrashBefore sync (4 points + whole move) | pass | pass |
+| CrashBefore syncApply | pass | pass |
+| CrashAfterThePointOfNoReturn sync | pass | pass |
+| CrashAfterThePointOfNoReturn syncApply | pass (second run; the first run failed while the cluster was being formed, "the administrator cannot sign in on node 1", before the move began) | not run |
+| CrashAfterTheStart sync | pass | pass |
+| CrashAfterTheStart syncApply | pass | not run |
+| CrashInTheRecovery sync (3 tests) | pass | pass |
+| CrashInTheRecovery syncApply | pass | not run |
+| 3.20 (e) off during the move | pass | not run |
+Host and WSL unit runs after the fixes: `internal/walmove` 17, `internal/walserver` 8 and the WAL tests of `internal/ops` 6 passed on both majors; `internal/walcheck`, `internal/fault`, `internal/internalapi`, `internal/membership`, `internal/httpapi`, `cmd/kingresd` pass on the host.
+- **W-M1** (`test-wal-mount.sh`): 11 of 11. Measured: a file system mounted while the service runs is NOT visible in its namespace; a restart of the manager alone (kill of the main process, `Restart=always`) or of the service makes it visible, and `ExecStartPre=+` gives it to the service user (0700); with no device the unit starts; a device that fails to mount keeps it down ("Dependency failed"); every capability set is empty and NoNewPrivs is 1.
+- **T-W9** (`test-rpm-selinux.sh` with the 0.2.2 packages to select the target; the WAL rules do not depend on the package): 55 of 55 on el9, el10, fc44 and fc45 (the 28 checks of the WAL root: `dir setattr, add_name, remove_name, write` and `file create, write, unlink` of `unconfined_service_t` on `var_lib_t`, `unlabeled_t`, `default_t`, `file_t`). It reads the policy; it does not run a system with SELinux enforcing.
+- **E10** (partial): the move of two instances took 1 min 9 s with writers on three entry points; the longest pause between two acknowledged rows was 0.6 to 1.3 s (sync) on a nearly empty WAL. The downtime for `pg_wal` of 1, 4 and 16 GiB was not measured (the container has 2 GB).
+
+### Not run, and why
+- **W-R1** (a primary after a local recovery started by the lease manager's path) and the reboot with the device mounted late: the cluster tests move standby instances only (a primary with a ready standby is refused); moving a primary needs a group without a standby and the outage acknowledgement, and the "device not mounted" restart needs a harness step (`KW_NO_WALMOUNT=1` exists in the earlier wrapper but was not wired into a test).
+- **W-G1** (the guard in every phase through the standby agent and the manager) and **W-S1** (a failover of the server during its move, a server killed during its move): both need a point where the move waits (a hold fault, not built) or a failover run beside a paused move; the guard is covered by the instance tests and the unit tests, not by a cluster test.
+- PG19 for the syncApply variants other than CrashBefore, for HappyPath syncApply and for 3.20 (e).
+- Observed, not investigated: on a server whose instance 1 became a standby by a switchover, the monitor's `updating alerts` fails every three seconds with "cannot execute UPDATE in a read-only transaction" (`internal/monitor/runner.go`, it writes the alerts through the local instance); the alerts `walMoveIncomplete` and `walDirectoryUnrecognised` of such a server would not be stored. It is older than this phase.
+
+---
+
 ## 2026-12-04 (branch p20-impl): phase 20 after the merge of kingres-18 at 6e08759e73 (phase 19 and ha-reclaim)
 
 Renumbered: the contract of phase 20 is **0.41.0** (0.40.0 is held for phase 16, which lands first), the migration is `0049_warmup.sql` (main has up to 0048; phase 16 has none), the exclusion code stays `KX012` (KX010 and KX011 are phase 19). The ADRs of phase 20 (0047 to 0051) do not collide with main (0038 and 0039 phase 19, 0059 and 0060 on main). The older entries below keep the placeholder numbers they were written with.

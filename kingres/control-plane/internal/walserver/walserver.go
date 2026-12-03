@@ -343,7 +343,12 @@ func (s *Server) prepare(_ context.Context, m *instance.Manager, req wire.WalMov
 			}
 			return respond(st, "idle", ""), nil // a prepare that is asked again
 		}
-		return wire.WalMoveResponse{}, refuse("wal_move_in_progress", "instance %d is under another move", id)
+		if st.Ended == "" && st.Phase != walmove.Done {
+			return wire.WalMoveResponse{}, refuse("wal_move_in_progress", "instance %d is under another move", id)
+		}
+		// The record of a move that has ended (a rollback or a finish of the local recovery keeps the state file with its outcome) is no obstacle: the
+		// new task starts from what the files are now, and the state it saves below replaces the record. Refusing it made a rolled-back instance impossible
+		// to move again.
 	}
 	cur, err := m.Settings(id)
 	if err != nil {

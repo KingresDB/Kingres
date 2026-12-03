@@ -212,6 +212,29 @@ func (n *Node) Start() {
 	n.t.Fatalf("kingresd of node %d did not start:\n%s", n.Index, n.LogTail(3000))
 }
 
+// StartForExit starts the process and does not wait for its API: for a test whose fault ends the process while it starts (the local recovery of a WAL
+// move). Follow it with WaitExit.
+func (n *Node) StartForExit() {
+	n.t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.cmd != nil {
+		n.t.Fatalf("node %d is running", n.Index)
+	}
+	lf, err := os.OpenFile(n.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	cmd := exec.CommandContext(context.Background(), os.Getenv("KINGRESD_BIN"), n.args()...) //nolint:gosec // the binary under test
+	cmd.Stdout, cmd.Stderr = lf, lf
+	setProc(cmd)
+	if err := cmd.Start(); err != nil {
+		n.t.Fatalf("starting kingresd: %v", err)
+	}
+	n.cmd, n.exited = cmd, make(chan struct{})
+	go func() { _ = cmd.Wait(); _ = lf.Close(); close(n.exited) }()
+}
+
 // Stop stops the process gracefully (the instance keeps running).
 func (n *Node) Stop() { n.signal(false) }
 
