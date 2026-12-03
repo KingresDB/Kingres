@@ -160,6 +160,7 @@ echo "${smoke_out}"
 check_smoke_output "image" "${major}" "${smoke_out}"
 check "kingres-verify runs" docker run --rm --entrypoint kingres-verify "${tag}" --help
 check "kingres-cli runs" docker run --rm --entrypoint kingres-cli "${tag}" version
+check "the backup helper and the PostgreSQL tools of backup and restore are in the image" docker run --rm --entrypoint sh "${tag}" -c \n    'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
 if [ "${node_down}" -eq 0 ]; then
     check_eq "kingresd reports its version" "${kversion}" \
         "$(curl -fsS "${base}/api/v1/setup/state" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"

@@ -7,6 +7,22 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p22-impl): phase 22, the package carries the archive helper and the PostgreSQL tools of backup and restore (design 24, 24a, step 20)
+
+### What was done
+
+- `packaging/build/build.sh` builds `kingres-backup` (a static, position-independent Go program like the watchdog, from `cmd/kingres-backup`) into `/opt/kingres/bin`, the path that `kingresd` writes into `archive_command` and `restore_command`. The staged-tree check now also demands `pg_combinebackup`, `pg_verifybackup`, `pg_waldump` and the helper, so a PostgreSQL major that stops installing a tool fails the build instead of the first backup. `meson install` already stages the tools (K27); nothing else changes in the packages, and the unit is not touched (R14).
+- The Debian files (`lintian-overrides`: the static program, `copyright`: AGPL file and the list of the project's own programs), `packaging/README.md`, and one check in each of `test-deb.sh`, `test-rpm.sh` and `test-image.sh` (the helper and the four tools are executable in `/opt/kingres/bin`, the helper prints its usage). The RPM spec lists the whole `/opt/kingres` tree, so it needed no line.
+
+### How it was verified
+
+- `bash -n` of the four changed scripts; the helper compiles for linux/amd64 with `CGO_ENABLED=0 -trimpath -buildmode=pie` (the flags of `go_build`) on the host. **Not run:** the package builds and their tests (they need Docker or a build host); the three new checks run in the next package build.
+
+### Still open
+
+- The package and image runs on both majors, with the checks above, and the clean Debian and RPM run (design step 20).
+
+---
 ## 2026-12-03 (branch p22-impl): kingres-18 merged into phase 22
 
 ### What was done
