@@ -18,11 +18,12 @@ import (
 // Every function of this package that writes the recorded or the managed settings (saveSettings, WriteManaged) takes the lock of the settings of the instance, or is
 // one of the listed exceptions. A writer that reads, changes and saves without the lock can erase a field that a standby, a failover or a port change wrote in between.
 func TestEveryWriterOfTheSettingsHoldsTheSettingsLock(t *testing.T) {
+	// The exceptions are matched by file, receiver and name. writeManagedLocked is called by writers that hold the lock (the guard checks them like any other writer).
 	allowed := map[string]string{
-		"Init":               "creates the instance: nothing else knows it yet",
-		"InitStandby":        "creates the instance: nothing else knows it yet",
-		"saveSettings":       "the primitive itself",
-		"writeManagedLocked": "its caller holds the lock (the name says so)",
+		"manager.go|Manager|Init":               "creates the instance: nothing else knows it yet",
+		"standby.go|Manager|InitStandby":        "creates the instance: nothing else knows it yet",
+		"trust.go|Manager|saveSettings":         "the primitive itself",
+		"manager.go|Manager|writeManagedLocked": "its callers hold the lock; the guard checks each of them",
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -47,31 +48,51 @@ func TestEveryWriterOfTheSettingsHoldsTheSettingsLock(t *testing.T) {
 			if !ok || fn.Body == nil {
 				continue
 			}
-			writes, locks := false, false
+			var firstWrite, firstLock token.Pos
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok {
-					switch f := c.Fun.(type) {
-					case *ast.SelectorExpr:
-						if f.Sel.Name == "saveSettings" || f.Sel.Name == "WriteManaged" {
-							writes = true
-						}
-					case *ast.Ident:
-						if f.Name == "settingsLock" {
-							locks = true
-						}
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				name := ""
+				switch fun := c.Fun.(type) {
+				case *ast.SelectorExpr:
+					name = fun.Sel.Name
+				case *ast.Ident:
+					name = fun.Name
+				}
+				switch name {
+				case "saveSettings", "WriteManaged", "writeManagedLocked":
+					if firstWrite == 0 || c.Pos() < firstWrite {
+						firstWrite = c.Pos()
+					}
+				case "settingsLock":
+					if firstLock == 0 || c.Pos() < firstLock {
+						firstLock = c.Pos()
 					}
 				}
 				return true
 			})
-			if writes && !locks {
-				if _, ok := allowed[fn.Name.Name]; !ok {
-					bad = append(bad, f+": "+fn.Name.Name)
+			if firstWrite != 0 && (firstLock == 0 || firstLock > firstWrite) {
+				recv := ""
+				if fn.Recv != nil && len(fn.Recv.List) == 1 {
+					switch x := fn.Recv.List[0].Type.(type) {
+					case *ast.StarExpr:
+						if id, ok := x.X.(*ast.Ident); ok {
+							recv = id.Name
+						}
+					case *ast.Ident:
+						recv = x.Name
+					}
+				}
+				if _, ok := allowed[f+"|"+recv+"|"+fn.Name.Name]; !ok {
+					bad = append(bad, f+": "+recv+"."+fn.Name.Name)
 				}
 			}
 		}
 	}
 	if len(bad) > 0 {
-		t.Fatalf("these functions write the settings without the settings lock (use changeSaved or Modify, or list the exception with its reason): %v", bad)
+		t.Fatalf("these functions write the settings without taking the settings lock first (use changeSaved or Modify, or list the exception with its reason): %v", bad)
 	}
 }
 
