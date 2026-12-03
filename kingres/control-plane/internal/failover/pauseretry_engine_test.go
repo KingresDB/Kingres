@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -272,6 +273,16 @@ func TestTheEndOfTheRepetitionsIsWrittenIntoTheDetail(t *testing.T) {
 	if len(p.giveUps) != 1 || got.State != task.Paused || task.IsTransientPause(got.Detail) || !strings.HasPrefix(got.Detail, "[automatic repetitions ended]") {
 		t.Fatalf("give-ups %v, state %s, detail %q", p.giveUps, got.State, got.Detail)
 	}
+	// The task is still paused with the rewritten detail: the alert of the give-up stays, however many looks follow.
+	for i := 0; i < 6; i++ {
+		now = now.Add(15 * time.Second)
+		if _, err := r.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.settled) != 0 {
+			t.Fatalf("look %d: the alert was ended while the task is still paused: %v", i, p.settled)
+		}
+	}
 	// the operator goes on; the next look settles the alert
 	if err := eng.Resume(ctx, id); err != nil {
 		t.Fatal(err)
@@ -401,5 +412,30 @@ func TestEndPauseRepetitionsRewritesOnlyTheReadPause(t *testing.T) {
 	got, _ := eng.Get(ctx, tk.ID)
 	if task.IsTransientPause(got.Detail) || !strings.Contains(got.Detail, "could not connect to node 6") || !strings.Contains(got.Detail, "ended after 3") {
 		t.Fatalf("detail %q", got.Detail)
+	}
+}
+
+// The text that EndPauseRepetitions writes is valid UTF-8 even when the cut falls inside a character.
+func TestEndPauseRepetitionsKeepsTheDetailValidText(t *testing.T) {
+	long := task.TransientPausePrefix + strings.Repeat("é", 600)
+	d := task.Definition{Kind: KindFailover, Steps: []task.Step{{Name: "s", Run: func(context.Context, *task.Env) error { return task.Pause("x") }}}}
+	eng, _ := task.NewEngine(task.NewMemStore(), []task.Definition{d}, task.Options{Holder: "A", Lease: 30 * time.Second, StoreTries: 1})
+	ctx := context.Background()
+	tk, _ := eng.Submit(ctx, KindFailover, task.Subject{Type: SubjectType, ID: "s1"}, nil, "tester")
+	if _, err := eng.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := eng.Get(ctx, tk.ID)
+	// a pause with a long detail, as the store holds it
+	if err := eng.SetPausedDetailIf(ctx, tk.ID, p.UpdatedAt, p.Detail, long); err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{Engine: func() *task.Engine { return eng }}
+	if err := s.EndPauseRepetitions(ctx, PausedTask{ID: tk.ID, Detail: long, PausedAt: p.UpdatedAt}, "ended."); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := eng.Get(ctx, tk.ID)
+	if !utf8.ValidString(got.Detail) || len(got.Detail) > 1000 || task.IsTransientPause(got.Detail) {
+		t.Fatalf("%d bytes, valid %v", len(got.Detail), utf8.ValidString(got.Detail))
 	}
 }

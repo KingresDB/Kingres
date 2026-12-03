@@ -43,6 +43,12 @@ An independent review approved the change after fixes. All were made on `ha-paus
 - **Tests (low).** `TestOnlyTheRecordedTransientPauseIsRepeated` takes the pauses from the real runner and from the real answers of `RunPromoteNode` and records them through a real engine; `TestAnOperatorResumeBetweenTheListAndTheResumeIsNotOverridden` is the race with the real runner, engine and memory store (it fails when the resume is made unconditional); also the end of the repetitions in the detail, only accepted repetitions counted, `ResumeAutomatic`, `EndPauseRepetitions`, `AuditPauseRetry`, and the conditional store calls on the memory store. Two tests need a PostgreSQL instance (`TestConditionalResumeOnThePGStore`, `TestPausedTasksReadsThePausedFailoversOnly`) and are skipped on this host (`KINGRES_PG_BIN` is not set); they compile and vet clean but have not run.
 - **Documents.** ADR 0061 says that with the defaults the 30-minute window ends the repetitions first (after 8, at about 27.5 minutes) and describes the conditional resume, the audit resource and the rewritten detail.
 
+A second review of `99a4ff529e` approved it after three more fixes (second commit on `ha-pause-fix`):
+
+- **The alert of the give-up was ended too early (medium).** After the detail was rewritten without the mark, the next look no longer counted the task as live (live was set only for transient details), so `Settled` ended the alert of the give-up while the task was still paused. Every paused task in the list now counts as live; `Settled` runs only when the task is not listed as paused at all. `TestTheEndOfTheRepetitionsIsWrittenIntoTheDetail` now asserts that nothing is settled across six looks after the give-up and that the task id is settled after the operator's resume.
+- **A cut inside a character (low).** `EndPauseRepetitions` cuts the new detail at 1000 bytes and now removes an invalid ending with `strings.ToValidUTF8`, so the database accepts the text (`TestEndPauseRepetitionsKeepsTheDetailValidText`).
+- **File store (low).** `FileStore` wraps the memory store, which has the conditional calls, so it now delegates `ResumeIf` and `SetPausedDetailIf` and saves (`TestConditionalResumeOnTheFileStore`).
+
 ### Core patches
 
 - None.

@@ -116,3 +116,13 @@ func TestConditionalResumeOnThePGStore(t *testing.T) {
 	}
 	conditionalResumeChecks(t, task.NewPGStore(conn), newClock())
 }
+
+// The file store, which wraps the memory store, gives the same answers.
+func TestConditionalResumeOnTheFileStore(t *testing.T) {
+	clk := newClock()
+	st, err := task.OpenFileStore(t.TempDir()+"/tasks.json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conditionalResumeChecks(t, st, clk)
+}

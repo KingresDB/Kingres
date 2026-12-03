@@ -70,7 +70,7 @@ func (s *Service) EndPauseRepetitions(ctx context.Context, t PausedTask, message
 	}
 	nd := EndedDetail(t.Detail, message)
 	if len(nd) > 1000 {
-		nd = nd[:1000]
+		nd = strings.ToValidUTF8(nd[:1000], "") // a cut inside a character would make the text invalid for the database
 	}
 	err := eng.SetPausedDetailIf(ctx, t.ID, t.PausedAt, t.Detail, nd)
 	if errors.Is(err, task.ErrNotPaused) {

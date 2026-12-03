@@ -136,10 +136,11 @@ func (a *PauseRetry) Step(ctx context.Context) ([]int64, error) {
 	var due, ended []PausedTask
 	var endedWhy []string
 	for _, t := range list {
+		// Every paused task is listed as live: a task whose detail was rewritten at the give-up is still paused, and its alert must stay.
+		live[t.ID] = true
 		if !task.IsTransientPause(t.Detail) {
 			continue
 		}
-		live[t.ID] = true
 		st := a.tasks[t.ID]
 		if st == nil {
 			st = &retryState{firstSeen: now, next: now.Add(a.delay(1))}
