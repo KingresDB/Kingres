@@ -7,6 +7,24 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03: 0.3.0 ships without upgrades on Kubernetes; the manual procedure is a test
+
+### What was done
+
+- Recorded the decision of the project owner's coordinator (the fallback R-P21-4 of the design): 0.3.0 ships without phase 19's image variant (G0); there is no console or operator upgrade on Kubernetes in 0.3.0; G0 and the operator's update controller are built together later (0.3.1 or 0.4.0). Written in the design of phase 21 (15.1 and 15.3), the guide (the banner and the "Upgrade" item, with the four steps of the procedure), and the integration plan.
+- Wrote the manual procedure as a test: `kingres/deploy/test/upgrade/test-upgrade.sh NEW_IMAGE` (change the image of the StatefulSet, delete the pods one at a time with the manager leader's server last, after each wait for Ready on the new image, every server live and every standby streaming with a lag under 1 MiB, then `ALTER EXTENSION ... UPDATE` in every database on every primary instance, then the end checks and the absence of the alert `versionMismatch`), with a dump of the cluster status, pods, events, logs and REST state on any failed check; and `run-kind.sh OLD_IMAGE NEW_IMAGE OPERATOR_IMAGE`, which makes a kind cluster, installs the operator, forms three servers on the old image, runs the test and removes the cluster.
+
+### How it was verified
+
+Both scripts were syntax-checked (`bash -n`) only. They were not run: no kind or Docker work was allowed.
+
+### Still open
+
+- Run them on kind with PostgreSQL 18 and 19 (the old image, for example the released 0.2.2 image; the new one, the 0.3.0 build) when a heavy slot is given. Expected snags: the REST fields read by the script (`isManagerLeader` in `/servers`, the path `/tasks` and `/failover` in the dump) and the way the old image's extension versions compare with `pg_available_extensions`; the first run decides.
+- T7 and T35 leave the 0.3.0 gate; the update controller and G0 are open for 0.3.1 or 0.4.0.
+- Decided by recommendation on 2026-12-03, owner may overrule: the test changes the image of the StatefulSet directly, also for an operator cluster (the operator rewrites an object only when its own hash changes), instead of through `spec.version`, because the operator stages a version change and restarts nothing.
+
+---
 ## 2026-12-03: phase 21 reruns after the fix of the server add; ready to land
 
 ### What was done
