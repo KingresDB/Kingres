@@ -33,6 +33,7 @@ Cluster tests (a three-node cluster with standbys, each about 10 to 40 minutes a
 
 None.
 
+---
 ## 2026-12-03: adding a server after a failover failed with KS001 (ks001)
 
 ### What was done
