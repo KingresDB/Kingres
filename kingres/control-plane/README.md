@@ -4060,7 +4060,7 @@ The sharding extension's `kingres.switch_extension_on`/`off`, `update_extension`
 ## Atomic visibility of distributed transactions (phase 8, part 1; not released)
 
 The control-plane side of `kingres/docs/design/phase8-atomic-visibility.md`, built against an interface before the extension exists (increment P8-4, branch `p8-cp`). The seam is `internal/atomicvis` (`Ext`, the SQL contract in `kingres/docs/design/phase8-av-seams.md`); the extension
-side is not built, so nothing here runs in a real cluster yet. The contract is 0.81.0, a placeholder; the migration is 0981, a placeholder. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
+side is not built, so nothing here runs in a real cluster yet. The contract is 0.81.0, a placeholder; the migration is 0982, a placeholder. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
 
 | File | What it holds |
 |---|---|
@@ -4071,7 +4071,7 @@ side is not built, so nothing here runs in a real cluster yet. The contract is 0
 | `internal/atomicvis/service.go`, `ready.go`, `tasks.go` | the request and its refusals (the reasons), the stage rules, the task `atomicVisibility.setMode` |
 | `internal/atomicvis/keeper.go` | the cluster readiness (stored, pushed, acknowledged; a gap is entered only after the acknowledgement), the restore after a gap, the convergence of the nodes, the keeper job, the hook after a promotion |
 | `internal/atomicvis/kill.go`, `alerts.go`, `metrics.go`, `status.go` | the kill switch, the eight alerts, the metrics and their change between passes, the answer of `getAtomicVisibility` |
-| `internal/atomicvis/pgstore.go`, `internal/sysdb/migrations/0981_p8_atomic_visibility.sql` | the state in `kingres_cp` |
+| `internal/atomicvis/pgstore.go`, `internal/sysdb/migrations/0982_p8_atomic_visibility.sql` | the state in `kingres_cp` |
 | `internal/failover/steps.go` (`OnPromoted`) | the hook after a promotion, with what the failover proved |
 | `cmd/kingresd/atomicvis.go` | the wiring: the catalog as the topology, the connections of this server, the internal call, the scheduler job, the failover hook |
 

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// DBState is what kingresd keeps in the system database about the atomic visibility of one database (migration 0981). The mode here is the stage the
+// DBState is what kingresd keeps in the system database about the atomic visibility of one database (migration 0982). The mode here is the stage the
 // last finished task reached; the nodes' own settings are read back and compared, never trusted from here.
 type DBState struct {
 	Database string

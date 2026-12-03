@@ -7,6 +7,21 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p8-cp-int): the migration of atomic visibility is 0982
+
+### What was done
+
+- The two phase 8 lines held the same placeholder, `0981`: the ledger line (`p8-ledger-int`) took it for the notary (`0981_p8_ledger_notary.sql`) after this branch had taken it. Renamed here: `0982_p8_atomic_visibility.sql` (a placeholder, renumbered at the landing like the others), and the comments, the control-plane README, the changelog and the integration plan (rows 34 and 71) follow. The contract revisions stay 0.80.0 (ledger) and 0.81.0 (this line): they differ already. The historic entry of 2026-12-01 below keeps its old number as the record of that day.
+
+### How it was verified
+
+- Host Go, private cache: `go build ./...` and `go vet ./internal/atomicvis/ ./internal/sysdb/`; `go test -short` of `sysdb` and `atomicvis` (the PostgreSQL-backed tests skip). The SQL file is byte-identical; only its name changed. The migration runner orders by name, so 0982 follows 0047 here and will follow 0981 once the lines meet.
+
+### Needs-verification items (owed)
+
+- `TestPGStore` and the migration on PostgreSQL 18 and 19 (as before; the rename does not change what they need).
+
+---
 ## 2026-12-01 (branch p8-cp-int): the control plane of atomic visibility brought up to the 0.2.1 candidate, and the gate made a capability check (R-INT-1)
 
 ### What was done

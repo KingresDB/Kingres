@@ -31,7 +31,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 
 | Thing | Taken on `kingres-18` | Held as a placeholder on another branch | Consequence |
 |---|---|---|---|
-| Migration of the system database | `0001` to `0018`, `0030` to `0036`, `0040` to `0046` (`0046_preload_task_exclusion.sql` is the last) | `p18-anchors`: `0070_ledger_checks.sql`; `p8-cp-int` (the control plane of atomic visibility merged with the 0.2.1 candidate; `p8-cp` still holds `0060_atomic_visibility.sql`): `0981_p8_atomic_visibility.sql`; `p8-ledger`, `p8-notary` and the `p8l-*` branches: `0046_ledger_witness.sql` | `0046` is taken, so the phase 8 file must be renamed before its merge. `0070`, `0060` and `0981` are placeholders and are renamed at merge (phase 18 task 1 takes `0047`) |
+| Migration of the system database | `0001` to `0018`, `0030` to `0036`, `0040` to `0046` (`0046_preload_task_exclusion.sql` is the last) | `p18-anchors`: `0070_ledger_checks.sql`; `p8-cp-int` (the control plane of atomic visibility merged with the 0.2.1 candidate; `p8-cp` still holds `0060_atomic_visibility.sql`): `0982_p8_atomic_visibility.sql` (the ledger line `p8-ledger-int` holds `0980_p8_ledger_witness.sql` and `0981_p8_ledger_notary.sql`, so the two phase 8 lines no longer share a number); `p8-ledger`, `p8-notary` and the `p8l-*` branches: `0046_ledger_witness.sql` | `0046` is taken, so the phase 8 file must be renamed before its merge. `0070`, `0060` and `0981` are placeholders and are renamed at merge (phase 18 task 1 takes `0047`) |
 | Contract revision (`openapi.yaml` `info.version`) | 0.35.0 | `p18-anchors`: 0.37.0 (placeholder); `p19-upgrade` design: 0.38.0 (placeholder); `p8-cp`: 0.36.0; `p8-cp-int` (the control plane of atomic visibility merged with the 0.2.1 candidate): 0.81.0 (a placeholder no other branch holds); `p8-ledger`: 0.35.0 | 0.35.0 is taken; phase 18 task 1 takes 0.36.0; no other branch keeps its number |
 | Exclusion codes (SQLSTATE) | `KX001` to `KX009` | the `p19-upgrade` design names `KX010` and `KX011` | The placeholders `KX-P<phase>-<letter>` of phases 20, 22, 23, 24 are not valid SQLSTATEs (five characters); the real codes are in 2.3 |
 | `kingres_shard` version | 0.10 (`kingres_shard.control`) | phase 8 designs name **0.11** (gate "every node reports 0.11") | the owner decided (R-INT-1, 2026-11-30) that phase 8 **gives the numbers up**: versions are taken in merge order, phase 23 takes 0.11, phase 8 takes the next at its own merge (section 2.3) |
@@ -68,7 +68,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.4.0 | next free (expected 0051) | `NNNN_p22_backup_exclusion` | 22 |
 | 0.4.0 | next free (expected 0052) | `NNNN_p23_clone_snapshot` (five tables, `task_databases`, its function and trigger) | 23 |
 | 0.4.0 | next free (expected 0053) | `NNNN_p24_live_transfer` | 24 |
-| after | next free | phase 8's `0046_ledger_witness` and `0981_p8_atomic_visibility` (was `0060_atomic_visibility`) | 8 |
+| after | next free | phase 8's `0046_ledger_witness` and `0982_p8_atomic_visibility` (was `0060_atomic_visibility`) | 8 |
 
 **Exclusion codes.** A code is `KX` and three digits. The class rule of 3.2 makes `task.IsExclusionCode` accept every such code, once.
 

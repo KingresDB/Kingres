@@ -15,7 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
-// The store in kingres_cp on a real PostgreSQL (the migration 0981 runs too). The test skips without KINGRES_PG_BIN.
+// The store in kingres_cp on a real PostgreSQL (the migration 0982 runs too). The test skips without KINGRES_PG_BIN.
 func TestPGStore(t *testing.T) {
 	in := pgtest.Start(t, nil)
 	ctx := context.Background()
