@@ -304,14 +304,15 @@ func (c *fclock) Clock() Clock { return Clock{Now: c.Now, Sleep: c.Sleep} }
 
 // rig is an engine over a memory store with the definition of the kind and a fake cluster.
 type rig struct {
-	t    *testing.T
-	f    *fake
-	clk  *fclock
-	st   *task.MemStore
-	eng  *task.Engine
-	in   Input
-	ctx  context.Context
-	task task.Task
+	t      *testing.T
+	f      *fake
+	clk    *fclock
+	engClk *fclock
+	st     *task.MemStore
+	eng    *task.Engine
+	in     Input
+	ctx    context.Context
+	task   task.Task
 }
 
 func servers3() []Server {
@@ -336,7 +337,7 @@ func newRig(t *testing.T, f *fake, mod func(*Input)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, f: f, clk: clk, st: st, eng: eng, in: in, ctx: context.Background()}
+	r := &rig{t: t, f: f, clk: clk, engClk: engClk, st: st, eng: eng, in: in, ctx: context.Background()}
 	tk, err := eng.Submit(r.ctx, Kind, task.Subject{Type: SubjectType, ID: SubjectID}, in, "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -345,12 +346,22 @@ func newRig(t *testing.T, f *fake, mod func(*Input)) *rig {
 	return r
 }
 
-// run runs the task once (until it ends or pauses) and returns it as the store has it.
+// run runs the task until it ends or pauses and returns it as the store has it. A wait of the run ends its step with task.Later (the loop of the engine is free meanwhile): this
+// advances the clock of the run by one poll, the clock of the engine by a minute (the shortened lease runs out) and claims the task again, as the polling loop of the engine does.
 func (r *rig) run() task.Task {
 	r.t.Helper()
-	if _, err := r.eng.RunOnce(r.ctx); err != nil {
-		r.t.Fatal(err)
+	for i := 0; i < 20000; i++ {
+		if _, err := r.eng.RunOnce(r.ctx); err != nil {
+			r.t.Fatal(err)
+		}
+		got := r.get()
+		if got.State != task.Running && got.State != task.Pending {
+			return got
+		}
+		_ = r.clk.Sleep(r.ctx, DefaultTiming().Poll)
+		_ = r.engClk.Sleep(r.ctx, time.Minute)
 	}
+	r.t.Fatal("the run did not end")
 	return r.get()
 }
 
