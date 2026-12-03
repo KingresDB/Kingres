@@ -7,6 +7,18 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p16-impl): phase 16, run D (Kerberos logins)
+
+### What was done
+
+- `TestGssLogins` passes on PostgreSQL 18 (19 s) and 19 (23 s). A throw-away MIT KDC in a container (`auth-fixtures.sh kdc-up`, name prefix `kw-p16`) and a second container (`kw-p16-gss18`, `kw-p16-gss19`, an Ubuntu 24.04 with the host network) that holds the test binary, its `kingresd` and the server built with GSSAPI (R5, mounted read-only at its own path): inside it root places the keytab at `/etc/kingres/krb5.keytab` (owner root, group `kingres`, mode 0640), so no root step is needed on the host, and the test runs as the user `kingres`. The test makes a cluster of three servers with a client entry point (the instances have TLS only then), a role `alice` with `externalAuth`, and a rule `hostssl ... gss` with `includeRealm` false and `krbRealm`; `psql` of the installation signs in with a valid ticket (the role is `alice`, the realm dropped), refuses an expired ticket and refuses the same ticket under a rule for another realm.
+- The fixture script was corrected on the way: a `krb5.conf` realm needs its braces on separate lines (a one-line realm made `kinit` look the KDC up in the DNS), the KDC is waited for, and the container names carry a prefix that the caller gives (`KINGRES_FIXTURE_PREFIX`, default `kingres-test`).
+
+### Not covered
+
+- A missing or wrong keytab, and the instance that still starts with the rule when the keytab is wrong (design 7.3, row GSSAPI): not run (the keytab check has unit tests). `hostgssenc` and the three `gssencmode` values: not run.
+
+---
 ## 2026-12-03 (branch p16-impl): phase 16, run C (real LDAP logins)
 
 ### What was done

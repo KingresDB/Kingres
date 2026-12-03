@@ -168,7 +168,9 @@ kdc_up() {
  dns_canonicalize_hostname = false
  udp_preference_limit = 1
 [realms]
- ${REALM} = { kdc = 127.0.0.1:88 }
+ ${REALM} = {
+  kdc = 127.0.0.1:88
+ }
 CONF
     mkdir -p /var/lib/krb5kdc
     kdb5_util create -s -r ${REALM} -P '${master_pw}' >/dev/null
@@ -176,6 +178,7 @@ CONF
     kadmin.local -q 'addprinc -randkey postgres/localhost' >/dev/null
     kadmin.local -q 'ktadd -k /tmp/postgres.keytab postgres/localhost' >/dev/null
     krb5kdc
+    for _ in \$(seq 1 30); do if kadmin.local -q listprincs >/dev/null 2>&1 && (exec 3<>/dev/tcp/127.0.0.1/88) 2>/dev/null; then break; fi; sleep 1; done
     printf '%s\n' '${alice_pw}' | kinit -c /tmp/alice.cc alice >/dev/null
     printf '%s\n' '${alice_pw}' | kinit -l 1s -c /tmp/alice-expired.cc alice >/dev/null
   "
@@ -192,7 +195,9 @@ CONF
  dns_canonicalize_hostname = false
  udp_preference_limit = 1
 [realms]
- ${REALM} = { kdc = 127.0.0.1:${port} }
+ ${REALM} = {
+  kdc = 127.0.0.1:${port}
+ }
 CONF
   {
     echo "KDC_CONTAINER=${name}"

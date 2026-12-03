@@ -82,7 +82,9 @@ func startLdapCluster(t *testing.T, fx ldapFixture) *clustertest.Node {
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(readFile(t, n.DataDir, "pki", "ca.crt"))
 	ldapEntry.port, ldapEntry.pool, ldapEntry.nodes = port, pool, c.Nodes
-	setLdapRC(t, fx["LDAP_CA"], "")
+	if fx["LDAP_CA"] != "" {
+		setLdapRC(t, fx["LDAP_CA"], "")
+	}
 	return n
 }
 

@@ -19,9 +19,8 @@ import (
 // Kerberos logins (phase 16, design 7.3, row "GSSAPI"). They need
 //   - an installation built with GSSAPI (KINGRES_TEST_GSS_BUILD=1) whose psql is the one of that build (KINGRES_PG_BIN),
 //   - the throw-away KDC of kingres/packaging/test/auth-fixtures.sh (`kdc-up DIR`), whose settings file KINGRES_TEST_KDC_ENV names, and
-//   - the keytab that the script wrote, placed by the operator of the run, as root, at /etc/kingres/krb5.keytab (owner root, group of the service user, mode 0640):
-//     the path is fixed on purpose (design 4.2) and kingresd is never a courier for a keytab, so a test cannot place it without root.
-// Without all three, the tests are skipped with a message that says which one is missing.
+//   - the keytab that the script wrote, placed as root at /etc/kingres/krb5.keytab (owner root, group of the service user, mode 0640): the path is fixed on purpose (design
+//     4.2), so the run is made in a container whose root does that (the log of 2026-12-03 in docs/worklog.md has the way), not on the host.
 
 func loadKdcFixture(t *testing.T) map[string]string {
 	t.Helper()
@@ -63,7 +62,7 @@ func psqlGss(t *testing.T, n *clustertest.Node, fx map[string]string, cc, user s
 	defer cancel()
 	// The service principal is postgres/localhost (the keytab has that one name), so the host is "localhost".
 	cmd := exec.CommandContext(ctx, psql, "-w", "-At", "-c", "SELECT current_user", //nolint:gosec // the psql of the installation under test
-		"host=localhost port="+strconv.Itoa(n.PGPort)+" dbname=postgres user="+user+" gssencmode=disable sslmode=require")
+		"host=localhost hostaddr="+n.Host+" port="+strconv.Itoa(ldapEntry.port)+" dbname=postgres user="+user+" gssencmode=disable sslmode=require")
 	cmd.Env = append(os.Environ(), "KRB5_CONFIG="+fx["KDC_KRB5_CONF"], "KRB5CCNAME=FILE:"+cc)
 	out, err := cmd.CombinedOutput()
 	return err == nil && strings.TrimSpace(string(out)) == user, string(out)
@@ -73,9 +72,8 @@ func psqlGss(t *testing.T, n *clustertest.Node, fx map[string]string, cc, user s
 // (includeRealm false with krbRealm); an expired ticket and a rule for another realm are refused.
 func TestGssLogins(t *testing.T) {
 	fx := loadKdcFixture(t)
-	n := clustertest.New(t, 1).Leader()
-	n.Start()
-	n.InitCluster("gss-logins")
+	// A formed cluster of three servers with a client entry point (the instances have TLS only then); no directory, so no ldaprc is written.
+	n := startLdapCluster(t, ldapFixture{})
 	base := n.Expect(200, "GET", "/settings/network-access", nil)["rules"].([]any)
 	n.Expect(201, "POST", "/roles", map[string]any{"name": "alice", "externalAuth": true})
 	rule := func(realm string) map[string]any {
