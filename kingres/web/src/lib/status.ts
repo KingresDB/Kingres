@@ -429,6 +429,8 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateTransferConnection: 'Change a connection to another server',
   deleteTransferConnection: 'Delete a connection to another server',
   testTransferConnection: 'Test a connection to another server',
+  startLiveTransfer: 'Start an outgoing push of a database',
+  abandonLiveTransfer: 'Abandon a live transfer',
   deleteServerGroup: 'Delete a server group',
   createDatabase: 'Create a database',
   updateDatabase: 'Change a database',

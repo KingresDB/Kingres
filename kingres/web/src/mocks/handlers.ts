@@ -2073,6 +2073,76 @@ export function createHandlers(): HttpHandler[] {
       conn.lastTest = { at: new Date().toISOString(), code, serverVersion: out.serverVersion }
       return ok(out)
     },
+    // --- live transfer: the outgoing transfers (0.44.0)
+    listLiveTransfers: (c) => (
+      liveOn(c),
+      ok({ items: [...c.s.liveTransfers].sort((a, b) => b.transferId - a.transferId) })
+    ),
+    getLiveTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t) throw problem('not_found', 'There is no such transfer.')
+      return ok(t)
+    },
+    startLiveTransfer: (c) => {
+      liveOn(c)
+      const b = body<S['LiveTransferStart']>(c)
+      if (b.mode !== 'push')
+        throw validationFailed([
+          {
+            field: '/mode',
+            message: 'pull is not offered by this server',
+            code: 'mode_not_available',
+          },
+        ])
+      const conn = c.s.liveConnections.find((x) => x.connectionId === b.connectionId)
+      if (!conn || conn.purpose !== 'target')
+        throw validationFailed([
+          {
+            field: '/connectionId',
+            message: 'there is no such connection of purpose target',
+            code: 'not_found',
+          },
+        ])
+      if (liveSwitches.blocked || !b.acknowledge.includes('trusted_target'))
+        throw problem(
+          'preflight_failed',
+          'The preflight has a blocker or an acknowledgement that was not given.',
+        )
+      const live = c.s.liveTransfers.some(
+        (x) =>
+          x.databaseName === b.databaseName &&
+          !['finished', 'abandoned', 'failed', 'expired'].includes(x.state),
+      )
+      if (live)
+        throw problem('transfer_in_progress', 'The database already has an active transfer.')
+      const now = new Date().toISOString()
+      const t: S['LiveTransfer'] = {
+        transferId: c.s.nextLiveTransfer++,
+        direction: 'out',
+        mode: 'push',
+        databaseName: b.databaseName,
+        connectionId: b.connectionId,
+        state: 'preparing',
+        stateDetail: null,
+        createdBy: c.s.session?.username ?? 'system',
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: null,
+      }
+      c.s.liveTransfers.push(t)
+      return created(t)
+    },
+    abandonLiveTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t) throw problem('not_found', 'There is no such transfer.')
+      if (['finished', 'abandoned', 'failed', 'expired'].includes(t.state))
+        throw problem('conflict', 'The transfer is already over.')
+      t.state = 'abandoning'
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
+    },
 
     listServerGroups: (c) =>
       ok({

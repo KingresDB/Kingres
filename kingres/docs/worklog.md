@@ -6,6 +6,27 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-03: phase 24, increment 11: the outgoing push over REST (contract, handlers, CLI, console)
+
+### What was done
+
+- Contract 0.44.0 (placeholder) gains four operations in the tag `LiveTransfer` (209 operations, 165 paths), four schemas, the parameter `transferId`, the audit actions `startLiveTransfer` and `abandonLiveTransfer` and the problem codes `preflight_failed` and `preflight_stale`; `check-contract.mjs`, the generated types and operations, `api/README.md`, the README of the control plane and the counts in the tests follow.
+- `internal/livetransfer/outservice.go`: the interface `OutService` and its errors; `internal/httpapi/handlers_livetransfer_out.go`: the four handlers (strict bodies, the mapping of the preflight report to `preflight_failed`, the other errors to their codes), `Deps.LiveOut` (nil: nothing listed, 503 for a start); the list and show are the leader's like the rest of the tag.
+- `kingres-cli live-transfer list`, `show`, `start` (with `--acknowledge` required) and `abandon`; the console panel "Outgoing transfers" on the Settings page, with the mock. Design choice B25.
+
+### How it was verified
+
+- Host Go: `TestOutTransfersWithoutAServiceAreEmptyAndCannotStart`, `TestOutTransferStartValidation`, `TestOutTransferListGetAbandon`, `TestLiveOutErrMapping` (a fake service), the guard sweep over all ten operations, the routing test, the README table test; CLI tests for the five commands and for a start without acknowledgements. Console: 4 new tests, vue-tsc, eslint and prettier; the contract check passes.
+
+### Still open
+
+- The service behind the interface (records, preflight facts, tasks): the next increments. The start's happy path through `s.actor` (needs the role OID of a real system database) is a cluster test, owed.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: phase 24, increment 10: the target side of a push and the level test
 
 ### What was done

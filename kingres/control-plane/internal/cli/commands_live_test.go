@@ -168,3 +168,53 @@ func TestDataAndPasswordCannotShareTheStandardInput(t *testing.T) {
 		t.Errorf("%d %s", code, errs)
 	}
 }
+
+func TestLiveTransferOutgoingCommands(t *testing.T) {
+	cases := []struct {
+		name         string
+		args         []string
+		method, path string
+		body         string
+	}{
+		{"list", []string{"live-transfer", "list"}, "GET", "/api/v1/live-transfers", ""},
+		{"show", []string{"live-transfer", "show", "9"}, "GET", "/api/v1/live-transfers/9", ""},
+		{"start", []string{"live-transfer", "start", "app", "--connection", "4", "--acknowledge", "trusted_target,columnar_order", "--adopt-table", "public.a,public.b", "--preflight-digest", "abc"},
+			"POST", "/api/v1/live-transfers",
+			`{"databaseName":"app","mode":"push","connectionId":4,"acknowledge":["trusted_target","columnar_order"],"adoptTables":["public.a","public.b"],"preflightDigest":"abc"}`},
+		{"abandon", []string{"live-transfer", "abandon", "9", "--yes"}, "POST", "/api/v1/live-transfers/9/abandon", ""},
+		{"abandon with tables", []string{"live-transfer", "abandon", "9", "--yes", "--remove-target-tables", "--drop-untracked-slots", "pg_1_sync_2_3"}, "POST", "/api/v1/live-transfers/9/abandon",
+			`{"removeTargetTables":true,"dropUntrackedSlots":["pg_1_sync_2_3"]}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+				writeJSONBody(w, 200, `{"items":[],"transferId":9,"state":"copying"}`)
+			})
+			e := newEnv(t, f)
+			if code, out, errs := e.run(c.args...); code != ExitOK {
+				t.Fatalf("exit %d\n%s%s", code, out, errs)
+			}
+			r := f.last()
+			if r.Method != c.method || r.Path != c.path {
+				t.Errorf("%s %s, want %s %s", r.Method, r.Path, c.method, c.path)
+			}
+			if c.body == "" {
+				if len(r.Body) != 0 {
+					t.Errorf("unexpected body %s", r.Body)
+				}
+			} else if got, want := string(normJSON(t, r.Body)), string(normJSON(t, []byte(c.body))); got != want {
+				t.Errorf("body\n got %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
+// A start without the acknowledgements is refused before a request is made: the flag is required, and trusted_target is the one that
+// every start has to name.
+func TestLiveTransferStartNeedsTheAcknowledgements(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) { writeJSONBody(w, 200, `{}`) })
+	e := newEnv(t, f)
+	if code, _, _ := e.run("live-transfer", "start", "app", "--connection", "4"); code == ExitOK {
+		t.Error("a start without --acknowledge was sent")
+	}
+}

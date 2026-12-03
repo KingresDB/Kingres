@@ -158,6 +158,8 @@ const (
 	AddressRefused            Code = "address_refused"
 	ConnectionInUse           Code = "connection_in_use"
 	TransferConnectionFailed  Code = "transfer_connection_failed"
+	PreflightFailed           Code = "preflight_failed"
+	PreflightStale            Code = "preflight_stale"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -335,6 +337,8 @@ var specs = map[Code]struct {
 	AddressRefused:                  {422, "The address is refused", "address-refused"},
 	ConnectionInUse:                 {409, "The connection is in use", "connection-in-use"},
 	TransferConnectionFailed:        {422, "The connection to the other server failed", "transfer-connection-failed"},
+	PreflightFailed:                 {422, "The preflight found a blocker", "preflight-failed"},
+	PreflightStale:                  {409, "The preflight is out of date", "preflight-stale"},
 }
 
 // New returns a Problem for the code with the standard status, title and

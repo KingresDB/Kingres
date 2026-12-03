@@ -650,6 +650,18 @@ const entries: Record<ProblemCode, Entry> = {
       'The detail names the first check that failed. The text of the other server is never shown.',
     withDetail: true,
   },
+  preflight_failed: {
+    tone: 'danger',
+    heading: 'The transfer cannot start',
+    message:
+      'The preflight found a blocker or an acknowledgement that was not given. Each item is listed below; nothing was started.',
+    withDetail: true,
+  },
+  preflight_stale: {
+    tone: 'warning',
+    heading: 'The preflight is out of date',
+    message: 'The cluster or the target changed since the report was read. Read the report again.',
+  },
   chain_not_diverged: {
     tone: 'info',
     heading: 'This chain has not diverged',

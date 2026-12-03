@@ -376,6 +376,9 @@ export interface MockState {
   settings: ClusterSettings
   /** The connections of the live transfer (0.44.0) and the next id. */
   liveConnections: S['TransferConnection'][]
+  /** The live transfers (0.44.0) and the next id. */
+  liveTransfers: S['LiveTransfer'][]
+  nextLiveTransfer: number
   nextLiveConnection: number
   /** The server a drain is emptying, null otherwise (the status says trigger drain meanwhile). */
   drain: string | null
@@ -955,6 +958,8 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
       },
     ],
     liveConnections: [],
+    liveTransfers: [],
+    nextLiveTransfer: 1,
     nextLiveConnection: 1,
     settings: {
       defaultReplicaCount: 1,

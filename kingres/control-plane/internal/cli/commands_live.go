@@ -88,3 +88,30 @@ func init() {
 			SendBody: false, Cols: []Col{{Head: "result", Path: "code"}, {Head: "server version", Path: "serverVersion"}, {Head: "checks", Path: "checks"}}},
 	)
 }
+
+var transferArg = ArgSpec{Name: "TRANSFER-ID", Path: "transferId"}
+
+var transferCols = []Col{{Head: "id", Path: "transferId"}, {Head: "database", Path: "databaseName"}, {Head: "direction", Path: "direction"}, {Head: "mode", Path: "mode"},
+	{Head: "state", Path: "state"}, {Head: "detail", Path: "stateDetail"}, {Head: "connection", Path: "connectionId"}, {Head: "created by", Path: "createdBy"}, {Head: "ends", Path: "expiresAt"}}
+
+func init() {
+	specs = append(specs,
+		Spec{Name: "live-transfer list", Short: "the live transfers of the cluster, newest first", Op: "listLiveTransfers", Items: "items", Cols: transferCols},
+		Spec{Name: "live-transfer show", Short: "one live transfer and its state", Op: "getLiveTransfer", Args: []ArgSpec{transferArg}},
+		Spec{Name: "live-transfer start", Short: "start an outgoing push of a database to a saved target connection", Op: "startLiveTransfer",
+			Long: "The preflight runs first. Every open acknowledgement has to be named with --acknowledge, and trusted_target is always one of them: the administrators of the target hold\n" +
+				"the replication login of this cluster and see the text of the subscriptions. A refusal lists each blocker and each acknowledgement that is still open.",
+			Args:  []ArgSpec{{Name: "DATABASE", Body: "databaseName"}},
+			Fixed: map[string]any{"mode": "push"},
+			Flags: []FlagSpec{{Name: "connection", Body: "connectionId", Kind: "int", Help: "the id of a connection of purpose target", Required: true},
+				{Name: "acknowledge", Body: "acknowledge", Kind: "list", Help: "acknowledgements, comma separated; always trusted_target", Required: true},
+				bf("adopt-table", "adoptTables", "list", "tables that exist empty on the target and may be filled, schema.name, comma separated"),
+				bf("preflight-digest", "preflightDigest", "string", "the digest of the report that was read; the start fails if the facts changed since")}},
+		Spec{Name: "live-transfer abandon", Short: "end a live transfer and remove what it made", Op: "abandonLiveTransfer", Args: []ArgSpec{transferArg},
+			Long: "The target is stopped from reconnecting, the slots of the transfer are dropped on every group, the subscriptions on the target are dropped, and then the publications, the role\n" +
+				"and the stored secrets are removed. The tables on the target are left unless --remove-target-tables is given, and then only a table that still carries this transfer's marker is dropped.",
+			Confirm: "abandon the transfer %s",
+			Flags: []FlagSpec{bf("remove-target-tables", "removeTargetTables", "bool", "also drop the tables on the target that carry this transfer's marker"),
+				bf("drop-untracked-slots", "dropUntrackedSlots", "list", "slots of the form of a tablesync slot that no record claims, to be dropped, comma separated")}},
+	)
+}

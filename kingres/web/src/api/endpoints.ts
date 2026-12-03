@@ -189,6 +189,15 @@ export const endpoints = {
     j(
       api.POST('/transfer-connections/{connectionId}/test', { params: { path: { connectionId } } }),
     ),
+  listLiveTransfers: () => j(api.GET('/live-transfers')),
+  startLiveTransfer: (body: S['LiveTransferStart']) => j(api.POST('/live-transfers', { body })),
+  abandonLiveTransfer: (transferId: number, body: S['LiveTransferAbandon']) =>
+    j(
+      api.POST('/live-transfers/{transferId}/abandon', {
+        params: { path: { transferId } },
+        body,
+      }),
+    ),
 
   // --- databases
   listDatabases: () => j(api.GET('/databases')),

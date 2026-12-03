@@ -157,3 +157,39 @@ type ConnectionTest struct {
 		OK   bool   `json:"ok"`
 	} `json:"checks"`
 }
+
+// LiveTransfer is a live transfer of a database (contract 0.44.0).
+type LiveTransfer struct {
+	TransferID   int64      `json:"transferId"`
+	Direction    string     `json:"direction"`
+	Mode         *string    `json:"mode"`
+	DatabaseName string     `json:"databaseName"`
+	ConnectionID *int64     `json:"connectionId"`
+	State        string     `json:"state"`
+	StateDetail  *string    `json:"stateDetail"`
+	CreatedBy    string     `json:"createdBy"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+	ExpiresAt    *time.Time `json:"expiresAt"`
+}
+
+// LiveTransferList is the answer of listLiveTransfers.
+type LiveTransferList struct {
+	Items []LiveTransfer `json:"items"`
+}
+
+// LiveTransferStart is the body of startLiveTransfer.
+type LiveTransferStart struct {
+	DatabaseName    string   `json:"databaseName"`
+	Mode            string   `json:"mode"`
+	ConnectionID    int64    `json:"connectionId"`
+	AdoptTables     []string `json:"adoptTables,omitempty"`
+	Acknowledge     []string `json:"acknowledge"`
+	PreflightDigest string   `json:"preflightDigest,omitempty"`
+}
+
+// LiveTransferAbandon is the body of abandonLiveTransfer.
+type LiveTransferAbandon struct {
+	RemoveTargetTables bool     `json:"removeTargetTables,omitempty"`
+	DropUntrackedSlots []string `json:"dropUntrackedSlots,omitempty"`
+}

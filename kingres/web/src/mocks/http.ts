@@ -169,6 +169,8 @@ const STATUS: Record<ProblemCode, number> = {
   address_refused: 422,
   connection_in_use: 409,
   transfer_connection_failed: 422,
+  preflight_failed: 422,
+  preflight_stale: 409,
   insufficient_disk: 409,
   no_receiving_server: 409,
   replicas_cannot_be_kept: 409,

@@ -1609,6 +1609,111 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /live-transfers:
+    get:
+      operationId: listLiveTransfers
+      summary: List the live transfers
+      description: |
+        Added in 0.44.0 (live transfer, phase 24). The transfers of this cluster, newest first, with their state. Needs `liveTransfer.enabled` (403 `live_transfer_disabled`
+        while it is off) and a request over TLS (403 `insecure_transport`). Not paginated.
+      tags: [LiveTransfer]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The transfers.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransferList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: startLiveTransfer
+      summary: Start an outgoing push of a database
+      description: |
+        Added in 0.44.0. Runs the preflight and, when it has no blocker and every acknowledgement it asks for is named, records the transfer and answers 201 with it; the
+        keeper then prepares the role, the publications and the slots on the groups and the subscriptions on the target. Only the outgoing direction in `push` mode is
+        offered (`pull` is 422 `validation_failed` with the field code `mode_not_available`). `acknowledge` always has to name `trusted_target`: the target's administrators hold the replication login of the
+        cluster and see the subscription text. 422 `preflight_failed` carries the blockers and the open acknowledgements. 409 `preflight_stale`: the facts changed since
+        the digest was read. 409 `transfer_in_progress`: the database already has an active transfer. 503 `service_unavailable` while this build cannot run a transfer.
+        Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferStart' }
+      responses:
+        '201':
+          description: Recorded; the keeper prepares it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/{transferId}:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    get:
+      operationId: getLiveTransfer
+      summary: Get a live transfer
+      description: Added in 0.44.0. One transfer and its state. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The transfer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/{transferId}/abandon:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    post:
+      operationId: abandonLiveTransfer
+      summary: Abandon a live transfer
+      description: |
+        Added in 0.44.0. Ends the transfer and removes what it made, in the order that keeps the groups safe: the target is stopped from reconnecting, every slot of the
+        transfer on every group is dropped, the subscriptions on the target are detached and dropped, and then the publications, the role and the stored secrets are
+        removed. The tables on the target are left unless `removeTargetTables` is true, and then only a table that still carries this transfer's marker is dropped.
+        Answers 200 with the transfer in the state `abandoning`. 409 `conflict`: the transfer is already over. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferAbandon' }
+      responses:
+        '200':
+          description: The transfer, in the state abandoning.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /database-create-options:
     get:
       operationId: getDatabaseCreateOptions
@@ -6946,6 +7051,12 @@ components:
       required: true
       description: The id of a connection to another server.
       schema: { type: integer, format: int64 }
+    TransferId:
+      name: transferId
+      in: path
+      required: true
+      description: The id of a live transfer.
+      schema: { type: integer, format: int64 }
     ExtensionName:
       name: extensionName
       in: path
@@ -7562,7 +7673,7 @@ components:
 
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
 
-        Added in 0.44.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) and `connection_in_use` (an active transfer uses the connection); 422 `credential_seal_unavailable` (a server of the cluster holds no passphrase file, so a secret for another server would be stored in clear there), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster) and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+        Added in 0.44.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) and `preflight_stale` (the facts changed since the digest of the preflight was read); 422 `credential_seal_unavailable` (a server of the cluster holds no passphrase file, so a secret for another server would be stored in clear there), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
 
         Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
 
@@ -7718,6 +7829,8 @@ components:
         - credential_seal_unavailable
         - address_refused
         - connection_in_use
+        - preflight_failed
+        - preflight_stale
         - transfer_connection_failed
     ValidationIssue:
       type: object
@@ -13168,6 +13281,8 @@ components:
         - updateTransferConnection
         - deleteTransferConnection
         - testTransferConnection
+        - startLiveTransfer
+        - abandonLiveTransfer
         - deleteServerGroup
         - createDatabase
         - updateDatabase
@@ -16891,3 +17006,46 @@ components:
             properties:
               name: { type: string }
               ok: { type: boolean }
+    LiveTransfer:
+      type: object
+      description: Added in 0.44.0. A live transfer of a database. `state` is one of the sixteen states of the record; `stateDetail` is a code and never the text of another server.
+      required: [transferId, direction, mode, databaseName, connectionId, state, stateDetail, createdBy, createdAt, updatedAt, expiresAt]
+      properties:
+        transferId: { type: integer, format: int64 }
+        direction: { type: string, enum: [out, in] }
+        mode: { type: [string, 'null'], enum: [push, pull, null], description: Only an outgoing transfer has a mode; `pull` is refused until it is built. }
+        databaseName: { type: string, maxLength: 63 }
+        connectionId: { type: [integer, 'null'], format: int64, description: The target of a push. Null once the connection of an ended transfer was deleted. }
+        state: { type: string, enum: [draft, preflight, ready, preparing, copying, streaming, waiting_target, cutover, finishing, finished, paused, broken, expired, abandoning, abandoned, failed] }
+        stateDetail: { type: [string, 'null'] }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        expiresAt: { type: [string, 'null'], format: date-time, description: The end of the life of the role of an outgoing transfer. }
+    LiveTransferList:
+      type: object
+      description: Added in 0.44.0. The live transfers, newest first.
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/LiveTransfer' }
+    LiveTransferStart:
+      type: object
+      description: Added in 0.44.0. The request that starts an outgoing push. `acknowledge` names the ids of the open items of the preflight (always `trusted_target`, at every start). `preflightDigest`, when given, makes the request fail with 409 `preflight_stale` if the facts changed since the report was read.
+      additionalProperties: false
+      required: [databaseName, mode, connectionId, acknowledge]
+      properties:
+        databaseName: { type: string, maxLength: 63 }
+        mode: { type: string, enum: [push] }
+        connectionId: { type: integer, format: int64, description: A connection of purpose `target`. }
+        adoptTables: { type: array, items: { type: string }, description: 'Tables, as schema.name, that exist empty on the target and may be filled.' }
+        acknowledge: { type: array, items: { type: string } }
+        preflightDigest: { type: string }
+    LiveTransferAbandon:
+      type: object
+      description: Added in 0.44.0. The request that ends a transfer and removes what it made.
+      additionalProperties: false
+      properties:
+        removeTargetTables: { type: boolean, default: false, description: Also drop the tables on the target that still carry the marker of this transfer. }
+        dropUntrackedSlots: { type: array, items: { type: string }, description: Names of slots of the form of a tablesync slot that no record claims, to be dropped. }

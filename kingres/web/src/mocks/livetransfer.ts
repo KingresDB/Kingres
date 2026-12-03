@@ -82,4 +82,4 @@ export function addressRefused(host: string): boolean {
 }
 
 /** What the mock cluster answers to the two questions that decide the switch (tests change them): a passphrase file on every server, and the transfers in an active state. */
-export const liveSwitches = { sealed: true, active: 0 }
+export const liveSwitches = { sealed: true, active: 0, blocked: false }
