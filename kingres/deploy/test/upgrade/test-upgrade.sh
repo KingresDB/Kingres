@@ -121,6 +121,7 @@ standbys_synced() {
             out="$(sql "${p}" "${port}" postgres "select case when pg_is_in_recovery() then 'standby' else (select count(*) filter (where state <> 'streaming')::text || '/' || coalesce(max(pg_wal_lsn_diff(sent_lsn, replay_lsn)),0)::bigint::text from pg_stat_replication) end" 2>/dev/null | head -1)"
             case "${out}" in
                 standby | "") ;;                                  # a standby, or no instance on this port
+                psql:*) [ "${port}" = 5432 ] || continue; return 1 ;;   # a standby of another server's group refuses this server's service credential and a port without an instance refuses the connection; only the instance on 5432 must answer
                 */*) [ "${out%%/*}" = 0 ] && [ "${out##*/}" -le "${MAX_LAG_BYTES}" ] || return 1 ;;
                 *) return 1 ;;
             esac

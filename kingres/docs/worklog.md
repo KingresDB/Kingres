@@ -7,6 +7,46 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-04: the kind reruns on the merged tree and the manual upgrade test
+
+### What was done
+
+- Merged `kingres-18` (`6e08759e73`: ha-reclaim, phase 19, the KS001 fix) into `p21-k8s` (`969c479eee`); conflicts in `cmd/kingresd/internal.go`, `main.go`, the integration plan and this log were resolved keeping both sides. Phase 21 changes no REST contract (no contract, OpenAPI or migration file differs from the merge base), so no number is taken. Host checks: `go build`, `go vet`, `gofmt` clean; all tests of `control-plane` (with `cmd/kingres-cli`), `operator` and `verifier` pass (two timing-sensitive tests of `ledgeranchor` and `staging` failed once under load on Windows and passed on rerun; neither package is touched by the merge).
+- Images built from `969c479eee` with the repository scripts (operator `--binaries-only` plus its Dockerfile; server images by `packaging/docker/build-image.sh`, PostgreSQL 19 on the tree of `kingres-19` with this tree's `kingres/` folder): 221 s for PostgreSQL 18, much longer for 19 while another release build ran. The server image reports `0.2.1` (the version of `meson.build`); the tag `0.3.0` is only a tag.
+- The cluster scenarios (the same script as in the record of 2026-12-03, failure dumps on): PostgreSQL 18 and 19 on Kubernetes 1.37.0, PostgreSQL 18 on 1.35.8.
+- The manual upgrade test (`deploy/test/upgrade/run-kind.sh`) for PostgreSQL 18 and 19 on 1.37.0.
+- Fixed `test-upgrade.sh`: `standbys_synced` treated the error of `psql` on the standby ports 6432 and 6433 as "not in sync". A standby of another server's group refuses this server's service credential, so the start check failed on a healthy cluster. Now only the instance on 5432 must answer; the output of a standby port that refuses is skipped.
+
+### How it was verified
+
+Results (seconds; the table of every step is in `deploy/test/chart/CLUSTER-TEST-RECORD.md`):
+
+| Run | Formation, scale up and down | Node lost: running / done | Vanished server: running / done | After each: scale-up | PDB, finalizer |
+|---|---|---|---|---|---|
+| pg18, 1.37 | pass 66, 42, 66 | 33 / 129 | 33 / 116 | pass 42, 37 | pass, pass |
+| pg19, 1.37 (first run) | pass 95, 43, 35 | 32 / 126 | started 40, **paused**, never done | pass 39; **fail** after the vanished server | **PDB fail**, finalizer pass |
+| pg19, 1.37 (second run) | pass 58, 40, 34 | 33 / 129 | 33 / 131 | pass 37, 40 | pass, pass |
+| pg18, 1.35.8 | pass 59, 42, 36 | 34 / 131 | 34 / 121 | pass 39, 42 | pass, pass |
+
+Every finished failover ended `completedWithWarnings`, nothing paused, no decision asked; the operator log has no promote, fence or failover call.
+
+The manual upgrade test, on 1.37.0 (three servers; the pods are deleted one at a time with the manager leader last; each wait for Ready, every server live, every standby streaming; `ALTER EXTENSION UPDATE` in every database on every primary instance; the end checks):
+
+- Old image 0.2.2, new image the build of this tree (reports 0.2.1): every step passes on PostgreSQL 18 and 19 (the pods 19 to 28 s each) except "no alert `versionMismatch`", which stays raised because the new image is older (0.2.1) than the old one (0.2.2). That is the test's setup, not the procedure.
+- Old image 0.2.1, new image the build of this tree (same version, other revision): 0 failed on PostgreSQL 18 and 19, including the alert check (the extensions are at `kingres_shard` 0.10 and `kingres_ledger` 0.3 in both, so `ALTER EXTENSION UPDATE` reported "already installed"; an extension update with a version step is not exercised until a release changes an extension).
+
+### The open items
+
+- **`Degraded` on 1.35.8: not seen again** (the second run on 1.35.8 passed with the failure dump armed; after the node came back every server was live and the cluster Ready in 7 s). Not explained; no reading of the earlier one exists. Treat as not reproduced.
+- **Late start of the vanished-server failover on pg18, 1.37 (+116 s): gone.** The failover now runs at +33 to +34 s in three of the four vanished-server runs (+40 s in the first pg19 run); ha-reclaim and the connect-timeout fix are the probable reason; the earlier log was lost, so it is not proved.
+- **New, on main and not phase 21: a vanished-server failover on PostgreSQL 19 paused once** (first run). It started at +40 s and paused in "Make the catalog follow" with `promote_incomplete: the node to promote did not become ready within 2m0s: 08001: could not connect to node 6 (kdb-0:6433)`. The promoted instance of kdb-0 was ready at 20:31:26 UTC, but the PostgreSQL logs of kdb-0 show `could not translate host name ... Temporary failure in name resolution` for its own and the paused server's names from 20:31 to 20:35: a CoreDNS replica of kind probably sat on the paused node (the CoreDNS pod was replaced 10 minutes later, at the eviction of the paused node's pods); this is probable, not proved. The failover stayed `paused` after the node and DNS were back (the message says "repeat the request": the automatic failover does not retry by itself), the operator held every scale (`ScaleHeld`), and the PDB stayed at `maxUnavailable` 0. A second run, with the CoreDNS pods moved off the victim node first, passed everything (in that run no CoreDNS pod was on the node, so it did not test the cause). Open for the owner or main: should an automatic failover retry a `promote_incomplete` pause by itself once the cause (here a transient name failure) is gone?
+- Phase 19's update run (T7, T35) and storage classes (T12) stay as in the entry of 2026-12-03.
+
+### Cleanup
+
+Both clusters of each run were removed by name (`kw-p21c`, `kw-p21u`), the images `kw-p21:*` and the two `kindest/node` images by name, `~/kw-p21/run` and `tmp`. No Docker object of another job was touched.
+
+---
 ## 2026-12-03: 0.3.0 ships without upgrades on Kubernetes; the manual procedure is a test
 
 ### What was done

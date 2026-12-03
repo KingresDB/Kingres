@@ -171,3 +171,26 @@ Every failover ended `completedWithWarnings` with nothing paused and no decision
 **T13 and `build-charts.sh`.** `deploy/build-charts.sh --planned` ran the lint of all sets of values, the render tests and kubeconform, packaged both charts and wrote the checksums: exit 0, 224 s. A local `registry:2` on port 59100: both charts pushed with `helm push --plain-http`, pulled back with `helm pull`, the pulled file equal to the pushed one byte for byte (`sha256sum`), and the registry digest the same on push and pull. The registry container and its image were removed. The run against the real Docker Hub stays a manual run before the release.
 
 Cleanup: the three clusters, the images `kingres-p21r:*` and both `kindest/node` images, `~/kw-p21/run` and `~/kw-p21/tmp` were removed by name.
+
+# Reruns on the merged tree (2026-12-04): commit `969c479eee`
+
+Images rebuilt from the merge of `kingres-18` (`6e08759e73`) with the repository scripts; kind v0.33.0, one control plane and three workers, operator mode, the same scenario script as the run of 2026-12-03 with the failure dumps on. Times are seconds.
+
+| Test | pg18, 1.37 | pg19, 1.37 (first) | pg19, 1.37 (second) | pg18, 1.35 |
+|---|---|---|---|---|
+| Formation, operator killed once | pass 66 | pass 95 | pass 58 | pass 59 |
+| Scale-up 3 to 4, operator killed at +8 s | pass 42 | pass 43 | pass 40 | pass 42 |
+| Scale-down 4 to 3 | pass 66 | pass 35 | pass 34 | pass 36 |
+| Lost node: dead at / running at / done at | 22 / 33 / 129 | 32 / 32 / 126 | 33 / 33 / 129 | 23 / 34 / 131 |
+| Node back: Ready | pass 49 | pass 70 | pass 64 | pass 48 |
+| Scale-up after that failover | pass 42 | pass 39 | pass 37 | pass 39 |
+| Scale-down after it | pass 36 | pass 36 | pass 25 | pass 36 |
+| Vanished server: dead at / running at / done at | 33 / 33 / 116 | 360 / 40 / not done (paused) | 33 / 33 / 131 | 34 / 34 / 121 |
+| Node back after it | pass 39 | fail (failover still paused) | pass 61 | pass 7 |
+| Scale-up after the vanished-server failover | pass 37 | fail (`ScaleHeld`) | pass 40 | pass 42 |
+| PDB toggle | pass 120 | fail (`maxUnavailable` stayed 0) | pass 134 | pass 123 |
+| Finalizer | pass 0 to 1 | pass | pass | pass |
+
+The first pg19 run paused the vanished-server failover in "Make the catalog follow" (`promote_incomplete ... could not connect to node 6 (kdb-0:6433)`); the PostgreSQL log of kdb-0 shows name resolution failing for 4 minutes during the pause (probably a CoreDNS replica on the paused node). It stayed paused after the node was back; see the work log of 2026-12-04. The second run moved the CoreDNS pods off the victim node first (none was on it) and passed.
+
+Manual upgrade test (`deploy/test/upgrade/run-kind.sh`, Kubernetes 1.37.0): with the old image 0.2.1 and the new image of this tree, 0 failed on PostgreSQL 18 and 19 (the pods 19 to 23 s each). With the old image 0.2.2 every step passed except the alert `versionMismatch`, which stays raised because the new image of this tree reports 0.2.1.
