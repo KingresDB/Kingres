@@ -15,6 +15,7 @@ import TableWrap from '@/components/TableWrap.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useLedgerNotary } from '@/api/queries'
 import { formatDateTime } from '@/lib/format'
+import { saveTextFile } from '@/lib/download'
 import {
   downText,
   NOTARY_INTRO_TEXT,
@@ -38,6 +39,13 @@ const toggle = useMutation({
       : 'The submission to the notary is off.'
     await client.invalidateQueries({ queryKey: keys.ledgerNotary })
   },
+})
+
+// The trust file with the member notary_policy added by the server (contract 0.80.0: `notaryPolicy`), saved as sent. The member is the operator's
+// statement: the validator set is the one this cluster's notary names, so an auditor who needs protection from the operator takes the set elsewhere.
+const trustWithPolicy = useMutation({
+  mutationFn: () => endpoints.getLedgerTrustFile({ notaryPolicy: true }),
+  onSuccess: (text) => saveTextFile('trust.json', text),
 })
 </script>
 
@@ -126,6 +134,35 @@ const toggle = useMutation({
             <p class="summary-line" data-testid="notary-summary">
               <strong>{{ recordedLine(data) }}</strong>
             </p>
+            <div class="stack" data-testid="notary-trust-file">
+              <div class="row">
+                <button
+                  type="button"
+                  class="btn btn-small"
+                  :disabled="trustWithPolicy.isPending.value"
+                  @click="trustWithPolicy.mutate()"
+                >
+                  Download the trust file with the notary policy
+                </button>
+              </div>
+              <p class="muted">
+                The file pins the validator set that this cluster's own notary names. It is the
+                operator's statement, not a source of first trust: an auditor who needs protection
+                from the operator takes the validator set from a channel of his own.
+              </p>
+              <ProblemNotice
+                v-if="trustWithPolicy.error.value"
+                :error="trustWithPolicy.error.value"
+              />
+              <p
+                v-if="trustWithPolicy.isSuccess.value"
+                class="muted"
+                role="status"
+                data-testid="notary-trust-saved"
+              >
+                The trust file with the notary policy was saved as trust.json.
+              </p>
+            </div>
             <div v-if="data.logs.length === 0" class="empty" data-testid="notary-no-logs">
               <strong>No aggregate log yet</strong>
               <span class="muted">A log is submitted once it has a signed checkpoint.</span>

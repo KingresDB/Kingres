@@ -95,6 +95,28 @@ describe('the tab and its states', () => {
     expect(screen.queryByTestId('notary-log')).not.toBeInTheDocument()
   })
 
+  it('the trust file with the notary policy is a download of the server, with the words that it is not first trust', async () => {
+    const user = userEvent.setup()
+    answer(view())
+    await renderApp('/ledger?tab=notary')
+    const box = await screen.findByTestId('notary-trust-file')
+    expect(box).toHaveTextContent('not a source of first trust')
+    await user.click(
+      within(box).getByRole('button', { name: 'Download the trust file with the notary policy' }),
+    )
+    expect(await screen.findByTestId('notary-trust-saved')).toBeInTheDocument()
+  })
+
+  it('the server adds the member only when asked', async () => {
+    await renderApp('/ledger?tab=notary')
+    await endpoints.updateLedgerNotarySettings({ enabled: true })
+    expect(await endpoints.getLedgerTrustFile()).not.toContain('notary_policy')
+    const withPolicy = JSON.parse(await endpoints.getLedgerTrustFile({ notaryPolicy: true }))
+    expect(withPolicy.notary_policy.validators).toHaveLength(1)
+    expect(withPolicy.notary_policy.independent_of_log_operator).toBe(false)
+    expect(withPolicy.witness_policy).toBeUndefined()
+  })
+
   it('on without a notary node on this server says so and shows no table', async () => {
     answer(view({ configured: false, node: null, nodeCheckedAt: null, logs: [] }))
     await renderApp('/ledger?tab=notary')

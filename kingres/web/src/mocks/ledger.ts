@@ -212,6 +212,20 @@ function trustFile(c: Ctx) {
       { field: 'witnessPolicy', message: 'must be true or false', code: 'type' },
     ])
   if (wp === 'true') file.witness_policy = witnessPolicyOf(c)
+  const np = c.url.searchParams.get('notaryPolicy')
+  if (np !== null && np !== 'true' && np !== 'false')
+    throw validationFailed([
+      { field: 'notaryPolicy', message: 'must be true or false', code: 'type' },
+    ])
+  if (np === 'true')
+    file.notary_policy = {
+      chain_id: 'kingres-notary',
+      validators: [{ pub_key: 'a3nFfmoJUjkoLASBjpYRLz8DpAAbqXpWTCOFKj8epfw=', power: 10 }],
+      pinned_at: '2026-12-03T10:00:00Z',
+      trust_period: '720h0m0s',
+      max_notary_age: '24h0m0s',
+      independent_of_log_operator: false,
+    }
   return {
     status: 200,
     rawJson: `${JSON.stringify(file, null, 2)}\n`,
