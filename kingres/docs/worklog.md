@@ -7,6 +7,21 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03: phase 21 reruns after the fix of the server add; ready to land
+
+### What was done
+
+- Merged `kingres-18` with the fix `42bebf666e` (a server add after a failover) into `p21-k8s` (`7ec7765096`) and rebuilt the operator and both server images from it.
+- Kind runs: PostgreSQL 18 and 19 on Kubernetes 1.37.0, PostgreSQL 18 on 1.35.8. Formation, scale-up and scale-down with the operator killed, loss of a node with automatic failover (running at +33 s, done in 117 to 137 s), the scale-up after the failover (the case of KS001: passes on all three runs in 40 to 42 s), the vanished server (a paused node: the failover starts after 32 to 116 s, done in 116 to 369 s), the scale-up after it, the PDB toggle and the finalizer. All pass; one check on 1.35.8 read `Degraded` with every server live at one instant after the vanished server's node came back and was not looked into (the steps after it passed). The table is in `deploy/test/chart/CLUSTER-TEST-RECORD.md`.
+- `deploy/build-charts.sh` ran (exit 0, 224 s) and T13 passed on a local registry (push, pull, equal bytes).
+- Everything made for the runs was removed by name.
+
+### Still open
+
+- Phase 19's update run (T7, T35) and storage classes (T12, not possible on kind); the run against the real Docker Hub (manual, before the release); `test-guide-kubernetes.sh` (the guide's commands as a test) is not written; kind 1.35 was run with PostgreSQL 18 only; a run on k3d was not repeated.
+- The `Degraded` reading on 1.35.8 above.
+
+---
 ## 2026-12-02: phase 21 merged with the newest main; kind runs of failover and scale-up on branch images (not ready to land: one defect on main and two runs open)
 
 ### What was done
@@ -23,7 +38,7 @@ The commands and counts above; the table with times is in `deploy/test/chart/CLU
 
 ### Still open
 
-- The kind runs on PostgreSQL 19 and the vanished-server case (a paused node) were not made: the WSL service of the machine stopped answering (`E_UNEXPECTED` on every call, after the pg18 runs) and the rules forbid restarting it. The cluster `p21r` with its images `kingres-p21r:*` and the working area `~/kw-p21/run` are still in WSL and must be removed by name when it is back.
+- (Done on 2026-12-03, see the record: PostgreSQL 19, the vanished server, Kubernetes 1.35, PDB, finalizer and T13 all pass after the fix of the server add.)
 - The defect on main above (KS001 on a server add after a failover) was fixed on 2026-12-03 (`42bebf666e`) and merged here; the scale-up after a failover has to be run again.
 - `build-charts.sh` has not been run; the local registry run of T13 (`helm push`, `helm pull`) and `test-guide-kubernetes.sh` are not made; T7 and T35 wait for phase 19; T12 (storage classes) is not possible on kind.
 - Owner questions: none stopped the work. Decided by recommendation on 2026-12-02, owner may overrule: the operator keeps its pin rule unchanged for a half-joined pod (it says `Blocked` and sends nothing) instead of accepting a certificate that chains to the cluster CA, because the cause is a defect of the add on main and a person is told what to do; the alternative is a change of a security rule that is better made after the cause is fixed.

@@ -146,3 +146,28 @@ Offline checks of the merged tree on the host first: `go build` and `go vet` of 
 What the operator did with it: the failed task left the new pod half joined (a server certificate and CA of the cluster on its volume, the state `uninitialized`), which `kingresd` itself describes ("add it again to finish"). The next passes read the first `internal API bootstrap certificate` line of the pod's log (the pin of the unchanged rule) and the certificate that the pod now serves, found them different and, after the two minutes of grace, set the condition `Blocked` `PinMismatch` and sent nothing (the rule worked as designed: the cluster was not changed). A pod restarted on that volume writes no such line at all (`Joining()`), so the log gives none. The way out is to lower `servers`, delete the pod and its volume claim, and try again after the fix on main. The landing run of 2026-12-02 (earlier today) saw the same `PinMismatch` and could not name the cause; this is it.
 
 **Update of 2026-12-03.** The defect above (`KS001` on a server add after a failover) was fixed on the main branch (`42bebf666e`: `add_node` no longer sends the catalog term claim to the node it adds) and merged into this branch. The runs of the scale-up after a failover, PostgreSQL 19, the vanished server, Kubernetes 1.35, the budget disruption and finalizer cases and T13 are repeated after it; their results are not in this record yet.
+
+# Reruns after the fix of the server add (2026-12-03): commit `7ec7765096`
+
+Images rebuilt from that commit with the repository scripts (operator `f5017ad6e100`; the server images for PostgreSQL 18 and 19 on the tree of `kingres-19` with this tree's `kingres/` folder). Kubernetes 1.37.0 (one control plane, three workers) with PostgreSQL 18 and 19, and 1.35.8 with PostgreSQL 18; operator mode; each run makes its own cluster and removes it. Free space on `C:` 291 to 294 GB. Times are seconds. The vanished server is a paused node container (its connections hang, nothing is refused); the lost node is a stopped container.
+
+| Test | pg18, 1.37 | pg19, 1.37 | pg18, 1.35 |
+|---|---|---|---|
+| Formation, operator killed once | pass 60 | pass 55 | pass 68 |
+| Scale-up 3 to 4, operator killed at +8 s | pass 40 | pass 43 | pass 42 |
+| Scale-down 4 to 3 | pass 33 | pass 23 | pass 36 |
+| Lost node, automatic failover: running at / done at | 33 / 137 | 33 / 117 | 33 / 126 |
+| Node back: Ready | pass 66 | pass 45 | pass 68 |
+| Scale-up after that failover (the case of KS001) | **pass 42** | **pass 42** | **pass 40** |
+| Scale-down after it | pass 24 | pass 24 | pass 14 |
+| Vanished server (kdb-2): dead at / failover running at / done at | 32 / 116 / 369 | 31 / 42 / 128 | 42 / 32 / 116 |
+| Node back after it | pass 53 | pass 100 | see below |
+| Scale-up after the vanished-server failover | pass 43 | pass 43 | pass 40 |
+| PDB toggle (a server dead: `maxUnavailable` 0, back to 1) | pass, recovered in 133 | pass, 133 | pass, 134 |
+| Finalizer (the resource deleted) | pass, 1 s | pass, 1 s | pass, 1 s |
+
+Every failover ended `completedWithWarnings` with nothing paused and no decision asked; the operator log has 0 promote, fence or failover calls; `initCluster` and `createRole` once. On 1.35.8 the check after the vanished server read `Degraded` with the three servers `live` and the failover idle right after the node came back (a check at one instant; the scale-up, PDB and finalizer steps after it passed); it was not looked into further, and it did not occur on 1.37 in either major. In 0.2.1 the failover of a vanished server started 14 minutes late; it now starts after 32 to 116 s (the run on pg18 1.37 took 116 s to start, because the calls to the paused server wait for the connect timeout of the fix).
+
+**T13 and `build-charts.sh`.** `deploy/build-charts.sh --planned` ran the lint of all sets of values, the render tests and kubeconform, packaged both charts and wrote the checksums: exit 0, 224 s. A local `registry:2` on port 59100: both charts pushed with `helm push --plain-http`, pulled back with `helm pull`, the pulled file equal to the pushed one byte for byte (`sha256sum`), and the registry digest the same on push and pull. The registry container and its image were removed. The run against the real Docker Hub stays a manual run before the release.
+
+Cleanup: the three clusters, the images `kingres-p21r:*` and both `kindest/node` images, `~/kw-p21/run` and `~/kw-p21/tmp` were removed by name.
