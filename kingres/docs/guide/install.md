@@ -43,7 +43,7 @@ kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUM
     --key <release key> --binary kingres_0.2.3+pg18-1_amd64.deb
 ```
 
-Use a `kingres-verify` built from the source of `kingres-18` at or after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1, 0.2.0, 0.2.1 or 0.2.3. The packages and images themselves are not signed, and there is no apt or dnf repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed; those of 0.1.1, 0.2.0, 0.2.1 and 0.2.3 are.
+Use a `kingres-verify` built from the source of `kingres-18` at or after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1, 0.2.0, 0.2.1, 0.2.2 or 0.2.3. The packages and images themselves are not signed, and there is no apt or dnf repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed; those of 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 are.
 
 The verifier files are signed. Check them with a verifier you already trust (a build of your own, or one from an earlier release) and with the release key printed in [../../verifier/README.md](../../verifier/README.md) and on the wiki page of the verifier, not with a key from the place you downloaded the files:
 
