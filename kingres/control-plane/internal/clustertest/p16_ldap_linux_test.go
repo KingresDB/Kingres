@@ -6,7 +6,7 @@ package clustertest_test
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,9 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 )
 
 // Real logins through a directory server (phase 16, design 7.3, rows "LDAP", "LDAP TLS" and the rotation of the stored bind password). They need two things that
@@ -63,17 +62,50 @@ func (fx ldapFixture) port() int {
 	return p
 }
 
-// loginAs tries to sign in to the instance of node n as user over TLS (the rules here are hostssl rules); it returns the error of the attempt.
-func loginAs(n *clustertest.Node, user, pass string) error {
-	cfg, err := pgx.ParseConfig("")
-	if err != nil {
-		return err
+// ldapEntry is the client entry point of the node under test (a port of its own, TLS to the instance, verified against the CA of the cluster); the test sets it
+// after the formation. The rules here are hostssl rules, so every login goes over TLS.
+var ldapEntry struct {
+	port  int
+	pool  *x509.CertPool
+	nodes []*clustertest.Node
+}
+
+// startLdapCluster forms a cluster of three servers (the instances have TLS only with the certificates of a formed cluster) with a client entry point and the scheduler interval of the tests, and sets ldapEntry.
+func startLdapCluster(t *testing.T, fx ldapFixture) *clustertest.Node {
+	t.Helper()
+	port := pgtest.FreePort(t)
+	t.Cleanup(func() { pgtest.ReleasePorts(port) })
+	c := clustertest.FormEach(t, 3, func(n *clustertest.Node) []string {
+		return []string{"-client-listen", fmt.Sprintf("%s:%d", n.Host, port), "-partition-scheduler-interval", "3s"}
+	}, nil)
+	n := c.Leader()
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(readFile(t, n.DataDir, "pki", "ca.crt"))
+	ldapEntry.port, ldapEntry.pool, ldapEntry.nodes = port, pool, c.Nodes
+	setLdapRC(t, fx["LDAP_CA"], "")
+	return n
+}
+
+// setLdapRC writes the file ldaprc into the data directory of every instance of every server: a backend runs with its data directory as the current directory, and the
+// LDAP library reads the file from there. The instances do not get the environment of the test, so this is how they learn the CA of the directory (a real installation
+// has it in the ldap.conf of the system). extra is further text of the file, for example TLS_REQCERT never.
+func setLdapRC(t *testing.T, ca, extra string) {
+	t.Helper()
+	for _, n := range ldapEntry.nodes {
+		dirs, _ := filepath.Glob(filepath.Join(n.DataDir, "instances", "*", "pgdata"))
+		for _, d := range dirs {
+			if err := os.WriteFile(filepath.Join(d, "ldaprc"), []byte("TLS_CACERT "+ca+"\n"+extra), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	cfg.Host, cfg.Port, cfg.Database, cfg.User, cfg.Password = "127.0.0.1", uint16(n.PGPort), "postgres", user, pass //nolint:gosec // test ports
-	cfg.TLSConfig, cfg.Fallbacks, cfg.ConnectTimeout = &tls.Config{InsecureSkipVerify: true}, nil, 15*time.Second    //nolint:gosec // test: only the way the server checks the client is under test
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+}
+
+// loginAs tries to sign in as user through the entry point of node n over TLS; it returns the error of the attempt.
+func loginAs(n *clustertest.Node, user, pass string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	c, err := pgx.ConnectConfig(ctx, cfg)
+	c, err := viaProxyMode(ctx, n, ldapEntry.port, user, pass, nil, ldapEntry.pool, true)
 	if err != nil {
 		return err
 	}
@@ -99,7 +131,7 @@ func onlyRule(t *testing.T, n *clustertest.Node, base []any, rule map[string]any
 	t.Helper()
 	cur := n.Expect(200, "GET", "/settings/network-access", nil)
 	rules := append([]any{rule}, base...)
-	body := n.Expect(202, "PUT", "/settings/network-access", map[string]any{"revision": cur["revision"], "tlsRequired": cur["tlsRequired"], "rules": rules})
+	body := n.Expect(202, "PUT", "/settings/network-access", map[string]any{"revision": cur["revision"], "tlsRequired": false, "rules": rules})
 	n.WaitTaskDone(clustertest.TaskID(body), 3*time.Minute)
 }
 
@@ -112,12 +144,11 @@ func ldapRule(users []string, opts map[string]any) map[string]any {
 // stored password takes effect at the activation and not before; ldaps to a name that is not in the certificate is refused.
 func TestLdapLogins(t *testing.T) {
 	fx := loadLdapFixture(t)
-	// The libraries of the instance trust the CA of the fixture and nothing else is changed in their configuration.
-	t.Setenv("LDAPTLS_CACERT", fx["LDAP_CA"])
-	n := clustertest.New(t, 1).Leader()
-	n.Extra = []string{"-partition-scheduler-interval", "3s"}
-	n.Start()
-	n.InitCluster("ldap-logins")
+	// The test rotates the password of the service account in the directory: it is put back before and after, so that a rerun on the same directory starts from the
+	// password of the settings file.
+	setDirectoryPassword(t, fx, fx["LDAP_SVC_DN"], fx["LDAP_SVC_PW"])
+	t.Cleanup(func() { setDirectoryPassword(t, fx, fx["LDAP_SVC_DN"], fx["LDAP_SVC_PW"]) })
+	n := startLdapCluster(t, fx)
 	base := n.Expect(200, "GET", "/settings/network-access", nil)["rules"].([]any)
 	for _, name := range []string{"alice", "bob", "ghost", "dup"} {
 		n.Expect(201, "POST", "/roles", map[string]any{"name": name, "externalAuth": true})
@@ -167,7 +198,7 @@ func TestLdapLogins(t *testing.T) {
 	const newPW = "Dir-Svc-Rotated-Secret-91"
 	stageSecretBody(t, n, "dir", secretBodyOf(fx, newPW))
 	mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "after the stage of a new bind password")
-	if out, err := exec.Command("docker", "exec", fx["LDAP_CONTAINER"], "ldappasswd", "-x", "-D", "cn=admin,"+fx["LDAP_BASE"], "-w", fx["LDAP_ADMIN_PW"], "-s", newPW, fx["LDAP_SVC_DN"]).CombinedOutput(); err != nil { //nolint:gosec // the test fixture
+	if out, err := exec.Command("docker", "exec", fx["LDAP_CONTAINER"], "ldappasswd", "-H", "ldapi:///", "-x", "-D", "cn=admin,"+fx["LDAP_BASE"], "-w", fx["LDAP_ADMIN_PW"], "-s", newPW, fx["LDAP_SVC_DN"]).CombinedOutput(); err != nil { //nolint:gosec // the test fixture
 		t.Fatalf("changing the password of the service account in the directory: %v\n%s", err, out)
 	}
 	mustRefuse(t, n, "alice", fx["LDAP_ALICE_PW"], "the directory has the new bind password and the old one is still rendered")
@@ -187,22 +218,14 @@ func TestLdapLogins(t *testing.T) {
 // within the re-check of 60 seconds and raises the alert ldapTlsUnverified; removing the file restores the rule and clears the alert.
 func TestLdapTlsCheckFollowsTheConfiguration(t *testing.T) {
 	fx := loadLdapFixture(t)
-	t.Setenv("LDAPTLS_CACERT", fx["LDAP_CA"])
-	n := clustertest.New(t, 1).Leader()
-	n.Extra = []string{"-partition-scheduler-interval", "3s"}
-	n.Start()
-	n.InitCluster("ldap-tls")
+	n := startLdapCluster(t, fx)
 	base := n.Expect(200, "GET", "/settings/network-access", nil)["rules"].([]any)
 	n.Expect(201, "POST", "/roles", map[string]any{"name": "alice", "externalAuth": true})
 	people := fx["LDAP_PEOPLE"]
 	onlyRule(t, n, base, ldapRule([]string{"alice"}, map[string]any{"servers": []string{fx["LDAP_HOST"]}, "scheme": "ldaps", "port": fx.port(), "prefix": "uid=", "suffix": "," + people}))
 	mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "before the setting")
 
-	rc := filepath.Join(n.DataDir, "instances", "1", "pgdata", "ldaprc")
-	if err := os.WriteFile(rc, []byte("TLS_REQCERT never\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(rc) })
+	setLdapRC(t, fx["LDAP_CA"], "TLS_REQCERT never\n")
 	open := func() bool {
 		for _, a := range items(t, n.Expect(200, "GET", "/alerts?state=open&limit=200", nil)) {
 			if a["kind"] == "ldapTlsUnverified" {
@@ -214,13 +237,16 @@ func TestLdapTlsCheckFollowsTheConfiguration(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Minute)
 	for !open() || loginAs(n, "alice", fx["LDAP_ALICE_PW"]) == nil {
 		if time.Now().After(deadline) {
+			var kinds []string
+			for _, a := range items(t, n.Expect(200, "GET", "/alerts?state=open&limit=200", nil)) {
+				kinds = append(kinds, fmt.Sprint(a["kind"], " ", a["severity"]))
+			}
+			t.Logf("the open alerts: %v; the access file:\n%s", kinds, readFile(t, n.DataDir, "instances", "1", "pgdata", "pg_hba.conf"))
 			t.Fatalf("after ldaprc with TLS_REQCERT never: the alert is open: %v, the login still works: %v\n%s", open(), loginAs(n, "alice", fx["LDAP_ALICE_PW"]) == nil, n.LogTail(3000))
 		}
 		time.Sleep(5 * time.Second)
 	}
-	if err := os.Remove(rc); err != nil {
-		t.Fatal(err)
-	}
+	setLdapRC(t, fx["LDAP_CA"], "")
 	deadline = time.Now().Add(5 * time.Minute)
 	for open() || loginAs(n, "alice", fx["LDAP_ALICE_PW"]) != nil {
 		if time.Now().After(deadline) {
@@ -233,4 +259,12 @@ func TestLdapTlsCheckFollowsTheConfiguration(t *testing.T) {
 // secretBodyOf is the write-only request for the bind account of the fixture.
 func secretBodyOf(fx ldapFixture, password string) map[string]any {
 	return map[string]any{"password": password, "servers": []string{fx["LDAP_HOST"]}, "scheme": "ldaps", "port": fx.port(), "bindDn": fx["LDAP_SVC_DN"], "baseDn": fx["LDAP_PEOPLE"], "acknowledgeClearPassword": true}
+}
+
+// setDirectoryPassword sets the password of an entry of the directory (as the administrator, through the local socket of the container).
+func setDirectoryPassword(t *testing.T, fx ldapFixture, dn, pw string) {
+	t.Helper()
+	if out, err := exec.Command("docker", "exec", fx["LDAP_CONTAINER"], "ldappasswd", "-H", "ldapi:///", "-x", "-D", "cn=admin,"+fx["LDAP_BASE"], "-w", fx["LDAP_ADMIN_PW"], "-s", pw, dn).CombinedOutput(); err != nil { //nolint:gosec // the test fixture
+		t.Fatalf("setting the password of %s in the directory: %v\n%s", dn, err, out)
+	}
 }

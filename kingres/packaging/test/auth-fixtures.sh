@@ -21,6 +21,8 @@ set -euo pipefail
 IMAGE="${UBUNTU_IMAGE:-ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5}"
 BASE_DN="dc=example,dc=org"
 REALM="KINGRES.TEST"
+# The prefix of the container names (a shared machine: a caller gives its own, and `down` removes only a container that carries a prefix of this script).
+PREFIX="${KINGRES_FIXTURE_PREFIX:-kingres-test}"
 
 die() { echo "auth-fixtures.sh: $*" >&2; exit 1; }
 need_dir() { [ -n "${1:-}" ] || die "a directory is needed"; [ ! -e "$1" ] || die "$1 exists; run 'down $1' or give another directory"; }
@@ -51,7 +53,7 @@ ldap_up() {
   openssl x509 -req -in "${dir}/tls/server.csr" -CA "${dir}/tls/ca.pem" -CAkey "${dir}/tls/ca.key" -CAcreateserial -days 2 -extfile "${dir}/tls/san.ext" -out "${dir}/tls/server.pem" >/dev/null 2>&1
   chmod 0644 "${dir}"/tls/*.pem; chmod 0644 "${dir}/tls/server.key"   # the key is a throw-away one and must be readable by the user of slapd in the container
 
-  local name="kingres-test-ldap-$$"
+  local name="${PREFIX}-ldap-$$"
   docker run -d --name "$name" -p 127.0.0.1::636 -v "${dir}/tls:/tls:ro" "$IMAGE" sleep infinity >/dev/null
   echo "$name" >"${dir}/container"
   docker exec "$name" bash -c "
@@ -149,7 +151,7 @@ kdc_up() {
   local dir="$1"
   need_dir "$dir"
   mkdir -p "$dir"; chmod 0700 "$dir"
-  local name="kingres-test-kdc-$$"
+  local name="${PREFIX}-kdc-$$"
   local alice_pw master_pw
   alice_pw="$(rand)"; master_pw="$(rand)"
   docker run -d --name "$name" -p 127.0.0.1::88/tcp "$IMAGE" sleep infinity >/dev/null
@@ -209,7 +211,7 @@ down() {
   local f="${dir}/container" name
   if [ -f "$f" ]; then
     name="$(cat "$f")"
-    case "$name" in kingres-test-ldap-*|kingres-test-kdc-*) docker rm -f "$name" >/dev/null 2>&1 || true ;; *) die "$f does not name a container of this script" ;; esac
+    case "$name" in "${PREFIX}"-ldap-*|"${PREFIX}"-kdc-*) docker rm -f "$name" >/dev/null 2>&1 || true ;; *) die "$f does not name a container of this script" ;; esac
   fi
   rm -rf "$dir"
   echo "removed ${dir}"

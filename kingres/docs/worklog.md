@@ -7,6 +7,19 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p16-impl): phase 16, run C (real LDAP logins)
+
+### What was done
+
+- A throw-away OpenLDAP with TLS (`auth-fixtures.sh ldap-up`, a container named `kw-p16-ldap-...`, the prefix set with `KINGRES_FIXTURE_PREFIX`) and the servers built with LDAP (R5): `TestLdapLogins` and `TestLdapTlsCheckFollowsTheConfiguration` pass on PostgreSQL 18 and 19 (exit 0). `TestLdapLogins` covers the simple bind (login, wrong password, unknown user), the search without a bind DN against a directory that refuses an anonymous search (refused), the stored bind password (login, wrong password, unknown user, a filter that matches two entries), the rotation (the stage changes nothing, the old rendered password fails once the directory has the new one, the activation makes it work) and `ldaps` to a name that the certificate does not carry (refused).
+
+### What C found
+
+- **A real fault, fixed:** the check of the LDAP TLS settings looked for `ldaprc` in `instances/*/data`, a directory that no instance has (the data directory is `pgdata`), so an `ldaprc` with `TLS_REQCERT never` in the data directory of an instance (which the guide and the design name as a source) was never seen: no `ldapTlsUnverified`, no reject, and the logins went on without verification. `cmd/kingresd/hostfacts.go` now reads `instances/*/pgdata` (`instanceDataDirs`); test `TestLdaprcInTheDataDirectoryOfAnInstanceIsSeen` (a mutant that restores `data` fails it); the cluster test `TestLdapTlsCheckFollowsTheConfiguration` shows the alert, the reject and the restore.
+- **A fact for the guide:** the instances are started by `pg_ctl` with a short environment (`PATH`, `LANG`, `LC_ALL`, `HOME`, `LD_LIBRARY_PATH`), so `LDAPTLS_CACERT` of the service does not reach them. The CA of the directory must be in the `ldap.conf` of the system (the guide says so already); the tests give it through an `ldaprc` in each data directory.
+- Test corrections: the instance has TLS only in a formed cluster of three servers with the client entry point, so the login goes through that entry point over TLS; the directory password of the service account is put back at the start and the end of the test (a rerun on the same directory started with the rotated one); `ldappasswd` runs through `ldapi:///`.
+
+---
 ## 2026-12-03 (branch p16-impl): phase 16, the cluster runs R4, R0, R5 and B
 
 ### What was done
