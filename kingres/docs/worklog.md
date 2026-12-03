@@ -7,7 +7,6 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
----
 ## 2026-12-03 (branch p23-impl): merge of kingres-18, the memory-store tests of the exclusion rules, and the heavy tests still owed
 
 Not landed. Placeholders kept: REST contract **0.43.0**, `kingres_shard` **0.11**, migration **0095**, ADR 0054, exclusion codes KX017 to KX019 (see the landing note at the end of the integration plan).
