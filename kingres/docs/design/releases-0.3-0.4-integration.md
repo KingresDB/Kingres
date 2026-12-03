@@ -360,6 +360,15 @@ The four phases run in parallel; the points where one waits are marked.
 
 **If a gate fails.** V4 fails: the incoming direction waits (T-j) with no date and **the outgoing direction ships alone in 0.4.0** (R-P24-3, decided); 0.4.0 is not held and needs no new ADR for it (ADR 0058, second note). S1 fails: the same shipping rule applies, and the owner decides again with the numbers for the incoming direction (several applier processes, or landing method M1 for small databases). T23 fails: phase 22 does not narrow its decision B-b on its own; the empty-cluster destination waits for the owner. G6 fails (T1 or T3): phase 23's design changes (the closure ladder, the probe) before the closure engine is built. G8: phase 17's correctness chaos on the laptop is reduced to what the contract of 5.3 allows; published figures only from rented machines.
 
+### 6.4 Landing checklist of phase 8 (the placeholders that must be renamed before any release)
+
+Every item is a placeholder number that exists only on the branches of phase 8 (`p8-int` holds them all) and must not reach a release as it is:
+
+- the contract revisions **0.80.0** (ledger) and **0.81.0** (atomic visibility, which includes 0.80.0) and `ContractRevision` in `ops/dbexport_build.go`;
+- the migrations **0980**, **0981** and **0982** of the system database;
+- the extension version **0.90** of `kingres_shard`: the files `kingres_shard--0.10--0.90.sql` and `kingres_shard--0.90.sql`, `default_version` of the control file, `KINGRES_SHARD_EXT_VERSION`, the version handshake in the update script, the `Makefile` and `meson.build` lists, the generator `mk-install-script.sh` and the tests that name it. The version is the next free one at the merge (R-INT-1); a release with `0.90` in it is a mistake;
+- the generated files (`operations_gen.go`, `operations.generated.ts`, `schema.d.ts`), regenerated and never merged by hand.
+
 ## 7. Open points for the owner not yet in a design's questions
 
 Decided by the owner on 2026-11-30 (second round) and removed from this list: phase 8 gives the extension numbers up (R-INT-1); 0.3.0 ships the console upgrade with the backup confirmed by the administrator (R-INT-2); a total cap per minute on the barrier (R-INT-3); the stored LDAP password ships in 0.3.0 (R-P16-1); the operator ships without upgrades if phase 19 has not accepted the container requirements, and 0.3.0 is not held (R-P21-4); the outgoing live transfer ships alone if V4 or S1 fail (R-P24-3); 0.4.0 waits for phase 17 within a limit the owner sets (R-P17-2); the choice at switch-on on a shared WAL device (R-P22-3); phase 23's ledger function with the release that calls it (R-P23-2).

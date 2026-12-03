@@ -34,6 +34,7 @@
 #include <time.h>
 
 #include "fmgr.h"
+#include "access/xact.h"
 #include "lib/stringinfo.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -255,9 +256,22 @@ kingres_av_uptime_us(PG_FUNCTION_ARGS)
 static void
 av_alter_system(const char *name, const char *value)
 {
-	AlterSystemStmt *stmt = makeNode(AlterSystemStmt);
-	VariableSetStmt *set = makeNode(VariableSetStmt);
-	A_Const    *arg = makeNode(A_Const);
+	AlterSystemStmt *stmt;
+	VariableSetStmt *set;
+	A_Const    *arg;
+
+	/*
+	 * ALTER SYSTEM cannot be rolled back and PostgreSQL refuses it inside a transaction block; a function cannot tell whether its caller is the top level
+	 * statement, so the block itself is what is refused (the call of kingresd is one statement in autocommit).  A caller that made the change and then
+	 * rolled back would otherwise leave an instance setting changed that its transaction says it did not change.
+	 */
+	if (IsTransactionBlock())
+		ereport(ERROR,
+				(errcode(ERRCODE_ACTIVE_SQL_TRANSACTION),
+				 errmsg("%s cannot run inside a transaction block", name)));
+	stmt = makeNode(AlterSystemStmt);
+	set = makeNode(VariableSetStmt);
+	arg = makeNode(A_Const);
 
 	arg->val.sval.type = T_String;
 	arg->val.sval.sval = pstrdup(value);

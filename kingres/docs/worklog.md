@@ -7,6 +7,21 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p8-int): fixes of the independent review of p8-int (no critical or high finding)
+
+### What was done
+
+- **M1, verifier:** a log that the notary closed no longer passes a check of the current state. `notaryproof.Registered` has `Successor`; `kingres-verify notary check` (and the checkpoint commands) fail for a closed log unless `--successor-proof FILE` verifies the successor against the same pin (its origin is the recorded successor, a later epoch, not itself closed, not equivocating) and the output names it; `--as-of` passes with a note that the successor was not checked. The success output says which block age it accepted.
+- **M2, kingresd:** (a) an open `ledgerNotaryEquivocation` is not closed by switching the notary off or by a pass with no node (log line once); (b) a log the notary closed that the cluster still runs is judged by its head before it is called closed (`diverged` or `ahead`, critical); (c) when the notary reports a log closed, its recorded successor and head (the notary's `/v1/logs` now reports `successor`, `closed_size`, `closed_root`) must equal the cluster's closing statement, else `diverged` and the critical alert instead of forgetting the log; a notary that reports nothing is not believed.
+- **M3, notary:** `restore` asks running validators (`-peer-rpc`) for their latest height and refuses a `-last-height` that is not above it (`-no-peer-check` for a network that is down); `backup` sets mode 0700 on an existing directory.
+- **L4, extension C:** `av_set_kill` and `av_set_window_action` refuse a transaction block (25001; kingresd calls them as one statement in autocommit, so the interface is unchanged). Compiled with -Werror on PostgreSQL 18 and 19 in private copies (removed); the TAP test t/370 gained the case and is not run.
+- **L5, documents:** the verifier README, the notary README (a notary supervised by kingresd is one trust domain with kingresd) and the landing checklist of the integration plan (section 6.4: the 0.90 placeholder and the other placeholders must be renamed before any release).
+
+### How it was verified
+
+Host, no PostgreSQL: new tests that fail without each fix (mutants run for M1, M2a, M2b, M2c): `TestNotaryCheckOfAClosedLogNeedsTheSuccessor`, `TestADisagreementAlertSurvivesTheSwitchOffUntilANotaryPassFindsItFine`, `TestAClosedLogThatIsStillActiveIsJudgedByItsHeadFirst`, `TestAClosingTheNotaryRecordedWithAnotherSuccessorIsShownAndAlerted`, `TestLogsReportWhatTheClosingRecorded`, `TestRestoreIsCheckedAgainstTheLatestHeightOfTheRunningValidators`, `TestBackupIntoAnExistingDirectoryTightensItsMode` (skips on Windows: owed on Linux).
+
+---
 ## 2026-12-03 (branch p8-int): the two phase 8 lines merged
 
 ### What was done
