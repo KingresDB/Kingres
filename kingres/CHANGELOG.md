@@ -13,7 +13,7 @@ Nothing yet.
 
 ## [0.2.3] - YYYY-MM-DD
 
-The third patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0, made from the maintenance branches `kingres-18-0.2` and `kingres-19-0.2` (cut from the tags of 0.2.1; nothing of 0.3.0 is in it). It fixes the failure of adding a server to a cluster that has had a failover. The REST contract and the extension versions are those of 0.2.2 (`kingres_shard` stays at 0.10: the fix is in the C code of the extension only, there is no SQL change).
+The third patch release of the 0.2 line, for PostgreSQL 18.7 and PostgreSQL 19.0, made from the maintenance branches `kingres-18-0.2` and `kingres-19-0.2` at 0.2.2 (the branches were cut from the tags of 0.2.1 and carry 0.2.2; nothing of 0.3.0 is in it). It makes the fixes listed below. The REST contract and the extension versions are those of 0.2.2 (`kingres_shard` stays at 0.10: the KS001 fix is in the C code of the extension only, there is no SQL change).
 
 ### Fixed
 
