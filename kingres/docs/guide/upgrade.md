@@ -4,7 +4,17 @@
 
 Three things change when you upgrade: the package (the programs, including `kingresd` and the console), the extensions in each database (SQL objects), and the cluster's own state in the system database. The package does the first and the third by itself. The second you do by hand.
 
-Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0 and 0.2.1 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021).
+Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0, 0.2.1 and 0.2.2 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021), [0.2.1 to 0.2.2](#from-021-to-022) and [0.2.2 to 0.2.3](#from-022-to-023).
+
+## From 0.2.2 to 0.2.3
+
+0.2.3 is a patch release: no extension has a new version (`kingres_shard` stays at 0.10; the fix is in its C library only), the REST contract is the same as in 0.2.2 (0.37.0), there is no new migration, and nothing has to be done by hand in a database. What the release changes is in the `[0.2.3]` section of the [CHANGELOG](../../CHANGELOG.md).
+
+1. **Upgrade by package or by image, one server at a time.** Replace the package (or the image) of the same major on each server and wait for it to come back (Servers page) before the next one, as in "The package" below. A rolling upgrade is allowed: servers of 0.2.2 and of 0.2.3 work together while it lasts, and the alert `versionMismatch` shows the progress.
+2. **Add a server only after the leader runs 0.2.3.** The fix of the failure of adding a server after a failover (`KS001`) is in the session that the leader opens to the new server, so it takes effect when the leader runs 0.2.3.
+3. **There is no rollback.** Back up first ([operator-guide.md](operator-guide.md), section 7).
+
+When the last server runs 0.2.3, check the alert list (the Alerts page or `GET /api/v1/alerts`) and see that `versionMismatch` is gone.
 
 ## From 0.2.1 to 0.2.2
 

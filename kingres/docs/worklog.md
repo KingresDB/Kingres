@@ -6,6 +6,26 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
+---
+## 2026-12-03 (branch kingres-18-0.2): the preparation of release 0.2.3
+
+### What was done
+
+- Cut the branch `r023-18` from `kingres-18-0.2` and took the fix of the branch `ks001` (the merge into `kingres-18`) onto it: `contrib/kingres_shard/src/node_admin.c` and `node_conn.c` (the session of `kingres.add_node()` to the node being added sends no catalog term claim; `new_node` is set before the remote transaction begins and cleared in `reset_xact_state`), `kingres/control-plane/internal/membership/add.go` (the task error keeps the message of PostgreSQL) with `cleanpg_test.go`, and the cluster tests (`failover_addserver_test.go`, the split of `foPrepare` in `failover_test.go`, `waitStandbysOf` in `standby_test.go`). The code files are those of the main branch.
+- The fix is C only: no SQL file, migration or released version script of any extension changed, and `default_version` of `kingres_shard` stays 0.10, because nothing in the SQL objects of the extension changed (the library is replaced with the package).
+- Version 0.2.3: `kingres_version` in `meson.build`, the `[0.2.3] - YYYY-MM-DD` section of the CHANGELOG (the date is set in the commit that is tagged), the status texts and file names in `README.md`, `kingres/README.md`, the guide (README, install, limitations, operator guide, quickstart, upgrade), the developer documents (releases, getting started, building extensions) and the packaging READMEs. The limitations page marks the `KS001` failure fixed in 0.2.3.
+
+### How it was verified
+
+- Go build and vet of the control plane for linux, gofmt, the unit tests of `internal/membership` that need no PostgreSQL, and the compile of `kingres_shard` against PostgreSQL 18 and 19, without warnings. No cluster test was run for this entry.
+
+### Still open
+
+- The cluster tests `TestAddServer*` and `TestAutomaticFailover*` must run on the 0.2 line on both majors before the release.
+- The date of the release in the CHANGELOG heading and the texts above.
+- A second fix (a failover of the map group that does not finish) may still be added to 0.2.3.
+
+
 ## 2026-12-02 (branch kingres-18-0.2): release 0.2.2 published
 
 ### What was done
