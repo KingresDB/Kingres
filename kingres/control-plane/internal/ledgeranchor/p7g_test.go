@@ -50,7 +50,7 @@ func TestARotationRaisesTheGenerationAndEveryCopyKeepsGenerationAndStamp(t *test
 	if err := os.WriteFile(pf, []byte("a passphrase of this test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sealed, err := NewCredStore(t.TempDir(), pf)
+	sealed, err := NewCredStore(tempDir(t), pf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestARotationRaisesTheGenerationAndEveryCopyKeepsGenerationAndStamp(t *test
 	if strings.Contains(string(first), testSecret) {
 		t.Fatal("the sealed file is not sealed")
 	}
-	second, _ := NewCredStore(t.TempDir(), pf)
+	second, _ := NewCredStore(tempDir(t), pf)
 	second.Iterations, second.MinIterations = 2000, 1000
 	if err := second.Install(tg.ID, "worm", append([]byte(nil), first...)); err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestARotationRaisesTheGenerationAndEveryCopyKeepsGenerationAndStamp(t *test
 	d2 = sd
 	// and it goes back to a plain server unchanged
 	sraw, _ := sealed.Raw(tg.ID)
-	back, _ := NewCredStore(t.TempDir(), "")
+	back, _ := NewCredStore(tempDir(t), "")
 	back.Iterations, back.MinIterations = 2000, 1000
 	if err := back.Install(tg.ID, "worm", sraw); err != nil {
 		// a plain server cannot open a sealed file: the passphrase is not there (this is the unopenable class)
@@ -248,7 +248,7 @@ func TestAFileOfAnEarlierVersionIsReadAsGenerationZeroAndIsOlderThanEveryRotatio
 	if err := os.WriteFile(pf, []byte("a passphrase of this test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cs, err := NewCredStore(t.TempDir(), pf)
+	cs, err := NewCredStore(tempDir(t), pf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestANewerFileThatDoesNotOpenHereIsFinalAtOnce(t *testing.T) {
 	if err := os.WriteFile(pf, []byte("another passphrase\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	other, err := NewCredStore(t.TempDir(), pf)
+	other, err := NewCredStore(tempDir(t), pf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -810,7 +810,7 @@ func TestAWorkerWithoutTheFileOfATargetFetchesItThroughTheGate(t *testing.T) {
 func TestAPassphraseFileThatCannotBeReadIsAMatterOfThisServerAndNotNoHolderHavingTheFile(t *testing.T) {
 	e := newEnv(t)
 	tg := e.addWorm("vault")
-	broken, err := NewCredStore(t.TempDir(), e.dir+"/there-is-no-passphrase-file")
+	broken, err := NewCredStore(tempDir(t), e.dir+"/there-is-no-passphrase-file")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,7 +842,7 @@ func newSealedStore(t *testing.T, dir string) *CredStore {
 	if err := os.WriteFile(pf, []byte("a passphrase of this test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cs, err := NewCredStore(t.TempDir(), pf)
+	cs, err := NewCredStore(tempDir(t), pf)
 	if err != nil {
 		t.Fatal(err)
 	}

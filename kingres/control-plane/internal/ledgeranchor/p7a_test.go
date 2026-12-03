@@ -447,7 +447,7 @@ func TestTheRedactorRemovesTheFormsOfASecretAndShortCredentialsAreRefused(t *tes
 
 func TestTheTextOfACredentialsPathThatFailsSaysWhy(t *testing.T) {
 	e := newEnv(t)
-	p := filepath.Join(t.TempDir(), "creds.json")
+	p := filepath.Join(tempDir(t), "creds.json")
 	if err := writeFileMode(p, mustString(map[string]string{"accessKeyId": testKeyID, "secretAccessKey": testSecret})); err != nil {
 		t.Fatal(err)
 	}

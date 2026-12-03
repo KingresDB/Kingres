@@ -75,7 +75,7 @@ func TestAPlainFileWithAChosenGenerationIsRefusedByAServerThatSealsAndRotationSt
 }
 
 func TestNoJumpOfTheGenerationIsTakenByAnInstall(t *testing.T) {
-	for name, st := range map[string]*CredStore{"plain": newEnv(t).creds, "sealed": newSealedStore(t, t.TempDir())} {
+	for name, st := range map[string]*CredStore{"plain": newEnv(t).creds, "sealed": newSealedStore(t, tempDir(t))} {
 		if _, err := st.Rotate(5, creds2(), 2); err != nil { // generation 3
 			t.Fatal(err)
 		}
