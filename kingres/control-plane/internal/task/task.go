@@ -667,6 +667,56 @@ func (e *Engine) RunNow(ctx context.Context, id int64, secrets map[string]string
 	return e.run(ctx, *t, started, secrets)
 }
 
+// KindFilter limits the tasks that RunOnceKinds may claim: only the tasks whose kind is in Kinds, or, when Exclude is
+// set, only the tasks whose kind is not in Kinds. The filter without Kinds lets everything through, as RunOnce does.
+type KindFilter struct {
+	Kinds   []string
+	Exclude bool
+}
+
+// Matches tells whether a task of the kind may be claimed under the filter.
+func (f KindFilter) Matches(kind string) bool {
+	if len(f.Kinds) == 0 {
+		return true
+	}
+	for _, k := range f.Kinds {
+		if k == kind {
+			return !f.Exclude
+		}
+	}
+	return f.Exclude
+}
+
+// KindClaimStore is implemented by the stores that can claim by kind (all stores of this package). The claim is the
+// one of Claim in every other respect: the lease, the epoch, the guard and the order (oldest first) do not change.
+type KindClaimStore interface {
+	ClaimKinds(ctx context.Context, holder string, lease time.Duration, f KindFilter) (*Task, error)
+}
+
+// RunOnceKinds is RunOnce for the tasks that the filter lets through. It exists so that a second polling loop can
+// serve the tasks that must not wait for a long task of the first one (HACriticalKinds in internal/failover).
+// A store that cannot claim by kind answers with an error.
+func (e *Engine) RunOnceKinds(ctx context.Context, f KindFilter) (bool, error) {
+	if len(f.Kinds) == 0 {
+		return e.RunOnce(ctx)
+	}
+	ks, ok := e.store.(KindClaimStore)
+	if !ok {
+		return false, errors.New("task: the store cannot claim by kind")
+	}
+	if e.gateClosed() {
+		return false, nil
+	}
+	e.claimMu.RLock()
+	started := e.now()
+	t, err := ks.ClaimKinds(ctx, e.holder, e.lease, f)
+	e.claimMu.RUnlock()
+	if err != nil || t == nil {
+		return false, err
+	}
+	return true, e.run(ctx, *t, started, nil)
+}
+
 // RunOnce claims and runs one available task. It reports whether it ran one.
 func (e *Engine) RunOnce(ctx context.Context) (bool, error) {
 	if e.gateClosed() {

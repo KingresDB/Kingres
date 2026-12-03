@@ -128,6 +128,27 @@ func (m *MemStore) Claim(_ context.Context, holder string, lease time.Duration) 
 	return nil, nil
 }
 
+// ClaimKinds implements KindClaimStore.
+func (m *MemStore) ClaimKinds(_ context.Context, holder string, lease time.Duration, f KindFilter) (*Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.clock()
+	if err := m.hook("claim"); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(m.tasks))
+	for id := range m.tasks {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if t := m.tasks[id]; claimable(t, now) && f.Matches(t.Kind) {
+			return m.take(t, holder, now, lease), nil
+		}
+	}
+	return nil, nil
+}
+
 // ClaimID implements Store.
 func (m *MemStore) ClaimID(_ context.Context, id int64, holder string, lease time.Duration) (*Task, error) {
 	m.mu.Lock()
