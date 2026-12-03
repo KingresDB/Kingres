@@ -2,6 +2,7 @@
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 
 kingres_shard_sources = files(
+  'src/atomic_vis.c',
   'src/batch_sender.c',
   'src/bucket_move.c',
   'src/catalog.c',
@@ -78,6 +79,8 @@ install_data(
   'kingres_shard--0.9.sql',
   'kingres_shard--0.9--0.10.sql',
   'kingres_shard--0.10.sql',
+  'kingres_shard--0.10--0.90.sql',
+  'kingres_shard--0.90.sql',
   kwargs: contrib_data_args,
 )
 
@@ -88,6 +91,7 @@ tests += {
   'regress': {
     'sql': [
       'version',
+      'av_interface',
       'catalog',
       'ext_registry',
       'bucket_for',
@@ -396,6 +400,7 @@ tests += {
       't/364_write_local_target.pl',
       't/365_repartition_choice.pl',
       't/366_routing_types.pl',
+      't/370_av_interface.pl',
     ],
   },
 }

@@ -210,6 +210,8 @@ own system database (`kingres_cp.av_database`) and reads it back from every node
 
 ## 6. What the extension side must still build (P8-1 and later)
 
+**Status (2026-12-03):** the objects, the settings, the clock, the settings hash, `av_node_status`, `av_metrics`, `av_prepared`, the setters, the readiness and cluster state and the gap of rule 9 are built as P8-1 part 1 (design section 20, placeholder version 0.90, `contrib/kingres_shard`); the mode is locked at `off` until the recording exists. What is below and not in that list is still to build.
+
 The eight functions of section 2 with the columns, types and properties above (and the four tables of section 1.1: the control plane refuses a primary that lacks any of them, so what is not built is not guessed at by a version); the gap of rule 9 in the update and downgrade scripts; the tables `av_state` and `av_cluster` (the single-row `av_cluster` with the three columns and the note, and the
 rule of the version); the settings `atomic_visibility`, `atomic_visibility_scope`, `atomic_visibility_kill`, `dtx_window`, `dtx_window_action`, `av_slop`, `av_wait_timeout`, `av_max_rounds`,
 `av_young_wait`, `dtx_member_retention`, `dtx_member_max_rows`, `av_max_parts` with the defaults and bounds of `internal/atomicvis/settings.go` (the control plane refuses settings outside them);

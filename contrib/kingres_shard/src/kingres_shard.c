@@ -67,6 +67,7 @@
 #include "row_router.h"
 #include "schema_ddl.h"
 #include "utility.h"
+#include "atomic_vis.h"
 
 PG_MODULE_MAGIC_EXT(
 					.name = "kingres_shard",
@@ -162,6 +163,9 @@ _PG_init(void)
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("kingres_shard must be loaded via shared_preload_libraries")));
+
+	/* atomic visibility (phase 8): the settings of its interface and the boot id */
+	kingres_shard_av_init();
 
 	DefineCustomIntVariable("kingres_shard.default_bucket_count",
 							"Number of buckets of a new colocation group.",

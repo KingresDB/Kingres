@@ -55,4 +55,14 @@ ok(index($s09, $stale) >= 0, 'the released 0.9 script keeps its text (it never c
 is(index($s10, $stale), -1, 'the 0.10 script does not say that nothing sets partition_method');
 ok(index($s10, 'It is set when a table that the user') >= 0, '... it says when the column is set');
 
+
+# the install script of 0.90 (a placeholder number of phase 8) is the 0.10 install script with the 0.10--0.90 upgrade script appended
+my $out90 = "$tmp/kingres_shard--0.90.sql";
+local $ENV{KS_INSTALL_SCRIPT_OUT_090} = $out90;
+$rc = system('sh', "$dir/mk-install-script.sh");
+is($rc, 0, 'mk-install-script.sh runs again for 0.90');
+is(compare($out90, "$dir/kingres_shard--0.90.sql"), 0,
+	'kingres_shard--0.90.sql is what mk-install-script.sh generates (run it in contrib/kingres_shard and commit the result)')
+  or diag("diff -u $dir/kingres_shard--0.90.sql $out90");
+
 done_testing();
