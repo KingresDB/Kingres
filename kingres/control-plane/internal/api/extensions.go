@@ -18,7 +18,7 @@ type ExtensionConflict struct {
 	Text    string `json:"text"`
 }
 
-// OtherExtensionConflict is a conflict or overlap between two extensions of the registry, said from one side (contract 0.45.0).
+// OtherExtensionConflict is a conflict or overlap between two extensions of the registry, said from one side (contract 0.38.0).
 type OtherExtensionConflict struct {
 	Name string `json:"name"`
 	Text string `json:"text"`

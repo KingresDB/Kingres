@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// What an extension is, in words (contract 0.45.0): the description from the registry, collapsed under the summary and opened by a
+// What an extension is, in words (contract 0.38.0): the description from the registry, collapsed under the summary and opened by a
 // button, and the conflicts with other extensions of the registry as warning lines that name the other extension. A conflict whose
 // other extension is installed in the same database is not drawn here: the Extensions tab shows it before the switch
 // (ExtensionInstalledConflicts). The texts come from the registry; they go through SafeName.

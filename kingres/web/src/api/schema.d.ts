@@ -7727,9 +7727,9 @@ export interface components {
             name: components["schemas"]["ExtensionName"];
             /** @description One line for the console. */
             summary: string;
-            /** @description Added in 0.45.0. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
+            /** @description Added in 0.38.0. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
             description: string;
-            /** @description Added in 0.45.0. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
+            /** @description Added in 0.38.0. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
             extensionConflicts: components["schemas"]["OtherExtensionConflict"][];
             status: components["schemas"]["ExtensionStatus"];
             classes: components["schemas"]["ExtensionClass"][];
@@ -7785,7 +7785,7 @@ export interface components {
             /** @description What happens to the feature while the extension is on. */
             text: string;
         };
-        /** @description Added in 0.45.0. A conflict or overlap between two extensions of the registry, said from one side. */
+        /** @description Added in 0.38.0. A conflict or overlap between two extensions of the registry, said from one side. */
         OtherExtensionConflict: {
             name: components["schemas"]["ExtensionName"];
             /** @description How the other extension conflicts or overlaps with this one. */
@@ -7909,9 +7909,9 @@ export interface components {
         DatabaseExtensionCatalogueEntry: {
             name: components["schemas"]["ExtensionName"];
             summary: string;
-            /** @description Added in 0.45.0. As in `ExtensionCatalogEntry`. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
+            /** @description Added in 0.38.0. As in `ExtensionCatalogEntry`. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
             description: string;
-            /** @description Added in 0.45.0. As in `ExtensionCatalogEntry`. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
+            /** @description Added in 0.38.0. As in `ExtensionCatalogEntry`. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
             extensionConflicts: components["schemas"]["OtherExtensionConflict"][];
             status: components["schemas"]["ExtensionStatus"];
             /** @description Why the entry is refused or only local, as in ExtensionCatalogEntry; null for a supported one. A console shows it next to the disabled switch of a refused entry. */

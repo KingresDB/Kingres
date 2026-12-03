@@ -11,7 +11,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### What was done
 
-- Merged the newest `kingres-18` (e471c2c529) into `ext-descriptions`; no conflicts. The branch holds descriptions and conflicts of the registry (contract 0.45.0, a placeholder that the coordinator renumbers at landing) and no new extension: the list of extensions itself still needs the owner's approval, and nothing was added to the registry or to a package.
+- Merged the newest `kingres-18` (e471c2c529) into `ext-descriptions`; no conflicts. The branch holds descriptions and conflicts of the registry (contract 0.38.0 since 2026-12-03, the next free number on main; it was the placeholder 0.45.0) and no new extension: the list of extensions itself still needs the owner's approval, and nothing was added to the registry or to a package.
 - The `kingres-cli` part was checked and is complete: `extension show` prints the description and the conflicts (`render_ext.go`, `commands_ext.go`, tests in `render_ext_test.go`), the CLI README table names it, and this commit adds the same words to the operator guide.
 
 ### How it was verified

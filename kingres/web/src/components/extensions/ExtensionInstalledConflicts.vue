@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The conflicts of an extension with an extension that is already installed in the same database (contract 0.45.0). They are
+// The conflicts of an extension with an extension that is already installed in the same database (contract 0.38.0). They are
 // shown in full, in the warning colour, before the switch: adding this extension next to the installed one is what they warn
 // about. They do not disable the switch; the server stays the guard.
 import { computed } from 'vue'

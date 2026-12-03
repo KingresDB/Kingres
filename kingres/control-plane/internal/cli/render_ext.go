@@ -11,7 +11,7 @@ import (
 )
 
 // renderExtension prints one entry of the registry (extension show): the fields as every detail view prints them, then the description as wrapped text and the
-// conflicts with other extensions of the registry, one line each (contract 0.45.0). The texts come from the registry; control characters are removed as everywhere.
+// conflicts with other extensions of the registry, one line each (contract 0.38.0). The texts come from the registry; control characters are removed as everywhere.
 func renderExtension(w io.Writer, obj map[string]any) {
 	rest := make(map[string]any, len(obj))
 	for k, v := range obj {

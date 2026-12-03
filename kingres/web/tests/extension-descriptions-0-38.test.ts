@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The descriptions of the extensions and the conflicts between them (contract 0.45.0): the catalogue and the Extensions tab of a database show
+// The descriptions of the extensions and the conflicts between them (contract 0.38.0): the catalogue and the Extensions tab of a database show
 // the description collapsed under the summary, a warning line that names the other extension, and, when the other extension is installed in the
 // same database, the warning in full before the switch. A database whose sharding is off says that extensions need sharding, with a button that
 // opens its edit dialog.

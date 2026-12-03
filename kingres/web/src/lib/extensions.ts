@@ -328,7 +328,7 @@ export function countByKind(
   return out
 }
 
-/** The conflicts of an extension with other extensions of the registry (contract 0.45.0), split by whether the other one is installed in this database. */
+/** The conflicts of an extension with other extensions of the registry (contract 0.38.0), split by whether the other one is installed in this database. */
 export interface ConflictSplit {
   /** The other extension is installed in the same database: the warning is shown before the switch. */
   installed: OtherExtensionConflict[]
