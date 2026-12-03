@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/jackc/pgx/v5"
 )
 
 // standbyRow is a row of kingres_cp.standby, and standbyTask a task of a kind standby.*, as the capture of a run that does not end shows them.
@@ -178,6 +179,66 @@ func dumpFailoverState(t *testing.T, c *clustertest.Cluster) {
 			cancel()
 			done = true
 		}
+	}
+	// what every instance that a live node lists is doing: the sessions of every database and the lock waits (a call that waits on a peer shows here as a session that is not idle)
+	all := map[int]string{}
+	for _, nd := range c.Nodes {
+		_, topo := nd.Do("GET", "/replication/topology", nil, nil)
+		groups, _ := topo["groups"].([]any)
+		for _, g := range groups {
+			gm, _ := g.(map[string]any)
+			list := []any{gm["primary"]}
+			if sb, ok := gm["standbys"].([]any); ok {
+				list = append(list, sb...)
+			}
+			for _, e := range list {
+				em, _ := e.(map[string]any)
+				if p, ok := em["port"].(float64); ok {
+					all[int(p)] = fmt.Sprint("group ", gm["id"], " ", em["role"], " on ", em["serverId"], " ", em["state"])
+				}
+			}
+		}
+	}
+	for port, what := range all {
+		var db *pgx.Conn
+		for _, nd := range c.Nodes {
+			pw, err := os.ReadFile(filepath.Join(nd.DataDir, "service-credentials"))
+			if err != nil {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			d, err := nd.PGAt(ctx, port, "kingresd", strings.TrimSpace(string(pw)), "postgres")
+			cancel()
+			if err == nil {
+				db = d
+				break
+			}
+		}
+		if db == nil {
+			fmt.Fprintf(&out, "---- activity of port %d (%s): no connection\n", port, what)
+			continue
+		}
+		fmt.Fprintf(&out, "---- activity of port %d (%s)\n", port, what)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		for _, q := range []struct{ name, sql string }{
+			{"sessions", `SELECT to_jsonb(a)::text FROM (SELECT pid, datname, usename, application_name, backend_type, state, wait_event_type, wait_event, query_start, xact_start, left(query, 200) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type IN ('client backend', 'walsender', 'background worker') ORDER BY query_start) a`},
+			{"lock waits", `SELECT to_jsonb(l)::text FROM pg_locks l WHERE NOT granted`},
+		} {
+			rs, err := db.Query(ctx, q.sql)
+			if err != nil {
+				fmt.Fprintf(&out, "%s: %v\n", q.name, err)
+				continue
+			}
+			for rs.Next() {
+				var s string
+				if rs.Scan(&s) == nil {
+					fmt.Fprintf(&out, "%s: %s\n", q.name, s)
+				}
+			}
+			rs.Close()
+		}
+		cancel()
+		_ = db.Close(context.Background())
 	}
 	t.Logf("the failover state:\n%s", out.String())
 	for _, nd := range c.Nodes {
