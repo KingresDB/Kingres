@@ -26,6 +26,7 @@ Everything in the tree exists; `kingres-cli` is `control-plane/cmd/kingres-cli` 
     control-plane/                 Go module: kingresd, kingres-watchdog and kingres-cli
       cmd/                           One subdirectory per executable (main packages only)
       internal/                      All other Go packages (agent, manager, router, task engine, REST handlers)
+        bench/                          Phase 17: workload definitions, run descriptor, statistics, safety limits, run plan and report (no run needed; produces no figure by itself)
     web/                           Vue 3 and TypeScript panel
     verifier/                      Standalone ledger verifier (does not trust the database)
     packaging/                     deb, Docker image, systemd unit, release script for the kingres package

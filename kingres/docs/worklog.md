@@ -7,6 +7,36 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p17-impl): phase 17, increment 1: workloads, descriptor, statistics, comparison
+
+### What was done
+
+- Started the build of the parts of phase 17 that need no run, on branch `p17-impl` from `kingres-18`. The design ([benchmark-chaos-phase17.md](design/benchmark-chaos-phase17.md)) was read in full for sections 4, 5.3, 7, 8, 12, 14, 17 and 19; it is complete enough to build from, so no design text was added. Nothing was run: no benchmark, no chaos, no PostgreSQL, no cluster test.
+- New package `control-plane/internal/bench`: `workload.go` (the registry of W1 to W13 with systems, sizes, runner and what is measured; the sizes of decision P17-B4; the windows of design 8.0; the rule that a write window holds at least two timed checkpoints on every instance; the open-loop rates taken from the lowest closed-loop maximum of the comparison set), `stats.go` (median, minimum, maximum and spread; nearest-rank percentiles, taken per repetition and never pooled; the verdict of H2 and H6 with the factor of three and the "not qualified" outcome), `descriptor.go` (`run.json` of design 7.2, the list of missing fields of H1 and H3, the rule that Tier 0 and client-bound figures are never publishable), `compare.go` (the comparability key of design 14.3 with one declared variable, the digest check of H8).
+- `docs/dev/repository-layout.md` lists the new package (the design asks for it when the first directory is created).
+
+### How it was verified
+
+- `go build`, `go vet` and `go test -count=1` of `internal/bench` on the host (no PostgreSQL, synthetic inputs only): pass. Tests cover the registry, the two sizes of B4, W8 by the Go driver, no S5 in the first campaign, the windows, the checkpoint rule, the open-loop rates, the statistics, the verdicts with separate, touching and overlapping ranges, each missing field, each component of the comparability key, the declared variable and the digest mismatch.
+
+### Needs-verification items
+
+- None of section 21.3 was closed; they need the build machine or a rig.
+
+### Decisions and deviations
+
+- The key of a comparison also holds the rig tier and the measured duration (design 14.3 names the duration and the tier is part of the key by 5.3 rule 4).
+- To be confirmed by the owner: none.
+
+### Still open
+
+- Increment 2: safety limits, run plan, report generator. Increment 3: chaos fault catalogue and scheduler.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: adding a server after a failover failed with KS001 (ks001)
 
 ### What was done
