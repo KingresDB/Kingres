@@ -147,7 +147,8 @@ func dumpFailoverState(t *testing.T, c *clustertest.Cluster) {
 			for _, q := range []struct{ name, sql string }{
 				{"failover_run", `SELECT to_jsonb(r)::text FROM kingres_cp.failover_run r ORDER BY task_id`},
 				{"failover_group", `SELECT to_jsonb(g)::text FROM kingres_cp.failover_group g ORDER BY task_id`},
-t			{"failover_event", `SELECT to_jsonb(e)::text FROM kingres_cp.failover_event e ORDER BY task_id, 1`},				{"standby rows", `SELECT to_jsonb(s)::text FROM kingres_cp.standby s ORDER BY group_id, standby_id`},
+				{"failover_event", "SELECT to_jsonb(e)::text FROM kingres_cp.failover_event e ORDER BY task_id"},
+				{"standby rows", "SELECT to_jsonb(s)::text FROM kingres_cp.standby s ORDER BY group_id, standby_id"},
 				{"task failover/standby/switchover", `SELECT to_jsonb(k)::text FROM kingres_cp.task k WHERE kind LIKE '%failover%' OR kind LIKE 'standby%' OR kind LIKE 'switchover%' OR kind = 'cluster.upgrade' OR id IN (SELECT task_id FROM kingres_cp.failover_run) ORDER BY id`},
 			} {
 				rs, err := db.Query(ctx, q.sql)
