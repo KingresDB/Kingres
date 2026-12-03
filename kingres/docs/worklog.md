@@ -7,6 +7,35 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-04 (branch ha-pause-retry): a failover that paused for a connection is repeated by the leader (ADR 0061)
+
+### What was done
+
+- Investigation of the kind finding of phase 21 (a node vanished, name resolution failed for about 4 minutes, the failover paused in "Make the catalog follow" with `promote_incomplete` and stayed paused). The pause comes from `promoteNodePastPromotion` and `targetsPause` in `internal/failover/steps.go` (the loop `RunPromoteNode` in `promote.go` ends its `WaitBound` with `promote_incomplete`; the task is paused with a `PauseError` and the alert `failoverBlocked`). Catalog reads that stay unavailable pause in `readPause` (`catalogwait.go`). Nothing resumed a paused failover task: `failover.Auto` only starts tasks and waits while one is unfinished, and the engine claims only pending tasks and expired leases. The operator's resume is the repeated request (`Service.start` then `Service.resume`: paused to pending and the options replaced in one transaction) or `Engine.Resume`; the step runs again from its start, and it is idempotent (`kingres.promote_node` answers "already").
+- ADR 0061 (next free number on `kingres-18` and `p20-impl`, which have 0060 as the highest; no branch has 0061) decides: only a pause whose cause is a connection is repeated, by the leader only, with a bounded backoff (30 s, doubling up to 5 minutes), at most 12 times or 30 minutes, with an audit event per repetition and a changed alert text when it gives up; the operator's resume works at any time; no REST change.
+- Code: `task.PauseError.Transient`, `task.TransientPausePrefix` and `task.IsTransientPause` (the engine writes the prefix into the detail); `targetsPause` and `readPause` mark the pause when `transientCause` or `catalogUnavailable` says it is a connection; the loop `failover.PauseRetry` (`pauseretry.go`), the service methods `PausedTasks` and `ResumeAutomatic` (`service_pauseretry.go`), the ports and wiring in `cmd/kingresd/pauseretry.go` and `main.go` (next to the automatic failover). The audit event is `autoFailover` with details; the alert text of `failoverBlocked` is changed in place.
+- Documents: ADR 0061 and its index row, the limitations page, the operator guide (section 6), the CHANGELOG `[Unreleased]`.
+
+### How it was verified
+
+- In `kingres/control-plane`, with a private GOCACHE: `go build ./...`, `go vet ./...` and `gofmt -l .` are clean. `go test -count=1 ./internal/failover/... ./internal/task/...`: ok; in `internal/failover` and `internal/task` 255 top-level tests pass, none fails. `go test ./cmd/kingresd/`: ok.
+- New tests (9): the backoff and its audit (`TestAPausedTaskIsRepeatedWithABoundedBackoff`), the end after 12 tries and after the window, an ordinary pause is never repeated, only the leader repeats, the operator wins the race, repeated pauses share one bound, the classification `transientCause` (ten rows), and in `internal/task` that the engine marks a transient pause and not an ordinary one and that the operator's resume works for both. Two existing tests of `catalogwait_test.go` now also check that an unavailable instance is a transient pause and a permission error is not.
+- Not run: any Docker, kind or WSL cluster test (both heavy slots were in use).
+
+### Decisions and deviations
+
+- The audit event reuses the action `autoFailover` and the alert reuses `failoverBlocked`: both are enumerated in the REST contract, whose numbers are coordinated. If a distinct action or alert kind is wanted, that is a contract change and needs kingres-cli.
+- The count is in memory (a new leader starts again); stored on purpose in no table.
+
+### Still open
+
+- Proof on a cluster. Proposed test: a fault point that makes the connections to one node (or the name of one server) fail while the step "Make the catalog follow" runs, held longer than `WaitBound` and shorter than 30 minutes, then lifted; the task must be paused with the prefix `[repeated automatically]`, resumed by the leader without a request, and end `done`, with an audit event per repetition and the alert cleared. A second run holds the fault past 30 minutes (or sets the bounds low) and checks that the alert text says the repetitions ended and that the operator's request still finishes the task.
+- The map group failover and the other task kinds are not covered (ADR 0061, consequences).
+
+### Core patches
+
+- None.
+---
 ## 2026-12-04: release 0.2.3 recorded on the main branch
 
 ### What was done
