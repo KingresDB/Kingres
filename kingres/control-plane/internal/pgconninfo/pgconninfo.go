@@ -24,6 +24,7 @@ var allowed = map[string]bool{
 	"host": true, "port": true, "dbname": true, "user": true, "password": true,
 	"sslmode": true, "sslcert": true, "sslkey": true, "sslrootcert": true, "sslcrl": true,
 	"connect_timeout": true, "application_name": true, "channel_binding": true,
+	"target_session_attrs": true,
 }
 
 // Quote returns v as a libpq connection-string value: always in single quotes,

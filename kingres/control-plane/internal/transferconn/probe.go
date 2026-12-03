@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -172,7 +173,11 @@ func (g *Guard) Probe(ctx context.Context, c Connection, s Secrets, timeout time
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cfg, err := pgx.ParseConfig("host=" + "x" + " port=" + strconv.Itoa(c.Port) + " dbname=x user=x")
+	dsn, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "x"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(c.Port)}, pgconninfo.Pair{Key: "dbname", Value: "x"}, pgconninfo.Pair{Key: "user", Value: "x"})
+	if err != nil {
+		return fail(CodeUnreachable)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return fail(CodeUnreachable)
 	}

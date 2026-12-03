@@ -6,6 +6,27 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-03: phase 24, increment 10: the target side of a push and the level test
+
+### What was done
+
+- `internal/livetransfer/outtarget.go`: the connection string of a subscription (through `pgconninfo`, verify-full, the host list of the group, `target_session_attrs=primary`), `CREATE SUBSCRIPTION` with the version-dependent options, the session hardening for a superuser login, the read of the subscription OID, the abandon statements (disable, detach the slot, drop), the marker comment and its read, and the drop of a table that the transfer made.
+- `internal/livetransfer/outlevel.go`: the WAL position type, "level at the cut" (R6: the slot position of every group and every table in state `r`), the retained WAL and the verdict of R8.
+- `pgconninfo` allows the keyword `target_session_attrs`. `transferconn/probe.go` (increment 6) assembled a connection string in pieces and failed the guard test of `pgconninfo`; it now uses `pgconninfo.Format`. Design choice B24.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 9 test functions (the string parsed back by pgx with every host and port and the password with a quote and a backslash, verify-full kept, 8 refusals, the subscription text by version, the hardening, the abandon text, the position parser, level at the cut with a table still copying and a missing slot, the retention verdicts); the whole `pgconninfo`, `livetransfer` and `transferconn` packages pass on the host; vet for linux and windows; `go build ./...`.
+
+### Still open
+
+- Heavy tests owed (see the report): the statements of increments 8 and 10 against real PostgreSQL 18 and 19 primaries and a target (V2, V5, V9, V12), the preflight facts read from real groups, then the tasks, the observer, the REST operations, the CLI and the console of the push.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: phase 24, increment 9: the preflight of an outgoing push as a pure function
 
 ### What was done

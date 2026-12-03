@@ -83,7 +83,7 @@ func FuzzFormatRoundTrip(f *testing.F) {
 
 // A string literal that looks like a connection string, or a URL of the
 // postgres scheme.
-var connLiteral = regexp.MustCompile(`(^|\s)(host|hostaddr|port|dbname|user|password|sslmode|sslcert|sslkey|sslrootcert|sslcrl|application_name)=|postgres(ql)?://`)
+var connLiteral = regexp.MustCompile(`(^|\s)(host|hostaddr|port|dbname|user|password|sslmode|sslcert|sslkey|sslrootcert|sslcrl|application_name|target_session_attrs)=|postgres(ql)?://`)
 
 // allowedLiterals are constants that carry no variable part.
 var allowedLiterals = map[string]bool{
