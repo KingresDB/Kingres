@@ -6,6 +6,25 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-03: phase 24, increment 13: Recover over fakes
+
+### What was done
+
+- `internal/livetransfer/recover.go`: `OutRun.Recover` compares the record with the groups and the target (a crash between making and marking, a lost object, a table that is not ours); the seams `Source.Exists` and `Target.Exists` were added. Design choice B27.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 5 tests with fakes that crash a step after the statement was logged: the publication adopted and not made twice, an object that is not there stays planned, a created slot that is gone is reported and not recorded as made again, the OID of a subscription read again, a table with another transfer's marker refused and the same table with this one's adopted.
+
+### Still open
+
+- The real `Exists` queries (catalog reads of the groups and of the target) and a cluster test that kills `kingresd` between make and mark: owed, PG18 and PG19.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03: phase 24, increment 12: the steps of an outgoing push over fakes
 
 ### What was done

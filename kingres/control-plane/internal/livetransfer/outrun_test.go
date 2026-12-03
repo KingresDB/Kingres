@@ -65,6 +65,7 @@ type fakeSource struct {
 	retained map[int]int64
 	cuts     map[int]LSN
 	counts   map[string]int64
+	gone     map[string]bool
 }
 
 func (s *fakeSource) Exec(_ context.Context, g int, st Stmt) error {
@@ -435,4 +436,48 @@ func TestFinishEndsFinishedAndNeverRemovesTables(t *testing.T) {
 	if j.states[len(j.states)-1] != StateFinished {
 		t.Errorf("states %v", j.states)
 	}
+}
+
+// The fakes answer Exists from the statements that were run, so a test can crash a step half way and ask Recover what is there.
+func (s *fakeSource) Exists(_ context.Context, g int, kind, name string) (bool, error) {
+	if s.gone[fmt.Sprintf("%d/%s/%s", g, kind, name)] {
+		return false, nil
+	}
+	for _, l := range *s.log {
+		if !strings.HasPrefix(l, fmt.Sprintf("src g%d: ", g)) {
+			continue
+		}
+		switch kind {
+		case KindRole:
+			if strings.Contains(l, "CREATE ROLE \""+name+"\"") {
+				return true, nil
+			}
+		case KindPublication:
+			if strings.Contains(l, "CREATE PUBLICATION \""+name+"\"") {
+				return true, nil
+			}
+		case KindSlot:
+			if strings.Contains(l, "pg_create_logical_replication_slot") && strings.Contains(l, "["+name) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (t *fakeTarget) Exists(_ context.Context, kind, name string) (bool, string, error) {
+	for _, l := range *t.log {
+		switch kind {
+		case KindSubscription:
+			if strings.Contains(l, "CREATE SUBSCRIPTION \""+name+"\"") {
+				return true, "", nil
+			}
+		case KindTable:
+			_, tb := splitTable(name)
+			if strings.Contains(l, "CREATE TABLE "+tb) {
+				return true, t.marker, nil
+			}
+		}
+	}
+	return false, "", nil
 }

@@ -68,6 +68,8 @@ type Source interface {
 	RestorePoint(ctx context.Context, name string) (map[int]LSN, error)
 	// Count counts the rows of a table through the router.
 	Count(ctx context.Context, t Table) (int64, error)
+	// Exists says whether an object of the transfer is on the primary of the group (a role, a publication or a slot, by name).
+	Exists(ctx context.Context, group int, kind, name string) (bool, error)
 }
 
 // Target reaches the other server. Every method has a deadline of its own and returns codes, never the text of the server.
@@ -75,6 +77,8 @@ type Target interface {
 	Exec(ctx context.Context, st Stmt) error
 	QueryOID(ctx context.Context, st Stmt) (uint32, error)
 	QueryText(ctx context.Context, st Stmt) (string, error)
+	// Exists says whether a subscription or a table is on the target and, for a table, what its comment is.
+	Exists(ctx context.Context, kind, name string) (bool, string, error)
 	TableStates(ctx context.Context) ([]TableState, error)
 	Count(ctx context.Context, t Table) (int64, error)
 }
