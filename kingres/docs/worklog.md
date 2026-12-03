@@ -7,6 +7,23 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p22-impl): phase 22, restore into an empty cluster: the repository side and the checklist (design 13.7, step 17, first part)
+
+### What was done
+
+- New package `internal/backup/emptyrestore`. `Inspect` reads a repository with nothing else (no system database): the identity file (cluster id, whether it names a key), every lineage with its complete backups, the restore points of the catalogue (taken ones, with the groups they cover and whether the WAL of every node arrived) and the servers that have control tars. `Assess` takes an inventory, a restore point, the addresses of the installed servers and the identity files that the administrator supplied, and answers `ready` or the refusals with codes: `restore_point_unknown`, `restore_point_not_archived`, `no_backup_before_point` (per group: the newest complete backup that finished before the point is the start), `no_servers_named`, `control_files_missing`. A root with no identity file is `repository_not_a_repository`.
+- This is the guided manual procedure of R-P22-2 (decided by recommendation, to be confirmed by the owner): the repository of this release **never holds a private key** (`controlfiles.Collect` leaves every `.key` out) and the catalogue objects do **not** hold the servers of the cluster (the topology object of design 8.1 is not written), so the setup cannot rebuild the certificate authority or the server list from the repository alone. The package therefore lists what the administrator must supply (`pki/ca.crt`, `pki/ca.key`, `ledger/keys/`, and the certificate and key of each server, with the same addresses) and refuses until it is supplied.
+- Five unit tests on the in-memory repository (inventory, not a repository, ready and the five refusals, a WAL that did not arrive and a backup that finished after the point, the notes never promise a key).
+
+### What is not built of step 17
+
+- The setup mode "restore from a repository" and its task in the `FileStore`; the restore of the control files onto each server before the first start; the join of the other servers in the restore-member mode; the run of steps 6 to 17 of design 13.2 with nothing to stop; the REST operations, the console assistant and `kingres-cli` for it; the topology catalogue object (a new object kind, written by the run and the restore point); and the trial T23 on three fresh machines that decides whether the setup can be given an existing authority at all. Nothing of this is reachable from the product yet.
+
+### How it was verified
+
+- Host Go: `go vet` for linux, gofmt, the five tests pass. No PostgreSQL.
+
+---
 ## 2026-12-03 (branch p22-impl): phase 22, the cluster tests of backup and restore, written and NOT RUN (design 26)
 
 ### What was done
