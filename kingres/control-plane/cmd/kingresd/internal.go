@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
@@ -268,7 +269,7 @@ func execLocal(ctx context.Context, svc *cluster.Service, r internalapi.ExecRequ
 // rows of the leader's system database, and a follower's copy holds none. A
 // leader that stops being the leader finishes the step in hand (its lease
 // protects the row) and then stops claiming. The leader also sweeps abandoned
-// pending servers at start and then hourly. One task runs at a time (a step that has to wait for the work of another task returns task.Later, so that the loop is free).
+// pending servers at start and then hourly. One task runs at a time on each of two loops, the HA tasks apart (see runEngineLoop; a step that has to wait for the work of another task returns task.Later, so that the loop is free).
 func runEngineOnLeader(ctx context.Context, eng *task.Engine, leaders *leader.Resolver, self string, members *membership.Manager, log *slog.Logger) {
 	isLeader := func(ctx context.Context) bool {
 		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -286,15 +287,39 @@ func runEngineOnLeader(ctx context.Context, eng *task.Engine, leaders *leader.Re
 	runEngineLoop(ctx, eng, isLeader, sweep, 2*time.Second, log)
 }
 
-// runEngineLoop is the polling loop: while isLeader says so it calls onTick and claims and runs one task, and it sleeps idle when there is none.
+// runEngineLoop is the polling of the engine: two loops, because the tasks that a failover needs must not wait for the long task that the other loop is
+// running (a standby rebuild of ten minutes, a rebalance move of thirty, an import of hours). Only the orphans (a task whose holder is gone, a pending task that was
+// behind the gate, a resumed one) are claimed by polling; a task that a request starts runs in its own goroutine (RunNow). With one loop, an orphaned server.failover
+// waited behind whatever task that loop ran, and its group had no failover meanwhile (the leader skips a group that has a failover task).
+//
+// The HA loop claims only the kinds of failover.HACriticalKinds, the normal loop every other kind; each runs one task at a time, as before. Both claim by the same
+// lease, epoch, guard and gate rules (Engine.RunOnceKinds). Running a failover task next to a normal one is not new: RunNow does it for every failover that is started
+// by a request or by the automatic failover. onTick (the hourly sweep of abandoned pending servers) belongs to the normal loop only.
 func runEngineLoop(ctx context.Context, eng *task.Engine, isLeader func(context.Context) bool, onTick func(), idle time.Duration, log *slog.Logger) {
+	runEngineLoops(ctx, eng, failover.HACriticalKinds, isLeader, onTick, idle, log)
+}
+
+// runEngineLoops runs the loop of the kinds in ha and the loop of all the other kinds, and returns when both have stopped.
+func runEngineLoops(ctx context.Context, eng *task.Engine, ha []string, isLeader func(context.Context) bool, onTick func(), idle time.Duration, log *slog.Logger) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runKindLoop(ctx, eng, task.KindFilter{Kinds: ha}, "the task engine (HA tasks)", isLeader, nil, idle, log)
+	}()
+	runKindLoop(ctx, eng, task.KindFilter{Kinds: ha, Exclude: true}, "the task engine", isLeader, onTick, idle, log)
+	wg.Wait()
+}
+
+// runKindLoop is one polling loop: while isLeader says so it calls onTick and claims and runs one task that the filter lets through, and it sleeps idle when there is none.
+func runKindLoop(ctx context.Context, eng *task.Engine, f task.KindFilter, name string, isLeader func(context.Context) bool, onTick func(), idle time.Duration, log *slog.Logger) {
 	for ctx.Err() == nil {
 		if isLeader(ctx) {
 			if onTick != nil {
 				onTick()
 			}
-			if ran, rerr := eng.RunOnce(ctx); rerr != nil && ctx.Err() == nil {
-				log.Error("task engine", "error", rerr)
+			if ran, rerr := eng.RunOnceKinds(ctx, f); rerr != nil && ctx.Err() == nil {
+				log.Error(name, "error", rerr)
 			} else if ran {
 				continue
 			}
