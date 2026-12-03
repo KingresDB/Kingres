@@ -18,10 +18,10 @@ in [dev/documentation.md](dev/documentation.md).
 ### How it was verified
 
 - Go build and vet of the control plane for linux, gofmt, the unit tests of `internal/membership` that need no PostgreSQL, and the compile of `kingres_shard` against PostgreSQL 18 and 19, without warnings. No cluster test was run for this entry.
+- Cluster tests `TestAddServer|TestAutomaticFailover` of `internal/clustertest`, lane r023, `kingres_shard` built from the tree of each branch into a private copy of the installation: PG18 (r023-18) 6 of 6 passed, exit 0; PG19 (r023-19) 6 of 6 passed, exit 0. `test-release.sh` 202 of 202 passed (gate 6c).
 
 ### Still open
 
-- The cluster tests `TestAddServer*` and `TestAutomaticFailover*` must run on the 0.2 line on both majors before the release.
 - The date of the release in the CHANGELOG heading and the texts above.
 - A second fix (a failover of the map group that does not finish) may still be added to 0.2.3.
 
