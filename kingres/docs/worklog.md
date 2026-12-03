@@ -7,6 +7,46 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p22-impl): phase 22, what is not built and the heavy tests that are owed
+
+### What is not built (against the build order of design 28)
+
+- **Step 17, restore into an empty cluster** (design 13.7, the setup mode, the control files, the join in restore-member mode, trial T23): no code. Disaster recovery of a lost cluster is therefore not offered yet.
+- **Step 16, second half:** the real `Chains` source of the cluster hooks, and the digests of the chains at the start of a backup in its catalogue object with the check in the verification restore (design 16, needs verification against the verifier's inputs).
+- **Step 1, the trials** T3, T4, T6 to T8, T14 to T22, T25, T26 as scripts under `packaging/test`: the design says each settles a fact marked "needs verification"; none of those scripts is in the tree.
+- **Step 20, packaging:** the helper and the four tools are now in the build (this day); the upgrade and mixed-version tests, the clean Debian and RPM run and the image run are not done.
+- **24a, a container:** the refusal `not_available_in_container` waits for phase 21 (its `orchestrator` setting is not on this branch).
+- **Steps 21 to 24:** the write-load restore test, the fault matrix, the full run, the third review and the measurements (design 27).
+- **Console and CLI** are built; the end-to-end tests of the console against a real server are not.
+
+### The heavy tests that are owed (names are of the tests to write unless a name exists; times are estimates from the runs of earlier phases: about 3 to 4 minutes for a three-server cluster test per major)
+
+**A. Re-run on the merged tree (tests that exist; PostgreSQL 18.7 and 19.0, private `cp -a` installs, one lane per major, about 45 minutes per major):** `internal/backup/{catalog,clusterhooks,enable,jobs,restoreinst,abandon,archmon,metrics,native,restorepoint,schedule,service}`, `internal/sysdb` (migrations 0090 and 0091 after the merge), `internal/instance` (the writer lock together with `UpdateManaged` users: `backup.enable`, `memory` and the old-primary rebuild), `internal/standby` (the old-primary rebuild now edits the current settings and turns the summarizer off: add `TestOldPrimaryRebuildKeepsTheBackupBlockAndTurnsTheSummarizerOff`), `internal/localsettings`, `internal/cluster`, `internal/httpapi`. Docker: none.
+
+**B. Cluster tests (three servers with standbys, both majors, no Docker; about 3 to 6 minutes each, about 20 tests: 2.5 to 3 hours per major):**
+- Switch-on and the one restart across a failover (T3, T22): `TestBackupEnableArchivesAcrossAFailover`, `TestFailoverNotHeldBySummarizer`, `TestSummarizerOffOnStandbys`.
+- Full and incremental runs and chains: `TestIncrementalChainRestoresToTheLastBackup` (T6, T17, columnar included), `TestRestorePointWaitsForSwitch`, `TestTwoBarrierCallers`, `TestBarrierGateCap`.
+- Restores: `TestRestoreClusterInPlace`, `TestRestoreInstanceToEndOfWal`, `TestInstanceRestoreHoldsOnlyItsGroup`, `TestRestoreTableOfEveryClass`, `TestRestoreDatabase`, `TestRestoreAsOrdinaryRole` (M8, N5), `TestRestoreToATimeAfterAPromotion` (M10).
+- The owed items of the review of 2026-12-02: the hold on restored instances (M1), the rollback while the executor promotes and a failed mirror write (M9), the promotion mark with one server down (N2), two rollbacks at once and a rollback of a running restore (H2), a kill of kingresd at the point of no return, at the mark and after it (H2), a swap cut at each point (M2, M3), a standby rebuilt after a restore (M1), sequences (M6, N1), a public-key repository (M7).
+- Ledger: `TestRestoreReportsLostLedgerEntries` and the acknowledgement closing the divergence (after the real `Chains` source).
+- Write-load test (design 26, the requirement of task 11): `TestRestoreUnderWriteLoadKeepsEveryAcknowledgedCommit`, a load with unique keys and an outside ledger of acknowledged commits, with a bucket move, a rebalance and a failover; **about 30 to 40 minutes per major**.
+- Fault matrix: a kill, a lost server, a full disk and a repository error at every step of every task: **about 2 to 3 hours per major**.
+
+**C. S3 (needs Docker for MinIO, and the user's own accounts for the others):** the object store tests against MinIO in a container (`TestS3RepositoryAgainstMinIO`: parts over 8 MiB, the copy onto itself that records the digest, the conditional write, a wrong key, a bucket with versioning; about 20 minutes, once, the store is independent of the major) and, by the owner, one run each against AWS S3, Ceph, Wasabi and Backblaze B2 (about 15 minutes each). Without them the claim "works on S3-compatible stores" is limited to the fake and MinIO.
+
+**D. Packages and images (Docker, once per major, about 40 minutes each for the build plus 10 for the test):** `packaging/test/test-deb.sh`, `test-rpm.sh` and `test-image.sh` with the new check of the helper and the tools; the upgrade from 0.3.0 to 0.4.0 and the mixed-version refusal (`server_requirement_missing`).
+
+**E. The trials of section 3.5 as scripts** (T3, T4, T6 to T8, T14 to T22, T25, T26; T23 on three fresh machines, about 1 hour; the others 5 to 15 minutes each), and the measurements of section 27 (about a day of machine time on a developer's computer).
+
+**F. The console end to end** (the browser tests of `web`, about 15 minutes) and the gate once at the end.
+
+### Choices taken (by recommendation, to be confirmed by the owner)
+
+- The number 0.42.0 stays the placeholder of phase 22; the merge takes the next free number after the contract revisions of release 0.3.0.
+- The report of a restore never fails because the ledger could not be read: it says so and the acknowledgement is asked for anyway.
+- The `README.md` status of phase 22 now says "built on the branch, not merged" with what is not done.
+
+---
 ## 2026-12-03 (branch p22-impl): phase 22, the ledger part of a restore report (design 16, step 16, first half)
 
 ### What was done
