@@ -118,6 +118,8 @@ RUN groupadd --gid 10001 kingres \
  && install -d -o kingres -g kingres -m 0700 /var/lib/kingres/secrets
 
 COPY --from=build /work/stage/opt/kingres /opt/kingres
+# The PAM service of the pam method: denies everything until the operator replaces it (phase 16).
+COPY --from=build /src/kingres/packaging/deb/kingres.pam /etc/pam.d/kingres
 # Licences: the text of the AGPL, the lists of the third-party modules and the
 # copyright file that says which licence covers which files (the same one as in
 # the Debian package).

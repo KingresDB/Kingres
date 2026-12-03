@@ -280,6 +280,8 @@ check_auth_build() {
         bash -c 'grep -qx gssapi=enabled <<<"$1" && grep -qx ldap=enabled <<<"$1" && grep -qx pam=enabled <<<"$1"' _ "${bo}"
     check "${label}: BUILD-OPTIONS says PL/Python, PL/Perl and JIT are not built (they move to a later release)" \
         bash -c 'grep -qx plpython=disabled <<<"$1" && grep -qx plperl=disabled <<<"$1" && grep -qx llvm=disabled <<<"$1"' _ "${bo}"
+    check "${label}: /etc/pam.d/kingres denies everything until the operator changes it" \
+        bash -c 'grep -Eq "^auth +required +pam_deny.so" <<<"$1" && grep -Eq "^account +required +pam_deny.so" <<<"$1"' _ "$("$@" cat /etc/pam.d/kingres 2>&1 || true)"
     local libs
     libs="$("$@" ldd /opt/kingres/bin/postgres 2>&1 || true)"
     check "${label}: bin/postgres finds libgssapi_krb5, libldap and libpam" \

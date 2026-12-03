@@ -243,6 +243,7 @@ exit 0
 %dir %attr(0755,root,root) /etc/kingres
 %config(noreplace) %attr(0644,root,root) /etc/kingres/kingresd.json
 %config(noreplace) %attr(0600,root,root) /etc/kingres/kingresd.env
+%config(noreplace) %attr(0644,root,root) /etc/pam.d/kingres
 # The node's state.  Owned by the service user, not readable by others: it holds the
 # setup token, the certificate authority key and the databases.  The directory is
 # listed so that rpm makes it with the right owner and label; what is inside is not.

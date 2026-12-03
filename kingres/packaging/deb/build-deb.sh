@@ -29,6 +29,7 @@
 #   /usr/bin/kingres-psql, kingresd ...  symbolic links to /opt/kingres/bin
 #   /usr/lib/systemd/system/kingres.service
 #   /etc/kingres/kingresd.json, kingresd.env     (conffiles)
+#   /etc/pam.d/kingres                   the PAM service of the pam method, denying everything (conffile)
 #   /usr/share/doc/kingres/...           copyright, AGPL-3.0.txt (the licence text),
 #                                        changelog, README.Debian, dependency lists
 #   /var/lib/kingres                     created by the postinst, not shipped
@@ -104,6 +105,7 @@ grep -qx "LimitCORE=0" "${here}/kingres.service" || die "kingres.service has no 
 install -D -m 0644 "${here}/kingres.service" "${root}/usr/lib/systemd/system/kingres.service"
 install -D -m 0644 "${here}/kingresd.json" "${root}/etc/kingres/kingresd.json"
 install -D -m 0600 "${here}/kingresd.env" "${root}/etc/kingres/kingresd.env"
+install -D -m 0644 "${here}/kingres.pam" "${root}/etc/pam.d/kingres"
 doc="${root}/usr/share/doc/kingres"
 install -D -m 0644 "${here}/copyright" "${doc}/copyright"
 install -D -m 0644 "${here}/README.Debian" "${doc}/README.Debian"
@@ -157,7 +159,7 @@ install -m 0755 "${here}/postinst" "${here}/prerm" "${here}/postrm" "${ctl}/"
 sed "s/^PG_MAJOR=@PG_MAJOR@$/PG_MAJOR=${pg_major}/" "${here}/preinst" >"${ctl}/preinst"
 chmod 0755 "${ctl}/preinst"
 grep -q "^PG_MAJOR=${pg_major}$" "${ctl}/preinst" || die "the major was not put into the preinst"
-printf '/etc/kingres/kingresd.json\n/etc/kingres/kingresd.env\n' >"${ctl}/conffiles"
+printf '/etc/kingres/kingresd.json\n/etc/kingres/kingresd.env\n/etc/pam.d/kingres\n' >"${ctl}/conffiles"
 
 # Debian policy wants md5sums of every regular file outside DEBIAN.
 ( cd "${root}" && find . -path ./DEBIAN -prune -o -type f -print0 | sort -z |
