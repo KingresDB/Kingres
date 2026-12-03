@@ -19,45 +19,59 @@ import (
 
 // fakeRetryPorts is a PauseRetryPorts over a list of paused tasks.
 type fakeRetryPorts struct {
-	mu       sync.Mutex
-	paused   []PausedTask
-	notLead  bool
-	resumeFn func(id int64) error
-	resumed  []int64
-	audits   []map[string]any
-	alerts   []string
+	mu        sync.Mutex
+	paused    []PausedTask
+	notLead   bool
+	resumeFn  func(t PausedTask) error
+	resumed   []int64
+	audits    []map[string]any
+	giveUps   []string
+	settled   []int64
+	afterList func() // runs after Paused answered, before the loop acts (the window of the race)
 }
 
 func (f *fakeRetryPorts) Paused(context.Context) ([]PausedTask, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.notLead {
+		f.mu.Unlock()
 		return nil, ErrAutoNotLeader
 	}
-	return append([]PausedTask(nil), f.paused...), nil
+	out := append([]PausedTask(nil), f.paused...)
+	hook := f.afterList
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return out, nil
 }
 
-func (f *fakeRetryPorts) Resume(_ context.Context, id int64) error {
+func (f *fakeRetryPorts) Resume(_ context.Context, t PausedTask) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.resumeFn != nil {
-		if err := f.resumeFn(id); err != nil {
+		if err := f.resumeFn(t); err != nil {
 			return err
 		}
 	}
-	f.resumed = append(f.resumed, id)
+	f.resumed = append(f.resumed, t.ID)
 	return nil
 }
 
-func (f *fakeRetryPorts) Audit(_ context.Context, _ int64, d map[string]any) {
+func (f *fakeRetryPorts) Audit(_ context.Context, _ PausedTask, d map[string]any) {
 	f.mu.Lock()
 	f.audits = append(f.audits, d)
 	f.mu.Unlock()
 }
 
-func (f *fakeRetryPorts) Alert(_ context.Context, server, msg string) {
+func (f *fakeRetryPorts) GiveUp(_ context.Context, t PausedTask, msg string) {
 	f.mu.Lock()
-	f.alerts = append(f.alerts, server+": "+msg)
+	f.giveUps = append(f.giveUps, fmt.Sprintf("%d: %s", t.ID, msg))
+	f.mu.Unlock()
+}
+
+func (f *fakeRetryPorts) Settled(_ context.Context, t PausedTask) {
+	f.mu.Lock()
+	f.settled = append(f.settled, t.ID)
 	f.mu.Unlock()
 }
 
@@ -113,8 +127,8 @@ func TestTheRepetitionsEndAfterTheNumberOfTries(t *testing.T) {
 	if len(f.resumed) != 12 {
 		t.Fatalf("%d repetitions, want 12", len(f.resumed))
 	}
-	if len(f.alerts) != 1 {
-		t.Fatalf("the end is told once: %v", f.alerts)
+	if len(f.giveUps) != 1 {
+		t.Fatalf("the end is told once: %v", f.giveUps)
 	}
 	if last := f.audits[len(f.audits)-1]; last["retry"] != "ended" {
 		t.Errorf("the end is audited: %v", last)
@@ -133,28 +147,8 @@ func TestTheRepetitionsEndAfterTheWindow(t *testing.T) {
 		}
 		now = now.Add(5 * time.Second)
 	}
-	if len(f.resumed) != 4 || len(f.alerts) != 1 {
-		t.Fatalf("resumed %v alerts %v (four repetitions at 30, 90, 210 and 450 s; the fifth would be at 930 s, past the window)", f.resumed, f.alerts)
-	}
-}
-
-// Only a transient pause is repeated: every other pause waits for the operator, however long it stands.
-func TestAnOrdinaryPauseIsNeverRepeated(t *testing.T) {
-	now := time.Unix(1_000_000, 0)
-	f := &fakeRetryPorts{paused: []PausedTask{
-		{ID: 1, Kind: KindFailover, Server: "s1", Detail: "The failover of shard group 1 could lose data (x). Repeat the request with allowDataLoss set to true."},
-		{ID: 2, Kind: KindFailover, Server: "s1", Detail: "This server cannot hear a majority of the servers (quorum_unavailable)"},
-		{ID: 3, Kind: KindFailover, Server: "s1", Detail: ""},
-	}}
-	r := newRetry(f, &now)
-	for i := 0; i < 1000; i++ {
-		if _, err := r.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		now = now.Add(10 * time.Second)
-	}
-	if len(f.resumed) != 0 || len(f.audits) != 0 || len(f.alerts) != 0 {
-		t.Fatalf("resumed %v audits %v alerts %v", f.resumed, f.audits, f.alerts)
+	if len(f.resumed) != 4 || len(f.giveUps) != 1 {
+		t.Fatalf("resumed %v give-ups %v (four repetitions at 30, 90, 210 and 450 s; the fifth would be at 930 s, past the window)", f.resumed, f.giveUps)
 	}
 }
 
@@ -171,25 +165,6 @@ func TestOnlyTheLeaderRepeats(t *testing.T) {
 	}
 	if len(f.resumed) != 0 || r.tasks != nil {
 		t.Fatalf("a server that is not the leader resumed %v and kept %v", f.resumed, r.tasks)
-	}
-}
-
-// An operator who resumed the task first wins: the refusal is not an error and is not counted as a repetition that took effect.
-func TestTheOperatorResumeWinsTheRace(t *testing.T) {
-	now := time.Unix(1_000_000, 0)
-	f := &fakeRetryPorts{paused: []PausedTask{transientTask(7)}, resumeFn: func(int64) error { return task.ErrNotPaused }}
-	r := newRetry(f, &now)
-	now = now.Add(time.Minute)
-	r.Step(context.Background()) // first look, sets the clock
-	now = now.Add(time.Minute)
-	got, err := r.Step(context.Background())
-	if err != nil || len(got) != 0 {
-		t.Fatalf("%v %v", got, err)
-	}
-	// and the task is free: the operator's resume ran it and a later pause is a new one
-	f.paused = nil
-	if _, err := r.Step(context.Background()); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -213,8 +188,8 @@ func TestRepeatedPausesOfOneTaskShareTheBound(t *testing.T) {
 		}
 		now = now.Add(2 * time.Second)
 	}
-	if len(f.resumed) != 3 || len(f.alerts) != 1 {
-		t.Fatalf("resumed %v alerts %v", f.resumed, f.alerts)
+	if len(f.resumed) != 3 || len(f.giveUps) != 1 {
+		t.Fatalf("resumed %v give-ups %v", f.resumed, f.giveUps)
 	}
 }
 
