@@ -33,6 +33,7 @@ const notaryProofFile = "notary-proof.json"
 
 func addNotaryFlags(fs *flag.FlagSet) {
 	fs.String("notary-proof", "", "the notary proof (JSON) that covers the checkpoint; with a notary_policy in the trust file the default is notary-proof.json beside the checkpoint")
+	fs.String("successor-proof", "", "the notary proof of the successor log, for a log that the notary closed (an epoch change): a check of the current state of a closed log fails without it")
 	fs.Bool("require-notary", false, "fail unless the trust file has a notary_policy (and the checkpoint is covered by a proof that meets it)")
 }
 
@@ -121,7 +122,38 @@ func verifyNotaryProof(p *notaryproof.Proof, pol *trust.NotaryPolicy, w witMode,
 		return reg, notes, errors.New("the notary has recorded equivocation by this log: the key of the log signed two checkpoints of one size with different roots, and the notary froze the log")
 	}
 	if reg.Closed {
-		notes = append(notes, "the log is closed by an epoch change in the notary (a successor was recorded)")
+		notes = append(notes, fmt.Sprintf("the log is closed by an epoch change in the notary; the notary recorded the successor %s", reg.Successor))
+		if w.asOf != nil || w.cosigned {
+			notes = append(notes, "the successor was not checked: this is an archive judged as of a past time (--as-of), not a check of the current state")
+			return reg, notes, nil
+		}
+		// A closed log is the past of the log; a check of the current state is only about the successor.
+		if w.successorPath == "" {
+			return reg, notes, fmt.Errorf("the notary closed this log in an epoch change and recorded %s as its successor: a check of the current state must verify the successor, so give its notary proof with --successor-proof FILE (or judge an archive with --as-of)", reg.Successor)
+		}
+		raw, err := readArg(w.successorPath, notaryproof.MaxProofSize)
+		if err != nil {
+			return reg, notes, fmt.Errorf("--successor-proof: %w", err)
+		}
+		sp, err := notaryproof.Parse(raw)
+		if err != nil {
+			return reg, notes, fmt.Errorf("--successor-proof: %w", err)
+		}
+		sreg, err := notaryproof.Verify(sp, pol.Pin(), opt)
+		if err != nil {
+			return reg, notes, fmt.Errorf("the proof of the successor %s: %w", reg.Successor, err)
+		}
+		switch {
+		case sreg.Origin != reg.Successor:
+			return reg, notes, fmt.Errorf("the successor proof is for %s, the notary recorded the successor %s", sreg.Origin, reg.Successor)
+		case sreg.Equivocating:
+			return reg, notes, fmt.Errorf("the successor %s has recorded equivocation", sreg.Origin)
+		case sreg.Epoch <= reg.Epoch:
+			return reg, notes, fmt.Errorf("the successor %s is at epoch %d, not after epoch %d of the closed log", sreg.Origin, sreg.Epoch, reg.Epoch)
+		case sreg.Closed:
+			return reg, notes, fmt.Errorf("the successor %s is closed too (successor %s): give the proof of the log that is current", sreg.Origin, sreg.Successor)
+		}
+		notes = append(notes, fmt.Sprintf("the successor %s (epoch %d, size %d) was verified against the same pin: the state of the log now is the state of the successor", sreg.Origin, sreg.Epoch, sreg.Size))
 	}
 	return reg, notes, nil
 }
@@ -186,6 +218,7 @@ func (e *env) runNotaryStandalone(file string, args []string) int {
 	origin := fs.String("origin", "", "fail unless the proof is for this origin")
 	asOf := fs.String("as-of", "", "judge the freshness as of this time (RFC 3339), or \"cosigned\" to not judge it")
 	nowFlag := fs.String("now", "", "time for the freshness and the trust period, RFC 3339 (default: system clock)")
+	successor := fs.String("successor-proof", "", "the notary proof of the successor log, required to check the current state of a log that the notary closed")
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -212,6 +245,7 @@ func (e *env) runNotaryStandalone(file string, args []string) int {
 			return e.inputError(cmd, *asJSON, err)
 		}
 	}
+	w.successorPath = *successor
 	now, _, err := parseNow(nowArg{val: *nowFlag, given: *nowFlag != ""})
 	if err != nil {
 		return e.inputError(cmd, *asJSON, err)
@@ -239,7 +273,7 @@ func (e *env) runNotaryStandalone(file string, args []string) int {
 		"block_time": timeText(reg.HeaderTime), "signed_power": reg.SignedPower, "total_power": reg.TotalPower, "epoch": reg.Epoch}
 	r.notProved = []string{
 		"that the validators are independent of the operator of the log: that is your statement in the trust file, not something a proof can show",
-		"that this is the latest registration: a proof shows the state at one block; freshness is the age of that block",
+		fmt.Sprintf("that this is the latest registration: a proof shows the state at one block, and this check accepts a block up to %s old (max_notary_age of your trust file, or not judged with --as-of): the log may have moved on or been closed since", tf.Notary.MaxAge),
 		"that the data behind the checkpoint is right or authorised: the notary records checkpoints, it executes no SQL",
 	}
 	return e.finishOK(r, *asJSON)

@@ -62,6 +62,24 @@ func (f *notaryFix) proofFor(origin string, size uint64, root string, ts time.Ti
 	}
 	entry := `{"origin":"` + origin + `","config":{"origin":"` + origin + `","keys":[],"epochs":false},"state":{"origin":"` + origin + `","size":` + u64text(size) +
 		`,"root":"` + root + `","epoch":1},"height":3,"equivocation":` + eq + `}`
+	return f.proofOfEntry(origin, entry, ts, signers)
+}
+
+// proofOfClosed is the proof of a log that the notary closed in an epoch change: the entry says closed and names the successor.
+func (f *notaryFix) proofOfClosed(origin, successor string, size uint64, root string, epoch int, ts time.Time) []byte {
+	entry := `{"origin":"` + origin + `","config":{"origin":"` + origin + `","keys":[],"epochs":true},"state":{"origin":"` + origin + `","size":` + u64text(size) +
+		`,"root":"` + root + `","epoch":` + u64text(uint64(epoch)) + `,"closed":{"successor":"` + successor + `"}},"height":3,"equivocation":null}`
+	return f.proofOfEntry(origin, entry, ts, []int{0, 1, 2, 3})
+}
+
+// proofOfOpen is the proof of a log of an epoch (the successor of a closed one) that is open.
+func (f *notaryFix) proofOfOpen(origin, root string, epoch int, ts time.Time, signers []int) []byte {
+	entry := `{"origin":"` + origin + `","config":{"origin":"` + origin + `","keys":[],"epochs":true},"state":{"origin":"` + origin + `","size":3,"root":"` + root +
+		`","epoch":` + u64text(uint64(epoch)) + `},"height":4,"equivocation":null}`
+	return f.proofOfEntry(origin, entry, ts, signers)
+}
+
+func (f *notaryFix) proofOfEntry(origin, entry string, ts time.Time, signers []int) []byte {
 	leaf := append([]byte("L\x00"+origin+"\x00"), []byte(entry)...)
 	params := []byte("P\x00params\x00{}")
 	lp, le := leafH(params), leafH(leaf)
@@ -361,5 +379,53 @@ func TestNotaryPolicyOfTheTrustFileIsValidated(t *testing.T) {
 	dup := strings.Replace(good, `"power":10}]`, `"power":10},{"pub_key":"`+goodKey+`","power":10}]`, 1)
 	if _, err := trust.Parse(with(dup)); err == nil {
 		t.Error("a repeated validator key")
+	}
+}
+
+// A log that the notary closed passes a check of the current state only with the verified proof of its successor (review of p8-int, M1).
+func TestNotaryCheckOfAClosedLogNeedsTheSuccessor(t *testing.T) {
+	p, size, root := aggregatePub(t)
+	f := newNotaryFix(4)
+	blockTime := t0.Add(-time.Hour)
+	setNotary(t, p.trust, f.policy(t0.Add(-24*time.Hour), 720*time.Hour, 24*time.Hour, false))
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const succ = "ledger.example/kingres/successor"
+	closed := write("closed.json", f.proofOfClosed(p.origin, succ, size, root, 1, blockTime))
+
+	// the current state of a closed log: refused, and the successor is named
+	code, out, _ := run(t, "notary", "check", closed, "--trust", p.trust, "--now", at(t0))
+	if code != 1 || !strings.Contains(out, "step notary") || !strings.Contains(out, succ) || !strings.Contains(out, "--successor-proof") {
+		t.Fatalf("a closed log without its successor: %d %s", code, out)
+	}
+	// an archive judged as of a past time passes, with the successor named and the note that it was not checked
+	code, out, errs := run(t, "notary", "check", closed, "--trust", p.trust, "--now", at(t0), "--as-of", at(t0.Add(-30*time.Minute)))
+	if code != 0 || !strings.Contains(out, succ) || !strings.Contains(out, "successor was not checked") {
+		t.Fatalf("as of: %d %s %s", code, out, errs)
+	}
+	// the successor, verified against the same pin
+	good := write("successor.json", f.proofOfOpen(succ, root, 2, blockTime, []int{0, 1, 2, 3}))
+	code, out, errs = run(t, "notary", "check", closed, "--trust", p.trust, "--now", at(t0), "--successor-proof", good)
+	if code != 0 || !strings.Contains(out, "the successor "+succ+" (epoch 2, size 3) was verified") {
+		t.Fatalf("with the successor: %d %s %s", code, out, errs)
+	}
+	// a proof of another log, an old epoch, too few signatures, and a successor that is closed too
+	bad := map[string]string{
+		"another log":        write("other.json", f.proofOfOpen("ledger.example/kingres/other", root, 2, blockTime, []int{0, 1, 2, 3})),
+		"an old epoch":       write("oldepoch.json", f.proofOfOpen(succ, root, 1, blockTime, []int{0, 1, 2, 3})),
+		"too few signatures": write("unsigned.json", f.proofOfOpen(succ, root, 2, blockTime, []int{0})),
+		"closed as well":     write("closedtoo.json", f.proofOfClosed(succ, "ledger.example/kingres/third", 3, root, 2, blockTime)),
+	}
+	for name, path := range bad {
+		code, out, _ = run(t, "notary", "check", closed, "--trust", p.trust, "--now", at(t0), "--successor-proof", path)
+		if code != 1 || !strings.Contains(out, "step notary") {
+			t.Errorf("%s: %d %s", name, code, out)
+		}
 	}
 }

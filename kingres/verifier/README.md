@@ -1429,6 +1429,8 @@ An optional member of the trust file (a verifier older than this release refuses
 
 The proof is read from `--notary-proof FILE`, or from `notary-proof.json` beside the checkpoint of the log (a bundle carries one beside each aggregate checkpoint; `bundle fetch` copies the one a publication serves beside an aggregate checkpoint, removes an older one that has no counterpart now, and does not judge it; `kingres-notary proof -o` makes the file). `--require-notary` fails a trust file that has no policy. `--as-of TIME` judges the age of the block and the pin at that time (an archive; the output says so), `--as-of cosigned` does not judge the age.
 
+**A log that the notary closed (an epoch change).** The proof of such a log shows the closing and names the successor. A check of the current state fails for it: the log is the past, and what is current is the successor. Give the notary proof of the successor with `--successor-proof FILE` (it is verified against the same pin, must be for the origin the notary recorded, must be of a later epoch and must not be closed itself), and the output names the successor. An archive judged with `--as-of` passes with the successor named and a note that it was not checked. The success output of `notary check` says how old a block it accepts (`max_notary_age` of your trust file) and that the log may have moved on since.
+
 ### `notary check`
 
 ```

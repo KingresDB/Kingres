@@ -185,8 +185,10 @@ type Registered struct {
 	HeaderTime       time.Time
 	Equivocating     bool
 	Closed           bool
-	SignedPower      int64
-	TotalPower       int64
+	// Successor is the origin the notary recorded as the successor of a closed log (empty for a log that is not closed).
+	Successor   string
+	SignedPower int64
+	TotalPower  int64
 }
 
 // Options of Verify.
@@ -298,6 +300,9 @@ func Verify(p *Proof, pin Pin, opt Options) (*Registered, error) {
 	out := &Registered{Origin: p.Origin, Size: v.State.Size, Root: v.State.Root, Epoch: v.State.Epoch, RegisteredHeight: v.Height,
 		StateHeight: h.Height - 1, HeaderTime: h.Time.Go(), Equivocating: len(v.Equivocation) > 0 && string(v.Equivocation) != "null",
 		Closed: v.State.Closed != nil, SignedPower: signed, TotalPower: total}
+	if v.State.Closed != nil {
+		out.Successor = v.State.Closed.Successor
+	}
 	if v.Note != "" {
 		n, err := decodeB64(v.Note)
 		if err != nil {

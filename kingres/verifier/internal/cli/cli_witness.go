@@ -40,6 +40,7 @@ type witOpts struct {
 	// the notary flags (cli_notary.go)
 	notaryProof   string
 	requireNotary bool
+	successorPath string
 }
 
 // addWitnessFlags registers the three flags on a command.
@@ -65,6 +66,9 @@ func witOf(fs *flag.FlagSet) witOpts {
 	if f := fs.Lookup("notary-proof"); f != nil {
 		o.notaryProof = f.Value.String()
 	}
+	if f := fs.Lookup("successor-proof"); f != nil {
+		o.successorPath = f.Value.String()
+	}
 	if f := fs.Lookup("require-notary"); f != nil {
 		o.requireNotary = f.Value.String() == "true"
 	}
@@ -84,13 +88,14 @@ type witMode struct {
 	require       bool
 	notaryProof   string
 	requireNotary bool
+	successorPath string
 	maxAge        time.Duration // 0: the policy's
 	asOf          *time.Time
 	cosigned      bool
 }
 
 func (o witOpts) parse() (witMode, error) {
-	m := witMode{require: o.require, notaryProof: o.notaryProof, requireNotary: o.requireNotary}
+	m := witMode{require: o.require, notaryProof: o.notaryProof, requireNotary: o.requireNotary, successorPath: o.successorPath}
 	if o.maxAgeGiven {
 		d, err := time.ParseDuration(o.maxAge)
 		if err != nil || d <= 0 || d > witness.MaxAgeLimit {
