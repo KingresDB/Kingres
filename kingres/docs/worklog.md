@@ -7,6 +7,34 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p17-impl): phase 17, increment 5: the real sampler and the `kingres-bench` command
+
+### What was done
+
+- `internal/bench/sampler.go`: `ProcSampler`, the real `Sampler` of the watcher. It reads `MemAvailable` from `meminfo`, the command name, start time, resident size and `write_bytes` of each process from `stat`, `status` and `io`, the size of the history file and the collector directory, and the free and total bytes of the budget file system, `/`, `/tmp` and C: through an injectable `statfs`. It counts only processes in the registry of owned processes, by id and start time. `statfs` is `syscall.Statfs` on Linux (`sampler_linux.go`) and an error elsewhere (`sampler_other.go`); a watcher that cannot see stops the run.
+- `cmd/kingres-bench`: the commands that read files and print (`workloads`, `budget`, `envcheck`, `plan`, `schedule`, `catalogue`, `check`, `compare`, `report`). The commands that need a rig (`describe`, `gate`, `run`, `campaign`, `aa`, `selftest`, `clean`, `chaos-run`, `chaos-replay`) exit with code 3 and say so. `compare` prints no figure for a pair that is not comparable; `schedule` refuses to run without a seed; `report -publish` refuses what may not be published.
+- `bench/harness.md`: the documentation of the harness, the commands, the campaign file and the history file. The phase 20 branch (`p20-impl`) already has `kingres/bench/README.md` and `single.sh`; the file here has another name so that the two branches do not conflict, and the README of phase 20 should link to it when both are merged.
+- `internal/bench/safety.go`: `BudgetLimitMB`, so that the command and the check use one definition of the limit.
+
+### How it was verified
+
+- `go vet` (host and `GOOS=linux`) and `go test -count=1 -race` of `internal/bench` and `cmd/kingres-bench`: pass. The sampler is tested on a fixture `/proc` tree (a stat line whose command name holds spaces and parentheses, a kernel thread without `VmRSS`, a process that is not owned, a reused process id, a missing `statfs`, a missing `meminfo`). The command is tested through `run()` with captured output and exit codes.
+- Checked that no packaging script globs `cmd/*`: `packaging/build/build.sh` builds named programs, so `kingres-bench` is not packaged (the item "[Needs verification]" of design 7.1 is closed for `build.sh`; `build-deb.sh` names no `go build`).
+
+### Decisions and deviations
+
+- `Statfs` reports `Bavail`, what an unprivileged process can write, not `Bfree`.
+- The documentation file is `bench/harness.md` and not `bench/README.md` (see above); to be confirmed by the owner.
+
+### Still open
+
+- The shell scripts (next increment), the driver and the real nemeses.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-03 (branch p17-impl): phase 17, increment 4: the history reader and the checker (C1 to C5, H-mono)
 
 ### What was done

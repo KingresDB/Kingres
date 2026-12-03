@@ -119,7 +119,7 @@ func CheckBudget(s BudgetSettings, budgetBytes int64) ([]BudgetItem, int64, erro
 	}
 	// The items are counted in MB of 10^6 bytes, as the design counts them
 	// (2,540 MB is 59 percent of 4 GiB only in that unit).
-	limit := int64(float64(budgetBytes) * WorkingShare / 1e6)
+	limit := BudgetLimitMB(budgetBytes)
 	if total > limit {
 		return t, total, fmt.Errorf("the itemised sum of %d MB exceeds %.0f percent of the budget (%d MB): run refused", total, WorkingShare*100, limit)
 	}
@@ -508,4 +508,10 @@ func Wrap(argv []string, wall time.Duration, cpus string) ([]string, error) {
 		"taskset", "-c", cpus,
 	}
 	return append(out, argv...), nil
+}
+
+// BudgetLimitMB is the working limit of the itemised sum for a budget, in MB
+// of 10^6 bytes.
+func BudgetLimitMB(budgetBytes int64) int64 {
+	return int64(float64(budgetBytes) * WorkingShare / 1e6)
 }
