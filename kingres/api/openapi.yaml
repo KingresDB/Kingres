@@ -99,6 +99,8 @@ tags:
     description: Export a table to a CSV file and import a CSV file into a table (0.19.0). Files are staged on the manager leader, encrypted at rest and kept for a limited time; every operation needs `kingres_admin` and the cluster setting `dataTransfer.enabled`.
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
+  - name: Upgrade
+    description: The upgrade of the cluster from the console (0.39.0, phase 19; not released). The check for a newer release, the preflight, the run that upgrades every server and then the extensions, the stop state, and the release keys that the servers trust. Every operation that changes anything needs `kingres_admin`; the state and the keys are readable by `kingres_readonly`. A request that is not valid is 400 `validation_failed` (as everywhere in this API); 422 is `unsupported_operation` (a server without the upgrade backend), `statement_invalid` and `use_cancel_upgrade`.
 paths:
   /healthz:
     get:
@@ -3420,6 +3422,7 @@ paths:
         Requests cancellation of a `pending`, `running` or `paused` task. Steps already completed are not
         undone unless the task kind defines compensation (create database cleans up). The task ends as
         `failed` with error code `cancelled`. A running task stops at its next step boundary (a rebalance stops like a stop, between moves, and its run is recorded with outcome `cancelled`, not `failed`); a paused task (a stopped rebalance) ends at once. A cancel is a person's decision: it raises no `taskFailed` alert. A `database.import` is cancellable in every step until its commit point (also in its last step and while it waits for a server that does not answer): it is undone as after a failure and ends as `failed` with code `cancelled`; a cancel that is recorded before its commit mark is written wins over the commit. A `database.import` that passed its commit point is never undone by a cancel: a running one is paused (its `detail` says it is committed and not finished), and a paused or pending one (committed or not) is ended as `failed` with code `cancelled` and, when committed, a message that names the database and the servers where it is open and where it is not, nothing being undone (the way out of an import that cannot be resumed). Returns 409 `task_not_cancellable` for a task that is already `done` or `failed` or that is past the point after which its kind accepts no cancel, and 409 `operation_in_progress` when the task changed state at each of five tries to record the cancel (read the task and try again).
+        Added in 0.39.0 (phase 19): a task of kind `cluster.upgrade` is refused with 422 `use_cancel_upgrade`; `cancelUpgrade` (administrator, typed confirmation) is the only way to end it.
       tags: [Tasks]
       x-required-role: kingres_ops
       responses:
@@ -6852,6 +6855,494 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+
+  /upgrade:
+    get:
+      operationId: getUpgradeStatus
+      summary: The state of the upgrade of the cluster
+      description: |
+        Added in 0.39.0 (phase 19). What the Upgrade page shows: the cluster state (`none`, or `mixed` while the servers run
+        different versions after an upgrade was started and until the versions agree again), the target version of the run that is on or stopped, the installed version, platform, package
+        set and helper of every server, the newest release that the cluster may be upgraded to (when the check found one), and the run (a task of kind `cluster.upgrade`) when there is one.
+        While the state is `mixed` the operations that the state refuses (rebalance, table operations, bucket moves, export and import, `config.restart`, `preload.*`, `extension.*`)
+        answer 409 `cluster_upgrade_in_progress`; the allow-list is in `design/cluster-upgrade-phase19.md`, section 9.
+      tags: [Upgrade]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The state of the upgrade.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/settings:
+    get:
+      operationId: getUpgradeSettings
+      summary: The settings of the check for a newer release
+      description: Added in 0.39.0 (phase 19). Whether the cluster asks GitHub for a newer release, how often, and whether it fetches one after a check found it. All three are off or at their defaults until an administrator changes them; nothing is ever installed by itself.
+      tags: [Upgrade]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The settings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: updateUpgradeSettings
+      summary: Change the settings of the check for a newer release
+      description: Added in 0.39.0 (phase 19). Replaces the settings. `checkIntervalSeconds` is at least 3600. Audit action `updateUpgradeSettings`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpgradeSettings' }
+            examples:
+              daily: { value: { checkEnabled: true, checkIntervalSeconds: 86400, fetchEnabled: false } }
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/check:
+    post:
+      operationId: checkUpgrade
+      summary: Ask GitHub now for a newer release
+      description: |
+        Added in 0.39.0 (phase 19). Makes the manager leader ask the releases of the project once, whatever the setting `checkEnabled` says. The request shows the address of the cluster
+        to GitHub, and an unauthenticated request to the GitHub API is rate limited. Returns the releases that the cluster may be upgraded to (a published, not pre-release version of the
+        cluster's PostgreSQL major that is newer than the oldest server). 409 `upgrade_check_unavailable` when the leader cannot reach GitHub (use an upload). Audit action `checkUpgrade`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The releases that were found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeReleaseList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/releases:
+    get:
+      operationId: listUpgradeReleases
+      summary: The releases that the cluster may be upgraded to
+      description: Added in 0.39.0 (phase 19). The releases that the last check found or that were uploaded, with whether their files are in the store of every server and verified there.
+      tags: [Upgrade]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The releases.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeReleaseList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/releases/{version}/fetch:
+    parameters:
+      - $ref: '#/components/parameters/UpgradeVersion'
+    post:
+      operationId: fetchUpgradeRelease
+      summary: Fetch a release into the store of every server
+      description: |
+        Added in 0.39.0 (phase 19). Starts the task `upgrade.fetch`: the manager leader fetches the sums, their signed note and the set of files of each platform in the cluster from
+        the GitHub release, keeps them in its store, sends each server the files it needs, and every server verifies them with its own helper. Nothing is installed. 409 `upgrade_fetch_unavailable`
+        when the leader cannot reach GitHub. Audit action `fetchUpgradeRelease`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/preflight:
+    post:
+      operationId: getUpgradePreflight
+      summary: The preflight of an upgrade (a dry run)
+      description: |
+        Added in 0.39.0 (phase 19). Runs the checks P1 to P14 of the design against the cluster and the release of `version` and changes nothing. Every check is `ok`, `warning` or `blocked`
+        with a reason; a `blocked` check refuses the start. Also lists, for every group, the expected pause of writes when its primary's server restarts (from the measured numbers, when there are
+        any), and the databases in an atomic visibility mode above `off`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpgradePreflightRequest' }
+            examples:
+              next: { value: { version: 0.3.0 } }
+      responses:
+        '200':
+          description: The result of the checks.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradePreflight' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/runs:
+    post:
+      operationId: startUpgrade
+      summary: Start the upgrade of the cluster
+      description: |
+        Added in 0.39.0 (phase 19). Starts the task `cluster.upgrade` (subject `cluster`/`upgrade`). The start is refused, with the reason in the problem code, unless the preflight
+        has no `blocked` check: 409 `upgrade_blocked` (the detail lists the checks), 409 `upgrade_in_progress` (a run is unfinished) and 409 `cluster_upgrade_in_progress` (the state is `mixed`
+        and `version` is not the target of the run). `confirm` must be the target version (the console and the CLI ask for it to be typed); `confirmBackup` must be true (the task does not
+        check that a backup exists and is restorable); `acceptOutageGroups` names the groups whose outage is accepted (a group without a synchronous standby); `acceptVisibilityGap` must be
+        true when a database is in an atomic visibility mode above `off`. The audit event `upgrade.start` is written before the first install.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StartUpgradeRequest' }
+            examples:
+              start: { value: { version: 0.3.0, confirm: 0.3.0, confirmBackup: true, acceptOutageGroups: [], acceptVisibilityGap: false } }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/runs/{taskId}/pause:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: pauseUpgrade
+      summary: Pause the upgrade between steps
+      description: Added in 0.39.0 (phase 19). Pauses the run `taskId` at the next step boundary; the steps that are done stay done. 409 `operation_in_progress` when it is not running. Audit action `pauseUpgrade`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The task after the request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/runs/{taskId}/resume:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: resumeUpgrade
+      summary: Resume a paused upgrade
+      description: Added in 0.39.0 (phase 19). Resumes the paused run `taskId` from the step that paused (the step is idempotent). 409 `operation_in_progress` when it is not paused. Audit action `resumeUpgrade`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The task after the request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/runs/{taskId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: cancelUpgrade
+      summary: Cancel or abandon an upgrade
+      description: |
+        Added in 0.39.0 (phase 19). The only way to end an upgrade run: `cancelTask` refuses the kind `cluster.upgrade` (422 `use_cancel_upgrade`), because it needs only
+        `kingres_ops`. `confirm` must be the target version. **Before the first install** the run ends and the state stays `none`. **After the first install** the run ends and the state
+        **stays `mixed`**, so that the exclusion, the banner and the stored files stay until a new run reaches the end or `declareUpgradeConsistent` clears the state. **After the point of no
+        return** (the first `ALTER EXTENSION ... UPDATE`) the operation is an abandon: it records a note, undoes nothing and leaves the state `mixed`. Audit action `cancelUpgrade`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CancelUpgradeRequest' }
+            examples:
+              cancel: { value: { confirm: 0.3.0 } }
+      responses:
+        '200':
+          description: The task after the request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Task' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/state/clear:
+    post:
+      operationId: declareUpgradeConsistent
+      summary: Clear the state "mixed" after the versions agree
+      description: |
+        Added in 0.39.0 (phase 19). Clears the state `mixed` and the recorded routing settings (it restores them first) when every server is at the target version and the final check
+        is clean; 409 `upgrade_not_consistent` otherwise, with the servers that differ. **The forced form** (`force: true`, `confirm` the target version, `servers` the names of the servers that
+        are left out) is for servers that never return: each of them must be unreachable or no longer a member, and every other server must be at the target and healthy. Audit action
+        `declareUpgradeConsistent`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeclareUpgradeConsistentRequest' }
+      responses:
+        '200':
+          description: The state of the upgrade after the request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeStatus' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/state/restore-primaries:
+    post:
+      operationId: restoreUpgradePrimaries
+      summary: Restore the preferred primaries in the stop state
+      description: Added in 0.39.0 (phase 19). Starts the restore of the preferred primaries (the task `replication.restorePreferredPrimaries`) while the state is `mixed`, which the state allows. It is for the groups that failed over during a run that was cancelled.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/keys:
+    get:
+      operationId: listUpgradeKeys
+      summary: The release keys that the servers trust
+      description: Added in 0.39.0 (phase 19). Every release key with its fingerprint, whether it is endorsed, its state for the cluster (`pending` until every server has it, `trusted`, `retired`) and its state on each server, from the helpers.
+      tags: [Upgrade]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The keys.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeKeyList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: addUpgradeKey
+      summary: Add a release key
+      description: |
+        Added in 0.39.0 (phase 19). With an `endorsement` (a statement of the project signed by a key that the servers trust, valid today) every server's helper adds the key. Without
+        one the key is recorded as `pending` and trusted by no server until root has run `kingres-upgrade-helper keys add-local` on each server; the console says so and shows the fingerprint,
+        which is then the only check. 409 `key_withdrawn` for a key that was retired or shipped once. Audit action `addUpgradeKey`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddUpgradeKeyRequest' }
+      responses:
+        '201':
+          description: The key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeKey' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/keys/{fingerprint}/retire:
+    parameters:
+      - $ref: '#/components/parameters/UpgradeKeyFingerprint'
+    post:
+      operationId: retireUpgradeKey
+      summary: Retire a release key with the project's statement
+      description: |
+        Added in 0.39.0 (phase 19). Retires the key on every server on the strength of a retirement statement of the project, signed by another trusted key and valid today. **An
+        administrator's request alone does not retire a key** (ADR 0039, question Q17): without the statement root retires the key on each server. 422 `statement_invalid`. Audit action
+        `retireUpgradeKey`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetireUpgradeKeyRequest' }
+      responses:
+        '200':
+          description: The key after the request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeKey' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/uploads:
+    post:
+      operationId: createUpgradeUpload
+      summary: Start the upload of one file of a release
+      description: |
+        Added in 0.39.0 (phase 19). For a cluster that cannot reach GitHub: the files of a release (the sums `kingres-SHA256SUMS`, its signed note `kingres-SHA256SUMS.note`, the manifest
+        `kingres-upgrade-<version>.json` and the package files of each platform's set) are sent one by one in chunks to the manager leader's store, the same shape as `createDataUpload`.
+        `fileName` is a plain name of a release file (letters, digits, dot, dash, underscore, plus); a file that the signed sums do not list is refused when the sums and the note have been
+        uploaded first (409 `upgrade_upload_order` when they are not there yet). `sha256`, when given, is checked when the last byte is in. The answer carries `chunkBytesMax` (at most 256 MiB, 64 MiB
+        offered) and `chunkAlign` (65536). 409 `transfer_quota_exceeded` when the declared size does not fit the quota of the store. A run uses one source: an upload and a fetch of the same
+        version do not mix. Audit event `createUpgradeUpload` (a chunk is not an event).
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateUpgradeUploadRequest' }
+            examples:
+              sums: { value: { fileName: kingres-SHA256SUMS, sizeBytes: 1024 } }
+      responses:
+        '201':
+          description: The upload, at offset 0.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeUpload' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /upgrade/uploads/{uploadId}:
+    parameters:
+      - $ref: '#/components/parameters/UploadId'
+    get:
+      operationId: getUpgradeUpload
+      summary: Read an upload of a release file
+      description: Added in 0.39.0 (phase 19). The state of the upload and the offset at which the next chunk must start, read from the staged file, so it is right after a crash. 404 for an upload that does not exist or was lost.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The upload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpgradeUpload' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    patch:
+      operationId: uploadUpgradeChunk
+      summary: Send one chunk of an upload of a release file
+      description: |
+        Added in 0.39.0 (phase 19). Appends one chunk; the rules of `uploadDataChunk` apply: `x-streams: upload` (the body is streamed to the manager leader, a follower relays it), the header
+        `Upload-Offset` must equal the server's offset (409 `upload_offset_mismatch`), `Content-Length` is at most `chunkBytesMax` (413 `chunk_too_large`) and a multiple of 65536 unless the chunk is
+        the last. After the last chunk the server checks the SHA-256 of the file against the signed sums that were uploaded first (422 `upload_checksum_mismatch`; the upload is deleted); a file whose
+        name the sums do not list is refused at the creation. The answer is 204 with the new `Upload-Offset`.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      x-streams: upload
+      parameters:
+        - $ref: '#/components/parameters/UploadOffset'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary, description: The bytes of the chunk. }
+      responses:
+        '204':
+          description: The chunk was stored. `Upload-Offset` is the next offset.
+          headers:
+            Upload-Offset:
+              description: The offset at which the next chunk must start.
+              schema: { type: integer, format: int64, minimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/UploadOffsetMismatch' }
+        '413': { $ref: '#/components/responses/ChunkTooLarge' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteUpgradeUpload
+      summary: Delete an upload of a release file
+      description: Added in 0.39.0 (phase 19). Deletes the staged file and frees the reservation. 404 for an upload that does not exist; 409 `operation_in_progress` while a task uses it.
+      tags: [Upgrade]
+      x-required-role: kingres_admin
+      responses:
+        '204': { description: The upload was deleted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
     sessionCookie:
@@ -7004,6 +7495,18 @@ components:
       required: true
       description: Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404.
       schema: { type: string, minLength: 1, maxLength: 20, pattern: '^[0-9]+$' }
+    UpgradeVersion:
+      name: version
+      in: path
+      required: true
+      description: A release version (added in 0.39.0), three numbers separated by dots, for example 0.3.0.
+      schema: { type: string, minLength: 5, maxLength: 20, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$' }
+    UpgradeKeyFingerprint:
+      name: fingerprint
+      in: path
+      required: true
+      description: Fingerprint of a release key (added in 0.39.0), 64 lowercase hexadecimal digits (SHA-256 of the public key).
+      schema: { type: string, minLength: 64, maxLength: 64, pattern: '^[0-9a-f]{64}$' }
     ExportId:
       name: exportId
       in: path
@@ -7725,6 +8228,16 @@ components:
         - secret_generation_mismatch
         - secret_in_use
         - secret_servers_unavailable
+        - cluster_upgrade_in_progress
+        - upgrade_in_progress
+        - upgrade_blocked
+        - upgrade_check_unavailable
+        - upgrade_fetch_unavailable
+        - upgrade_not_consistent
+        - key_withdrawn
+        - statement_invalid
+        - use_cancel_upgrade
+        - upgrade_upload_order
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -11938,6 +12451,8 @@ components:
         - ldapSecret.stage
         - ldapSecret.activate
         - ldapSecret.delete
+        - cluster.upgrade
+        - upgrade.fetch
     TaskStep:
       type: object
       description: One step of a task.
@@ -13599,6 +14114,20 @@ components:
         - activateLdapBindSecret
         - deleteLdapBindSecret
         - confirmLdapBindPasswordChanged
+        - getUpgradePreflight
+        - updateUpgradeSettings
+        - checkUpgrade
+        - fetchUpgradeRelease
+        - startUpgrade
+        - pauseUpgrade
+        - resumeUpgrade
+        - cancelUpgrade
+        - declareUpgradeConsistent
+        - restoreUpgradePrimaries
+        - addUpgradeKey
+        - retireUpgradeKey
+        - createUpgradeUpload
+        - deleteUpgradeUpload
     CaEscrowStatus:
       type: object
       description: The escrow of the key of the cluster certificate authority (0.26.0).
@@ -16220,6 +16749,11 @@ components:
         - ldapBindPasswordChangeDue
         - ldapRoleNameUnsafe
         - serverFactsUnreadable
+        - upgradeAvailable
+        - upgradeStopped
+        - releaseKeyPending
+        - upgradeHelperMissing
+        - clusterMixed
     Alert:
       type: object
       description: An alert.
@@ -16945,3 +17479,174 @@ components:
         maxFileBytes: { type: integer, format: int64, minimum: 1048576, description: New largest staged file. }
         stagingQuotaBytes: { type: integer, format: int64, minimum: 1048576, description: New staging quota. }
         maxConcurrent: { type: integer, minimum: 1, maximum: 16, description: New limit of running transfers. }
+    UpgradeSettings:
+      type: object
+      description: The settings of the check for a newer release (added in 0.39.0, phase 19).
+      required: [checkEnabled, checkIntervalSeconds, fetchEnabled]
+      additionalProperties: false
+      properties:
+        checkEnabled: { type: boolean, description: The manager leader asks GitHub for a newer release at the interval. Default false. }
+        checkIntervalSeconds: { type: integer, minimum: 3600, maximum: 2592000, description: Seconds between two checks. Default 86400. }
+        fetchEnabled: { type: boolean, description: Fetch the files of a release that a check found. Nothing is installed by this. Default false. }
+    UpgradeServerState:
+      type: object
+      description: One server as the Upgrade page shows it (added in 0.39.0).
+      required: [serverId, version, platform, packages]
+      properties:
+        serverId: { $ref: '#/components/schemas/ServerId' }
+        name: { type: string }
+        version: { type: string, description: The version of the main package on the server. }
+        platform: { type: string, description: 'Distribution family and architecture, for example `deb-amd64` or `el9-amd64` (the key of the upgrade manifest).' }
+        packages:
+          type: array
+          description: The installed packages of the family (name and version), the optional ones included.
+          items: { type: string }
+        helperVersion: { type: string, description: The version of the helper; empty when the helper is missing. }
+        helperPresent: { type: boolean }
+        storeVerified: { type: boolean, description: The files of the release are in the store of this server and its helper verified them. }
+        keys:
+          type: array
+          description: The fingerprints of the keys the helper of this server trusts.
+          items: { type: string }
+    UpgradeRelease:
+      type: object
+      description: A release that the cluster may be upgraded to (added in 0.39.0).
+      required: [version, source, stored]
+      properties:
+        version: { type: string }
+        source: { type: string, enum: [github, upload] }
+        publishedAt: { type: string, format: date-time }
+        notes: { type: string, description: 'The release notes. Text from GitHub; show it escaped, never as markup.' }
+        stored: { type: boolean, description: The files are in the store of the manager leader. }
+        verified: { type: boolean, description: The sums are signed by a trusted key and every file of every platform matches. }
+        signedBy: { type: string, description: The fingerprint of the key that signed the sums. }
+    UpgradeReleaseList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/UpgradeRelease' } }
+        checkedAt: { type: string, format: date-time, description: When the last check ran. Absent if none ran. }
+    UpgradeStatus:
+      type: object
+      description: The state of the upgrade of the cluster (added in 0.39.0, phase 19).
+      required: [state, servers]
+      properties:
+        state: { type: string, enum: [none, mixed], description: '`mixed` from the first install of a run until the versions agree and the final check is clean.' }
+        targetVersion: { type: string, description: The target of the run that is on or stopped. Absent when the state is `none`. }
+        servers: { type: array, items: { $ref: '#/components/schemas/UpgradeServerState' } }
+        available: { $ref: '#/components/schemas/UpgradeRelease' }
+        taskId: { type: integer, format: int64, description: The run (a task of kind `cluster.upgrade`) when there is one. }
+        pointOfNoReturn: { type: boolean, description: The run passed the first `ALTER EXTENSION ... UPDATE`. }
+    UpgradePreflightRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
+        version: { type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$' }
+    UpgradeCheck:
+      type: object
+      description: One check of the preflight (P1 to P14 of the design).
+      required: [id, status, reason]
+      properties:
+        id: { type: string, description: 'P1 to P14.' }
+        name: { type: string }
+        status: { type: string, enum: [ok, warning, blocked] }
+        reason: { type: string }
+    UpgradeGroupPause:
+      type: object
+      description: The expected pause of the writes of a group when its primary's server restarts.
+      required: [groupId]
+      properties:
+        groupId: { type: integer, format: int64 }
+        expectedPauseSeconds: { type: integer, description: Absent when nothing was measured. }
+        synchronousStandby: { type: boolean }
+    UpgradePreflight:
+      type: object
+      required: [version, checks, groups, visibilityDatabases]
+      properties:
+        version: { type: string }
+        checks: { type: array, items: { $ref: '#/components/schemas/UpgradeCheck' } }
+        groups: { type: array, items: { $ref: '#/components/schemas/UpgradeGroupPause' } }
+        visibilityDatabases:
+          type: array
+          description: The databases in an atomic visibility mode above `off`.
+          items: { type: string }
+        startable: { type: boolean, description: No check is `blocked`. }
+    StartUpgradeRequest:
+      type: object
+      required: [version, confirm, confirmBackup]
+      additionalProperties: false
+      properties:
+        version: { type: string, pattern: '^[0-9]+\.[0-9]+\.[0-9]+$' }
+        confirm: { type: string, description: Must equal `version`. }
+        confirmBackup: { type: boolean, description: Must be true. }
+        acceptOutageGroups: { type: array, items: { type: integer, format: int64 }, description: Groups whose outage is accepted. }
+        acceptVisibilityGap: { type: boolean }
+    CancelUpgradeRequest:
+      type: object
+      required: [confirm]
+      additionalProperties: false
+      properties:
+        confirm: { type: string, description: Must equal the target version of the run. }
+    DeclareUpgradeConsistentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        force: { type: boolean }
+        confirm: { type: string, description: The target version; required with `force`. }
+        servers: { type: array, items: { type: string }, description: The names of the servers left out; required with `force`. }
+    UpgradeKey:
+      type: object
+      required: [fingerprint, state]
+      properties:
+        fingerprint: { type: string }
+        state: { type: string, enum: [pending, trusted, retired] }
+        endorsed: { type: boolean }
+        servers:
+          type: array
+          description: The state of the key on each server, from the helpers.
+          items:
+            type: object
+            required: [serverId, state]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              state: { type: string, enum: [absent, trusted, retired] }
+    UpgradeKeyList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/UpgradeKey' } }
+    AddUpgradeKeyRequest:
+      type: object
+      required: [key]
+      additionalProperties: false
+      properties:
+        key: { type: string, maxLength: 4096, description: The public key string of the release tool. }
+        endorsement: { type: string, maxLength: 8192, description: A statement of the project that endorses the key. Without it the key is pending. }
+    RetireUpgradeKeyRequest:
+      type: object
+      required: [statement]
+      additionalProperties: false
+      properties:
+        statement: { type: string, maxLength: 8192, description: The retirement statement of the project, signed by another trusted key. }
+    CreateUpgradeUploadRequest:
+      type: object
+      required: [fileName, sizeBytes]
+      additionalProperties: false
+      properties:
+        fileName: { type: string, minLength: 1, maxLength: 255, pattern: '^[A-Za-z0-9_+][A-Za-z0-9._+-]*$', description: A plain name of a file of a release. }
+        sizeBytes: { type: integer, format: int64, minimum: 1, maximum: 1073741824, description: The size of the file (at most 1 GiB, the limit of the helper). }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$', description: The SHA-256 of the file, when the client knows it. }
+    UpgradeUpload:
+      type: object
+      required: [uploadId, state, fileName, sizeBytes, offset, chunkBytesMax, chunkAlign]
+      properties:
+        uploadId: { type: string, description: A decimal string. }
+        state: { type: string, enum: [receiving, complete] }
+        fileName: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        offset: { type: integer, format: int64, description: The offset at which the next chunk must start. }
+        chunkBytesMax: { type: integer, format: int64 }
+        chunkAlign: { type: integer, format: int64 }
+        sha256: { type: [string, 'null'], description: Set once the upload is complete. }
+        expiresAt: { type: string, format: date-time }

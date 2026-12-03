@@ -519,6 +519,69 @@ const entries: Record<ProblemCode, Entry> = {
       'A server is down, lacks the staged generation or joined meanwhile. The servers are named below.',
     withDetail: true,
   },
+  cluster_upgrade_in_progress: {
+    tone: 'warning',
+    heading: 'The cluster is being upgraded',
+    message:
+      'The servers run different versions until the upgrade ends. This operation waits until it has.',
+    withDetail: true,
+  },
+  upgrade_in_progress: {
+    tone: 'warning',
+    heading: 'An upgrade is unfinished',
+    message: 'Finish or cancel the run that is on before you start another.',
+    withDetail: true,
+  },
+  upgrade_blocked: {
+    tone: 'danger',
+    heading: 'The preflight blocks the upgrade',
+    message: 'At least one check of the preflight is blocked. The detail lists them.',
+    withDetail: true,
+  },
+  upgrade_check_unavailable: {
+    tone: 'warning',
+    heading: 'The check for a release is unavailable',
+    message: 'The manager leader cannot reach GitHub. Upload the files of the release instead.',
+    withDetail: true,
+  },
+  upgrade_fetch_unavailable: {
+    tone: 'warning',
+    heading: 'The release cannot be fetched',
+    message: 'The manager leader cannot reach GitHub. Upload the files of the release instead.',
+    withDetail: true,
+  },
+  upgrade_not_consistent: {
+    tone: 'warning',
+    heading: 'The servers do not run one version',
+    message: 'The state cannot be cleared while a server differs. The detail names the servers.',
+    withDetail: true,
+  },
+  key_withdrawn: {
+    tone: 'danger',
+    heading: 'The release key was withdrawn',
+    message: 'This key was retired or shipped once and cannot be added again.',
+    withDetail: true,
+  },
+  statement_invalid: {
+    tone: 'danger',
+    heading: 'The statement is not valid',
+    message: 'The statement is not signed by a trusted key, is out of date, or names another key.',
+    withDetail: true,
+  },
+  use_cancel_upgrade: {
+    tone: 'warning',
+    heading: 'Use the Upgrade page to cancel',
+    message:
+      'An upgrade is ended with the cancel of the upgrade, which asks for the version to be typed.',
+    withDetail: false,
+  },
+  upgrade_upload_order: {
+    tone: 'warning',
+    heading: 'Upload the sums and the note first',
+    message:
+      'The sums file and its signed note come first, so that the server can tell which files belong to the release.',
+    withDetail: false,
+  },
   transfer_quota_exceeded: {
     tone: 'warning',
     heading: 'The staging area is full',

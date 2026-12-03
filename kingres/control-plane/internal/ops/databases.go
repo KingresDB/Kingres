@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -67,7 +68,21 @@ type createParams struct {
 func (o *Ops) Definitions() []task.Definition {
 	defs := append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
 	defs = append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...)
-	return append(defs, o.secretDefinitions()...)
+	defs = append(defs, o.secretDefinitions()...)
+	return append(defs, o.upgradeDefinitions()...)
+}
+
+// upgradeDefinitions registers the two kinds of phase 19. A build without a backend registers them with the one that answers that it is not built (clusterupgrade.Unavailable).
+func (o *Ops) upgradeDefinitions() []task.Definition {
+	var c clusterupgrade.Cluster = clusterupgrade.Unavailable{}
+	if o.UpgradeCluster != nil {
+		c = o.UpgradeCluster
+	}
+	var f clusterupgrade.Fetcher = clusterupgrade.Unavailable{}
+	if o.UpgradeFetch != nil {
+		f = o.UpgradeFetch
+	}
+	return []task.Definition{clusterupgrade.Definition(clusterupgrade.Deps{Cluster: c}), clusterupgrade.FetchDefinition(f)}
 }
 
 func (o *Ops) baseDefinitions() []task.Definition {

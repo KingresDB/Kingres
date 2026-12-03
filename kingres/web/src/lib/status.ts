@@ -277,6 +277,11 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   ldapBindPasswordChangeDue: 'Change the password of the LDAP service account in the directory',
   ldapRoleNameUnsafe: 'A role name could change an LDAP request',
   serverFactsUnreadable: 'The facts of a server cannot be read',
+  upgradeAvailable: 'A newer release is available',
+  upgradeStopped: 'An upgrade of the cluster has stopped',
+  releaseKeyPending: 'A release key waits for a server',
+  upgradeHelperMissing: 'A server has no upgrade helper',
+  clusterMixed: 'The servers run different versions',
 }
 
 /** The label of an alert kind; a kind from a newer server is shown as sent (through SafeName). */
@@ -341,6 +346,8 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'ldapSecret.stage': 'Store a new LDAP bind password on every server',
   'ldapSecret.activate': 'Use the new LDAP bind password on every server',
   'ldapSecret.delete': 'Delete a stored LDAP bind password',
+  'cluster.upgrade': 'Upgrade the cluster',
+  'upgrade.fetch': 'Fetch a release',
 }
 
 /**
@@ -551,6 +558,20 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   activateLdapBindSecret: 'Activated a stored LDAP bind password',
   deleteLdapBindSecret: 'Deleted a stored LDAP bind password',
   confirmLdapBindPasswordChanged: 'Confirmed that the directory password was changed',
+  updateUpgradeSettings: 'Change the upgrade settings',
+  checkUpgrade: 'Check for a newer release',
+  fetchUpgradeRelease: 'Fetch a release',
+  getUpgradePreflight: 'Run the preflight of an upgrade',
+  startUpgrade: 'Start an upgrade',
+  pauseUpgrade: 'Pause an upgrade',
+  resumeUpgrade: 'Resume an upgrade',
+  cancelUpgrade: 'Cancel an upgrade',
+  declareUpgradeConsistent: 'Clear the mixed state of the cluster',
+  restoreUpgradePrimaries: 'Restore the preferred primaries after an upgrade',
+  addUpgradeKey: 'Add a release key',
+  retireUpgradeKey: 'Retire a release key',
+  createUpgradeUpload: 'Upload a release file',
+  deleteUpgradeUpload: 'Delete an upload of a release file',
 }
 
 /** The words for an audit action; an action from a newer server is shown as sent. */

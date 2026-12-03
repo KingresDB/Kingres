@@ -38,8 +38,8 @@ func TestRoutingMatchesContract(t *testing.T) {
 	for _, op := range doc.Operations {
 		want[op.Method+" /api/v1"+op.Path] = op.ID
 	}
-	if len(want) != 206 {
-		t.Errorf("contract has %d operations, this test was written for 206", len(want))
+	if len(want) != 226 {
+		t.Errorf("contract has %d operations, this test was written for 226", len(want))
 	}
 	got := map[string]string{}
 	for _, r := range e.srv.Routes() {
@@ -317,6 +317,9 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	}
 	for id := range e.srv.analyticsHandlers() {
 		mutating[id] = true // need the system database and the servers; validated by the cluster tests of package clustertest (approx_test.go) and the integration tests of package ops
+	}
+	for id := range e.srv.upgradeHandlers() {
+		mutating[id] = true // validated in upgrade_http_test.go with the service on a memory repository
 	}
 	for id := range e.srv.extensionHandlers() {
 		mutating[id] = true // they need the servers and the system database; validated by the unit tests of package ops and by extensions_http_test.go

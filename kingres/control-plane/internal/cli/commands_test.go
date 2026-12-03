@@ -52,6 +52,10 @@ func requiredFlags(s Spec) []string {
 			v = "a,b"
 		case "bool":
 			v = "true"
+		case "duration":
+			v = "2h"
+		case "file":
+			v = "-"
 		case "json":
 			v = `{"a":1}`
 		}
@@ -159,6 +163,32 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"database extension plan-switch", []string{"database", "extension", "plan-switch", "sales", "pg_trgm", "--state", "on", "--schema", "ext"}, "/api/v1/databases/sales/extensions/pg_trgm/switch-plan", `{"state":"on","schema":"ext"}`, ""},
 		{"database extension-catalogue", []string{"database", "extension-catalogue", "sales"}, "/api/v1/databases/sales/extensions/catalogue", "", ""},
 		{"database feature-set", []string{"database", "feature-set", "sales"}, "/api/v1/databases/sales/features", "", ""},
+		{"upgrade status", []string{"upgrade", "status"}, "/api/v1/upgrade", "", ""},
+		{"upgrade check", []string{"upgrade", "check"}, "/api/v1/upgrade/check", "", ""},
+		{"upgrade settings show", []string{"upgrade", "settings", "show"}, "/api/v1/upgrade/settings", "", ""},
+		{"upgrade release list", []string{"upgrade", "release", "list"}, "/api/v1/upgrade/releases", "", ""},
+		{"upgrade show", []string{"upgrade", "show", "7"}, "/api/v1/tasks/7", "", ""},
+		{"upgrade settings set", []string{"upgrade", "settings", "set", "--check-enabled", "--check-interval", "36h", "--fetch-enabled=false"}, "/api/v1/upgrade/settings", `{"checkEnabled":true,"checkIntervalSeconds":129600,"fetchEnabled":false}`, ""},
+		{"upgrade settings set seconds", []string{"upgrade", "settings", "set", "--check-enabled", "--check-interval", "7200", "--fetch-enabled"}, "/api/v1/upgrade/settings", `{"checkEnabled":true,"checkIntervalSeconds":7200,"fetchEnabled":true}`, ""},
+		{"upgrade settings set needs all three", []string{"upgrade", "settings", "set", "--check-enabled"}, "", "", ""},
+		{"upgrade settings set bad interval", []string{"upgrade", "settings", "set", "--check-enabled", "--check-interval", "often", "--fetch-enabled"}, "", "", ""},
+		{"upgrade release fetch", []string{"upgrade", "release", "fetch", "0.3.0"}, "/api/v1/upgrade/releases/0.3.0/fetch", "", ""},
+		{"upgrade preflight", []string{"upgrade", "preflight", "0.3.0"}, "/api/v1/upgrade/preflight", `{"version":"0.3.0"}`, ""},
+		{"upgrade start", []string{"upgrade", "start", "0.3.0", "--confirm", "0.3.0", "--confirm-backup", "--accept-outage", "2,3", "--accept-visibility-gap"}, "/api/v1/upgrade/runs", `{"version":"0.3.0","confirm":"0.3.0","confirmBackup":true,"acceptOutageGroups":[2,3],"acceptVisibilityGap":true}`, ""},
+		{"upgrade start needs the backup confirmation", []string{"upgrade", "start", "0.3.0", "--confirm", "0.3.0"}, "", "", ""},
+		{"upgrade start needs the typed version", []string{"upgrade", "start", "0.3.0", "--confirm-backup"}, "", "", ""},
+		{"upgrade pause", []string{"upgrade", "pause", "41"}, "/api/v1/upgrade/runs/41/pause", "", ""},
+		{"upgrade resume", []string{"upgrade", "resume", "41"}, "/api/v1/upgrade/runs/41/resume", "", ""},
+		{"upgrade cancel", []string{"upgrade", "cancel", "41", "--confirm", "0.3.0"}, "/api/v1/upgrade/runs/41/cancel", `{"confirm":"0.3.0"}`, ""},
+		{"upgrade cancel needs the typed version", []string{"upgrade", "cancel", "41"}, "", "", ""},
+		{"upgrade state clear", []string{"upgrade", "state", "clear"}, "/api/v1/upgrade/state/clear", `{}`, ""},
+		{"upgrade state clear forced", []string{"upgrade", "state", "clear", "--force", "--confirm", "0.3.0", "--server", "s3,s4"}, "/api/v1/upgrade/state/clear", `{"force":true,"confirm":"0.3.0","servers":["s3","s4"]}`, ""},
+		{"upgrade state restore-primaries", []string{"upgrade", "state", "restore-primaries"}, "/api/v1/upgrade/state/restore-primaries", "", ""},
+		{"upgrade key list", []string{"upgrade", "key", "list"}, "/api/v1/upgrade/keys", "", ""},
+		{"upgrade key add without endorsement", []string{"upgrade", "key", "add", "--key-string", "kingres-release-key:AAAA"}, "/api/v1/upgrade/keys", `{"key":"kingres-release-key:AAAA"}`, ""},
+		{"upgrade key add with endorsement", []string{"upgrade", "key", "add", "--key-string", "kingres-release-key:AAAA", "--endorsement-file", "-"}, "/api/v1/upgrade/keys", `{"key":"kingres-release-key:AAAA","endorsement":"statement text\n"}`, "statement text\n"},
+		{"upgrade key retire", []string{"upgrade", "key", "retire", strings.Repeat("ab", 32), "--statement-file", "-"}, "/api/v1/upgrade/keys/" + strings.Repeat("ab", 32) + "/retire", `{"statement":"retire text\n"}`, "retire text\n"},
+		{"upgrade key retire needs the statement", []string{"upgrade", "key", "retire", strings.Repeat("ab", 32)}, "", "", ""},
 		{"preload show", []string{"preload", "show"}, "/api/v1/cluster/preload", "", ""},
 		{"preload servers", []string{"preload", "servers"}, "/api/v1/cluster/preload", "", ""},
 		{"task resume", []string{"task", "resume", "7"}, "/api/v1/tasks/7/resume", "", ""},
