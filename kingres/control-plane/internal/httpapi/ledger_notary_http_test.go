@@ -83,3 +83,12 @@ func TestLedgerNotaryOperationsMatchTheContractTheRolesAndTheLeaderRule(t *testi
 	e2.initialize()
 	wantProblem(t, e2.do(req{method: "GET", path: "/api/v1/ledger/notary", bearer: e2.token(auth.RoleReadonly)}), 422, "unsupported_operation")
 }
+
+// Policy is the value of the member notary_policy; a fixed one, or the error the test sets.
+func (f *fakeNotary) Policy(context.Context) (map[string]any, error) {
+	if f.fail != nil {
+		return nil, f.fail
+	}
+	return map[string]any{"chain_id": "kingres-notary", "validators": []any{map[string]any{"pub_key": "AAAA", "power": 10}}, "pinned_at": "2026-12-03T10:00:00Z",
+		"trust_period": "720h0m0s", "max_notary_age": "24h0m0s", "independent_of_log_operator": false}, nil
+}

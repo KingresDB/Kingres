@@ -821,10 +821,15 @@ export const endpoints = {
       }),
     )) as Task,
   /** The trust file exactly as the server sent it (the bytes are saved unchanged; it is a download, not something to edit). */
-  getLedgerTrustFile: (opts: { witnessPolicy?: boolean } = {}): Promise<string> =>
+  getLedgerTrustFile: (opts: { witnessPolicy?: boolean; notaryPolicy?: boolean } = {}): Promise<string> =>
     j(
       api.GET('/ledger/signing/trust-file', {
-        params: { query: opts.witnessPolicy ? { witnessPolicy: true } : {} },
+        params: {
+          query: {
+            ...(opts.witnessPolicy ? { witnessPolicy: true } : {}),
+            ...(opts.notaryPolicy ? { notaryPolicy: true } : {}),
+          },
+        },
         parseAs: 'text',
       }),
     ) as Promise<string>,

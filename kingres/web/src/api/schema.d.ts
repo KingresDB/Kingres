@@ -10354,6 +10354,10 @@ export interface components {
             witness_policy?: {
                 [key: string]: unknown;
             };
+            /** @description Added in 0.80.0. Present only when the download asked for it (`notaryPolicy=true`); the member that `kingres-verify` reads as the notary policy of the trust file. */
+            notary_policy?: {
+                [key: string]: unknown;
+            };
         };
         /** @description Added in 0.11.0. One published log. */
         LedgerPublicationLog: {
@@ -16599,6 +16603,8 @@ export interface operations {
             query?: {
                 /** @description Added in 0.80.0. When true the file also has the member `witness_policy` of the witness policy (the same value as `getLedgerWitnessPolicy`), so that an auditor who trusts these witnesses can use the file as it is. The default is false and the file is then unchanged. 422 `ledger_witness_policy_invalid` when the threshold is 0 or the policy is not valid. */
                 witnessPolicy?: boolean;
+                /** @description Added in 0.80.0. When true the file also has the member `notary_policy` (the chain id and the validator set that the stored registration proofs of the notary name, pinned now, with a trust period of 720 hours and a maximum notary age of 24 hours, `independent_of_log_operator` false), added after the members that came before it. The set comes from the notary of this cluster, so the file is the operator's statement and not a source of first trust, so an auditor who needs protection from the operator takes the validator set from a channel of his own. The default is false and the file is then unchanged. 409 `conflict` when no registration proof is stored yet or the stored proofs name different sets; 422 `unsupported_operation` on a server without the notary. */
+                notaryPolicy?: boolean;
             };
             header?: never;
             path?: never;

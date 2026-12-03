@@ -235,7 +235,8 @@ var specs = []Spec{
 	{Name: "ledger settings", Short: "cluster-wide ledger settings", Op: "getLedgerSettings"},
 	{Name: "ledger signing", Short: "the signing keys of the ledger and their state", Op: "getLedgerSigning"},
 	{Name: "ledger trust-file", Short: "the trust file of the signing keys (what kingres-verify needs to check signatures)", Op: "getLedgerTrustFile",
-		Flags: []FlagSpec{{Name: "with-witness-policy", Query: "witnessPolicy", Kind: "bool", Help: "add the member witness_policy of the witnesses of this cluster to the file"}}},
+		Flags: []FlagSpec{{Name: "with-witness-policy", Query: "witnessPolicy", Kind: "bool", Help: "add the member witness_policy of the witnesses of this cluster to the file"},
+			{Name: "with-notary-policy", Query: "notaryPolicy", Kind: "bool", Help: "add the member notary_policy (the validator set the notary of this cluster names; the operator's statement, not a first trust) to the file"}}},
 	{Name: "ledger anchor-retry", Short: "try an anchor again", Op: "retryLedgerAnchor", Args: []ArgSpec{dbArg, {Name: "ANCHOR-ID", Path: "anchorId"}}, SendBody: true},
 	{Name: "ledger anchor-target-test", Short: "test an anchor target", Op: "testLedgerAnchorTarget", Args: []ArgSpec{{Name: "TARGET-ID", Path: "targetId"}}, SendBody: true},
 

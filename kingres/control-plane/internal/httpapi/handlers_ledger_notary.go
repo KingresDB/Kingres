@@ -15,6 +15,8 @@ import (
 // leader (the guard forwards them): the switch is in its system database and the status is what its submitter saw.
 type LedgerNotary interface {
 	Get(ctx context.Context) (api.LedgerNotary, error)
+	// Policy is the value of the member notary_policy of a trust file; it reads the system database only, so any server answers it.
+	Policy(ctx context.Context) (map[string]any, error)
 	UpdateSettings(ctx context.Context, in api.LedgerNotarySettingsUpdate) (api.LedgerNotarySettings, error)
 }
 

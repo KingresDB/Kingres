@@ -7,6 +7,23 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-03 (branch p8-ledger-int): the notary policy of the trust file as a download (design choice I-8)
+
+### What was done
+
+- The first of the owed items of layer 2 (I-7 (b)): `getLedgerTrustFile` takes `notaryPolicy=true` and then adds the member `notary_policy` (chain id and validator set of the stored registration proofs, pinned now, trust period 720 h, maximum notary age 24 h, independence false). `internal/ledgernotary/policy.go` builds it from the system database only; sets that differ between logs, or that the verifier would refuse to pin, give 409 `conflict`. `withWitnessPolicy` became `withMember` (one function for both members). `kingres-cli ledger trust-file --with-notary-policy`, `endpoints.ts` option, contract text and `check-contract` word `notaryPolicy` (still contract 0.80.0, a placeholder), generated files regenerated (`go generate ./internal/contract`, `gen-api.mjs`), changelog, API and CLI READMEs.
+- Choice I-8 is **decided by recommendation, to be confirmed by the owner** (the question was "who may pin the validator set": the download is the operator's statement, never first trust).
+- No console button (owed, small).
+
+### How it was verified
+
+Host, private Go cache, no PostgreSQL, no Docker: `go vet` (linux and host) and `go test -short` of `ledgernotary`, `httpapi`, `cli`, `contract`; the verifier `internal/trust` test that the written member is read; `check-contract.mjs` (211 operations, 168 paths); `gen-api.mjs --check`; `vue-tsc` clean. A mutant (no same-set check) fails its test.
+
+### Still open
+
+Unchanged from the entry of 2026-12-02 except I-7 (b), which is built.
+
+---
 ## 2026-12-02 (branch p8-ledger-int): the ledger line brought up to kingres-18, layer 1 finished, layer 2 in kingresd
 
 ### What was done

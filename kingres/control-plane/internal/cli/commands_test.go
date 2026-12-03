@@ -155,6 +155,8 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"ledger notary status", []string{"ledger", "notary", "status"}, "/api/v1/ledger/notary", "", ""},
 		{"ledger notary on", []string{"ledger", "notary", "on"}, "/api/v1/ledger/notary-settings", `{"enabled":true}`, ""},
 		{"ledger notary off", []string{"ledger", "notary", "off"}, "/api/v1/ledger/notary-settings", `{"enabled":false}`, ""},
+		{"ledger trust-file with the notary policy", []string{"ledger", "trust-file", "--with-notary-policy"}, "/api/v1/ledger/signing/trust-file?notaryPolicy=true", "", ""},
+		{"ledger trust-file with both", []string{"ledger", "trust-file", "--with-witness-policy", "--with-notary-policy"}, "/api/v1/ledger/signing/trust-file?notaryPolicy=true&witnessPolicy=true", "", ""},
 		{"ledger witness policy", []string{"ledger", "witness", "policy"}, "/api/v1/ledger/witness-policy", "", ""},
 		{"ledger epoch show", []string{"ledger", "epoch", "show", "sales"}, "/api/v1/databases/sales/ledger/aggregate-epoch", "", ""},
 		{"ledger epoch start", []string{"ledger", "epoch", "start", "sales", "--kind", "restore", "--reason", "restored", "--yes"},

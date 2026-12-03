@@ -84,3 +84,77 @@ func TestWithWitnessPolicyRefusesWhatItCannotKeep(t *testing.T) {
 		}
 	}
 }
+
+// The trust file download with the notary policy (choice I-8 of the design, section 26): its own parameter, off by default, the same bytes in front,
+// both members together in a fixed order, and a refusal instead of a file without the member.
+func TestTrustFileDownloadWithTheNotaryPolicy(t *testing.T) {
+	signer, wit, not := &fakeSigner{}, &fakeWitnesses{}, &fakeNotary{}
+	e := newEnv(t, func(d *Deps) { d.LedgerSigning, d.LedgerWitnesses, d.LedgerNotary = signer, wit, not })
+	e.initialize()
+	chk := newSchemaChecker(t)
+	ro := e.token(auth.RoleReadonly)
+	const path = "/api/v1/ledger/signing/trust-file"
+
+	plain := e.do(req{method: "GET", path: path, bearer: ro})
+	if plain.Code != 200 || strings.Contains(plain.Body.String(), "notary_policy") {
+		t.Fatalf("without the parameter: %d %s", plain.Code, plain.Body.String())
+	}
+	if off := e.do(req{method: "GET", path: path + "?notaryPolicy=false", bearer: ro}); off.Code != 200 || off.Body.String() != plain.Body.String() {
+		t.Fatalf("notaryPolicy=false must give the plain file: %d %s", off.Code, off.Body.String())
+	}
+	n := e.do(req{method: "GET", path: path + "?notaryPolicy=true", bearer: ro})
+	if n.Code != 200 {
+		t.Fatalf("with the notary policy: %d %s", n.Code, n.Body.String())
+	}
+	if err := chk.validateResponse("getLedgerTrustFile", "200", n.Body.Bytes()); err != nil {
+		t.Errorf("does not match the contract: %v\n%s", err, n.Body.String())
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(n.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	var pol map[string]any
+	if err := json.Unmarshal(got["notary_policy"], &pol); err != nil || pol["chain_id"] != "kingres-notary" {
+		t.Errorf("the member: %s %v", got["notary_policy"], err)
+	}
+	if _, has := got["witness_policy"]; has {
+		t.Error("the witness policy must not come along unasked")
+	}
+	if !strings.HasPrefix(n.Body.String(), strings.TrimSuffix(strings.TrimRight(plain.Body.String(), "\n"), "\n}")) || !strings.HasSuffix(n.Body.String(), "}\n") {
+		t.Errorf("the text of the plain file is not kept:\n%s", n.Body.String())
+	}
+
+	// Both parameters: the witness policy first, then the notary policy, after the members of the signer.
+	b := e.do(req{method: "GET", path: path + "?witnessPolicy=true&notaryPolicy=true", bearer: ro})
+	if b.Code != 200 {
+		t.Fatalf("both: %d %s", b.Code, b.Body.String())
+	}
+	iw, in := strings.Index(b.Body.String(), `"witness_policy"`), strings.Index(b.Body.String(), `"notary_policy"`)
+	if iw < 0 || in < iw {
+		t.Errorf("order of the members (witness %d, notary %d):\n%s", iw, in, b.Body.String())
+	}
+	if err := chk.validateResponse("getLedgerTrustFile", "200", b.Body.Bytes()); err != nil {
+		t.Errorf("both do not match the contract: %v", err)
+	}
+
+	wantProblem(t, e.do(req{method: "GET", path: path + "?notaryPolicy=yes", bearer: ro}), 400, "validation_failed")
+
+	// No proof stored yet: the answer of the policy is the answer of the download, not a file without the member.
+	not.fail = problem.New(problem.Conflict, "No registration proof of the notary is stored yet.")
+	wantProblem(t, e.do(req{method: "GET", path: path + "?notaryPolicy=true", bearer: ro}), 409, "conflict")
+
+	// A server without the notary cannot add the policy; the plain download stays possible.
+	e2 := newEnv(t, func(d *Deps) { d.LedgerSigning = signer })
+	e2.initialize()
+	wantProblem(t, e2.do(req{method: "GET", path: path + "?notaryPolicy=true", bearer: e2.token(auth.RoleReadonly)}), 422, "unsupported_operation")
+}
+
+func TestWithMemberRefusesWhatItCannotKeep(t *testing.T) {
+	if _, err := withMember([]byte(`{"notary_policy": {}}`), "notary_policy", map[string]any{"chain_id": "x"}); err == nil {
+		t.Error("a file that has the member was accepted")
+	}
+	out, err := withMember([]byte("{\n  \"a\": 1\n}\n"), "notary_policy", map[string]any{"chain_id": "x"})
+	if err != nil || !strings.HasPrefix(string(out), "{\n  \"a\": 1,\n  \"notary_policy\": {") {
+		t.Errorf("%q %v", out, err)
+	}
+}

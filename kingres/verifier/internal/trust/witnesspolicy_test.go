@@ -144,3 +144,20 @@ func FuzzWitnessPolicyMember(f *testing.F) {
 		}
 	})
 }
+
+// The member that kingresd writes for the notary policy of a trust file (control-plane/internal/ledgernotary/policy.go, choice I-8) is read by the
+// verifier: the same members, the durations spelled by time.Duration.String and no name or operator.
+func TestNotaryPolicyAsKingresdWritesIt(t *testing.T) {
+	doc, _ := policyDoc(t, 1, `"threshold":1,"max_cosignature_age":"36h","max_cosignature_skew":120`)
+	key := base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(make([]byte, 32)).Public().(ed25519.PublicKey))
+	member := `,"notary_policy":{"chain_id":"kingres-notary","independent_of_log_operator":false,"max_notary_age":"24h0m0s","pinned_at":"2026-12-03T10:00:00Z",` +
+		`"trust_period":"720h0m0s","validators":[{"pub_key":"` + key + `","power":10}]}}`
+	f, err := Parse([]byte(strings.TrimSuffix(doc, "}") + member))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := f.Notary
+	if n == nil || n.ChainID != "kingres-notary" || n.TrustPeriod != 720*time.Hour || n.MaxAge != 24*time.Hour || n.Independent || len(n.Validators) != 1 || n.Validators[0].Power != 10 {
+		t.Fatalf("%+v", n)
+	}
+}
