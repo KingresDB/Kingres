@@ -6,7 +6,7 @@
 # values in values/ and values-operator/ and validates the manifests with
 # kubeconform against the Kubernetes versions of the design (K-d: the three
 # newest minor versions at the release; the range below is the one assumed while
-# 0.3.0 is not released). The kinds that the charts do not own and that have no
+# 0.3.0 is released). The kinds that the charts do not own and that have no
 # schema in the pinned set (the cert-manager Certificate, the Prometheus
 # ServiceMonitor, the CustomResourceDefinition of the operator, which is checked
 # by the Go tests of kingres/operator) are skipped by name; nothing else may be

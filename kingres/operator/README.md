@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-operator
 
-**Not released; planned for 0.3.0.** The operator of phase 21 ([design](../docs/design/kubernetes-phase21.md), [ADR 0053](../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md)). It is a Go module of its own so that the Kubernetes libraries do not become dependencies of `kingresd` (decision K-k); see [DEPENDENCIES.md](DEPENDENCIES.md).
+**Released in 0.3.0 (2026-12-05).** The operator of phase 21 ([design](../docs/design/kubernetes-phase21.md), [ADR 0053](../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md)). It is a Go module of its own so that the Kubernetes libraries do not become dependencies of `kingresd` (decision K-k); see [DEPENDENCIES.md](DEPENDENCIES.md).
 
 What exists:
 
