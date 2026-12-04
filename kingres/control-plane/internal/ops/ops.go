@@ -109,6 +109,10 @@ type Ops struct {
 	// LiveGate answers the questions that decide whether liveTransfer.enabled may change (phase 24); nil reads the transfers from the system
 	// database and never finds a shared credential store, so the feature cannot be switched on until one exists.
 	LiveGate livetransfer.Gate
+	// LiveDriver does the steps of the tasks of the live transfer; nil registers the kinds with the driver that answers that the steps are not available.
+	LiveDriver livetransfer.Driver
+	// LiveRecover tells a NonIdempotent step of those tasks whether its work is there after a crash; nil: no step can be recovered.
+	LiveRecover livetransfer.RecoverFor
 	// LedgerDigest and LedgerDigests, when set, make generateLedgerDigest and listLedgerDigests work on every shard group and on the stored
 	// digests of the cluster (ledger phase 7, step 5: internal/ledgerround); nil keeps the digest of this server's own chain.
 	LedgerDigest  func(ctx context.Context, db, actor string) (api.LedgerDigest, error)

@@ -18,6 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -69,6 +70,7 @@ func (o *Ops) Definitions() []task.Definition {
 	defs := append(append(o.baseDefinitions(), o.tableDefinitions()...), o.schemaDefinitions()...)
 	defs = append(append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...), append(o.warmInstallDefinitions(), append(o.warmRunDefinitions(), append(o.memoryApplyDefinitions(), o.walMoveDefinitions()...)...)...)...)
 	defs = append(defs, o.secretDefinitions()...)
+	defs = append(defs, livetransfer.Definitions(o.LiveDriver, o.LiveRecover)...)
 	return append(defs, o.upgradeDefinitions()...)
 }
 

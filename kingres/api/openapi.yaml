@@ -14553,7 +14553,7 @@ components:
       type: string
       description: |
         Kind of task. Each kind has one fixed `subject.type`; the table is in the README
-        (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
+        (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0. Added in 0.44.0 (phase 24): `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish` and `transfer.abandon` (subject type `transfer`, id the numeric id of the transfer) and `transfer.failoverslots.apply` (subject type `cluster`, id `failover-slots`).
       enum:
         - cluster.init
         - cluster.join
@@ -14615,6 +14615,12 @@ components:
         - memory.apply
         - warmup.install
         - wal.move
+        - transfer.preflight
+        - transfer.out.prepare
+        - transfer.out.cutover
+        - transfer.out.finish
+        - transfer.abandon
+        - transfer.failoverslots.apply
     TaskStep:
       type: object
       description: One step of a task.
@@ -15507,7 +15513,7 @@ components:
       properties:
         type:
           type: string
-          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension, ldapSecret, warmup, memory, walmove]
+          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension, ldapSecret, warmup, memory, walmove, transfer]
           description: Resource type.
         id:
           type: string

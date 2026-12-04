@@ -41,7 +41,8 @@ describe('labels', () => {
     // 0.38.0 added cluster.upgrade and upgrade.fetch: 53.
     // 0.40.0 added the three ldapSecret kinds: 56.
     // 0.41.0 added memory.run, memory.apply, warmup.install and wal.move: 60.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(60)
+    // 0.44.0 added the six kinds of the live transfer (phase 24): 66.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(66)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')
