@@ -65,7 +65,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 |---|---|---|---|
 | 0.2.1 | 0047 | `0070_ledger_checks.sql` renamed | 18 task 1 |
 | 0.3.0 | 0048 (and the next if it needs two) | its state record, runs, keys, `cluster_upgrade_state` and its trigger | 19 |
-| 0.3.0 | next free (expected 0049) | `NNNN_20_warmup` (warm tables, runs, policy, `task_exclusion_warmup` and its trigger) | 20 |
+| 0.3.0 | 0049 | `0049_warmup.sql` (warm tables, runs, policy, `task_exclusion_warmup` and its trigger) | 20 |
 | 0.3.0 | none | phase 16 (the package state and the alerts are computed; the secrets are sealed files, not rows), phase 21 (no migration) | 16, 21 |
 | 0.4.0 | next free (expected 0050) | `NNNN_p22_backup` | 22 |
 | 0.4.0 | next free (expected 0051) | `NNNN_p22_backup_exclusion` | 22 |

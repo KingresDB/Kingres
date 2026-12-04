@@ -168,13 +168,18 @@ func (e *ExcludedError) Error() string {
 	return "task of kind " + e.Kind + " excluded by " + e.Other
 }
 
-// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX011).
+// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises: the class KX followed by three
+// digits (KX001 to KX009 since migration 0009; KX012 and later codes are added by the phases that need them).
 func IsExclusionCode(code string) bool {
-	switch code {
-	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009", "KX010", "KX011":
-		return true
+	if len(code) != 5 || code[0] != 'K' || code[1] != 'X' {
+		return false
 	}
-	return false
+	for _, c := range code[2:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return code != "KX000"
 }
 
 // excluded maps the database error of the exclusion trigger, nil for any other error.

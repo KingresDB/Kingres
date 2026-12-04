@@ -33,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
@@ -44,6 +45,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
 
 // ServiceConnector opens connections as the service role.
@@ -144,8 +146,53 @@ type Ops struct {
 	// The seams of extension management (tests supply their own).
 	extReaderOverride extReader
 	// extQueryOverride replaces the one statement that the reader sends to a server (tests); digestCache keeps the digests of the files of the servers for a short time.
-	extQueryOverride          func(ctx context.Context, server, db, sql string) (string, error)
-	digestCache               sync.Map
+	extQueryOverride func(ctx context.Context, server, db, sql string) (string, error)
+	digestCache      sync.Map
+	// OnWarmupChange is called after the settings of Warm-up were stored (the scheduler reconciles its gated jobs); nil does nothing. warmupOnce and
+	// warmupCore hold the part of Warm-up that lives in the system database (see Warmup).
+	OnWarmupChange func(ctx context.Context, before, after warmup.Settings)
+	warmupOnce     sync.Once
+	warmupCore     *warmup.Core
+	// maxWorkerProcessesOverride replaces the read of max_worker_processes of the local instance (tests of the worker-slot rule).
+	maxWorkerProcessesOverride func(context.Context) (int, error)
+	// WarmInstaller reaches the install of the extensions of Warm-up on a server (phase 20); nil: the task fails at its first step.
+	WarmInstaller WarmupInstaller
+	// WarmMemory stages and reverts the memory of the instances of a server (phase 20, the memory advice); nil: the task fails at its first step.
+	WarmMemory WarmupMemoryRemote
+	// WarmAutoPrewarm ends the load of the automatic prewarm on a server (phase 20, the stop of M25); nil: the stop answers 503.
+	WarmAutoPrewarm WarmupAutoPrewarmRemote
+	// Wal reaches the WAL root of a server (phase 20, the task wal.move and the reads of the WAL directory); nil: those answer 503 or 422.
+	Wal WalRemote
+	// WalPollInterval is the time between two polls of a server during a move (default 2 s; tests).
+	WalPollInterval time.Duration
+	// walOrphanUnit is the unit of walMove.orphanMinutes (a minute; tests make it a millisecond).
+	walOrphanUnit time.Duration
+	// WalSync reaches the primary of the group of a standby under a move (the synchronous set and the slot, T-W5 and M29); nil: not looked at.
+	WalSync WalSync
+	// Host reads the huge pages and the memory settings of a server (phase 20, the host report); nil: the servers show as not reachable.
+	Host HostRemote
+	// walSyncWaitFor, walBackWaitFor and walRateWindowFor are the waits of the synchronous set and the window of the WAL rate (a minute, three minutes and a minute; tests shorten them).
+	walSyncWaitFor, walBackWaitFor, walRateWindowFor time.Duration
+	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
+	WarmInspector WarmupInspectRemote
+	// WarmSlicer reaches the slice and the stop calls of a server (phase 20, the runs and the keeper); nil: a run waits for a server that cannot be reached.
+	WarmSlicer warmup.Slicer
+	// WarmTopology reads the replication topology for the give-way function (the lag of the standbys, a group without a primary); nil leaves those two
+	// reasons out.
+	WarmTopology warmup.Topology
+	// WarmKeeperPreempt ends the passes of the keeper on the instances where a run starts or resumes (O6); nil does nothing.
+	WarmKeeperPreempt func(ctx context.Context, keys []warmup.Key)
+	// WarmMetrics writes the series of the keeper into the page of metrics; nil writes none.
+	WarmMetrics func(w io.Writer)
+	// OnWarmupRunChange is called when a run was paused or ended in a way that the scheduler must see (a gated job that ends a pause that lasted too long);
+	// nil does nothing.
+	OnWarmupRunChange func(ctx context.Context)
+	// rebindOverride and dropDBOverride replace the hooks of Warm-up at the end of the table and database tasks (tests).
+	rebindOverride func(ctx context.Context, db, schema, table string)
+	dropDBOverride func(ctx context.Context, db string)
+	// Audit records an audit event of a task that is not an operation of the REST API (warmupExtensionInstalled and warmupExtensionRemoved); nil records none.
+	// The leader wires the sink of the audit log here, as the membership and the standbys have it.
+	Audit                     func(ctx context.Context, ev audit.Event)
 	extSemOnce                sync.Once
 	extSem                    chan struct{}
 	extDatabaseExistsOverride func(context.Context, string) error

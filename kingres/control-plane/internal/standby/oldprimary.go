@@ -246,6 +246,9 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 		}
 	}
 	if method == "baseBackup" {
+		if err := a.refuseMovingSource(ctx, e); err != nil {
+			return CreateResponse{}, err
+		}
 		settings, err := a.standbySettings(id, conninfo, slot)
 		if err != nil {
 			return CreateResponse{}, err

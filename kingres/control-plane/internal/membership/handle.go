@@ -213,6 +213,12 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		return wire.Empty{}, nil
 	}
+	if res, ok, err := r.handleWarmupCall(ctx, key, body); ok {
+		return res, err
+	}
+	if res, ok, err := r.handleWalCall(ctx, key, body); ok {
+		return res, err
+	}
 	if res, ok, err := r.handleCertCall(ctx, key, peer, body); ok {
 		return res, err
 	}
@@ -314,7 +320,8 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 		return nil, &internalapi.CallError{Status: http.StatusForbidden, Code: "forbidden", Message: "Only a cluster administrator (kingres_admin) can add a server."}
 	}
 	ar := wire.AddServerRequest{Actor: req.Username, ServerID: req.ServerID, CSR: req.CSR, PGPort: req.PGPort,
-		InternalAddress: req.InternalAddress, ServerGroup: req.ServerGroup, MemoryMegabytes: req.MemoryMegabytes}
+		InternalAddress: req.InternalAddress, ServerGroup: req.ServerGroup, MemoryMegabytes: req.MemoryMegabytes,
+		MemoryProfile: req.MemoryProfile, MemoryCustom: req.MemoryCustom, WalDirectory: req.WalDirectory}
 	leaderID, err := m.Leaders.Get(ctx)
 	if err != nil || leaderID == "" {
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "leader_unavailable", Message: "The manager leader is not known."}

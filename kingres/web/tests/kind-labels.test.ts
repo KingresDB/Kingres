@@ -26,15 +26,21 @@ describe('labels', () => {
     // 0.13.0 added certificateAuthorityUnavailable: 39.
     // 0.15.0 added rebalanceFailed: 40; 0.17.0 added partitionsAheadLow and partitionPolicyFailed: 42; 0.19.0 and 0.24.0 added transferStagingLow and extensionSchemaUntrusted: 44; 0.30.0 added extensionSkipped: 45.
     // 0.35.0 added extensionDiffers, extensionUnmanaged and preloadDiffers: 48.
-    // 0.36.0 added ledgerPublicationAltered and ledgerPublicationUnreadable: 50. 0.39.0 added five of phase 19: 55. 0.40.0 added eight of phase 16: 63.
-    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(63)
+    // 0.36.0 added ledgerPublicationAltered and ledgerPublicationUnreadable: 50.
+    // 0.39.0 added upgradeAvailable, upgradeStopped, releaseKeyPending, upgradeHelperMissing and clusterMixed: 55.
+    // 0.40.0 added eight of phase 16: 63.
+    // 0.41.0 added warmTableBelowTarget, warmBudgetExceeded, warmupFailing, walMoveIncomplete and walDirectoryUnrecognised: 68.
+    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(68)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
     // and ledger.upgrade: 31.
     // 0.14.0 added table.undistribute, table.alter and table.partition: 34.
     // 0.15.0 added bucket.split, schema.distribute, schema.move and schema.undistribute: 38; 0.17.0 added database.approximateAggregates, table.setStorage and partition.maintain: 41; 0.19.0 added table.export and table.import: 43; transferStagingLow: 43 alert kinds; 0.24.0 added extensionSchemaUntrusted: 44 alert kinds; 0.29.0 added database.export and archive.validate: 45 task kinds; 0.30.0 added database.import: 46 task kinds.
-    // 0.35.0 added extension.install, extension.update, extension.remove, preload.update and preload.check: 51; 0.38.0 added cluster.upgrade and upgrade.fetch: 53; 0.40.0 added the three ldapSecret kinds: 56.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(56)
+    // 0.35.0 added extension.install, extension.update, extension.remove, preload.update and preload.check: 51.
+    // 0.38.0 added cluster.upgrade and upgrade.fetch: 53.
+    // 0.40.0 added the three ldapSecret kinds: 56.
+    // 0.41.0 added memory.run, memory.apply, warmup.install and wal.move: 60.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(60)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

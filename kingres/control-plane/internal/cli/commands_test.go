@@ -192,6 +192,28 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"preload show", []string{"preload", "show"}, "/api/v1/cluster/preload", "", ""},
 		{"preload servers", []string{"preload", "servers"}, "/api/v1/cluster/preload", "", ""},
 		{"task resume", []string{"task", "resume", "7"}, "/api/v1/tasks/7/resume", "", ""},
+		{"warmup show", []string{"warmup", "show"}, "/api/v1/warmup", "", ""},
+		{"warmup settings", []string{"warmup", "settings"}, "/api/v1/warmup/settings", "", ""},
+		{"warmup settings-set switches", []string{"warmup", "settings-set", "--enabled=true", "--manual=true", "--wal-move=false"}, "/api/v1/warmup/settings", `{"enabled":true,"manual":{"enabled":true},"walMove":{"enabled":false}}`, ""},
+		{"warmup settings-set limits", []string{"warmup", "settings-set", "--limits", "{\"chunkBlocks\":512}", "--generation", "3"}, "/api/v1/warmup/settings", `{"generation":3,"limits":{"chunkBlocks":512}}`, ""},
+		{"warmup pause-all", []string{"warmup", "pause-all", "--minutes", "30"}, "/api/v1/warmup/pause-all", `{"minutes":30}`, ""},
+		{"warmup server-set", []string{"warmup", "server-set", "10.0.0.11", "--budget-percent", "40", "--memory-ceiling-percent", "45"}, "/api/v1/warmup/servers/10.0.0.11/settings", `{"budgetPercent":40,"memoryCeilingPercent":45}`, ""},
+		{"warmup databases", []string{"warmup", "databases"}, "/api/v1/warmup/databases", "", ""},
+		{"warmup database-set", []string{"warmup", "database-set", "sales", "--enabled=true"}, "/api/v1/warmup/databases/sales", `{"enabled":true}`, ""},
+		{"warmup database-set revoke", []string{"warmup", "database-set", "sales", "--enabled=true", "--revoke-public=true"}, "/api/v1/warmup/databases/sales", `{"enabled":true,"revokePublic":true}`, ""},
+		{"warmup tables", []string{"warmup", "tables", "--state", "belowTarget"}, "/api/v1/warmup/tables?state=belowTarget", "", ""},
+		{"warmup policy show", []string{"warmup", "policy", "show", "sales/public.orders"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", "", ""},
+		{"warmup policy set", []string{"warmup", "policy", "set", "sales/public.orders", "--priority", "200", "--toast=true"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", `{"options":{"priority":200,"toast":true}}`, ""},
+		{"warmup policy delete", []string{"warmup", "policy", "delete", "sales/public.orders", "--yes"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", "", ""},
+		{"warmup run", []string{"warmup", "run", "--policy", "1,2", "--force=true"}, "/api/v1/warmup/runs", `{"policyIds":[1,2],"force":true}`, ""},
+		{"warmup runs", []string{"warmup", "runs", "--state", "paused"}, "/api/v1/warmup/runs?state=paused", "", ""},
+		{"warmup run-pause", []string{"warmup", "run-pause", "9"}, "/api/v1/warmup/runs/9/pause", "", ""},
+		{"this-server settings", []string{"this-server", "settings"}, "/api/v1/this-server/settings", "", ""},
+		{"this-server memory-set", []string{"this-server", "memory-set", "--quota-megabytes", "4096", "--memory-profile", "cache"}, "/api/v1/this-server/settings", `{"memoryQuota":{"profile":"cache","totalMegabytes":4096}}`, ""},
+		{"this-server memory-set custom", []string{"this-server", "memory-set", "--quota-megabytes", "4096", "--memory-profile", "custom", "--custom", `{"sharedBuffers":0.3,"effectiveCacheSize":0.5,"maintenanceWorkMem":0.05,"maintenanceWorkMemMaxMB":512}`}, "/api/v1/this-server/settings", `{"memoryQuota":{"custom":{"effectiveCacheSize":0.5,"maintenanceWorkMem":0.05,"maintenanceWorkMemMaxMB":512,"sharedBuffers":0.3},"profile":"custom","totalMegabytes":4096}}`, ""},
+		{"this-server memory-set needs the quota", []string{"this-server", "memory-set", "--memory-profile", "cache"}, "", "", ""},
+		{"server wal-directory", []string{"server", "wal-directory", "10.0.0.11"}, "/api/v1/servers/10.0.0.11/wal-directory", "", ""},
+		{"server wal-move", []string{"server", "wal-move", "10.0.0.11", "--directory", "/var/lib/kingres/wal", "--acknowledge-downtime=true", "--yes"}, "/api/v1/servers/10.0.0.11/wal-directory/move", `{"acknowledgeDowntime":true,"directory":"/var/lib/kingres/wal"}`, ""},
 		{"preload plan", []string{"preload", "plan", "--libraries", "auto_explain,pg_prewarm"}, "/api/v1/cluster/preload/plan", `{"libraries":["auto_explain","pg_prewarm"]}`, ""},
 		{"preload plan empty list", []string{"preload", "plan", "--libraries", ""}, "/api/v1/cluster/preload/plan", `{"libraries":[]}`, ""},
 		{"preload check", []string{"preload", "check", "--libraries", "auto_explain"}, "/api/v1/cluster/preload/check", `{"libraries":["auto_explain"]}`, ""},
@@ -446,5 +468,16 @@ func TestGoldenOutputs(t *testing.T) {
 			}
 			golden(t, c.name+".json", out)
 		})
+	}
+}
+
+// The help of `task resume` says what the resume of a move that paused with a warning does (it removes the old WAL directory, and the cancel does not keep
+// it): the console says the same before its Resume button.
+func TestTaskResumeHelpSaysWhatAResumedWarningDoes(t *testing.T) {
+	e := newEnv(t, newFake(t, nil))
+	code, out, _ := e.run("task", "resume", "-h")
+	if code != 0 || !strings.Contains(out, "removes the old WAL directory") || !strings.Contains(out, "Cancelling does not keep it either") ||
+		!strings.Contains(out, "walMove.orphanMinutes") {
+		t.Fatalf("help of task resume: %d\n%s", code, out)
 	}
 }

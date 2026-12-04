@@ -46,6 +46,8 @@ type Agent struct {
 	// NameMatches asks the extension whether a name matches a streaming standby of this
 	// server's primary (kingres.standby_name_matches); nil: ask the database.
 	NameMatches func(ctx context.Context, dir int, name string) (bool, error)
+	// MovingSource replaces the check that refuses a base backup from a primary whose WAL is being moved (tests only; nil: ask the primary).
+	MovingSource func(ctx context.Context, e Entry) error
 	// FormerPrimary is asked before the directory of a former primary of the group is turned into a standby: it
 	// returns nil only when this server does not hold the lease of the group, is not adopting it and has the markers
 	// of a hand-over, a fence or a wait on disk (nil: no former primary is ever touched).
@@ -69,6 +71,10 @@ type Agent struct {
 	Grace     time.Duration
 	SlotWarn  int64
 	SlotLimit int64
+	// MemoryBounds reads the bounds of the memory calculator for the share of a new instance on a server the phase has touched (nil, or an error:
+	// the provisional defaults; a creation is never refused for memory). PhysicalMB is the memory of the machine (nil: measured).
+	MemoryBounds func(ctx context.Context) (instance.CalcParams, error)
+	PhysicalMB   func() (int64, bool)
 	// PortBase is the first port tried for a standby instance (0: pg-port plus 1000).
 	PortBase int
 	// PortEnd is the last port tried for a standby instance (0: 499 ports from the first).
@@ -88,6 +94,8 @@ type Agent struct {
 	frozen   map[int32]time.Duration
 	frozenBy map[int32]freezeOwner
 	gone     map[string]time.Duration
+	// released are the standbys taken out of the list for the move of their WAL, each with the monotonic time the release lapses at (movesync.go).
+	released map[int64]time.Duration
 	rounds   int64
 	slotWarn map[int32]map[int64]int64
 	access   map[string]fileStamp
