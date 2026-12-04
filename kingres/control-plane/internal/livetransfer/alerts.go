@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 )
 
 // The alerts of the outgoing push (design section 18; contract 0.44.0). The decisions are a pure function of a snapshot that the keeper of the leader
@@ -23,10 +25,18 @@ const (
 	AlertExpiring       = "liveTransferExpiring"
 	AlertUnusedLogin    = "liveTransferUnusedLogin"
 	AlertSecretUnsealed = "liveTransferSecretUnsealed"
+	// The alerts that read the slots of whole servers (rule R18, T-e, design section 12) and the structure of the published tables.
+	AlertSlotMissing      = "clusterSlotMissing"
+	AlertSlotHeadroom     = "slotHeadroomLow"
+	AlertForeignSlot      = "foreignSlotRetainsWal"
+	AlertSlotUntracked    = "transferSlotUntracked"
+	AlertStructureChanged = "liveTransferStructureChanged"
+	AlertConnectionHint   = "liveTransferConnectionHint"
 )
 
 // AlertKinds are the alerts this feature raises and clears; a switch that goes off or a pass that read everything closes them.
-var AlertKinds = []string{AlertBehind, AlertSlotBehind, AlertBroken, AlertWaiting, AlertCleanupLeft, AlertExpiring, AlertUnusedLogin, AlertSecretUnsealed}
+var AlertKinds = []string{AlertBehind, AlertSlotBehind, AlertBroken, AlertWaiting, AlertCleanupLeft, AlertExpiring, AlertUnusedLogin, AlertSecretUnsealed,
+	AlertSlotMissing, AlertSlotHeadroom, AlertForeignSlot, AlertSlotUntracked, AlertStructureChanged, AlertConnectionHint}
 
 // Thresholds that the design fixes (the settings that move them are in the snapshot).
 const (
@@ -59,6 +69,36 @@ type TransferFacts struct {
 	RetainedBytes map[int]int64
 	// CleanupLeft counts the recorded objects that are still left, and CleanupPasses the passes of the janitor that did not remove them.
 	CleanupLeft, CleanupPassCount int
+	// StructureChanged lists the published tables whose structure changed after the transfer began (design section 13).
+	StructureChanged []TableRef
+	// ConnectionHintStale says that the instances of a group changed after the subscriptions were made and the target was not updated.
+	ConnectionHintStale bool
+}
+
+// TableRef names a table.
+type TableRef struct{ Schema, Name string }
+
+// SlotFacts is a slot that the cluster itself needs to exist on a server: the physical slot of a standby, the slot of a running bucket move, a slot of a
+// transfer other than the one being judged. MissingSince is zero while the slot is there.
+type SlotFacts struct {
+	Server, Name string
+	MissingSince time.Time
+}
+
+// HeadroomFacts is what a primary has free in replication slots and walsenders, and what a standby build and a move need.
+type HeadroomFacts struct {
+	Server                 string
+	FreeSlots, FreeSenders int
+	NeedSlots, NeedSenders int
+}
+
+// SlotRef names a slot on a server.
+type SlotRef struct{ Server, Name string }
+
+// ForeignSlot is a logical slot that is neither a bucket move's nor a transfer's, with the WAL it holds (T-e: watched, never dropped).
+type ForeignSlot struct {
+	SlotRef
+	RetainedBytes int64
 }
 
 // ConnectionFacts is what the keeper read of one saved connection.
@@ -76,11 +116,20 @@ type AlertSnapshot struct {
 	Connections []ConnectionFacts
 	// UnsealedServers are the servers that have no passphrase file (only meaningful while a secret of the feature is stored).
 	UnsealedServers []string
+	// Slots are the slots the cluster needs; Headroom, Foreign and Untracked are read from the primaries by the keeper pass.
+	Slots     []SlotFacts
+	Headroom  []HeadroomFacts
+	Foreign   []ForeignSlot
+	Untracked []SlotRef
+	// SlotGraceSeconds is liveTransfer.slotGraceSeconds: a slot that is missing for less than this is not reported yet.
+	SlotGraceSeconds int
 	// The settings in force.
 	LagWarnSeconds      int
 	MaxRetainedWalBytes int64
 	MaxIdleSlotMinutes  int
 }
+
+func slotSubject(server, slot string) string { return "server:" + server + "|slot:" + slot }
 
 func transferSubject(id int64) string { return fmt.Sprintf("transfer:%d", id) }
 
@@ -107,6 +156,13 @@ func EvaluateAlerts(s AlertSnapshot) []Condition {
 		}
 		if t.CleanupLeft > 0 && t.CleanupPassCount >= CleanupPasses {
 			add(AlertCleanupLeft, "warning", subj, fmt.Sprintf("%d object(s) of live transfer %d are still left after %d passes of the janitor.", t.CleanupLeft, t.ID, t.CleanupPassCount))
+		}
+		for _, tb := range t.StructureChanged {
+			add(AlertStructureChanged, "warning", fmt.Sprintf("%s|tableschema:%s|tablename:%s", subj, api.SubjectEscape(tb.Schema), api.SubjectEscape(tb.Name)),
+				fmt.Sprintf("The structure of a published table of live transfer %d changed; the target stalls until its administrator applies the same change.", t.ID))
+		}
+		if t.ConnectionHintStale {
+			add(AlertConnectionHint, "info", subj, fmt.Sprintf("The instances of a group changed after the subscriptions of live transfer %d were made; their connection needs the new host list.", t.ID))
 		}
 		for _, g := range sortedKeys(t.RetainedBytes) {
 			switch CheckRetention(t.RetainedBytes[g], s.MaxRetainedWalBytes) {
@@ -149,6 +205,24 @@ func EvaluateAlerts(s AlertSnapshot) []Condition {
 	}
 	for _, srv := range s.UnsealedServers {
 		add(AlertSecretUnsealed, "warning", "server:"+srv, fmt.Sprintf("Server %s has no passphrase file, so a secret of the live transfer is refused there.", srv))
+	}
+	for _, sl := range s.Slots {
+		if !sl.MissingSince.IsZero() && s.Now.Sub(sl.MissingSince) >= time.Duration(s.SlotGraceSeconds)*time.Second {
+			add(AlertSlotMissing, "critical", slotSubject(sl.Server, sl.Name), fmt.Sprintf("The slot %s that the cluster needs is missing on server %s (a standby, a bucket move or a transfer depends on it).", sl.Name, sl.Server))
+		}
+	}
+	for _, h := range s.Headroom {
+		if h.FreeSlots < h.NeedSlots || h.FreeSenders < h.NeedSenders {
+			add(AlertSlotHeadroom, "warning", "server:"+h.Server, fmt.Sprintf("Server %s has %d free replication slots and %d free senders; a standby build and a move need %d and %d.", h.Server, h.FreeSlots, h.FreeSenders, h.NeedSlots, h.NeedSenders))
+		}
+	}
+	for _, f := range s.Foreign {
+		if s.MaxRetainedWalBytes > 0 && f.RetainedBytes > s.MaxRetainedWalBytes {
+			add(AlertForeignSlot, "warning", slotSubject(f.Server, f.Name), fmt.Sprintf("The slot %s on server %s is not the cluster's own and holds %d bytes of WAL, more than %d; the cluster never drops it.", f.Name, f.Server, f.RetainedBytes, s.MaxRetainedWalBytes))
+		}
+	}
+	for _, u := range s.Untracked {
+		add(AlertSlotUntracked, "critical", slotSubject(u.Server, u.Name), fmt.Sprintf("The slot %s on server %s looks like a tablesync slot of a transfer but no recorded subscription owns it; it is dropped only on an explicit confirmation.", u.Name, u.Server))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {

@@ -187,6 +187,8 @@ var titles = map[string]string{
 	"ledgerPendingTooOld": "Ledger entries pending for too long", "versionMismatch": "KingresDB versions differ",
 	"certificateRenewalFailed": "Certificate renewal failed", "replicationPending": "A server is behind on role and grant changes", "leaseLost": "A group lease was lost",
 	"groupWithoutSynchronousStandby": "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
+	"clusterSlotMissing": "A slot that the cluster needs is missing", "slotHeadroomLow": "A server is short of replication slots", "foreignSlotRetainsWal": "A slot of another user holds back WAL",
+	"transferSlotUntracked": "A slot looks like one of a transfer but belongs to none", "liveTransferStructureChanged": "A published table of a transfer changed", "liveTransferConnectionHint": "A transfer needs its connection updated",
 	"liveTransferBehind": "A live transfer lags", "liveTransferSlotBehind": "A slot of a live transfer holds back WAL", "liveTransferBroken": "A live transfer is broken",
 	"liveTransferWaiting": "The target of a live transfer has not connected", "liveTransferCleanupLeft": "A live transfer left objects behind", "liveTransferExpiring": "A live transfer is running out of time",
 	"liveTransferUnusedLogin": "A target connection is not used", "liveTransferSecretUnsealed": "A server cannot hold a secret of the live transfer",

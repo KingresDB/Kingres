@@ -208,3 +208,52 @@ func TestReconcileClearsNothingWhenTheOpenListCannotBeRead(t *testing.T) {
 		t.Error("the failed raise must be reported")
 	}
 }
+
+func TestSlotAlertsOfTheServers(t *testing.T) {
+	s := snap()
+	s.SlotGraceSeconds = 300
+	s.Slots = []livetransfer.SlotFacts{
+		{Server: "s1", Name: "standby_2", MissingSince: t0.Add(-301 * time.Second)},
+		{Server: "s1", Name: "ks_move_4", MissingSince: t0.Add(-10 * time.Second)}, // inside the grace
+		{Server: "s2", Name: "present"},
+	}
+	s.Headroom = []livetransfer.HeadroomFacts{
+		{Server: "s1", FreeSlots: 1, FreeSenders: 5, NeedSlots: 2, NeedSenders: 2},
+		{Server: "s2", FreeSlots: 2, FreeSenders: 2, NeedSlots: 2, NeedSenders: 2},
+		{Server: "s3", FreeSlots: 9, FreeSenders: 1, NeedSlots: 2, NeedSenders: 2},
+	}
+	s.Foreign = []livetransfer.ForeignSlot{
+		{SlotRef: livetransfer.SlotRef{Server: "s1", Name: "mine"}, RetainedBytes: 101},
+		{SlotRef: livetransfer.SlotRef{Server: "s1", Name: "small"}, RetainedBytes: 100},
+	}
+	s.Untracked = []livetransfer.SlotRef{{Server: "s2", Name: "pg_1_sync_2_3"}}
+	got := livetransfer.EvaluateAlerts(s)
+	want := []struct{ kind, subj, sev string }{
+		{livetransfer.AlertSlotMissing, "server:s1|slot:standby_2", "critical"},
+		{livetransfer.AlertSlotHeadroom, "server:s1", "warning"},
+		{livetransfer.AlertSlotHeadroom, "server:s3", "warning"},
+		{livetransfer.AlertForeignSlot, "server:s1|slot:mine", "warning"},
+		{livetransfer.AlertSlotUntracked, "server:s2|slot:pg_1_sync_2_3", "critical"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("alerts: %+v", got)
+	}
+	for _, w := range want {
+		if c := find(got, w.kind, w.subj); c == nil || c.Severity != w.sev {
+			t.Errorf("%s %s: %+v", w.kind, w.subj, c)
+		}
+	}
+}
+
+func TestStructureAndConnectionHint(t *testing.T) {
+	s := snap()
+	s.Transfers = []livetransfer.TransferFacts{{ID: 5, State: livetransfer.StateStreaming, ConnectionHintStale: true,
+		StructureChanged: []livetransfer.TableRef{{Schema: "public", Name: "orders"}}}}
+	got := livetransfer.EvaluateAlerts(s)
+	if c := find(got, livetransfer.AlertStructureChanged, "transfer:5|tableschema:public|tablename:orders"); c == nil || c.Severity != "warning" {
+		t.Errorf("structure: %+v", got)
+	}
+	if c := find(got, livetransfer.AlertConnectionHint, "transfer:5"); c == nil || c.Severity != "info" {
+		t.Errorf("hint: %+v", got)
+	}
+}
