@@ -122,6 +122,11 @@ type Keeper struct {
 	Sink    AlertSink
 	// Now is the clock (default time.Now).
 	Now func() time.Time
+	// Audit records the events of the keeper (liveTransfer.slotDropped, liveTransfer.broken, liveTransfer.cleanup) with the transfer id and codes, never a
+	// secret or a text of another server; nil records none.
+	Audit func(ctx context.Context, action string, details map[string]any)
+	// Metrics counts what the passes did and keeps the last picture of the transfers; the zero value is ready.
+	Metrics KeeperMetrics
 
 	mu            sync.Mutex
 	missingSince  map[SlotRef]time.Time
@@ -139,6 +144,14 @@ func (k *Keeper) now() time.Time {
 // Pass runs one pass. A read that fails ends the pass with the error and changes no alert (an alert that could not be read about is not taken for gone); a
 // drop that fails is reported and the pass goes on with the others. With the feature off and no transfer the pass only closes the alerts.
 func (k *Keeper) Pass(ctx context.Context) (PassResult, error) {
+	res, err := k.pass(ctx)
+	if err != nil {
+		k.Metrics.errors.Add(1)
+	}
+	return res, err
+}
+
+func (k *Keeper) pass(ctx context.Context) (PassResult, error) {
 	var res PassResult
 	set, err := k.Store.Settings(ctx)
 	if err != nil {
@@ -211,12 +224,16 @@ func (k *Keeper) Pass(ctx context.Context) (PassResult, error) {
 			}
 			res.Broken = append(res.Broken, t.ID)
 			facts.State = StateBroken
+			k.Metrics.broken.Add(1)
+			k.audit(ctx, "liveTransfer.broken", map[string]any{"transferId": t.ID, "code": code})
 		}
 		drop := func(s SlotInfo, code string) {
 			if err := k.Groups.DropSlot(ctx, s.Server, s.Name); err != nil {
 				return // the slot keeps holding WAL and the next pass finds it again; the alert says so
 			}
 			res.Dropped = append(res.Dropped, Dropped{TransferID: t.ID, Server: s.Server, Slot: s.Name, Code: code})
+			k.Metrics.dropped.Add(1)
+			k.audit(ctx, "liveTransfer.slotDropped", map[string]any{"transferId": t.ID, "server": s.Server, "slot": s.Name, "reason": code})
 			breakWith(code)
 		}
 		mine := map[SlotRef]SlotInfo{}
@@ -264,7 +281,11 @@ func (k *Keeper) Pass(ctx context.Context) (PassResult, error) {
 				drop(s, CodeRetentionCap)
 				continue
 			}
-			if !s.Active && !s.IdleSince.IsZero() && set.MaxIdleSlotMinutes > 0 && k.now().Sub(s.IdleSince) >= time.Duration(set.MaxIdleSlotMinutes)*time.Minute &&
+			idle := s.IdleSince
+			if t.State == StateWaitingTarget && !t.StateSince.IsZero() && (idle.IsZero() || t.StateSince.Before(idle)) {
+				idle = t.StateSince // counted for a push from the moment the subscriptions were made, not from the first look of this leader
+			}
+			if !s.Active && !idle.IsZero() && set.MaxIdleSlotMinutes > 0 && k.now().Sub(idle) >= time.Duration(set.MaxIdleSlotMinutes)*time.Minute &&
 				(t.State == StateWaitingTarget || t.State == StateStreaming) {
 				drop(s, CodeTargetNeverCame)
 			}
@@ -298,6 +319,12 @@ func (k *Keeper) Pass(ctx context.Context) (PassResult, error) {
 			continue
 		}
 		left, err := k.Janitor.Pass(ctx, t.ID)
+		k.Metrics.janitor.Add(1)
+		if err != nil {
+			k.Metrics.errors.Add(1)
+		} else {
+			k.audit(ctx, "liveTransfer.cleanup", map[string]any{"transferId": t.ID, "left": left})
+		}
 		k.mu.Lock()
 		if err == nil && left == 0 {
 			delete(k.janitorPasses, t.ID)
@@ -415,7 +442,15 @@ func (k *Keeper) forgetIdle(slots []SlotInfo) {
 	}
 }
 
+func (k *Keeper) audit(ctx context.Context, action string, details map[string]any) {
+	if k.Audit != nil {
+		k.Audit(ctx, action, details)
+	}
+}
+
 func (k *Keeper) finish(ctx context.Context, res PassResult, snap AlertSnapshot) (PassResult, error) {
+	k.Metrics.passes.Add(1)
+	k.Metrics.record(snap)
 	res.Conditions = EvaluateAlerts(snap)
 	if k.Sink != nil {
 		if err := Reconcile(ctx, k.Sink, res.Conditions); err != nil {

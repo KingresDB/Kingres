@@ -36,10 +36,10 @@ func (k KeeperRecords) Transfers(ctx context.Context) ([]TransferRow, error) {
 	var out []TransferRow
 	err := k.Records.Run(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT t.transfer_id, t.state, t.updated_at, t.created_at, t.expires_at,
-				(SELECT count(*) FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND o.state = 'left')
+				(SELECT count(*) FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND o.state = 'left' AND NOT (o.side = 'target' AND o.kind = 'table'))
 			FROM kingres_cp.live_transfer t
 			WHERE t.direction = 'out'
-			  AND (t.state <> ALL ($1) OR EXISTS (SELECT 1 FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND o.state = 'left'))
+			  AND (t.state <> ALL ($1) OR EXISTS (SELECT 1 FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND o.state = 'left' AND NOT (o.side = 'target' AND o.kind = 'table')))
 			ORDER BY t.transfer_id`, EndStates)
 		if err != nil {
 			return err
@@ -61,31 +61,27 @@ func (k KeeperRecords) Transfers(ctx context.Context) ([]TransferRow, error) {
 	return out, err
 }
 
-// Objects reads what a transfer made. The group of an object is its node id's group, which the record does not hold: the caller that needs the group of
-// a slot gets it from the reader of the groups, so an object that is not of one group has Group -1 here and a slot has the group in its name.
+// Objects reads what a transfer made; an object that is not of one group has Group -1.
 func (k KeeperRecords) Objects(ctx context.Context, transferID int64) ([]Object, error) {
 	var out []Object
 	err := k.Records.Run(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT side, kind, name, node_id, remote_oid, state FROM kingres_cp.live_transfer_object WHERE transfer_id = $1 ORDER BY object_id`, transferID)
+		rows, err := tx.Query(ctx, `SELECT side, kind, name, group_id, remote_oid, state FROM kingres_cp.live_transfer_object WHERE transfer_id = $1 ORDER BY object_id`, transferID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			o := Object{Group: -1}
-			var node *int
+			var group *int
 			var oid *int64
-			if err := rows.Scan(&o.Side, &o.Kind, &o.Name, &node, &oid, &o.State); err != nil {
+			if err := rows.Scan(&o.Side, &o.Kind, &o.Name, &group, &oid, &o.State); err != nil {
 				return err
 			}
 			if oid != nil {
 				o.OID = uint32(*oid)
 			}
-			if node != nil && o.Kind == "slot" {
-				// Slot names carry the group (SlotName): read it from the name when it is there.
-				if g, ok := GroupOfSlotName(o.Name); ok {
-					o.Group = g
-				}
+			if group != nil {
+				o.Group = *group
 			}
 			out = append(out, o)
 		}

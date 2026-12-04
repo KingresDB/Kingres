@@ -6,6 +6,7 @@ package livetransfer_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -364,7 +365,6 @@ func TestAnInactiveSlotIsCountedFromTheFirstPassThatSawIt(t *testing.T) {
 	r := newKeeper()
 	r.store.set.MaxIdleSlotMinutes = 60
 	r.streaming(1, 2, "kingres_xfer_1_g2")
-	r.store.rows[0].State = livetransfer.StateWaitingTarget
 	r.grp.slots = []livetransfer.SlotInfo{{Server: "s1", Name: "kingres_xfer_1_g2", Group: 2, Logical: true}} // the reader does not know the idle time
 	ctx := context.Background()
 	if _, err := r.k.Pass(ctx); err != nil {
@@ -404,5 +404,87 @@ func TestAnActiveSlotForgetsItsIdleTime(t *testing.T) {
 	_, _ = r.k.Pass(ctx)
 	if len(r.grp.dropped) != 0 {
 		t.Errorf("the idle clock was not reset by the activity: %v", r.grp.dropped)
+	}
+}
+
+func TestAWaitingTransferIsCountedFromTheMomentItBegan(t *testing.T) {
+	r := newKeeper()
+	r.store.set.MaxIdleSlotMinutes = 60
+	r.streaming(1, 2, "kingres_xfer_1_g2")
+	r.store.rows[0].State = livetransfer.StateWaitingTarget
+	r.store.rows[0].StateSince = r.clock.Add(-61 * time.Minute) // a new leader has not seen the slot before
+	r.grp.slots = []livetransfer.SlotInfo{{Server: "s1", Name: "kingres_xfer_1_g2", Group: 2, Logical: true}}
+	if _, err := r.k.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.grp.dropped) != 1 || r.store.broken[1] != livetransfer.CodeTargetNeverCame {
+		t.Errorf("dropped %v broken %v", r.grp.dropped, r.store.broken)
+	}
+}
+
+func TestTheKeeperAuditsWhatItDoesAndCountsIt(t *testing.T) {
+	r := newKeeper()
+	type ev struct {
+		action string
+		d      map[string]any
+	}
+	var events []ev
+	r.k.Audit = func(_ context.Context, a string, d map[string]any) { events = append(events, ev{a, d}) }
+	r.streaming(1, 2, "kingres_xfer_1_g2")
+	r.grp.slots = []livetransfer.SlotInfo{{Server: "s1", Name: "kingres_xfer_1_g2", Group: 2, Logical: true, Active: true, RetainedBytes: 2000}}
+	r.store.rows = append(r.store.rows, livetransfer.TransferRow{ID: 4, State: livetransfer.StateFailed, Left: 1})
+	r.jan.left[4] = 0
+	if _, err := r.k.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var actions []string
+	for _, e := range events {
+		actions = append(actions, e.action)
+		for k, v := range e.d {
+			if s, ok := v.(string); ok && (k == "password" || k == "secret" || len(s) > 200) {
+				t.Errorf("the event carries %s", k)
+			}
+		}
+	}
+	want := []string{"liveTransfer.slotDropped", "liveTransfer.broken", "liveTransfer.cleanup"}
+	if len(actions) != 3 || actions[0] != want[0] || actions[1] != want[1] || actions[2] != want[2] {
+		t.Errorf("events %v, want %v", actions, want)
+	}
+	var out strings.Builder
+	r.k.Metrics.WriteText(&out)
+	for _, line := range []string{
+		"kingres_live_transfer_slots_dropped_total 1",
+		"kingres_live_transfer_broken_total 1",
+		"kingres_live_transfer_janitor_passes_total 1",
+		"kingres_live_transfer_keeper_passes_total 1",
+		"kingres_live_transfers{direction=\"out\",state=\"broken\"} 1",
+		"kingres_live_transfer_retained_wal_bytes{transfer=\"1\",group=\"2\"} 2000",
+	} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("missing %q in %s", line, out.String())
+		}
+	}
+}
+
+func TestTheMetricsAreAbsentBeforeTheFirstPassAndAFailedPassIsCounted(t *testing.T) {
+	r := newKeeper()
+	var out strings.Builder
+	r.k.Metrics.WriteText(&out)
+	if out.Len() != 0 {
+		t.Errorf("series before a pass: %s", out.String())
+	}
+	r.grp.failSlot = true
+	r.streaming(1, 2, "x")
+	if _, err := r.k.Pass(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	r.grp.failSlot = false
+	r.store.rows = nil
+	if _, err := r.k.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.k.Metrics.WriteText(&out)
+	if !strings.Contains(out.String(), "kingres_live_transfer_errors_total 1") {
+		t.Errorf("%s", out.String())
 	}
 }

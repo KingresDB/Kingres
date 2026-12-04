@@ -113,7 +113,10 @@ CREATE TABLE kingres_cp.live_transfer_object (
     side        text   NOT NULL CHECK (side IN ('source', 'cluster', 'target')),
     kind        text   NOT NULL CHECK (kind IN ('publication', 'slot', 'subscription', 'database', 'schema', 'table', 'role', 'access_rule', 'setting')),
     name        text   NOT NULL,
-    -- The instance, for an object on a group (a slot, a publication).
+    -- The shard group, for an object on a group (a role, a publication, a slot, a subscription): the same role and publication names are made on every group,
+    -- so the group is part of the identity of the object.
+    group_id    int,
+    -- The instance (node id) of the group's primary at the time the object was made: the slots of an instance are what the WAL allowance of the device counts.
     node_id     int,
     -- A subscription on the target: its OID, read in the step that made it; it names the permanent tablesync slots
     -- (pg_<oid>_sync_<relid>_<system id>) that the abandon must find on every group.
@@ -121,7 +124,7 @@ CREATE TABLE kingres_cp.live_transfer_object (
     state       text   NOT NULL CHECK (state IN ('planned', 'created', 'dropped', 'left')),
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX live_transfer_object_name ON kingres_cp.live_transfer_object (transfer_id, side, kind, name, COALESCE(node_id, 0));
+CREATE UNIQUE INDEX live_transfer_object_name ON kingres_cp.live_transfer_object (transfer_id, side, kind, name, COALESCE(group_id, -1));
 
 -- out: one row per shard group of the database.
 CREATE TABLE kingres_cp.live_transfer_group (

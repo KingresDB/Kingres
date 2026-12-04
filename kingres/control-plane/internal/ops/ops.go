@@ -192,6 +192,10 @@ type Ops struct {
 	WarmKeeperPreempt func(ctx context.Context, keys []warmup.Key)
 	// WarmMetrics writes the series of the keeper into the page of metrics; nil writes none.
 	WarmMetrics func(w io.Writer)
+	// LiveMetrics writes the series of the keeper of the live transfer into the page of metrics; nil writes none.
+	LiveMetrics func(w io.Writer)
+	// OnLiveTransferChange is called after the settings of the live transfer were written, so that the gated keeper job is started or stopped; nil does nothing.
+	OnLiveTransferChange func(ctx context.Context)
 	// OnWarmupRunChange is called when a run was paused or ended in a way that the scheduler must see (a gated job that ends a pause that lasted too long);
 	// nil does nothing.
 	OnWarmupRunChange func(ctx context.Context)

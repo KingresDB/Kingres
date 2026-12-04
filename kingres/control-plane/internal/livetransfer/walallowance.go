@@ -24,7 +24,7 @@ func (r Records) SlotsPerNode(ctx context.Context) (map[int]int, error) {
 	err := r.Run(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT o.node_id, count(*) FROM kingres_cp.live_transfer_object o
 			JOIN kingres_cp.live_transfer t ON t.transfer_id = o.transfer_id
-			WHERE o.side = 'source' AND o.kind = 'slot' AND o.node_id IS NOT NULL AND t.state <> ALL ($1)
+			WHERE o.side = 'source' AND o.kind = 'slot' AND o.node_id IS NOT NULL AND o.state <> 'dropped' AND t.state <> ALL ($1)
 			GROUP BY o.node_id`, EndStates)
 		if err != nil {
 			return err

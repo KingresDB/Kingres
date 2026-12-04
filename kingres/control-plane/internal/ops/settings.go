@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -190,6 +191,12 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 	}))
 	if err != nil {
 		return nil, err
+	}
+	for k := range set {
+		if strings.HasPrefix(k, livetransfer.KeyPrefix) && o.OnLiveTransferChange != nil {
+			o.OnLiveTransferChange(ctx)
+			break
+		}
 	}
 	if _, changed := set["replica.default"]; changed && o.OnReplicaCount != nil {
 		return o.OnReplicaCount(ctx)

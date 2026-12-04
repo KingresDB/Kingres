@@ -413,7 +413,7 @@ func TestTheWalAllowanceCountsTheSlotsOfActiveTransfers(t *testing.T) {
 		name string
 		node int
 	}{{"main", 1}, {"sync", 1}, {"other", 101}} {
-		if _, err := r.sys.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id) VALUES ($1, 'source', 'slot', $2, $3)`, id, o.name, o.node); err != nil {
+		if _, err := r.sys.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id, state) VALUES ($1, 'source', 'slot', $2, $3, 'created')`, id, o.name, o.node); err != nil {
 			t.Fatal(err)
 		}
 	}

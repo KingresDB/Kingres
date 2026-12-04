@@ -239,7 +239,7 @@ func TestSlotsPerNodeCountsActiveSourceSlots(t *testing.T) {
 	}
 	add := func(id int64, side, kind, name string, node any) {
 		t.Helper()
-		if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id) VALUES ($1, $2, $3, $4, $5)`, id, side, kind, name, node); err != nil {
+		if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id, state) VALUES ($1, $2, $3, $4, $5, 'created')`, id, side, kind, name, node); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -282,12 +282,12 @@ func TestKeeperRecordsReadAndBreak(t *testing.T) {
 		node       any
 		oid        any
 		state      string
-	}{{active, "slot", slot, 5, nil, "created"}, {active, "subscription", "sub", nil, int64(16500), "created"}, {endedLeft, "table", "public.t", nil, nil, "left"}, {endedClean, "table", "public.t", nil, nil, "dropped"}} {
+	}{{active, "slot", slot, 3, nil, "created"}, {active, "subscription", "sub", nil, int64(16500), "created"}, {endedLeft, "publication", "pub", nil, nil, "left"}, {endedClean, "table", "public.t", nil, nil, "dropped"}} {
 		side := "source"
 		if o.kind != "slot" {
 			side = "target"
 		}
-		if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id, remote_oid, state) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, group_id, remote_oid, state) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 			o.id, side, o.kind, o.name, o.node, o.oid, o.state); err != nil {
 			t.Fatal(err)
 		}
@@ -342,5 +342,58 @@ func TestReadSlotsReadsAPhysicalSlot(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Name != "keeper_probe" || got[0].Logical || got[0].Active || got[0].Server != "s1" || got[0].Group != 4 || got[0].RetainedBytes < 0 {
 		t.Errorf("slots %+v", got)
+	}
+}
+
+// TestRecordsJournalKeepsTheOrderPlanMakeMark runs the journal against the migration: an object is planned once (a second plan changes nothing), the same
+// role name is kept per group, a mark and an OID land on the right row, a slot keeps the node of its group, and Transition writes the state and its detail.
+// Written for the cluster run (a PostgreSQL instance); not run on the host.
+func TestRecordsJournalKeepsTheOrderPlanMakeMark(t *testing.T) {
+	conn := sysConn(t)
+	ctx := context.Background()
+	var id int64
+	if err := conn.QueryRow(ctx, insertTransfer, "out", "shop", "preparing").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	j := livetransfer.RecordsJournal{Records: recordsOn(conn), TransferID: id, NodeOf: func(_ context.Context, g int) (int, bool) { return 100 + g, true }}
+	role := livetransfer.Object{Side: livetransfer.SideSource, Kind: livetransfer.KindRole, Name: "kingres_xfer_1", Group: 0}
+	role1 := role
+	role1.Group = 1
+	slot := livetransfer.Object{Side: livetransfer.SideSource, Kind: livetransfer.KindSlot, Name: "kingres_xfer_1_g1", Group: 1}
+	sub := livetransfer.Object{Side: livetransfer.SideTarget, Kind: livetransfer.KindSubscription, Name: "sub", Group: 1}
+	for _, o := range []livetransfer.Object{role, role1, role, slot, sub} {
+		if err := j.Plan(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objs, err := j.Objects(ctx)
+	if err != nil || len(objs) != 4 {
+		t.Fatalf("%+v %v", objs, err)
+	}
+	if err := j.Mark(ctx, role1, livetransfer.ObjCreated); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetOID(ctx, sub, 16500); err != nil {
+		t.Fatal(err)
+	}
+	objs, _ = j.Objects(ctx)
+	for _, o := range objs {
+		switch {
+		case o.Kind == livetransfer.KindRole && o.Group == 1 && o.State != livetransfer.ObjCreated, o.Kind == livetransfer.KindRole && o.Group == 0 && o.State != livetransfer.ObjPlanned:
+			t.Errorf("the mark reached the wrong group: %+v", o)
+		case o.Kind == livetransfer.KindSubscription && o.OID != 16500:
+			t.Errorf("oid %+v", o)
+		}
+	}
+	var node *int
+	if err := conn.QueryRow(ctx, `SELECT node_id FROM kingres_cp.live_transfer_object WHERE transfer_id = $1 AND kind = 'slot'`, id).Scan(&node); err != nil || node == nil || *node != 101 {
+		t.Errorf("the slot must keep the node of its group: %v %v", node, err)
+	}
+	if err := j.Transition(ctx, livetransfer.StateCopying, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	var st, d string
+	if err := conn.QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&st, &d); err != nil || st != "copying" || d != "ok" {
+		t.Errorf("%s %s %v", st, d, err)
 	}
 }

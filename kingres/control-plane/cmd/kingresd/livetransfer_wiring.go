@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
+)
+
+// liveKeeperEvery is the period of the keeper pass of the live transfer (design section 12).
+const liveKeeperEvery = 30 * time.Second
+
+// wireLiveTransfer connects the live transfer (phase 24) to the manager leader: the keeper job in the scheduler, the audit events, the metrics, and the driver
+// of the task kinds. The keeper job is gated: it is dormant (no goroutine, no timer, no pass) while the switch liveTransfer.enabled reads off and no transfer
+// is active; a write of the settings reconciles it through the same OnLiveTransferChange that the other gated jobs use. It runs in the term of the leader and
+// ends with it, like every job of the scheduler, so a leader that is deposed stops dropping slots at once.
+func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, log *slog.Logger) error {
+	records := livetransfer.Records{Run: o.SystemTx}
+	readers := &liveReaders{
+		topology: cachedTopology(pg.ReplicationTopology, 5*time.Second),
+		standbys: reg.Standbys().List,
+		dial:     pg.ConnectGroupPrimary,
+		unsealed: noSecretStore,
+	}
+	factory := liveFactory{records: records}
+	driver := &livetransfer.RunDriver{Factory: factory, Hooks: liveHooks{records: records}}
+	o.LiveDriver = driver
+	o.LiveRecover = livetransfer.RunRecover(factory)
+
+	store := livetransfer.KeeperRecords{Records: records}
+	keeper := &livetransfer.Keeper{
+		Store: store, Groups: readers, Needs: readers, Servers: readers,
+		Janitor: livetransfer.RunJanitor{Factory: factory, Finished: func(ctx context.Context, id int64) (bool, error) { return transferFinished(ctx, records, id) }},
+		Sink:    liveAlerts{sysAlerts{sys: sys}},
+	}
+	keeper.Audit = func(ctx context.Context, action string, details map[string]any) {
+		if o.Audit != nil {
+			o.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "liveTransfer", ResourceID: "keeper", Outcome: audit.OutcomeSuccess, Details: details})
+		}
+	}
+	o.LiveMetrics = keeper.Metrics.WriteText
+	o.OnLiveTransferChange = sched.Reconcile
+	return sched.Add(scheduler.Job{
+		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
+		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
+		Run: func(ctx context.Context, _ scheduler.Term) error {
+			res, err := keeper.Pass(ctx)
+			if err != nil {
+				log.Warn("a pass of the keeper of the live transfer failed", "error", err)
+				return err
+			}
+			if len(res.Dropped) > 0 || len(res.Broken) > 0 {
+				log.Warn("the keeper of the live transfer ended transfers", "dropped", len(res.Dropped), "broken", len(res.Broken))
+			}
+			return nil
+		},
+	})
+}
+
+// liveKeeperWanted is the gate of the keeper job: the switch reads on, or a transfer is still active (a switch that was turned off with a transfer running
+// is refused, but a record that outlives it is still looked after). A gate that cannot be read starts the job, as every gate does.
+func liveKeeperWanted(ctx context.Context, s livetransfer.KeeperStore) (bool, error) {
+	set, err := s.Settings(ctx)
+	if err != nil {
+		return false, err
+	}
+	if set.Enabled {
+		return true, nil
+	}
+	rows, err := s.Transfers(ctx)
+	return len(rows) > 0, err
+}
+
+// cachedTopology reads the topology once per period: a pass asks for it several times (the slots, the standbys, the headroom, the lag of every transfer),
+// and one reading connects to every group primary.
+func cachedTopology(read func(ctx context.Context) (api.ReplicationTopology, error), ttl time.Duration) func(ctx context.Context) (api.ReplicationTopology, error) {
+	var mu sync.Mutex
+	var at time.Time
+	var cached api.ReplicationTopology
+	return func(ctx context.Context) (api.ReplicationTopology, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !at.IsZero() && time.Since(at) < ttl {
+			return cached, nil
+		}
+		t, err := read(ctx)
+		if err != nil {
+			return api.ReplicationTopology{}, err
+		}
+		cached, at = t, time.Now()
+		return cached, nil
+	}
+}
+
+// noSecretStore: the credential store of the connections is not in this tree (transferconn.NoStore), so no secret of this feature exists on any server and
+// no server can lack the means to seal one.
+func noSecretStore(context.Context) ([]string, error) { return nil, nil }
+
+// transferFinished says whether a transfer ended as finished (a finish never removes the tables of the target).
+func transferFinished(ctx context.Context, r livetransfer.Records, id int64) (bool, error) {
+	var state string
+	err := r.Run(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT state FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&state)
+	})
+	return state == livetransfer.StateFinished, err
+}
+
+// liveAlerts adapts the alert table of the leader to the sink of the keeper.
+type liveAlerts struct{ sysAlerts }
+
+func (a liveAlerts) Open(ctx context.Context, kinds []string) ([]livetransfer.OpenAlert, error) {
+	open, err := a.sysAlerts.Open(ctx, kinds)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]livetransfer.OpenAlert, len(open))
+	for i, o := range open {
+		out[i] = livetransfer.OpenAlert{Kind: o.Kind, Subject: o.Subject}
+	}
+	return out, nil
+}
+
+// liveFactory builds the OutRun of a transfer. The records, the groups and the journal exist; the credential store of the connections does not (the
+// replication password of a push must outlive a change of leader, and it may only be kept sealed, rule R4), so the target of a push cannot be reached and the
+// factory says so, with the code that every other part of the feature uses for it. The mapping of the record to the run (the tables with their kinds, the
+// endpoints of each group, the structure of the normaliser) is written together with that store.
+type liveFactory struct{ records livetransfer.Records }
+
+func (liveFactory) Open(context.Context, int64) (*livetransfer.OutRun, error) {
+	return nil, problem.New(problem.CredentialSealUnavailable, "The steps of a push need the shared credential store of the cluster, which this version does not have.")
+}
+
+// liveHooks are the steps that are not an OutRun call. The checks and the writing of the access rules are not built (the rules reach every instance of every
+// server through the internal API); removing rules succeeds, because none can have been written, so that an abandon is never held up by it. The cut positions
+// are kept in the progress of the record, so that the step that waits for the level can run on another leader.
+type liveHooks struct{ records livetransfer.Records }
+
+func (liveHooks) Check(context.Context, livetransfer.StepID, livetransfer.TaskInput) error {
+	return problem.New(problem.UnsupportedOp, "This step of a live transfer is not built yet.")
+}
+
+func (liveHooks) Rules(_ context.Context, _ livetransfer.TaskInput, apply bool) error {
+	if apply {
+		return problem.New(problem.UnsupportedOp, "The access rules of a live transfer are not built yet.")
+	}
+	return nil
+}
+
+func (h liveHooks) SaveCuts(ctx context.Context, id int64, cuts map[int]livetransfer.LSN) error {
+	m := make(map[string]string, len(cuts))
+	for g, l := range cuts {
+		m[itoa(g)] = l.String()
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return h.records.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = jsonb_set(coalesce(progress, '{}'::jsonb), '{cuts}', $2::jsonb), updated_at = now() WHERE transfer_id = $1`, id, string(raw))
+		return err
+	})
+}
+
+func (h liveHooks) LoadCuts(ctx context.Context, id int64) (map[int]livetransfer.LSN, error) {
+	var raw []byte
+	err := h.records.Run(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT progress -> 'cuts' FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&raw)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parseCuts(raw)
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// parseCuts reads the cut positions that SaveCuts wrote: a JSON object of group to position. A missing or empty value is an error: a wait for the level
+// without a cut would wait for nothing.
+func parseCuts(raw []byte) (map[int]livetransfer.LSN, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, errors.New("the transfer has no cut position")
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	out := make(map[int]livetransfer.LSN, len(m))
+	for k, v := range m {
+		g, err := strconv.Atoi(k)
+		if err != nil {
+			return nil, err
+		}
+		l, err := livetransfer.ParseLSN(v)
+		if err != nil {
+			return nil, err
+		}
+		out[g] = l
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the transfer has no cut position")
+	}
+	return out, nil
+}
