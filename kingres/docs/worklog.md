@@ -17,7 +17,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### How it was verified
 
-- `go build ./...`, `go vet ./...` and `gofmt -l .` of `kingres/control-plane`: clean. `go test ./internal/monitor/ ./internal/spooftest/`: pass. New tests `TestIsReadOnly` and `TestReadOnlyIsLoggedOncePerSpell` (they do not compile without the fix). No PostgreSQL, Docker or WSL was used.
+- `go build ./...`, `go vet ./...` and `gofmt -l .` of `kingres/control-plane`: clean. `go test ./internal/monitor/ ./internal/spooftest/`: pass. New tests `TestIsReadOnly`, `TestReadOnlyIsLoggedOncePerSpell`, `TestKeptOutageKeepsItsEnd`, `TestTwoOutagesInOneReadOnlySpell`, `TestKeptOutagesAreBounded` and `TestOtherErrorDropsOnlyThatOutage` (6 tests, none compiles without the fix). No PostgreSQL, Docker or WSL was used.
 - Not verified: a cluster run. Proposed: three servers, `POST` a planned switchover of the group of server 3 to its standby on server 1 (both servers still run), then on server 3 expect one warning and no "updating alerts" error in 60 seconds of the log, and after switching back the line "writable again" and the alert `serverDown` of a stopped instance stored.
 
 ### Still open

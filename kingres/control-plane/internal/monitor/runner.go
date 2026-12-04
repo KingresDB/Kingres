@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/serverinfo"
@@ -54,6 +55,7 @@ type Runner struct {
 	tracker  *PendingTracker
 	round    int
 	readOnly readOnlyNote
+	outages  outageList
 
 	downSince time.Time
 	lastXact  map[string]float64
@@ -107,20 +109,25 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 		}
 		return // nothing can be stored or measured in PostgreSQL now
 	}
+	if !r.downSince.IsZero() {
+		// The outage ends now, when the instance is seen running, whatever the time of the write.
+		r.outages.add(r.Log, r.downSince, now)
+		r.downSince = time.Time{}
+	}
 	c, err := r.Src.ServiceConn(ctx, r.System)
 	if err != nil {
 		r.Log.Warn("monitor connection", "error", err)
 		return
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if !r.downSince.IsZero() {
-		err := RecordOutage(ctx, c, r.Host, r.downSince, now)
-		if err != nil && !r.readOnly.note(r.Log, err) {
-			r.Log.Warn("recording an outage", "error", err)
+	if len(r.outages.list) > 0 {
+		// On a read-only system database the outages stay kept and are recorded once it is writable.
+		ro, other := r.outages.flush(func(since, until time.Time) error { return RecordOutage(ctx, c, r.Host, since, until) })
+		if other != nil {
+			r.Log.Warn("recording an outage", "error", other)
 		}
-		if !IsReadOnly(err) {
-			// On a read-only system database the outage is kept and recorded once it is writable.
-			r.downSince = time.Time{}
+		if ro {
+			r.readOnly.note(r.Log, &pgconn.PgError{Code: "25006"})
 		}
 	}
 	r.sample(ctx, c, now, &rd)
