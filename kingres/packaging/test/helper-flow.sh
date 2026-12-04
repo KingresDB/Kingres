@@ -107,7 +107,9 @@ hp_run_install_flow() {
     since0="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     pid0="$(hp_service_pid)"; before="$(hp_installed)"; rk="rk-install-$$"
     out="$(hp_call kingres install good "${gname}" "${rk}" 2>&1 || true)"
-    echo "info: install answer: $(printf '%s' "${out}" | head -c 400)"
+    echo "info: install answer: $(printf '%s' "${out}" | head -c 4000)"
+    printf '%s
+' "${out}" | grep -q "^ok=true" || x journalctl -u "kingres-upgrade@*" --no-pager -n 60 2>&1 | cut -c1-300
     check_eq "the install through the socket is answered ok, after the restart of kingres.service" ok "$(printf '%s\n' "${out}" | hp_code | sed 's/^ok$/ok/')"
     check "the package manager installed the set: another version-release than before" test "${before}" != "$(hp_installed)"
     check_eq "the installed version is the one of the file (the helper replaced its own package, which carries the helper)" "${goodver}" "$(hp_installed)"
