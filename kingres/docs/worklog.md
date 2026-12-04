@@ -6,6 +6,30 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-04: phase 24, increments 18 to 21: the other six alerts, the transfer tasks, the allowance everywhere, the keeper pass
+
+### What was done
+
+- **Increment 18, six alerts** (contract 0.44.0 placeholder): `clusterSlotMissing` (after `slotGraceSeconds`), `slotHeadroomLow`, `foreignSlotRetainsWal` (above `maxRetainedWalBytes`, never dropped), `transferSlotUntracked`, `liveTransferStructureChanged` and `liveTransferConnectionHint`, with their rules in `EvaluateAlerts`, labels, titles, the guide and tests. AlertKind now has 82 labels in the console.
+- **Increment 19, task kinds**: `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (subject type `transfer`, new in `TaskSubject`) and `transfer.failoverslots.apply` (subject `cluster/failover-slots`) in the contract, the README table, the console labels (66) and the task list filter. Placed for warm-up rule 6: the preflight in `notMatterKinds`, the other five in `giveWayKinds` (`TestEveryTaskKindIsPlaced` passes). `livetransfer.Definitions` builds the steps of each kind from a table over a `Driver` interface (one `Do(step, input)`), with the cancel guards of the design (the abandon never, the finish only before it did anything, the prepare until its last step), the slot and the subscription steps NonIdempotent with a Recover hook, and the removal of the slots irreversible. A cluster without a driver registers the kinds with a driver that answers 422 `unsupported_operation`. The kinds of the incoming direction (`transfer.in.*`) come with that direction. No task is in a failover exclusion (R5).
+- **Increment 20, the allowance everywhere**: `Ops.WalAllowanceBytes` (slots of active transfers on the instances that keep their WAL below the root, times `maxRetainedWalBytes`) is added to the Configuration push warning (`WalDeviceFacts.AllowanceBytes`) and to the disk alert of the WAL device; a figure that could not be read neither raises nor clears. The setup check adds none, and its comment says why (no feature that keeps WAL can run in a cluster that is being made). The instance ids were not missing: the sum of the term over the instances of the server is what the need adds, so the facts carry one number.
+- **Increment 21, the keeper pass** (`livetransfer/keeper.go`): over interfaces for the records (`KeeperStore`), the groups (`GroupReader`: slots, headroom, lag, structure, hint, drop), the needs of the cluster, the servers and the janitor. It drops a slot at the cap or after the idle time and breaks the transfer (a failed drop breaks nothing and the alert stays), breaks a live transfer whose recorded slot is gone, counts the janitor's passes, finds foreign and untracked slots, keeps the time since which a needed slot is missing (in memory), and ends with `EvaluateAlerts` and `Reconcile`. A failed read ends the pass and changes no alert. Real adapters: the SQL of the records (`KeeperRecords`) and of the slot reader (`ReadSlots`), and `GroupOfSlotName`.
+
+### How it was verified
+
+- Host only: `go vet`, `gofmt`, `go build ./...`; `go test` of `livetransfer`, `warmup`, `httpapi`, `ops`, `contract`, `cli`, `task`, `pgconfig`, `monitor`; `check-contract.mjs`; `vue-tsc`; the label tests of the console. New unit tests: the task kinds over the real task engine with a recording driver (6 tests in `outtasks_test.go`), 14 over fakes in `keeper_test.go`, 10 in `alerts_test.go`, the allowance in the push warning.
+- **Written and not run** (they need a PostgreSQL instance): `TestKeeperRecordsReadAndBreak`, `TestReadSlotsReadsAPhysicalSlot`, `TestSlotsPerNodeCountsActiveSourceSlots`, `TestTheWalAllowanceCountsTheSlotsOfActiveTransfers`. **No cluster test was written**: nothing of the keeper or of the tasks is wired into `kingresd` (no driver, no readers of the groups), so a cluster has no behaviour of them to observe yet.
+
+### Still open
+
+- The wiring: the readers of the groups (one connection per primary through the existing service sessions), of the standbys and bucket moves (`RequiredSlots`), of the servers (passphrase files), the janitor, the keeper job in the leader's term, the audit events and the metrics; the real `Driver` and `RecoverFor` over `OutRun`. Then a cluster test of a push with a target that never connects and of a slot over the cap.
+- The tasks of the incoming direction.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-04: phase 24, increment 17: the alerts of the outgoing push (contract, decision, console labels)
 
 ### What was done

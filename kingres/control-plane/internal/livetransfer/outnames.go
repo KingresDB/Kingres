@@ -152,3 +152,15 @@ func IsTablesyncSlot(slot string, recordedOIDs []uint32) bool {
 func IsUntrackedTablesyncSlot(slot string, recordedOIDs []uint32) bool {
 	return syncSlotRe.MatchString(slot) && !IsTablesyncSlot(slot, recordedOIDs)
 }
+
+var mainSlotRe = regexp.MustCompile(`^kingres_xfer_[0-9]+_g([0-9]+)$`)
+
+// GroupOfSlotName reads the group out of the name of a main slot (SlotName); ok is false for any other name.
+func GroupOfSlotName(slot string) (int, bool) {
+	m := mainSlotRe.FindStringSubmatch(slot)
+	if m == nil {
+		return 0, false
+	}
+	g, err := strconv.Atoi(m[1])
+	return g, err == nil
+}

@@ -104,3 +104,20 @@ func TestTablesyncSlots(t *testing.T) {
 		t.Error("malformed slot matched")
 	}
 }
+
+func TestGroupOfSlotNameReadsWhatSlotNameWrites(t *testing.T) {
+	for _, g := range []int{0, 1, 17} {
+		n, err := SlotName(42, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := GroupOfSlotName(n); !ok || got != g {
+			t.Errorf("%s: %d %v", n, got, ok)
+		}
+	}
+	for _, bad := range []string{"", "ks_move_3", "kingres_xfer_1", "kingres_xfer_1_g", "pg_1_sync_2_3", "kingres_xfer_1_g2_x"} {
+		if _, ok := GroupOfSlotName(bad); ok {
+			t.Errorf("%q must not parse", bad)
+		}
+	}
+}

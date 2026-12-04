@@ -257,3 +257,90 @@ func TestSlotsPerNodeCountsActiveSourceSlots(t *testing.T) {
 		t.Errorf("slots per node %v, want map[3:2 4:1]", got)
 	}
 }
+
+// TestKeeperRecordsReadAndBreak runs the SQL of the keeper's record side against the migration: the transfers that are active and the ended ones that left
+// an object, the objects with the group of a slot read from its name, the connections, and the break (only of an active transfer, with the code kept).
+// Written for the cluster run (a PostgreSQL instance); not run on the host.
+func TestKeeperRecordsReadAndBreak(t *testing.T) {
+	conn := sysConn(t)
+	ctx := context.Background()
+	k := livetransfer.KeeperRecords{Records: recordsOn(conn)}
+	var active, endedClean, endedLeft int64
+	for _, c := range []struct {
+		dst   *int64
+		db    string
+		state string
+	}{{&active, "a", "streaming"}, {&endedClean, "b", "finished"}, {&endedLeft, "c", "failed"}} {
+		if err := conn.QueryRow(ctx, insertTransfer, "out", c.db, c.state).Scan(c.dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slot, _ := livetransfer.SlotName(active, 3)
+	for _, o := range []struct {
+		id         int64
+		kind, name string
+		node       any
+		oid        any
+		state      string
+	}{{active, "slot", slot, 5, nil, "created"}, {active, "subscription", "sub", nil, int64(16500), "created"}, {endedLeft, "table", "public.t", nil, nil, "left"}, {endedClean, "table", "public.t", nil, nil, "dropped"}} {
+		side := "source"
+		if o.kind != "slot" {
+			side = "target"
+		}
+		if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id, remote_oid, state) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			o.id, side, o.kind, o.name, o.node, o.oid, o.state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := k.Transfers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].ID != active || rows[1].ID != endedLeft || rows[1].Left != 1 || rows[0].Ended() || !rows[1].Ended() {
+		t.Errorf("transfers %+v", rows)
+	}
+	objs, err := k.Objects(ctx, active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 2 || objs[0].Group != 3 || objs[1].OID != 16500 {
+		t.Errorf("objects %+v", objs)
+	}
+	if err := k.Break(ctx, active, livetransfer.CodeRetentionCap); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Break(ctx, endedLeft, livetransfer.CodeRetentionCap); err != nil {
+		t.Fatal(err)
+	}
+	var st, detail string
+	if err := conn.QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, active).Scan(&st, &detail); err != nil || st != "broken" || detail != livetransfer.CodeRetentionCap {
+		t.Errorf("active: %s %s %v", st, detail, err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT state FROM kingres_cp.live_transfer WHERE transfer_id = $1`, endedLeft).Scan(&st); err != nil || st != "failed" {
+		t.Errorf("an ended transfer must stay as it is: %s %v", st, err)
+	}
+	if _, err := k.Connections(ctx); err != nil {
+		t.Fatal(err)
+	}
+	set, err := k.Settings(ctx)
+	if err != nil || set.MaxRetainedWalBytes != livetransfer.Defaults().MaxRetainedWalBytes {
+		t.Errorf("settings %+v %v", set, err)
+	}
+}
+
+// TestReadSlotsReadsAPhysicalSlot runs the SQL of the slot reader against a real server: a slot that was just made and has no walsender is listed as
+// inactive, not logical, and holds a retained distance that is never negative. Written for the cluster run (a PostgreSQL instance); not run on the host.
+func TestReadSlotsReadsAPhysicalSlot(t *testing.T) {
+	conn := sysConn(t)
+	ctx := context.Background()
+	if _, err := conn.Exec(ctx, `SELECT pg_create_physical_replication_slot('keeper_probe', true)`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := livetransfer.ReadSlots(ctx, conn, "s1", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "keeper_probe" || got[0].Logical || got[0].Active || got[0].Server != "s1" || got[0].Group != 4 || got[0].RetainedBytes < 0 {
+		t.Errorf("slots %+v", got)
+	}
+}
