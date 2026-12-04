@@ -138,6 +138,9 @@ func filesHolding(root, needle string) []string {
 // the restart of a server in between), a server that is down refuses the activation and is named, a reference that a rule names cannot be deleted, and no file
 // of any server holds the old password after the activation or the new one before it.
 func TestStoredLdapBindPasswordRotation(t *testing.T) {
+	if storedPasswordHeldOut {
+		t.Skip("the stored LDAP bind password is held out of 0.3.0")
+	}
 	needLdapBuild(t)
 	const pw1, pw2, pw3 = "Rot-One-Bind-Secret-71", "Rot-Two-Bind-Secret-72", "Rot-Three-Bind-Secret-73"
 	c := clustertest.FormWithExtra(t, 3, []string{"-partition-scheduler-interval", "3s"}, nil)
@@ -278,6 +281,9 @@ func TestStoredLdapBindPasswordRotation(t *testing.T) {
 // TestStoredLdapBindPasswordSurvivesTheLeader: the leader stops after the stage and before the activation; a new leader takes the activation and every
 // server ends on one generation with none holding a rival of the same generation (design 4.3a, N11).
 func TestStoredLdapBindPasswordSurvivesTheLeader(t *testing.T) {
+	if storedPasswordHeldOut {
+		t.Skip("the stored LDAP bind password is held out of 0.3.0")
+	}
 	needLdapBuild(t)
 	const pw1, pw2 = "Lead-One-Bind-Secret-81", "Lead-Two-Bind-Secret-82"
 	c := clustertest.FormWithExtra(t, 3, []string{"-partition-scheduler-interval", "3s"}, nil)
@@ -379,6 +385,9 @@ func TestStoredLdapBindPasswordSurvivesTheLeader(t *testing.T) {
 // with replicas) hold the clear password in their access file, and hold no `.tmp` file with it; nothing of the secret directory (the key and the sealed slots) is
 // in any instance directory.
 func TestStoredLdapBindPasswordInCopies(t *testing.T) {
+	if storedPasswordHeldOut {
+		t.Skip("the stored LDAP bind password is held out of 0.3.0")
+	}
 	needLdapBuild(t)
 	const pw = "Copy-One-Bind-Secret-91"
 	c := formStandbys(t, 3, 1)
@@ -474,3 +483,7 @@ func hbaHolders(c *clustertest.Cluster, pw string) (int, []string) {
 	}
 	return n, inv
 }
+
+// storedPasswordHeldOut is true while the stored LDAP bind password is held out of the release (owner decision of 2026-12-04, internal/secretstore/gate.go): the
+// cluster tests that store a password wait for release 0.3.1, which turns the feature on and sets this to false.
+const storedPasswordHeldOut = true

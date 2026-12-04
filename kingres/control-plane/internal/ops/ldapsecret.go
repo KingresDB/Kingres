@@ -495,6 +495,9 @@ type ldapSecretParams struct {
 // StageLdapBindSecret is setLdapBindSecret: it validates the request, takes the next generation under the lock of the leader, and starts the task that stores
 // the staged slot on every server. The password goes to the task in memory only.
 func (o *Ops) StageLdapBindSecret(ctx context.Context, actor, id string, req api.LdapBindSecretWriteRequest) (task.Task, error) {
+	if !secretstore.StoredPasswordAvailable() {
+		return task.Task{}, heldOut()
+	}
 	if !secretstore.ValidID(id) {
 		return task.Task{}, problem.Validation("The reference is invalid.", field("/secretId", "must be 1 to 64 letters, digits, - and _", "invalid"))
 	}
@@ -738,6 +741,9 @@ func (o *Ops) stepSecretRecordStage(ctx context.Context, env *task.Env) error {
 // ActivateLdapBindSecret is activateLdapBindSecret: the staged generation that the administrator changed the directory for becomes the active one on every
 // server. It is refused (409) when a server is down or lacks it, or holds another staged generation.
 func (o *Ops) ActivateLdapBindSecret(ctx context.Context, actor, id string, gen int64) (task.Task, error) {
+	if !secretstore.StoredPasswordAvailable() {
+		return task.Task{}, heldOut()
+	}
 	if !secretstore.ValidID(id) {
 		return task.Task{}, problem.Validation("The reference is invalid.", field("/secretId", "must be 1 to 64 letters, digits, - and _", "invalid"))
 	}
@@ -881,6 +887,9 @@ func referencesOf(rules []api.NetworkAccessRule, id string) int {
 
 // DeleteLdapBindSecret is deleteLdapBindSecret: refused while a rule names the reference; it writes a tombstone to every server and leaves the reminder.
 func (o *Ops) DeleteLdapBindSecret(ctx context.Context, actor, id string) (task.Task, error) {
+	if !secretstore.StoredPasswordAvailable() {
+		return task.Task{}, heldOut()
+	}
 	if !secretstore.ValidID(id) {
 		return task.Task{}, problem.Validation("The reference is invalid.", field("/secretId", "must be 1 to 64 letters, digits, - and _", "invalid"))
 	}
@@ -1004,6 +1013,9 @@ func (o *Ops) NoteServerGone(ctx context.Context, server string) {
 
 // ConfirmLdapBindPasswordChanged clears the reminders of a reference (one server, or every server). The reference need not exist.
 func (o *Ops) ConfirmLdapBindPasswordChanged(ctx context.Context, id, server string) (api.LdapBindPasswordConfirmationResult, error) {
+	if !secretstore.StoredPasswordAvailable() {
+		return api.LdapBindPasswordConfirmationResult{}, heldOut()
+	}
 	out := api.LdapBindPasswordConfirmationResult{Cleared: []string{}}
 	if !secretstore.ValidID(id) {
 		return out, problem.Validation("The reference is invalid.", field("/secretId", "must be 1 to 64 letters, digits, - and _", "invalid"))
@@ -1220,4 +1232,10 @@ func TaskGeneration(t task.Task) int64 {
 		return p.Tombstone
 	}
 	return p.Generation
+}
+
+// heldOut is the refusal of every operation of the stored bind password while it is held out of the release (secretstore/gate.go): the existing problem code
+// unsupported_operation, 422, with the sentence of the release.
+func heldOut() error {
+	return problem.New(problem.UnsupportedOp, secretstore.HeldOutMessage)
 }

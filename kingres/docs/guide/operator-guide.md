@@ -451,6 +451,8 @@ Rules to know:
 
 ### 16.1a The stored bind password of search and bind
 
+> **Held out of 0.3.0 (owner decision of 2026-12-04, [ADR 0062](../adr/0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md)).** Storing an LDAP bind password is not available in this release; it is planned for 0.3.1. When a login fails, PostgreSQL writes the matched line of `pg_hba.conf`, password included, to its log, so a stored password would reach the log files. Every operation below answers `422 unsupported_operation` with this sentence, a rule that names `bindPasswordRef` is refused, and `kingresd` never writes `ldapbindpasswd`. Use simple bind, or search and bind with an anonymous search (a rule without `bindDn`). The text of this section describes what 0.3.1 turns on. If you pass a bind password to a tool in the meantime, prefer a file or the standard input to the environment variable `KINGRES_LDAP_BIND_PASSWORD`, which the same user can read from `/proc`.
+
 A search-and-bind rule can look the user up with a **service account** (`bindDn`) instead of anonymously. PostgreSQL needs the password of that account in the rule. This is the one credential that the product does not keep encrypted where it matters, and you are told before you store it:
 
 > **The bind password is written in clear text in the access file `pg_hba.conf` of every server, so it is also in every base backup and every standby copy, and any database superuser can read it with the view `pg_hba_file_rules`. Give the bind account read access to the user entries and nothing else, and change its password when a server is removed.**
