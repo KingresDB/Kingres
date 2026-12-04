@@ -163,6 +163,7 @@ const (
 	RepositoryOnDataDisk              Code = "repository_on_data_disk"
 	ScheduleIntervalTooShort          Code = "schedule_interval_too_short"
 	WalDeviceChoiceRequired           Code = "wal_device_choice_required"
+	WalDeviceTooSmall                 Code = "wal_device_too_small"
 	TargetNotAllowed                  Code = "target_not_allowed"
 	ArchiveGap                        Code = "archive_gap"
 	TopologyChanged                   Code = "topology_changed"
@@ -404,6 +405,7 @@ var specs = map[Code]struct {
 	RepositoryOnDataDisk:              {409, "The repository is on the disk of the instances", "repository-on-data-disk"},
 	ScheduleIntervalTooShort:          {422, "The schedule runs too often", "schedule-interval-too-short"},
 	WalDeviceChoiceRequired:           {409, "A choice is needed for the shared WAL device", "wal-device-choice-required"},
+	WalDeviceTooSmall:                 {409, "The shared WAL device is too small", "wal-device-too-small"},
 	TargetNotAllowed:                  {422, "The restore cannot go to that target", "target-not-allowed"},
 	ArchiveGap:                        {409, "The archive has a gap", "archive-gap"},
 	TopologyChanged:                   {409, "The cluster is not the one of the restore point", "topology-changed"},

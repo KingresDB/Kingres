@@ -10,8 +10,10 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/switcher"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
 
 // switchServer is the server of the switch-on of backup (internal/backup/switcher): the instance manager, the roles of the instances and their system identifiers.
@@ -90,5 +92,47 @@ func cancelBackupTasks(eng func() *task.Engine) func(ctx context.Context, except
 			n++
 		}
 		return n, nil
+	}
+}
+
+// sharedWAL says whether the WAL of an instance is on the shared WAL device of phase 20: its recorded settings name a WAL root. An instance whose settings cannot be read is
+// taken to be on it, so that the administrator is asked rather than the risk skipped.
+func sharedWAL(svc *cluster.Service) func(id int) bool {
+	return func(id int) bool {
+		s, err := svc.Manager().Settings(id)
+		return err != nil || s.WalRoot != ""
+	}
+}
+
+// defaultMaxWalSize is the max_wal_size that the console writes unless an administrator changed it (1 GiB), as in the WAL move of internal/ops.
+const defaultMaxWalSize = int64(1) << 30
+
+// walSpaceOf reads the shared WAL device of this server for the instances on it: the room left, and the size of phase 20's formula for them without the allowance of
+// backup (every instance writes max_wal_size, and a primary may be held back by the slot of one standby; the margin of the logical slot is in the formula). check is the
+// check of the WAL root of this machine.
+func walSpaceOf(check func(walcheck.Options) walcheck.Result, host string, slotLimit int64, onDevice []switcher.Local) (switcher.WalSpace, error) {
+	r := check(walcheck.Options{Path: walcheck.Root, ServerID: host})
+	if r.MountSource == "" && r.FreeBytes == 0 {
+		if f, bad := r.First(); bad {
+			return switcher.WalSpace{}, errors.New(f.Text)
+		}
+		return switcher.WalSpace{}, errors.New("the WAL root " + walcheck.Root + " cannot be read")
+	}
+	need := make([]walcheck.InstanceNeed, 0, len(onDevice))
+	for _, l := range onDevice {
+		n := walcheck.InstanceNeed{MaxWalSizeBytes: defaultMaxWalSize}
+		if l.Primary {
+			n.Standbys = 1
+		}
+		need = append(need, n)
+	}
+	return switcher.WalSpace{Device: strings.TrimSpace(r.MountSource + " " + r.FsType), FreeBytes: r.FreeBytes, NeedBytes: walcheck.NeedBytes(need, slotLimit, nil)}, nil
+}
+
+// walSpace is walSpaceOf for the WAL root of this machine.
+func walSpace(host string) func(context.Context, []switcher.Local) (switcher.WalSpace, error) {
+	local := walcheck.NewLocal()
+	return func(_ context.Context, onDevice []switcher.Local) (switcher.WalSpace, error) {
+		return walSpaceOf(local.Check, host, config.DefaultHA().SlotLimitBytes, onDevice)
 	}
 }

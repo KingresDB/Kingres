@@ -13,6 +13,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/walallowance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -31,6 +32,13 @@ type WalChoiceError struct{ Servers []string }
 
 func (e *WalChoiceError) Error() string {
 	return "the WAL of " + strings.Join(e.Servers, ", ") + " is on the shared WAL device: choose an exit level or acknowledge the risk for each of them"
+}
+
+// WalTooSmallError is 409 wal_device_too_small: the shared WAL device of a server has not the room for the archive backlog (design 9.4a, rule 1).
+type WalTooSmallError struct{ Shortfalls []walallowance.Shortfall }
+
+func (e *WalTooSmallError) Error() string {
+	return "the shared WAL device is too small for the archive backlog: " + jobs.WalShortfallText(e.Shortfalls)
 }
 
 // WalDevicePolicy is the choice for one server whose WAL is on the shared WAL device.
@@ -174,6 +182,17 @@ func (s *Service) StartEnable(ctx context.Context, req EnableRequest, actor stri
 	}
 	if probs := jobs.RequirementProblems(checks); len(probs) > 0 {
 		return task.Task{}, &RequirementError{Problems: probs}
+	}
+	var segments int
+	if err := s.Sys(ctx, func(c *pgx.Conn) error {
+		st, err := catalog.LoadSettings(ctx, c)
+		segments = st.Archive.WalAllowanceSegment
+		return err
+	}); err != nil {
+		return task.Task{}, err
+	}
+	if short := jobs.WalShortfalls(checks, segments); len(short) > 0 {
+		return task.Task{}, &WalTooSmallError{Shortfalls: short}
 	}
 	var need []string
 	for _, c := range checks {

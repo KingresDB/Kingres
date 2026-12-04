@@ -424,7 +424,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.42.0
 
 Revision for phase 22 (placeholder number, taken at the merge): the first operations of backup and restore. Summary for the panel:
-41 operations added (298 operations, 236 paths): tag `Backup`; fifteen task kinds, twenty-three audit actions and twenty problem codes added; **no change that is not additive**.
+41 operations added (298 operations, 236 paths): tag `Backup`; fifteen task kinds, twenty-three audit actions and twenty-one problem codes added; **no change that is not additive**.
 
 #### Breaking
 

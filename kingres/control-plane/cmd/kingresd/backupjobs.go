@@ -28,12 +28,14 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/switcher"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/tablerestore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/walallowance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
 
 // backupParts are the pieces of the backup tasks of one server (internal/backup/jobs): the worker that does what a task asks of this server, the tasks and the start of
@@ -102,7 +104,8 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 			return out, nil
 		}}
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
-	p.switcher = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc)}
+	p.switcher = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc),
+		SharedWAL: sharedWAL(svc), WalSpace: walSpace(serverHost)}
 	p.worker.Switch = p.switcher
 	p.tasks.Restorer = &tablerestore.Runner{Eng: eng, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}
 	p.tasks.RoleConn = restoreRoleConn(opsSvc)
@@ -336,4 +339,23 @@ func restoreRoleConn(o *ops.Ops) jobs.RoleConnector {
 		}
 		return c, nil
 	}
+}
+
+// walAllowance is the term of backup in the size of the WAL device (design 9.4a, rule 1): archive.walAllowanceSegments for each instance while backup is on, nothing while it
+// is off or when the settings cannot be read now (the size check then runs without it, as it did before the feature existed).
+func (p *backupParts) walAllowance(ctx context.Context) walcheck.AllowanceFunc {
+	var segments int
+	var on bool
+	if err := p.tasks.Sys(ctx, func(c *pgx.Conn) error {
+		var e error
+		if on, e = catalog.Enabled(ctx, c); e != nil || !on {
+			return e
+		}
+		st, e := catalog.LoadSettings(ctx, c)
+		segments = st.Archive.WalAllowanceSegment
+		return e
+	}); err != nil {
+		return nil
+	}
+	return walallowance.Func(on, segments)
 }

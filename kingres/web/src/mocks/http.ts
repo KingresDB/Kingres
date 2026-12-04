@@ -153,6 +153,7 @@ const STATUS: Record<ProblemCode, number> = {
   repository_on_data_disk: 409,
   schedule_interval_too_short: 422,
   wal_device_choice_required: 409,
+  wal_device_too_small: 409,
   target_not_allowed: 422,
   archive_gap: 409,
   topology_changed: 409,

@@ -11,6 +11,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/walallowance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -116,6 +117,7 @@ func TestEnableAndDisableMatchTheContract(t *testing.T) {
 			{"a member the contract does not have", "enable", with(good, "engine", "pgbackrest"), nil, 400, "validation_failed"},
 			{"a server lacks the helper", "enable", good, &service.RequirementError{Problems: []string{"s3: the helper is not there"}}, 409, "server_requirement_missing"},
 			{"a choice is missing for the shared device", "enable", good, &service.WalChoiceError{Servers: []string{"s2"}}, 409, "wal_device_choice_required"},
+			{"the shared device is too small for the backlog", "enable", good, &service.WalTooSmallError{Shortfalls: []walallowance.Shortfall{{Server: "s2", Device: "/dev/sdb1 xfs", NeedBytes: 5 << 30, FreeBytes: 4 << 30, AllowanceBytes: 1 << 30, Segments: 64, Instances: 1}}}, 409, "wal_device_too_small"},
 			{"another operation runs", "enable", good, task.ErrSubjectBusy, 409, "operation_in_progress"},
 			{"the repository is not reachable", "enable", good, service.ErrUnreachable, 409, "repository_unreachable"},
 			{"the recovery sheet was never checked", "enable", good, fmt.Errorf("%w: main holds the key", service.ErrKeySheetUnchecked), 409, "key_sheet_unchecked"},

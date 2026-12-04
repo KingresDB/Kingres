@@ -507,6 +507,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		}
 		if bkp != nil {
 			members.BackupJoin = bkp.joinHook(svc, cfg.DataDir)
+			opsSvc.WalAllowance = bkp.walAllowance
 			bkp.wireStandbys(stby.leader, opsSvc.Engine)
 		}
 		deps.Members = members

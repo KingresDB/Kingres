@@ -129,6 +129,7 @@ func backupProblem(err error) error {
 	var ve *service.ValidationError
 	var re *service.RequirementError
 	var we *service.WalChoiceError
+	var wt *service.WalTooSmallError
 	var xe *task.ExcludedError
 	var rf *restoreplan.Refusal
 	var iv *restoreplan.Invalid
@@ -188,6 +189,8 @@ func backupProblem(err error) error {
 		return problem.New(problem.ServerRequirementMissing, "Nothing was changed. "+re.Error())
 	case errors.As(err, &we):
 		return problem.New(problem.WalDeviceChoiceRequired, we.Error())
+	case errors.As(err, &wt):
+		return problem.New(problem.WalDeviceTooSmall, wt.Error())
 	case errors.As(err, &xe):
 		return xe.Problem()
 	case errors.As(err, &ve):

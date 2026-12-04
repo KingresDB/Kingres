@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/walallowance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -62,6 +63,13 @@ type SwitchCheck struct {
 	Instances int `json:"instances"`
 	// SharedWALDevice is true when the WAL of an instance is on the shared WAL device (R-P22-3): the administrator must have chosen an exit level or acknowledged it.
 	SharedWALDevice bool `json:"sharedWalDevice"`
+	// WalDevice, WalFreeBytes, WalNeedBytes and WalInstances are the reading of the shared WAL device (backup design 9.4a, rule 1), filled only when SharedWALDevice is true: the
+	// mount source and file system type, the room left, the need of phase 20's formula for the instances of the server without the allowance of backup, and how many
+	// instances of the server have their WAL on it. The leader adds the allowance and refuses when the device has not the room.
+	WalDevice    string `json:"walDevice,omitempty"`
+	WalFreeBytes int64  `json:"walFreeBytes,omitempty"`
+	WalNeedBytes int64  `json:"walNeedBytes,omitempty"`
+	WalInstances int    `json:"walInstances,omitempty"`
 	// Problems say, in words, why the server cannot take part.
 	Problems []string `json:"problems,omitempty"`
 }
@@ -331,6 +339,29 @@ func CheckServers(ctx context.Context, p SwitchPeers, servers []string) ([]Switc
 	return out, nil
 }
 
+// WalShortfalls applies the allowance of backup (archive.walAllowanceSegments for each instance on the device) to the readings of the servers (rule 1 of design 9.4a): the
+// servers whose shared WAL device has not the room, sorted by server.
+func WalShortfalls(checks []SwitchCheck, segments int) []walallowance.Shortfall {
+	var rs []walallowance.Reading
+	for _, c := range checks {
+		if c.SharedWALDevice {
+			rs = append(rs, walallowance.Reading{Server: c.Server, Device: c.WalDevice, FreeBytes: c.WalFreeBytes, NeedBytes: c.WalNeedBytes, Instances: c.WalInstances})
+		}
+	}
+	out := walallowance.Check(rs, segments)
+	sort.Slice(out, func(i, j int) bool { return out[i].Server < out[j].Server })
+	return out
+}
+
+// WalShortfallText says what is short, for a refusal.
+func WalShortfallText(s []walallowance.Shortfall) string {
+	parts := make([]string, len(s))
+	for i, x := range s {
+		parts[i] = x.Text()
+	}
+	return strings.Join(parts, "; ")
+}
+
 // RequirementProblems lists, in words, what the answers say that stops the switch-on.
 func RequirementProblems(checks []SwitchCheck) []string {
 	var out []string
@@ -367,6 +398,9 @@ func (t *Tasks) enableCheckStep(ctx context.Context, env *task.Env) error {
 	}
 	if probs := RequirementProblems(checks); len(probs) > 0 {
 		return fail("server_requirement_missing", "nothing was written: %s", strings.Join(probs, "; "))
+	}
+	if err := t.checkWalAllowance(ctx, checks); err != nil {
+		return err
 	}
 	if in.AutoAbandonPercent == 0 {
 		var need []string
@@ -626,4 +660,21 @@ func (t *Tasks) disableRecordStep(ctx context.Context, env *task.Env) error {
 		t.clearFailingAlert(ctx)
 		return catalog.SetEnabled(ctx, c, false)
 	})
+}
+
+// checkWalAllowance refuses while the shared WAL device of a server has not the room for the archive backlog (design 9.4a, rule 1): the settings in force are read now, because the
+// administrator may have changed archive.walAllowanceSegments since the request was made.
+func (t *Tasks) checkWalAllowance(ctx context.Context, checks []SwitchCheck) error {
+	var segments int
+	if err := t.Sys(ctx, func(c *pgx.Conn) error {
+		st, err := catalog.LoadSettings(ctx, c)
+		segments = st.Archive.WalAllowanceSegment
+		return err
+	}); err != nil {
+		return err
+	}
+	if short := WalShortfalls(checks, segments); len(short) > 0 {
+		return fail("wal_device_too_small", "nothing was written: %s", WalShortfallText(short))
+	}
+	return nil
 }

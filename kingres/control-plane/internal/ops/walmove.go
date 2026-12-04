@@ -121,7 +121,7 @@ func (o *Ops) clusterID(ctx context.Context) (string, error) {
 // walNeed is the size the WAL device of the server needs: the sum over its instances of max_wal_size, wal_keep_size and the slot retention of the
 // standbys of the group, plus the margin and the allowance of other features. The settings in force are not read per instance in this release: the
 // defaults of PostgreSQL are taken (max_wal_size 1 GiB, wal_keep_size 0), which is what the console writes unless the administrator changed them.
-func walNeed(in []walMoveInstance, hasStandby map[int]bool) int64 {
+func walNeed(in []walMoveInstance, hasStandby map[int]bool, allowance walcheck.AllowanceFunc) int64 {
 	need := make([]walcheck.InstanceNeed, 0, len(in))
 	for _, i := range in {
 		n := walcheck.InstanceNeed{MaxWalSizeBytes: 1 << 30}
@@ -130,7 +130,7 @@ func walNeed(in []walMoveInstance, hasStandby map[int]bool) int64 {
 		}
 		need = append(need, n)
 	}
-	return walcheck.NeedBytes(need, config.DefaultHA().SlotLimitBytes, nil)
+	return walcheck.NeedBytes(need, config.DefaultHA().SlotLimitBytes, allowance)
 }
 
 // planWalMove reads the instances of the server and applies the refusals of the design that the roles decide. The same function is the step Check the
@@ -190,7 +190,11 @@ func (o *Ops) planWalMove(ctx context.Context, server string, ackOutage bool) ([
 		}
 		return out[a].ID < out[b].ID
 	})
-	return out, walNeed(out, hasStandby), nil
+	var allowance walcheck.AllowanceFunc
+	if o.WalAllowance != nil {
+		allowance = o.WalAllowance(ctx)
+	}
+	return out, walNeed(out, hasStandby, allowance), nil
 }
 
 // PrepareWalMove reads the switches, checks the root on the server and the roles, and returns the task input; it is the whole of the refusals of the

@@ -50,8 +50,17 @@ type Switcher struct {
 	Pending func(ctx context.Context, id int) ([]string, error)
 	// SharedWAL says whether the WAL of an instance is on the shared WAL device (phase 20); nil means it never is.
 	SharedWAL func(id int) bool
+	// WalSpace reads the shared WAL device for the given instances (the ones whose WAL is on it): its name, the room left and the need of phase 20's formula for them without
+	// the allowance of backup. nil means the room is not read (the leader then cannot judge the allowance and does not refuse for it).
+	WalSpace func(ctx context.Context, onDevice []Local) (WalSpace, error)
 	// Stat is os.Stat (a test replaces it).
 	Stat func(string) (os.FileInfo, error)
+}
+
+// WalSpace is the reading of the shared WAL device of a server.
+type WalSpace struct {
+	Device               string
+	FreeBytes, NeedBytes int64
 }
 
 var _ jobs.Switcher = (*Switcher)(nil)
@@ -85,6 +94,7 @@ func (s *Switcher) Check(ctx context.Context) (jobs.SwitchCheck, error) {
 	} else {
 		out.HelperOK = true
 	}
+	var onDevice []Local
 	for _, l := range s.S.Locals() {
 		if l.Unfinished {
 			continue
@@ -98,6 +108,15 @@ func (s *Switcher) Check(ctx context.Context) (jobs.SwitchCheck, error) {
 		}
 		if s.SharedWAL != nil && s.SharedWAL(l.ID) {
 			out.SharedWALDevice = true
+			onDevice = append(onDevice, l)
+		}
+	}
+	if len(onDevice) > 0 && s.WalSpace != nil {
+		sp, err := s.WalSpace(ctx, onDevice)
+		if err != nil {
+			out.Problems = append(out.Problems, "the shared WAL device cannot be read: "+err.Error())
+		} else {
+			out.WalDevice, out.WalFreeBytes, out.WalNeedBytes, out.WalInstances = sp.Device, sp.FreeBytes, sp.NeedBytes, len(onDevice)
 		}
 	}
 	if out.Instances == 0 {

@@ -574,6 +574,13 @@ const entries: Record<ProblemCode, Entry> = {
       'The WAL of a server is on the shared WAL device, which a repository outage can fill. Choose an automatic exit level or acknowledge the risk for each server named.',
     withDetail: true,
   },
+  wal_device_too_small: {
+    tone: 'danger',
+    heading: 'The shared WAL device is too small',
+    message:
+      'The WAL device of a server has not the room for the WAL of its instances plus the archive backlog that backup allows (the setting archive.walAllowanceSegments for each instance). The text gives the sizes. Make the device larger, or lower the allowance.',
+    withDetail: true,
+  },
   target_not_allowed: {
     tone: 'warning',
     heading: 'The restore cannot go to that target',

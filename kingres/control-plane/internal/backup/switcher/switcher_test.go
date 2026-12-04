@@ -115,6 +115,20 @@ func TestTheCheckSaysWhyAServerCannotTakePart(t *testing.T) {
 	if c, _ = s.Check(ctx); !c.SharedWALDevice || len(c.Problems) != 0 {
 		t.Fatalf("%+v", c)
 	}
+	// the reading of the shared device is carried when the server can give it (design 9.4a, rule 1), only for the instances on the device
+	var gotOn []Local
+	s.WalSpace = func(_ context.Context, on []Local) (WalSpace, error) {
+		gotOn = on
+		return WalSpace{Device: "/dev/sdb1 xfs", FreeBytes: 9 << 30, NeedBytes: 5 << 30}, nil
+	}
+	c, _ = s.Check(ctx)
+	if len(gotOn) != 1 || gotOn[0].ID != 2 || c.WalDevice != "/dev/sdb1 xfs" || c.WalFreeBytes != 9<<30 || c.WalNeedBytes != 5<<30 || c.WalInstances != 1 || len(c.Problems) != 0 {
+		t.Fatalf("%+v %+v", c, gotOn)
+	}
+	s.WalSpace = func(context.Context, []Local) (WalSpace, error) { return WalSpace{}, errors.New("no root") }
+	if c, _ = s.Check(ctx); len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "shared WAL device cannot be read: no root") || c.WalInstances != 0 {
+		t.Fatalf("%+v", c)
+	}
 	f.locals = nil
 	if c, _ = s.Check(ctx); len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "no finished instance") {
 		t.Fatalf("%+v", c)

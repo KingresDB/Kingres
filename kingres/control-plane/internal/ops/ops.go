@@ -45,6 +45,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
 
@@ -169,6 +170,9 @@ type Ops struct {
 	walOrphanUnit time.Duration
 	// WalSync reaches the primary of the group of a standby under a move (the synchronous set and the slot, T-W5 and M29); nil: not looked at.
 	WalSync WalSync
+	// WalAllowance is the WAL allowance of other features per instance for the size check of the WAL device (phase 20, design section 17): backup adds the archive backlog while it is
+	// switched on (internal/backup/walallowance). nil: none, as in 0.3.0.
+	WalAllowance func(ctx context.Context) walcheck.AllowanceFunc
 	// Host reads the huge pages and the memory settings of a server (phase 20, the host report); nil: the servers show as not reachable.
 	Host HostRemote
 	// walSyncWaitFor, walBackWaitFor and walRateWindowFor are the waits of the synchronous set and the window of the WAL rate (a minute, three minutes and a minute; tests shorten them).
