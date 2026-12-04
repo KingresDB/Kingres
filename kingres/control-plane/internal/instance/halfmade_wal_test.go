@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
@@ -297,5 +298,35 @@ func TestLinkTargetResolvesARelativeTarget(t *testing.T) {
 	}
 	if abs := m.absPath(base); m.linkTarget(link, base) != abs {
 		t.Fatal("an absolute target is only cleaned")
+	}
+}
+
+// A pg_wal of another instance that cannot be read (EACCES, EIO) is not "not a link": the WAL directory is kept. A missing one or one that is not a link
+// (EINVAL) does not point here and does not hold the removal back.
+func TestAWalDirectoryIsKeptWhenAPgWalCannotBeRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		kept bool
+	}{
+		"permission denied": {os.ErrPermission, true},
+		"io error":          {syscall.EIO, true},
+		"not a link":        {syscall.EINVAL, false},
+		"missing":           {os.ErrNotExist, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, wal := walManager(t)
+			d := leftoverWal(t, wal, "101", "c1", "a")
+			m.fsReadlink = func(p string) (string, error) { return "", &os.PathError{Op: "readlink", Path: p, Err: tc.err} }
+			if tc.kept {
+				keepsWal(t, m, d)
+				return
+			}
+			if _, err := m.RemoveHalfMadeStandby(101, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(d); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("not removed")
+			}
+		})
 	}
 }

@@ -99,8 +99,9 @@ type Manager struct {
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
-	fsLstat   func(string) (os.FileInfo, error)
-	fsReadDir func(string) ([]os.DirEntry, error)
+	fsLstat    func(string) (os.FileInfo, error)
+	fsReadDir  func(string) ([]os.DirEntry, error)
+	fsReadlink func(string) (string, error)
 	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
 	secrets      SecretResolver
 	ldapVerified func() bool

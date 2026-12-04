@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // ErrNotHalfMade means that the directory of a standby id is not proved to be the leftover of a creation that was cut off, so it is neither removed nor reused
@@ -147,6 +148,13 @@ func (m *Manager) lstat(p string) (os.FileInfo, error) {
 	return os.Lstat(p)
 }
 
+func (m *Manager) readlink(p string) (string, error) {
+	if m.fsReadlink != nil {
+		return m.fsReadlink(p)
+	}
+	return os.Readlink(p)
+}
+
 func (m *Manager) readDir(p string) ([]os.DirEntry, error) {
 	if m.fsReadDir != nil {
 		return m.fsReadDir(p)
@@ -235,13 +243,17 @@ func (m *Manager) removeLeftoverStandbyWal(id, from int) error {
 		return refuse("the instance directories cannot be listed, so no live instance is proved not to use it: %v", err)
 	}
 	for _, e := range ents {
+		// Only integer names are instance directories (Manager.Dir takes an int id, IDs lists by Atoi), so any other name is not one and cannot hold a live pg_wal.
 		if n, err := strconv.Atoi(e.Name()); err != nil || n == id {
 			continue
 		}
 		link := filepath.Join(m.root, e.Name(), "pgdata", "pg_wal")
-		tgt, err := os.Readlink(link)
+		tgt, err := m.readlink(link)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
+			continue // no data directory or pg_wal here, or it is not a link: it does not point here
+		}
 		if err != nil {
-			continue // not a link (or not there): it does not point here
+			return refuse("the pg_wal of instance %s cannot be read, so it is not proved not to use it: %v", e.Name(), err)
 		}
 		if t := m.linkTarget(link, tgt); t == wdir || strings.HasPrefix(t, wdir+string(filepath.Separator)) {
 			return refuse("the pg_wal of instance %s is a link into it", e.Name())
