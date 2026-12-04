@@ -195,9 +195,22 @@ func excluded(kind string, err error) error {
 // engine records the task as paused, releases the lease and keeps the steps that
 // are done; the step that paused runs again from its start when the task is
 // resumed (Engine.Resume), so it must be able to pick up where it left off.
-type PauseError struct{ Reason string }
+type PauseError struct {
+	Reason string
+	// Transient marks a pause whose cause is expected to go away by itself (a node that cannot be reached for a while) and whose repetition cannot do
+	// harm. The engine records it with TransientPausePrefix at the start of the detail, so that a watcher on the leader can find it (ADR 0061); the
+	// operator's resume works as for any other pause.
+	Transient bool
+}
 
 func (e *PauseError) Error() string { return "task paused: " + e.Reason }
+
+// TransientPausePrefix starts the detail of a task that paused with PauseError.Transient. It is text for the operator too: it says that the
+// pause is repeated by the manager without being asked.
+const TransientPausePrefix = "[repeated automatically] "
+
+// IsTransientPause says whether the detail of a paused task was recorded for a transient pause.
+func IsTransientPause(detail string) bool { return strings.HasPrefix(detail, TransientPausePrefix) }
 
 // SkipError is what a step returns when it decided on purpose to do nothing: the
 // engine records the step as skipped (not done), keeps the reason as the task's
@@ -861,6 +874,34 @@ func (e *Engine) Resume(ctx context.Context, id int64) error {
 	return ps.Resume(ctx, id)
 }
 
+// CondResumeStore is implemented by stores that can act on a paused task only while it is still in the pause that the caller saw (the same time and the same
+// detail). A task that was resumed meanwhile, and paused again, is another pause and is left alone (ErrNotPaused).
+type CondResumeStore interface {
+	// ResumeIf changes the paused task to Pending when it paused at pausedAt with this detail.
+	ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error
+	// SetPausedDetailIf replaces the detail of such a pause; the time of the pause does not change.
+	SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error
+}
+
+// ResumeIf makes a paused task pending only if it is still in the pause seen at pausedAt with this detail (ErrNotPaused otherwise). It is for a watcher that
+// acts on what it read; an operator's request uses Resume.
+func (e *Engine) ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error {
+	cs, ok := e.store.(CondResumeStore)
+	if !ok {
+		return errors.New("task: the store cannot resume a pause conditionally")
+	}
+	return cs.ResumeIf(ctx, id, pausedAt, detail)
+}
+
+// SetPausedDetailIf replaces the detail of the pause seen at pausedAt (ErrNotPaused when the task is not in that pause any more).
+func (e *Engine) SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	cs, ok := e.store.(CondResumeStore)
+	if !ok {
+		return errors.New("task: the store cannot change a pause conditionally")
+	}
+	return cs.SetPausedDetailIf(ctx, id, pausedAt, detail, newDetail)
+}
+
 // RunNowID claims and runs the task id like RunNow, for a caller that wants to
 // run it in the background right after Resume.
 func (e *Engine) RunNowID(ctx context.Context, id int64) error { return e.RunNow(ctx, id, nil) }
@@ -988,7 +1029,11 @@ func (e *Engine) run(ctx context.Context, t Task, started time.Time, secrets map
 			}
 			var pe *PauseError
 			if errors.As(err, &pe) && runCtx.Err() == nil {
-				cancelReq, perr := e.pause(ctx, t, i, pe.Reason)
+				reason := pe.Reason
+				if pe.Transient {
+					reason = TransientPausePrefix + reason
+				}
+				cancelReq, perr := e.pause(ctx, t, i, reason)
 				if perr != nil {
 					return perr
 				}

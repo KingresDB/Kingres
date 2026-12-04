@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/serverinfo"
@@ -51,8 +52,10 @@ type Runner struct {
 	// Extra gives further metrics of this server for every round (name and value); nil: none. The data transfer gives its staging use here.
 	Extra func(ctx context.Context) map[string]float64
 
-	tracker *PendingTracker
-	round   int
+	tracker  *PendingTracker
+	round    int
+	readOnly readOnlyNote
+	outages  outageList
 
 	downSince time.Time
 	lastXact  map[string]float64
@@ -106,17 +109,26 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 		}
 		return // nothing can be stored or measured in PostgreSQL now
 	}
+	if !r.downSince.IsZero() {
+		// The outage ends now, when the instance is seen running, whatever the time of the write.
+		r.outages.add(r.Log, r.downSince, now)
+		r.downSince = time.Time{}
+	}
 	c, err := r.Src.ServiceConn(ctx, r.System)
 	if err != nil {
 		r.Log.Warn("monitor connection", "error", err)
 		return
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if !r.downSince.IsZero() {
-		if err := RecordOutage(ctx, c, r.Host, r.downSince, now); err != nil {
-			r.Log.Warn("recording an outage", "error", err)
+	if len(r.outages.list) > 0 {
+		// On a read-only system database the outages stay kept and are recorded once it is writable.
+		ro, other := r.outages.flush(func(since, until time.Time) error { return RecordOutage(ctx, c, r.Host, since, until) })
+		if other != nil {
+			r.Log.Warn("recording an outage", "error", other)
 		}
-		r.downSince = time.Time{}
+		if ro {
+			r.readOnly.note(r.Log, &pgconn.PgError{Code: "25006"})
+		}
 	}
 	r.sample(ctx, c, now, &rd)
 	if r.Extra != nil {
@@ -156,7 +168,11 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 		}
 	}
 	if err := Reconcile(ctx, c, r.Host, conds, evaluated, now); err != nil {
-		r.Log.Warn("updating alerts", "error", err)
+		if !r.readOnly.note(r.Log, err) {
+			r.Log.Warn("updating alerts", "error", err)
+		}
+	} else {
+		r.readOnly.note(r.Log, nil)
 	}
 	var v string
 	if err := c.QueryRow(ctx, "SELECT version()").Scan(&v); err == nil && !strings.Contains(v, "KingresDB") {

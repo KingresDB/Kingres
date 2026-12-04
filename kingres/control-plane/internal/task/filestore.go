@@ -199,3 +199,19 @@ func (f *FileStore) SetDetail(ctx context.Context, id int64, l Lease, detail str
 	}
 	return f.save(id) //nolint:contextcheck // saving does not depend on a request
 }
+
+// ResumeIf implements CondResumeStore.
+func (f *FileStore) ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error {
+	if err := f.inner.ResumeIf(ctx, id, pausedAt, detail); err != nil {
+		return err
+	}
+	return f.save(id) //nolint:contextcheck // saving does not depend on a request
+}
+
+// SetPausedDetailIf implements CondResumeStore.
+func (f *FileStore) SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	if err := f.inner.SetPausedDetailIf(ctx, id, pausedAt, detail, newDetail); err != nil {
+		return err
+	}
+	return f.save(id) //nolint:contextcheck // saving does not depend on a request
+}
