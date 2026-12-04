@@ -36,8 +36,8 @@ RefuseManualStart=yes
 [Service]
 Type=exec
 ExecStart=/opt/kingres/bin/kingres-upgrade-helper serve
-User=root
-Group=root
+# No User= and no Group=: a service is root by default, and an explicit User=root together with NoNewPrivileges and the capability bounding set below made the maintainer
+# scripts fail (found by the package test, 2026-12-04): runuser, which dpkg's postinst runs for the service user, got "cannot set user id: Operation not permitted".
 # the connection is passed as descriptor 3 (LISTEN_FDS); nothing is read from standard input
 StandardInput=null
 StandardOutput=journal

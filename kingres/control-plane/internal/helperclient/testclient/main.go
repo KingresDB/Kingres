@@ -7,7 +7,7 @@
 //
 //	testclient [-socket PATH] status [-key REQUESTKEY]
 //	testclient [-socket PATH] verify|check|install [-key REQUESTKEY] -sums FILE -note FILE PACKAGEFILE...
-//	testclient [-socket PATH] hold SECONDS      connect, send the first byte of a frame and wait (an instance of the helper that stays alive)
+//	testclient [-socket PATH] hold SECONDS      connect, send the header of a frame that announces 200 bytes and wait (an instance of the helper that stays alive)
 //
 // The answer is printed as one line "ok=<bool> code=<code> message=<text>" followed by the JSON of the answer. The exit status is 0 for an answer with ok, 1 for a
 // refusal of the helper and 2 for anything else (the connection, the arguments).
@@ -111,7 +111,7 @@ func hold(socket string, args []string) int {
 		return 2
 	}
 	defer conn.Close()
-	if _, err := conn.Write([]byte{0}); err != nil {
+	if _, err := conn.Write([]byte{0, 0, 0, 200}); err != nil {
 		fmt.Fprintln(os.Stderr, "testclient:", err)
 		return 2
 	}
