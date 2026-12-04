@@ -34,7 +34,7 @@ in [dev/documentation.md](dev/documentation.md).
 |---|---|---|---|
 | before | main code and the diagnostics | 80 (PG18, PG19 alternating) | 2 (run 65 PG18, 100 s; run 66 PG19, 85 s) |
 | after, fix 1 only | the listen-address retry | 26 of 80 (the run was cut by a restart of WSL, not by the test) | 1 (run 7, PG18): the port stayed taken for all three tries, `the instance started without one of its listen addresses ... on every try`, and the join failed after 14 s with the retryable `the cluster discarded this server's join; start again with the setup token` |
-| after, all fixes | fixes 1 to 3 and the port range of the container | 2 of 12 so far (the smoke loop was still running when this entry was committed; see the work log of the next entry) | 0 so far |
+| after, all fixes | fixes 1 to 3 and the port range of the container | 12 (alternating PostgreSQL 18 and 19, 22 to 34 s each) | 0 |
 
 - The third finding: the holder of the port outlasts three tries, so it is a long-lived socket, not a transient one. A start that keeps failing is therefore a fast, explicit and retryable failure of the join, which beats the silent hang of 80 s and more; the fix that makes the join succeed is to keep the ports out of the range (the harness default) or reserve them.
 - Unit tests: `go test ./cmd/kingresd ./internal/internalapi ./internal/instance ./internal/membership ./internal/standby ./internal/leader -count=1` passes on the final tree. The evidence of the failed runs (before-run65-pg18, before-run66-pg19, after-run7-pg18) is kept in `~/kw-formsi2/evidence` on the test machine (1.3 MB).
