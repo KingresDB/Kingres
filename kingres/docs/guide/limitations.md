@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Limitations of release 0.3.0
 
-Read this before you decide what to run on KingresDB. Each item is a boundary that the design or a review stated, not an accident. Items marked **Open** are left open by the design. The state is that of release 0.3.0 (REST contract 0.41.0). **Release step: the date of 0.3.0 is set in the commit that is tagged, here and in the other places that name it (see [../dev/releases.md](../dev/releases.md)); until then 0.3.0 is not released yet, and the current release is 0.2.3.** The limits that are older than 0.3.0 keep the release they were found in.
+Read this before you decide what to run on KingresDB. Each item is a boundary that the design or a review stated, not an accident. Items marked **Open** are left open by the design. The state is that of release 0.3.0 (REST contract 0.41.0). Release 0.3.0 was published on 2026-12-05 (tags `kingres-0.3.0-pg18` and `kingres-0.3.0-pg19`; see [../dev/releases.md](../dev/releases.md)), and it is the current release. The limits that are older than 0.3.0 keep the release they were found in.
 
 ## Consistency
 
@@ -124,7 +124,7 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 - The compose cluster is for development; its test does not exercise removing a server, failover, switchover or rebalance.
 - No NLS, JIT or procedural languages other than PL/pgSQL are built in, in any release. From release 0.3.0 GSSAPI, LDAP and PAM are built in (owner decision of 2026-12-03, [../architecture.md](../architecture.md#phase-16-build-options-of-the-released-packages-and-extension-packages-added-2026-11-29)); the releases before it have none of the three, and a server of such a build writes a rule of those methods as `reject`. There is no `kingres-dev` package, no split into optional packages and no PL/Python or PL/Perl yet: a later release ([operator-guide.md](operator-guide.md), section 16).
 - Phase 16 limits, stated plainly: the sign-in of the console is by password only (a role with gss, ldap or pam uses SQL clients); the stored LDAP bind password of search and bind is held out of 0.3.0 and planned for 0.3.1 (PostgreSQL writes the matched `pg_hba.conf` line, password included, to its log on a failed login; decision R-P16-1 revised on 2026-12-04, ADR 0062), so search and bind works with an anonymous search only; the LDAP search scope is the default of PostgreSQL (pg_hba.conf has no scope option); the maps of pg_ident.conf are not managed; a distinguished name that needs a backslash escape cannot be used in a rule; pam_unix for other users does not work under the hardened unit; FIPS mode and SELinux enforcing are not tested with the new methods; an untrusted language gives a kingres_admin the power of the service user, and the keytab is readable by that user.
-- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). Release 0.3.0 will be tagged `kingres-0.3.0-pg18` and `kingres-0.3.0-pg19` (release step: say so with the date when the tags exist); until then the current release is 0.2.3 (`kingres-0.2.3-pg18` and `kingres-0.2.3-pg19`), and the releases 0.1.0, 0.1.1, 0.2.0, 0.2.1 and 0.2.2 are superseded.
+- The bases are PostgreSQL 18.7 and PostgreSQL 19.0 ([install.md](install.md)). Release 0.3.0 (2026-12-05) is tagged `kingres-0.3.0-pg18` and `kingres-0.3.0-pg19` and is the current release; the releases 0.1.0, 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 are superseded.
 
 ## Outside the code
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# Values of the kingres-operator chart (phase 21; not released, planned for
+# Values of the kingres-operator chart (phase 21; released in
 # 0.3.0). See README.md.
 
 image:

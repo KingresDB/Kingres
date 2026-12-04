@@ -17,7 +17,7 @@ Also useful: [../../CHANGELOG.md](../../CHANGELOG.md) (what changed), [../../REA
 
 ## How to read the markers
 
-The guide describes release 0.3.0 (not released yet; release step: put the date and the tags `kingres-0.3.0-pg18` and `kingres-0.3.0-pg19` here when they exist; REST contract 0.41.0, `kingres_shard` 0.10, `kingres_timepart` 0.4, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), checked against its code. The current release until then is 0.2.3 (2026-12-04, `kingres-0.2.3-pg18` and `kingres-0.2.3-pg19`; [install.md](install.md) names it). The releases 0.1.0, 0.1.1 (2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02) are superseded. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
+The guide describes release 0.3.0 (2026-12-05, tags `kingres-0.3.0-pg18` and `kingres-0.3.0-pg19`; REST contract 0.41.0, `kingres_shard` 0.10, `kingres_timepart` 0.4, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), checked against its code. It is the current release ([install.md](install.md) names it). The releases 0.1.0, 0.1.1 (2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02) and 0.2.3 (2026-12-04) are superseded. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
 
 ## KingresDB in one page
 

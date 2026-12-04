@@ -8,7 +8,11 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-The coming release 0.3.0, for PostgreSQL 18.7 and PostgreSQL 19.0 (the heading is renamed `## [0.3.0] - <date>` in the commit that is tagged). It has four large parts: the upgrade of a cluster from the console and `kingres-cli` (phase 19), Warm-up of tables in memory and the WAL on a device of its own (phase 20), KingresDB on Kubernetes (phase 21), and the authentication methods GSSAPI, LDAP and PAM (phase 16, the minimal scope decided by the owner on 2026-12-03). It also has the descriptions of the extensions, the repetition of a failover that paused for a connection, and the fix of the monitor of a server whose home instance is a standby.
+Nothing yet.
+
+## [0.3.0] - 2026-12-05
+
+Released 2026-12-05, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.3.0-pg18` and `kingres-0.3.0-pg19`. It has four large parts: the upgrade of a cluster from the console and `kingres-cli` (phase 19), Warm-up of tables in memory and the WAL on a device of its own (phase 20), KingresDB on Kubernetes (phase 21), and the authentication methods GSSAPI, LDAP and PAM (phase 16, the minimal scope decided by the owner on 2026-12-03). It also has the descriptions of the extensions, the repetition of a failover that paused for a connection, and the fix of the monitor of a server whose home instance is a standby.
 
 - **REST contract:** 0.37.0 (0.2.1 to 0.2.3) to 0.41.0, additive only: 58 operations added (257 operations and 205 paths, from 199 and 159), nine task kinds, eighteen alert kinds, forty-three problem codes and forty-one audit actions added. See the contract changelog in [api/README.md](api/README.md).
 - **System database:** migrations 0048 (the upgrade) and 0049 (Warm-up and the WAL move), applied by `kingresd` at its first start.
