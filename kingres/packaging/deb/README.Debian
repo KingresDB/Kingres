@@ -116,7 +116,7 @@ The socket is /run/kingres-upgrade/helper.sock, root:kingres 0660: only the
 kingres service user can connect, and the helper checks the peer's uid again.
 It installs only packages whose SHA-256 is in a sums file signed by a release key
 in /opt/kingres/share/release-keys or added with "kingres-upgrade-helper keys".
-Its state is /var/lib/kingres-upgrade (apt purge deletes it).  The units are never stopped or
+Its state is /var/lib/kingres-upgrade (apt purge deletes it, with the added keys and the replay records).  The units are never stopped or
 restarted by an upgrade of the package (the helper may be the process that runs it).
 "kingres-upgrade-helper version" shows the build.  Details: the README of
 kingres/verifier/cmd/kingres-upgrade-helper in the source tree.

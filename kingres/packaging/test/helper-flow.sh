@@ -81,7 +81,7 @@ hp_run_install_flow() {
     x useradd -M -s /usr/sbin/nologin kwnobody >/dev/null 2>&1 || true
     x useradd -M -s /usr/sbin/nologin -G kingres kwmember >/dev/null 2>&1 || true
     check "the test key is added with the local command (the fingerprint typed back), and the helper reports it" sh_ \
-        "kingres-upgrade-helper keys add-local --key-file ${hp_dir}/good.keystring --fingerprint $(cat "${tmp}/hp/good.fp") && kingres-upgrade-helper keys list | grep -q $(cat "${tmp}/hp/good.fp")"
+        "/opt/kingres/bin/kingres-upgrade-helper keys add-local --key-file ${hp_dir}/good.keystring --fingerprint $(cat "${tmp}/hp/good.fp") && /opt/kingres/bin/kingres-upgrade-helper keys list | grep -q $(cat "${tmp}/hp/good.fp")"
     hp_make_set good good "${good}" && hp_make_set goodcur good "${cur}" && hp_make_set baddep good "${baddep}" && hp_make_set badsig bad "${good}" \
         || { printf 'FAIL  the signed sets could not be made\n'; failed=$((failed + 1)); return 0; }
 
@@ -93,15 +93,15 @@ hp_run_install_flow() {
     check "a user outside the group kingres is refused at connect: Permission denied (the same command as kingres is answered)" bash -c 'grep -qi "permission denied" <<<"$1" && ! grep -q "^ok=" <<<"$1"' _ "${out}"
     out="$(hp_as kwmember status 2>&1 || true)"
     check_eq "a member of the group kingres that is not the user kingres connects and is refused by the helper: E_PEER" E_PEER "$(printf '%s\n' "${out}" | hp_code)"
-    out="$(hp_as kwmember install -key rk-peer -sums "${hp_dir}/good/SUMS" -note "${hp_dir}/good/NOTE" "${hp_dir}/good/${gname}" 2>&1 || true)"
+    out="$(hp_as kwmember install -key rk-peer0001 -sums "${hp_dir}/good/SUMS" -note "${hp_dir}/good/NOTE" "${hp_dir}/good/${gname}" 2>&1 || true)"
     check_eq "... and an install of that user is refused the same way, before anything is read" E_PEER "$(printf '%s\n' "${out}" | hp_code)"
 
     # refusals that change nothing
-    hp_expect "a set whose note is signed by a key that the server does not trust" E_NOTE_SIGNATURE kingres install badsig "${gname}" rk-badsig
-    hp_expect "a set that is not newer than the installed package (the installed one again)" E_NOT_NEWER kingres install goodcur "${cname}" rk-same
+    hp_expect "a set whose note is signed by a key that the server does not trust" E_NOTE_SIGNATURE kingres install badsig "${gname}" rk-badsig01
+    hp_expect "a set that is not newer than the installed package (the installed one again)" E_NOT_NEWER kingres install goodcur "${cname}" rk-notnewer1
     hp_expect "the check of the good set (verify with the dry run) passes" ok kingres check good "${gname}"
     hp_expect "the dependency check refuses a set that needs a package nothing provides" E_DEPENDENCIES kingres check baddep "${bname}"
-    hp_expect "an install of that set is refused the same way" E_DEPENDENCIES kingres install baddep "${bname}" rk-baddep
+    hp_expect "an install of that set is refused the same way" E_DEPENDENCIES kingres install baddep "${bname}" rk-baddep01
 
     # the install: the set contains the helper's own package (the main package carries the helper), and kingres.service is restarted by the package while the helper runs
     since0="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
@@ -123,7 +123,7 @@ hp_run_install_flow() {
     hp_expect "the same request again is answered from its record (done)" ok kingres install good "${gname}" "${rk}"
     check_eq "... and installs nothing again" "${after}" "$(hp_installed)"
     hp_expect "the same request key with another set is refused" E_REQUEST_KEY kingres install baddep "${bname}" "${rk}"
-    hp_expect "the first set again, now not newer, is refused" E_NOT_NEWER kingres install good "${gname}" rk-again
+    hp_expect "the first set again, now not newer, is refused" E_NOT_NEWER kingres install good "${gname}" rk-again001
     check "the audit log and the install log are root's and 0600" sh_ \
         'for f in audit.log install.log; do [ "$(stat -c %U:%a /var/lib/kingres-upgrade/$f)" = root:600 ] || { stat -c "%n %U:%a" /var/lib/kingres-upgrade/$f; exit 1; }; done'
     check "the install log has the started line and the end line of the install" sh_ 'grep -c "\"op\":\"install\"" /var/lib/kingres-upgrade/install.log | grep -qE "^[2-9]"'
@@ -134,7 +134,7 @@ hp_run_install_flow() {
 # hp_socket_stop_experiment (M6): does stopping the socket kill an accepted instance?  Prints what happened and starts the socket again.
 hp_socket_stop_experiment() {
     local alive
-    x sh -c 'runuser -u kingres -- kw-testclient hold 14 >/tmp/hold.out 2>&1 &' || true
+    docker exec -d "${name}" runuser -u kingres -- kw-testclient hold 14 || true
     sleep 3
     check "an instance of the helper is active while a connection is held open" sh_ 'systemctl list-units --no-legend --state=active "kingres-upgrade@*.service" | grep -q .'
     x systemctl stop kingres-upgrade.socket || true

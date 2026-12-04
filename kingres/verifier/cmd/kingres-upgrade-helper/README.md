@@ -90,7 +90,7 @@ One JSON line per request in `/var/lib/kingres-upgrade/audit.log` (append only, 
 
 ### State on disk (`/var/lib/kingres-upgrade`, root, 0755)
 
-`keys/`, `seen/`, `requests/<request key>.json` (0600; the newest 64 are kept), `incoming/` (0700; a directory per run, removed at the end), `audit.log`, `install.log`, `install.marker` (the request key, the process id and its start time, only while an install runs or after one died), `copy.budget`, `lock`, `copy.lock`, `.rate-*`.
+`keys/`, `seen/`, `requests/<request key>.json` (0600; the newest 64 are kept), `incoming/` (0700; a directory per run, removed at the end), `audit.log`, `install.log`, `install.marker` (the request key, the process id and its start time, only while an install runs or after one died), `copy.budget`, `lock`, `copy.lock`, `.rate-*`. **`apt purge` removes this whole directory (the added keys, the retirement markers, `seen/` and the replay records are forgotten); an RPM erase keeps it** (ADR 0039, "What `apt purge` and an RPM erase do to this state").
 
 ### The budget of the copy phase
 
