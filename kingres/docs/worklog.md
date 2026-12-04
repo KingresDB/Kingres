@@ -7,6 +7,28 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-04: the monitor of a server with a standby home instance (read-only transaction)
+
+### What was done
+
+- Found by another session in the Docker cluster tests; older than that work. The monitor opens its connection with `monSource.ServiceConn` (`cmd/kingresd/main.go`), which is `cluster.Service.ServiceConn` (`internal/cluster/cluster.go`): the primary of the map group when this server runs it, else the home instance (directory 1). After a switchover or a failover of the group that directory 1 served, a server that runs no map primary has a standby as its home instance, and `Reconcile` (`internal/monitor/runner.go`, "updating alerts") fails on its first statement with SQLSTATE 25006 every round. Every kind is affected, because all go through that one `Reconcile`: the kinds of the monitor, those of the probes (replication, leases, standbys, the WAL alerts of a newer branch) and `RecordOutage`. The same connection is used by the other writers of `kingres_cp.alert` that run on every server (`ext_skip_alert.go`).
+- Since when: the demotion of directory 1 came with the failover (`191bba73ee`, 2026-11-17, and the map group `8135c4b66e`, 2026-11-19); the design record of 2026-11-19 already lists "a server whose home instance is a standby cannot write alerts of the monitor". It is in 0.1.0, 0.1.1, 0.2.0 to 0.2.3 (limitations page updated).
+- Fix (`internal/monitor/readonly.go`, `runner.go`): the refusal is recognised (`IsReadOnly`), logged once for each spell with the reason and once when writes work again, and an outage that could not be recorded is kept until it can. This is the rule `MigrateSystem` already follows for a standby system database; no new connection path was made, because the only writable system database on such a server is a copy of another server's, and writing this server's alerts there would show them in the wrong store. Storing such alerts needs the per-server alert store (design `ha-phase5-part2.md`, decision 3) and is open; no REST contract change.
+
+### How it was verified
+
+- `go build ./...`, `go vet ./...` and `gofmt -l .` of `kingres/control-plane`: clean. `go test ./internal/monitor/ ./internal/spooftest/`: pass. New tests `TestIsReadOnly`, `TestReadOnlyIsLoggedOncePerSpell`, `TestKeptOutageKeepsItsEnd`, `TestTwoOutagesInOneReadOnlySpell`, `TestKeptOutagesAreBounded` and `TestOtherErrorDropsOnlyThatOutage` (6 tests, none compiles without the fix). No PostgreSQL, Docker or WSL was used.
+- Not verified: a cluster run. Proposed: three servers, `POST` a planned switchover of the group of server 3 to its standby on server 1 (both servers still run), then on server 3 expect one warning and no "updating alerts" error in 60 seconds of the log, and after switching back the line "writable again" and the alert `serverDown` of a stopped instance stored.
+
+### Still open
+
+- The alerts of a server whose home instance is a standby are not stored (per-server alert store). The listing reads the same home instance.
+
+### Core patches
+
+none
+
+---
 ## 2026-12-04: the kind reruns on the merged tree and the manual upgrade test
 
 ### What was done
