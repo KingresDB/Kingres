@@ -104,6 +104,8 @@ Until a node has been updated, `create_distributed_table` and `create_reference_
 
 The steps above are what the console does for you, one server at a time, with the checks that the list asks you to remember. It needs a helper on every server (`kingres-upgrade-helper`, a root program that the Debian and RPM packages of 0.3.0 install in `/opt/kingres/bin` with its socket `/run/kingres-upgrade/helper.sock`, which only the `kingres` service user can use, and the units `kingres-upgrade.socket` and `kingres-upgrade@.service`; a server that runs from the container image has none and is not upgraded from the console) and a release that the cluster trusts. It does **not** replace a backup: the run asks you to confirm that one exists and can be restored, and does not check it. A release that changes the internal API, the preload list or a key of `kingresd.json` that a server has is refused by the preflight; use the manual procedure for it.
 
+**Known issue (SELinux enforcing, RPM targets).** The helper and its units were tested on AlmaLinux 9 with SELinux off (the test kernel has none) and on Ubuntu; under an enforcing policy they are untested, and `NoNewPrivileges` may block a transition of the SELinux domain. On such a server use the manual upgrade procedure above. Debian 12 and 13, AlmaLinux 10, Fedora 44 and 45 and PostgreSQL 19 were not tested by the package tests of this branch; the release run builds them.
+
 **The commands** (every one is also a REST operation under `/api/v1/upgrade`, and the Upgrade page of the console):
 
 | Step | Command |
