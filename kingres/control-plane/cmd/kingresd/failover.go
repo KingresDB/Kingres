@@ -59,7 +59,7 @@ type failoverDeps struct {
 // the peer client, the extension's functions and the records of the leader.
 func newFailover(svc *cluster.Service, o *ops.Ops, m *membership.Manager, stby *standbyParts, reg *ha.Registry, calls *callTable, self string, fh *fault.Hook,
 	dataDir string, log *slog.Logger, auditFn func(context.Context, audit.Event), fd *failoverDeps) *failover.Service {
-	cat := &foCatalog{svc: svc, log: log}
+	cat := &foCatalog{svc: svc, log: log, fh: fh}
 	pl := &foPlanner{svc: svc, self: self, reg: reg, stby: stby, cat: cat, log: log, audit: auditFn, calls: calls, client: m.Client}
 	peers := &foPeers{self: self, calls: calls, client: m.Client}
 	r := &failover.Runner{Peers: peers, Cat: cat, Plan: pl, Log: log, Inject: fh.FailoverInjection,
@@ -249,6 +249,7 @@ func (p *foPeers) Repoint(ctx context.Context, server string, r failover.Repoint
 type foCatalog struct {
 	svc *cluster.Service
 	log *slog.Logger
+	fh  *fault.Hook // tests only: nil without the setting fault-dir
 }
 
 // Deadlines of the control calls, named. The README of the extension bounds a call by its
@@ -355,6 +356,11 @@ func sqlErr(err error) error {
 }
 
 func (c *foCatalog) PromoteNode(ctx context.Context, db string, id int32) (failover.PromoteResult, error) {
+	// A test (ADR 0061): kingres.promote_node cannot connect to a node, as during an outage of the name service. The answer is the one of the extension
+	// (SQLSTATE class 08), which the loop of RunPromoteNode waits for until its WaitBound ends.
+	if c.fh.FailoverInjection("promote:nodeconnect") == "connect" {
+		return failover.PromoteResult{}, &failover.SQLError{Code: "08006", Text: fmt.Sprintf("could not connect to node %d (injected by a test)", id)}
+	}
 	conn, err := c.session(ctx, db)
 	if err != nil {
 		return failover.PromoteResult{}, sqlErr(err)

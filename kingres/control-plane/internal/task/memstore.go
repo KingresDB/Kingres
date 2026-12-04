@@ -473,3 +473,36 @@ func (m *MemStore) upgradeExcludedLocked(t Task) error {
 	}
 	return nil
 }
+
+// ResumeIf implements CondResumeStore.
+func (m *MemStore) ResumeIf(_ context.Context, id int64, pausedAt time.Time, detail string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if t.State != Paused || !t.UpdatedAt.Equal(pausedAt) || t.Detail != detail {
+		return ErrNotPaused
+	}
+	if x := m.upgradeExcludedLocked(*t); x != nil {
+		return x
+	}
+	t.State, t.CancelRequested, t.UpdatedAt = Pending, false, m.clock()
+	return nil
+}
+
+// SetPausedDetailIf implements CondResumeStore.
+func (m *MemStore) SetPausedDetailIf(_ context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if t.State != Paused || !t.UpdatedAt.Equal(pausedAt) || t.Detail != detail {
+		return ErrNotPaused
+	}
+	t.Detail = newDetail
+	return nil
+}

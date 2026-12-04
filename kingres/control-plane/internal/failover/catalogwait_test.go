@@ -122,6 +122,9 @@ func TestEachStepAfterThePromotionPausesWhenTheCatalogStaysUnreadable(t *testing
 			if !strings.Contains(pe.Reason, `"`+c.step+`"`) || !strings.Contains(pe.Reason, "cannot read") || strings.Contains(pe.Reason, "moved to the promoted standby") {
 				t.Errorf("the pause does not name the step and the read: %s", pe.Reason)
 			}
+			if !pe.Transient {
+				t.Errorf("an instance that is not up is a transient pause")
+			}
 			if w.readCalls < 10 {
 				t.Errorf("the catalog was read %d times, the wait did not happen", w.readCalls)
 			}
@@ -140,6 +143,9 @@ func TestACatalogErrorThatDoesNotEndByWaitingPausesAtOnce(t *testing.T) {
 		var pe *PauseError
 		if !errors.As(err, &pe) || name != StepName(1, StepRepoint) {
 			t.Fatalf("%s: %v", name, err)
+		}
+		if pe.Transient {
+			t.Errorf("%v: an error that needs a repair is not a transient pause", e)
 		}
 		if w.readCalls != 1 {
 			t.Errorf("%v: the catalog was read %d times for an error that does not end by itself", e, w.readCalls)
