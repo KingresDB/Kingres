@@ -91,6 +91,10 @@ type Spec struct {
 	// StandbyCreateDelaySeconds makes the first creation of a standby that this process makes wait that many seconds before the copy begins (tests only: it keeps
 	// the record of a standby in the state creating for a known time). It fires once per process, and again after the fault was cleared.
 	StandbyCreateDelaySeconds int `json:"standbyCreateDelaySeconds,omitempty"`
+	// StandbyCopyExitPoint ends this process (as a kill does) when the creation of a standby instance on this server reaches that point ("dir-made", "marked", "copying"; see
+	// instance.StandbySpec.Point), after StandbyCopyExitSkip reaches of it have passed (tests only: the creation is cut off at each point and the next reconcile must finish it).
+	StandbyCopyExitPoint string `json:"standbyCopyExitPoint,omitempty"`
+	StandbyCopyExitSkip  int    `json:"standbyCopyExitSkip,omitempty"`
 	// WalMoveExitPoint ends this process (as a kill does) when the WAL move of an instance of this server reaches that point of its state machine
 	// (walmove.Fault names: "before:stopped", "copy:3", "swap:renamed", "before:started", "recover:finish", ...): the cluster tests of the move cut it at every point (tests only).
 	WalMoveExitPoint string `json:"walMoveExitPoint,omitempty"`
@@ -125,6 +129,9 @@ type Hook struct {
 	holdSkip         int
 	slowStopFired    bool
 	createDelayFired bool
+	copyFor          string
+	copySkip         int
+	copySeen         int
 	// onceKey and onceFired count the firings of FailoverInjectionOnce for the fault that is in force.
 	onceKey   string
 	onceFired int
@@ -417,4 +424,26 @@ func (h *Hook) StandbyCreateDelay() time.Duration {
 	}
 	h.createDelayFired = true
 	return time.Duration(s) * time.Second
+}
+
+// StandbyCopyPoint is the crash hook of the creation of a standby instance: it ends the process when the fault file asks for this point and the reaches
+// before it were let through. Only tests write such a file; with no hook or no fault it does nothing.
+func (h *Hook) StandbyCopyPoint(point string) {
+	if h == nil {
+		return
+	}
+	sp := h.load()
+	if sp.StandbyCopyExitPoint == "" || sp.StandbyCopyExitPoint != point {
+		return
+	}
+	h.mu.Lock()
+	if h.copyFor != sp.StandbyCopyExitPoint || h.copySkip != sp.StandbyCopyExitSkip {
+		h.copyFor, h.copySkip, h.copySeen = sp.StandbyCopyExitPoint, sp.StandbyCopyExitSkip, 0
+	}
+	h.copySeen++
+	hit := h.copySeen > h.copySkip
+	h.mu.Unlock()
+	if hit {
+		os.Exit(137)
+	}
 }

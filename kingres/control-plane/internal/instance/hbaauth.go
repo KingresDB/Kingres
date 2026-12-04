@@ -225,6 +225,9 @@ func ldapOptions(o *HBAOptions, res SecretResolver) (string, error) {
 			return "", err
 		}
 		if res != nil { // a real render: the password of the active slot, only when it is the secret of exactly this tuple
+			if !secretstore.StoredPasswordAvailable() {
+				return "", errSecretUnavailable // never written while the stored password is held out
+			}
 			pw, err := res.password(o, scheme)
 			if err != nil {
 				return "", err
@@ -281,6 +284,9 @@ var errSecretUnavailable = errors.New("the stored bind password is not usable on
 // password returns the password for the rule, only when the secret of the reference is the secret of exactly this tuple (checked here on every server, from the
 // authenticated data of the sealed file, and not at the leader only).
 func (r SecretResolver) password(o *HBAOptions, scheme string) (string, error) {
+	if !secretstore.StoredPasswordAvailable() {
+		return "", errSecretUnavailable // held out of 0.3.0: the password is never written (secretstore/gate.go)
+	}
 	tuple, pw, err := r(o.BindPasswordRef)
 	if err != nil || pw == "" {
 		return "", errSecretUnavailable

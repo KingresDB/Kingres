@@ -83,6 +83,8 @@ var leaderBoundReads = map[string]bool{
 	"listWarmupRuns": true, "getWarmupRun": true, "getAutoPrewarm": true, "getHostReport": true, "getWalDirectory": true,
 	// The records of the stored LDAP bind passwords (phase 16) are rows of the leader's system database: another server has none of them and would answer 404 for a reference that exists.
 	"listLdapBindSecrets": true, "getLdapBindSecretStatus": true,
+	// The package state of every server is read by the leader from the servers (ops.packageStates): a follower would show a partial page (security review of increment 11, L7).
+	"getServerPackages": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating

@@ -3,10 +3,16 @@
 //
 // The stored LDAP bind password (contract 0.40.0, phase 16, increment 9b): the words of the exposure, the form of the password (the console part of
 // TestConsoleAndCliHandlingOfThePassword), and the mock API.
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
-import { CLEAR_PASSWORD_TEXT, describeSecretState, passwordProblem } from '@/lib/ldap-secrets'
+import {
+  CLEAR_PASSWORD_TEXT,
+  HELD_OUT_TEXT,
+  describeSecretState,
+  ldapSecretsGate,
+  passwordProblem,
+} from '@/lib/ldap-secrets'
 import { operations } from '@/api/operations.generated'
 import { getState } from '@/mocks/http'
 import { renderApp, settled } from './helpers'
@@ -53,6 +59,14 @@ describe('the words', () => {
 })
 
 describe('the form of the password', () => {
+  // The feature is held out of 0.3.0: these tests run with the gate open, as 0.3.1 will have it.
+  beforeEach(() => {
+    ldapSecretsGate.available = true
+  })
+  afterEach(() => {
+    ldapSecretsGate.available = false
+  })
+
   it('has autocomplete new-password, shows the exposure, needs the confirmation, is cleared after the request and is never echoed', async () => {
     const { user, form } = await openForm()
     const pw = form.getByLabelText('Password of the service account') as HTMLInputElement
@@ -98,5 +112,17 @@ describe('the form of the password', () => {
     expect(await screen.findByTestId('ldap-secret-local')).toHaveTextContent(/double quote/)
     expect(pw.value).toBe('')
     expect(screen.queryByTestId('secret-dir2')).toBeNull()
+  })
+})
+
+describe('the hold-out of 0.3.0 (owner decision of 2026-12-04)', () => {
+  it('shows the sentence and no form, and asks the server for nothing', async () => {
+    const user = userEvent.setup()
+    await renderApp('/security')
+    await user.click(await screen.findByRole('tab', { name: 'Network access' }))
+    expect(await screen.findByTestId('ldap-secrets-held-out')).toHaveTextContent(HELD_OUT_TEXT)
+    expect(HELD_OUT_TEXT).toMatch(/planned for 0\.3\.1/)
+    expect(screen.queryByTestId('ldap-secret-form')).toBeNull()
+    expect(screen.queryByLabelText('Password of the service account')).toBeNull()
   })
 })

@@ -98,6 +98,10 @@ type Manager struct {
 	gate                func(id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
+	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
+	fsLstat    func(string) (os.FileInfo, error)
+	fsReadDir  func(string) ([]os.DirEntry, error)
+	fsReadlink func(string) (string, error)
 	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
 	secrets      SecretResolver
 	ldapVerified func() bool
@@ -480,20 +484,55 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	var logDirBefore map[string]int64
 	logDir, _ := m.LogDir(id)
 	pgStart := func() (string, error) {
-		logDirBefore = logDirSizes(logDir)
-		if st, serr := os.Stat(logPath); serr == nil {
-			logFrom = st.Size()
-		} else {
-			logFrom = 0
+		var out string
+		for try := 1; ; try++ {
+			logDirBefore = logDirSizes(logDir)
+			if st, serr := os.Stat(logPath); serr == nil {
+				logFrom = st.Size()
+			} else {
+				logFrom = 0
+			}
+			// pg_ctl runs under its own deadline, not the one of the request: a request that is cancelled in the middle
+			// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
+			var err error
+			out, err = m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
+			cancel()
+			if err != nil || !m.lostListenAddress(id, logPath, logFrom, logDir, logDirBefore) {
+				return out, err
+			}
+			// PostgreSQL goes on when it can bind some of its listen addresses (only a warning, "could not create listen socket"): the instance
+			// is up but unreachable on the address that kingresd and the other servers use (the port was taken for a moment, for example as the
+			// source port of a connection on the loopback when the port lies in the range the kernel gives to those). Kept, it answers on its
+			// socket and nowhere else, and the server never serves. It is stopped and started again, as a start that failed on its port.
+			m.log.Warn("the instance started without one of its listen addresses (address already in use); it is stopped and started again", "instance", id, "attempt", try)
+			stctx, stcancel := context.WithTimeout(context.WithoutCancel(ctx), m.stopTO+startBackstop)
+			sout, serr := m.run(stctx, "pg_ctl", "stop", "-D", data, "-m", "fast", "-w", "-t", secs(m.stopTO))
+			stcancel()
+			if serr != nil {
+				return out, fmt.Errorf("instance: stopping the instance that started without a listen address: %w: %s", serr, sout)
+			}
+			if try >= listenTries {
+				// A port clash by name, not by the luck of a log line: the caller does not try the last good configuration for it.
+				return out, &startError{err: errors.New("instance: the instance started without one of its listen addresses (address already in use) on every try; it is stopped"), portInUse: true, listenLost: true}
+			}
+			select {
+			case <-ctx.Done():
+				return out, ctx.Err()
+			case <-time.After(listenRetryPause):
+			}
+			// The orderly stop of the service may have begun during the pause: nothing starts an instance then.
+			if m.serviceAskedStop() {
+				return out, ErrServiceStopping
+			}
 		}
-		// pg_ctl runs under its own deadline, not the one of the request: a request that is cancelled in the middle
-		// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
-		defer cancel()
-		return m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
 	}
 	out, err := pgStart()
 	if err != nil {
+		var lost *startError
+		if errors.As(err, &lost) && lost.listenLost || errors.Is(err, ErrServiceStopping) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return err
+		}
 		// A start that fails on an override file of the console (a value the host cannot honour) is tried once more with the
 		// last file the instance ran with, whoever starts it: a restart of the configuration task, the start after a
 		// reboot or a crash, the start of an operator. The fact is left in a mark for the task that asked (P13S-01).
@@ -815,6 +854,8 @@ const startBackstop = 30 * time.Second
 type startError struct {
 	err       error
 	portInUse bool
+	// listenLost: the instance came up without one of its listen addresses on every try and was stopped (not a failure of pg_ctl).
+	listenLost bool
 }
 
 func (e *startError) Error() string { return e.err.Error() }
@@ -879,6 +920,9 @@ func (m *Manager) run(ctx context.Context, prog string, args ...string) (string,
 	// pg_ctl start leaves the postmaster running after it exits; do not wait
 	// for pipes the postmaster inherited.
 	cmd.WaitDelay = 5 * time.Second
+	if prog == "pg_basebackup" {
+		defer bindToParent(cmd)()
+	}
 	err := cmd.Run()
 	return strings.TrimSpace(buf.String()), err
 }

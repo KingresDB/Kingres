@@ -32,3 +32,12 @@ export const SECRET_STATE_LABEL: Record<string, string> = {
 export function describeSecretState(state: string): string {
   return SECRET_STATE_LABEL[state] ?? state
 }
+
+/**
+ * The stored bind password is held out of 0.3.0 (owner decision of 2026-12-04, revising R-P16-1): PostgreSQL writes the matched line of pg_hba.conf, password
+ * included, to its log when a login fails. The server refuses the operations (422 unsupported_operation) with this sentence. The panel shows it and nothing
+ * else; release 0.3.1 sets `available` to true when the real fix ships. The tests of the panel set it for their own run.
+ */
+export const HELD_OUT_TEXT =
+  'Storing an LDAP bind password is not available in this release; it is planned for 0.3.1. Use simple bind or search and bind with an anonymous search.'
+export const ldapSecretsGate = { available: false }

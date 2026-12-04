@@ -56,6 +56,8 @@ type Agent struct {
 	FailRewind func() bool
 	// CreateDelay is the pause before the copy of a new standby begins (the fault hook of the tests; nil: none).
 	CreateDelay func() time.Duration
+	// CopyPoint is called at the points of the creation of a standby instance (instance.StandbySpec.Point; the fault hook of the tests: it ends the process at the named point; nil: none).
+	CopyPoint func(point string)
 	// BecameStandby is called when the directory id is a standby of the group, before it starts: the markers and the
 	// lease manager's memory of the old primary are cleared (nil: nothing).
 	BecameStandby func(group int32, id int)

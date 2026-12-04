@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -47,6 +48,16 @@ func (m *leaderMemory) set(id string) {
 	m.id = id
 	m.at = time.Now()
 	m.mu.Unlock()
+}
+
+// describe is "id (age)" of the remembered leader, for the log.
+func (m *leaderMemory) describe() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.id == "" {
+		return "none"
+	}
+	return fmt.Sprintf("%s (%s ago)", m.id, time.Since(m.at).Round(time.Millisecond))
 }
 
 func (m *leaderMemory) get() string {

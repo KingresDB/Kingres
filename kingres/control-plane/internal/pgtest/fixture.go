@@ -50,7 +50,14 @@ func fixtureDir() string {
 	if d := os.Getenv("KINGRES_FIXTURES"); d != "" {
 		return d
 	}
-	return "../../../scripts"
+	// Without the variable the tests run from the source tree (go test in a package directory): the scripts are control-plane/scripts, two or three levels up
+	// (the old fixed "../../../scripts" was kingres/scripts, which does not exist).
+	for _, d := range []string{"../../scripts", "../scripts", "scripts", "../../../scripts"} {
+		if _, err := os.Stat(filepath.Join(d, "fixture_roles.sql")); err == nil {
+			return d
+		}
+	}
+	return "../../scripts"
 }
 
 // Fixture returns the DSN (role cp_service, database kingres_cp) of the

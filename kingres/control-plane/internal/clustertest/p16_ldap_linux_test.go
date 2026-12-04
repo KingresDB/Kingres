@@ -180,36 +180,39 @@ func TestLdapLogins(t *testing.T) {
 	onlyRule(t, n, base, search(nil))
 	mustRefuse(t, n, "alice", fx["LDAP_ALICE_PW"], "anonymous search against a directory that refuses it")
 
-	// With the stored bind password.
-	stageSecretBody(t, n, "dir", secretBodyOf(fx, fx["LDAP_SVC_PW"]))
-	if st, body := activateSecret(n, "dir", 1); st != 202 {
-		t.Fatalf("activation: %d %v", st, body)
-	} else {
-		n.WaitTaskDone(clustertest.TaskID(body), 3*time.Minute)
-	}
-	withRef := map[string]any{"bindDn": fx["LDAP_SVC_DN"], "bindPasswordRef": "dir", "acknowledgeClearPassword": true}
-	onlyRule(t, n, base, search(withRef))
-	mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "search and bind with the stored password")
-	mustLogin(t, n, "bob", fx["LDAP_BOB_PW"], "search and bind with the stored password")
-	mustRefuse(t, n, "alice", "not-the-password", "search and bind, wrong password")
-	mustRefuse(t, n, "ghost", "anything", "search and bind, a user that is not in the directory")
-	mustRefuse(t, n, "dup", "anything", "search and bind, a filter that matches two entries")
+	// The stored bind password is held out of 0.3.0 (secretstore/gate.go): this part runs again when release 0.3.1 turns it on.
+	if !storedPasswordHeldOut {
+		// With the stored bind password.
+		stageSecretBody(t, n, "dir", secretBodyOf(fx, fx["LDAP_SVC_PW"]))
+		if st, body := activateSecret(n, "dir", 1); st != 202 {
+			t.Fatalf("activation: %d %v", st, body)
+		} else {
+			n.WaitTaskDone(clustertest.TaskID(body), 3*time.Minute)
+		}
+		withRef := map[string]any{"bindDn": fx["LDAP_SVC_DN"], "bindPasswordRef": "dir", "acknowledgeClearPassword": true}
+		onlyRule(t, n, base, search(withRef))
+		mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "search and bind with the stored password")
+		mustLogin(t, n, "bob", fx["LDAP_BOB_PW"], "search and bind with the stored password")
+		mustRefuse(t, n, "alice", "not-the-password", "search and bind, wrong password")
+		mustRefuse(t, n, "ghost", "anything", "search and bind, a user that is not in the directory")
+		mustRefuse(t, n, "dup", "anything", "search and bind, a filter that matches two entries")
 
-	// Rotation: the new password is staged; the directory still has the old one, and the login still works. Then the directory is changed and the staged
-	// generation is activated: the login works with the new password, which proves that it is the new one that is rendered.
-	const newPW = "Dir-Svc-Rotated-Secret-91"
-	stageSecretBody(t, n, "dir", secretBodyOf(fx, newPW))
-	mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "after the stage of a new bind password")
-	if out, err := exec.Command("docker", "exec", fx["LDAP_CONTAINER"], "ldappasswd", "-H", "ldapi:///", "-x", "-D", "cn=admin,"+fx["LDAP_BASE"], "-w", fx["LDAP_ADMIN_PW"], "-s", newPW, fx["LDAP_SVC_DN"]).CombinedOutput(); err != nil { //nolint:gosec // the test fixture
-		t.Fatalf("changing the password of the service account in the directory: %v\n%s", err, out)
+		// Rotation: the new password is staged; the directory still has the old one, and the login still works. Then the directory is changed and the staged
+		// generation is activated: the login works with the new password, which proves that it is the new one that is rendered.
+		const newPW = "Dir-Svc-Rotated-Secret-91"
+		stageSecretBody(t, n, "dir", secretBodyOf(fx, newPW))
+		mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "after the stage of a new bind password")
+		if out, err := exec.Command("docker", "exec", fx["LDAP_CONTAINER"], "ldappasswd", "-H", "ldapi:///", "-x", "-D", "cn=admin,"+fx["LDAP_BASE"], "-w", fx["LDAP_ADMIN_PW"], "-s", newPW, fx["LDAP_SVC_DN"]).CombinedOutput(); err != nil { //nolint:gosec // the test fixture
+			t.Fatalf("changing the password of the service account in the directory: %v\n%s", err, out)
+		}
+		mustRefuse(t, n, "alice", fx["LDAP_ALICE_PW"], "the directory has the new bind password and the old one is still rendered")
+		if st, body := activateSecret(n, "dir", 2); st != 202 {
+			t.Fatalf("activation of the rotation: %d %v", st, body)
+		} else {
+			n.WaitTaskDone(clustertest.TaskID(body), 3*time.Minute)
+		}
+		mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "after the activation of the rotated bind password")
 	}
-	mustRefuse(t, n, "alice", fx["LDAP_ALICE_PW"], "the directory has the new bind password and the old one is still rendered")
-	if st, body := activateSecret(n, "dir", 2); st != 202 {
-		t.Fatalf("activation of the rotation: %d %v", st, body)
-	} else {
-		n.WaitTaskDone(clustertest.TaskID(body), 3*time.Minute)
-	}
-	mustLogin(t, n, "alice", fx["LDAP_ALICE_PW"], "after the activation of the rotated bind password")
 
 	// ldaps to a name that is not in the certificate: refused. The certificate has the address of the fixture, not this name.
 	onlyRule(t, n, base, ldapRule(users, map[string]any{"servers": []string{"localhost"}, "scheme": "ldaps", "port": fx.port(), "prefix": "uid=", "suffix": "," + people}))

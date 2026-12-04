@@ -82,3 +82,19 @@ func (o *Ops) revokePublicUsage(ctx context.Context, db, lang string) error {
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	return keProblem(run(ctx, c, stmt().Text("REVOKE USAGE ON LANGUAGE").ID(id).Text("FROM PUBLIC")))
 }
+
+// knownUntrustedLanguages are the names of the untrusted procedural languages of PostgreSQL and the aliases that older releases used. An entry of the registry
+// that is one of them carries UntrustedLanguage and goes through languageGate; the escape hatch (ExtAllowUnlisted) must not be a way around that gate
+// (security review of increment 11, L2).
+var knownUntrustedLanguages = map[string]bool{
+	"plpythonu": true, "plpython2u": true, "plpython3u": true, "plperlu": true, "pltclu": true, "pljavau": true, "plrubyu": true, "plshu": true,
+}
+
+// refuseUnlistedUntrustedLanguage refuses an install of a name that the registry does not list when the name is a known untrusted language: those are switched
+// on only as entries of the registry, with the confirmation and the reason of languageGate.
+func refuseUnlistedUntrustedLanguage(name string, listed bool) error {
+	if listed || !knownUntrustedLanguages[strings.ToLower(name)] {
+		return nil
+	}
+	return problem.Validation("The request is invalid.", field("/name", fmt.Sprintf("%s is an untrusted language and is not in the extension registry: it cannot be switched on through the unlisted-extension setting", name), "invalid"))
+}

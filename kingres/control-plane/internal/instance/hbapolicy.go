@@ -132,3 +132,20 @@ func syncDirOf(dir string) error {
 	_ = d.Sync() // some file systems cannot sync a directory; the file itself is synced
 	return nil
 }
+
+// RejectBindPasswordLines rewrites, in the text of a pg_hba.conf, every rule that carries ldapbindpasswd into a reject rule with the same type, databases, users
+// and address, and returns the text and how many rules it changed. While the stored bind password is held out of the release (secretstore/gate.go) no file may
+// carry one, whatever wrote it (a file left by a build that had the feature): the start of the instance turns such a line into a reject and does not keep the password.
+func RejectBindPasswordLines(text string) (string, int) {
+	lines := strings.Split(text, "\n")
+	changed := 0
+	for i, ln := range lines {
+		f := strings.Fields(ln)
+		if len(f) < 5 || strings.HasPrefix(f[0], "#") || !strings.HasPrefix(f[0], "host") || !strings.Contains(strings.ToLower(ln), "ldapbindpasswd") {
+			continue
+		}
+		lines[i] = f[0] + " " + f[1] + " " + f[2] + " " + f[3] + " reject # " + RejectSecretMarker
+		changed++
+	}
+	return strings.Join(lines, "\n"), changed
+}
