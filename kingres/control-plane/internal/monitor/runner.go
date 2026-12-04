@@ -51,8 +51,9 @@ type Runner struct {
 	// Extra gives further metrics of this server for every round (name and value); nil: none. The data transfer gives its staging use here.
 	Extra func(ctx context.Context) map[string]float64
 
-	tracker *PendingTracker
-	round   int
+	tracker  *PendingTracker
+	round    int
+	readOnly readOnlyNote
 
 	downSince time.Time
 	lastXact  map[string]float64
@@ -113,10 +114,14 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	if !r.downSince.IsZero() {
-		if err := RecordOutage(ctx, c, r.Host, r.downSince, now); err != nil {
+		err := RecordOutage(ctx, c, r.Host, r.downSince, now)
+		if err != nil && !r.readOnly.note(r.Log, err) {
 			r.Log.Warn("recording an outage", "error", err)
 		}
-		r.downSince = time.Time{}
+		if !IsReadOnly(err) {
+			// On a read-only system database the outage is kept and recorded once it is writable.
+			r.downSince = time.Time{}
+		}
 	}
 	r.sample(ctx, c, now, &rd)
 	if r.Extra != nil {
@@ -156,7 +161,11 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 		}
 	}
 	if err := Reconcile(ctx, c, r.Host, conds, evaluated, now); err != nil {
-		r.Log.Warn("updating alerts", "error", err)
+		if !r.readOnly.note(r.Log, err) {
+			r.Log.Warn("updating alerts", "error", err)
+		}
+	} else {
+		r.readOnly.note(r.Log, nil)
 	}
 	var v string
 	if err := c.QueryRow(ctx, "SELECT version()").Scan(&v); err == nil && !strings.Contains(v, "KingresDB") {
