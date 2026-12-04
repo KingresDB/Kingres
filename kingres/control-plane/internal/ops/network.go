@@ -133,8 +133,10 @@ func externalMethod(m string) bool { return instance.ExternalMethod(m) }
 
 // wouldLockOutConsole reports whether the sign-in of the console for user would be refused by a rule of the new methods. The console signs in by opening a
 // connection from the server itself (127.0.0.1) with the password of the role (auth/postgres.go), so the address of the browser is not the one that counts:
-// the first rule that matches user at 127.0.0.1 decides, and only scram-sha-256 admits a password. A first match by gss, ldap or pam refuses the sign-in of the
-// administrator (a role that is authenticated by one of them cannot sign in to the console, decision Q6), and so does a reject. The rules of the first
+// the first rule that matches user at 127.0.0.1 decides which password PostgreSQL accepts, and only scram-sha-256 admits the password of the role. After the
+// connection the console also checks the password against the SCRAM verifier of the role and refuses a role without one (security review of increment 11, M1),
+// so a first match by gss, ldap or pam can never sign the role in: the directory or PAM password is not accepted by itself, and a role of an external method
+// has no verifier (decision Q6). Such a first match therefore locks out the administrator, and so does a reject. The rules of the first
 // releases are judged as before, by wouldLockOut: this check is made only for a rule set that uses one of the new methods.
 func wouldLockOutConsole(rules []api.NetworkAccessRule, user string) bool {
 	ip := netip.MustParseAddr("127.0.0.1")

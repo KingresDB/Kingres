@@ -433,7 +433,7 @@ This chapter describes what the control plane does with the build options of pha
 
 ### 16.1 The methods `gss`, `ldap` and `pam` in the network rules
 
-The rules of the network access ([section 2](#2-the-console), "Network access") take three more methods. A rule that uses one of them is for **SQL clients**; the sign-in of the console is unchanged and uses the password of the role (decision Q6). Because the console connects from the server itself (127.0.0.1) with the password, a first rule for that address that uses `gss`, `ldap`, `pam` or `reject` for your own role is refused as a lock-out, whatever the address of your browser is.
+The rules of the network access ([section 2](#2-the-console), "Network access") take three more methods. A rule that uses one of them is for **SQL clients**; the sign-in of the console is unchanged and uses the password of the role (decision Q6). Because the console connects from the server itself (127.0.0.1) with the password, a first rule for that address that uses `gss`, `ldap`, `pam` or `reject` for your own role is refused as a lock-out, whatever the address of your browser is. The console takes the password of the role itself, never the one of the directory or of PAM: after PostgreSQL accepts the connection, `kingresd` checks the password against the SCRAM-SHA-256 verifier stored for the role, and a role without one (an `externalAuth` role, or a role with an MD5 password) is refused with the answer for a wrong password.
 
 | Method | Connection type | Options (`options` of the rule) |
 |---|---|---|

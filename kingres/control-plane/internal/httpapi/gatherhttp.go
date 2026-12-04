@@ -257,7 +257,7 @@ func cleanPeerLogs(p gather.Peer, in []gather.RankedLog, max int) []gather.Ranke
 		}
 		id := p.ID
 		e.ServerID = &id
-		e.Message = peerclient.CleanText(e.Message, maxLogMessage)
+		e.Message = serverinfo.Redact(peerclient.CleanText(e.Message, maxLogMessage))
 		if _, ok := severity[e.Level]; !ok {
 			e.Level = "info"
 		}

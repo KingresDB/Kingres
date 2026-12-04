@@ -779,6 +779,11 @@ func (o *Ops) extTaskPrepare(ctx context.Context, actor, db, name, version, sche
 // side of phase 15 is 422 unsupported_operation after every other check has passed, so a refused request always says why it is refused.
 func (o *Ops) PrepareInstallExtension(ctx context.Context, actor, db string, req api.InstallExtensionRequest) (any, error) {
 	name := req.Name
+	// The escape hatch for unlisted extensions does not reach the untrusted languages: they need the confirmation and the reason of languageGate (review L2).
+	_, listedName := o.registry().Lookup(name)
+	if err := refuseUnlistedUntrustedLanguage(name, listedName); err != nil {
+		return nil, err
+	}
 	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, req.Schema, true)
 	if err != nil {
 		return nil, err

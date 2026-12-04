@@ -5,9 +5,11 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scram"
 	"sync"
 	"time"
 
@@ -115,6 +117,12 @@ func (p *Postgres) Authenticate(ctx context.Context, username, password string) 
 		return nil, classifyConnectError(err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	// The connection only proves that the first matching rule of pg_hba.conf accepted the password: for a rule by ldap or pam that is the password of the
+	// directory or of the system, which must not sign a role in to the console (phase 16, decision Q6; security review of increment 11, M1). The console takes
+	// the password of the role itself: it has to match the SCRAM verifier stored in PostgreSQL, and a role without one is refused like a wrong password.
+	if err := p.checkVerifier(cctx, username, password); err != nil {
+		return nil, err
+	}
 	rows, err := conn.Query(cctx, memberSQL, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading cluster roles: %w", ErrUnavailable, err)
@@ -124,6 +132,23 @@ func (p *Postgres) Authenticate(ctx context.Context, username, password string) 
 		return nil, fmt.Errorf("%w: reading cluster roles: %w", ErrUnavailable, err)
 	}
 	return Normalize(roles), nil
+}
+
+// checkVerifier returns ErrInvalidCredentials unless the role has a SCRAM-SHA-256 verifier and password is the password it was made from. A role that does
+// not exist, cannot log in or has an MD5 or no verifier (a role of an external method) gets the same answer as a wrong password.
+func (p *Postgres) checkVerifier(ctx context.Context, username, password string) error {
+	v, err := p.verifier(ctx, username)
+	if err != nil {
+		if errors.Is(err, scram.ErrNotSCRAM) {
+			return ErrInvalidCredentials
+		}
+		return err
+	}
+	key, err := v.ClientKey(password)
+	if err != nil || subtle.ConstantTimeCompare(scram.Stored(key), v.StoredKey) != 1 {
+		return ErrInvalidCredentials
+	}
+	return nil
 }
 
 // classifyConnectError maps a connection failure to ErrInvalidCredentials

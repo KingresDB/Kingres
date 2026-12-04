@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -55,6 +57,9 @@ type Reader struct {
 	Stat func(path string) (FileInfo, error)
 	// CanRead reports whether the service user can open the file for reading (it opens it by default).
 	CanRead func(path string) bool
+	// ServiceGID gives the numeric id of the service group (the group "kingres" of the packages; the group of the running process when there is none). A negative
+	// value means the group cannot be told, and the group of the keytab is not judged.
+	ServiceGID func() int
 }
 
 // DefaultLdapConfs are the files of the Debian and of the RPM families.
@@ -138,7 +143,7 @@ func readSmall(path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxFile))
 }
 
-// KeytabState checks the keytab file of the server (decision Q7): it exists, is a regular non-empty file owned by root, has no mode wider than 0640 and can
+// KeytabState checks the keytab file of the server (decision Q7): it exists, is a regular non-empty file owned by root, has no mode wider than 0640, is in the service group when a group may read it, and can
 // be read by the service user. The keys are never read.
 func (r Reader) KeytabState() api.ServerFileState {
 	p := r.keytab()
@@ -165,6 +170,10 @@ func (r Reader) KeytabState() api.ServerFileState {
 		out.State = api.FileWrongOwner
 		return out
 	case fi.Mode.Perm()&^0o640 != 0:
+		out.State = api.FileTooOpen
+		return out
+	case fi.Mode.Perm()&0o040 != 0 && fi.GID >= 0 && r.serviceGID() >= 0 && fi.GID != r.serviceGID():
+		// A group may read the keytab, and it is not the service group: every member of that group can read the keys (security review of increment 11, L3).
 		out.State = api.FileTooOpen
 		return out
 	}
@@ -293,4 +302,19 @@ func reqcertOf(path string) (string, bool, error) {
 		}
 	}
 	return val, found, nil
+}
+
+// ServiceGroup is the name of the group of the service user in the packages.
+const ServiceGroup = "kingres"
+
+func (r Reader) serviceGID() int {
+	if r.ServiceGID != nil {
+		return r.ServiceGID()
+	}
+	if g, err := user.LookupGroup(ServiceGroup); err == nil {
+		if n, err := strconv.Atoi(g.Gid); err == nil {
+			return n
+		}
+	}
+	return os.Getegid()
 }
