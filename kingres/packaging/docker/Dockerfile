@@ -77,9 +77,10 @@ RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/
 # build-extension.sh checks every archive again (SHA-256, commit, entries) before it extracts it.  EXT_SOURCES=download (the
 # default of a plain "docker build") downloads them here, as before.
 ARG EXT_SOURCES=download
+# KINGRES_NO_UPGRADE_HELPER=1: the image does not carry the root-owned upgrade helper of the console upgrade (it has no systemd and no package manager of its own to run; phase 19 design, section 12).
 RUN if [ "${EXT_SOURCES}" = cache ]; then export KINGRES_EXT_CACHE=/src/.kingres-ext-cache KINGRES_EXT_NO_DOWNLOAD=1; \
     elif [ "${EXT_SOURCES}" != download ]; then echo "EXT_SOURCES must be cache or download" >&2; exit 1; fi \
- && KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
+ && KINGRES_NO_UPGRADE_HELPER=1 KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
         --src /src --work /work --jobs "${JOBS:-$(nproc)}"
 
 # The identity the caller states (build-image.sh derives it from the same
@@ -158,7 +159,6 @@ ENV KINGRES_LISTEN=0.0.0.0:8091 \
     KINGRES_LOG_FORMAT=json \
     KINGRES_PACKAGING=image \
     KINGRES_PG_BIN_DIR=/opt/kingres/bin \
-    KINGRES_PACKAGING=image 
     PATH=/opt/kingres/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # The labels say which major this image is.  The licence expression covers what

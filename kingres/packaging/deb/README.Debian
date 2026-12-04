@@ -105,6 +105,22 @@ with the release key:
     kingres-verify release verify --sums kingres-verify-SHA256SUMS --note kingres-verify-SHA256SUMS.note \
         --key <release key> --binary kingres-verify-linux-amd64
 
+The upgrade helper
+------------------
+The upgrade of a cluster from the console (kingres-cli upgrade start) cannot run
+as the kingres user, so the package ships a small root program that installs a
+signed set of packages and nothing else: /opt/kingres/bin/kingres-upgrade-helper
+(root, 0755), started per request by the socket unit kingres-upgrade.socket
+(enabled and started by the package; kingres-upgrade@.service is its instance).
+The socket is /run/kingres-upgrade/helper.sock, root:kingres 0660: only the
+kingres service user can connect, and the helper checks the peer's uid again.
+It installs only packages whose SHA-256 is in a sums file signed by a release key
+in /opt/kingres/share/release-keys or added with "kingres-upgrade-helper keys".
+Its state is /var/lib/kingres-upgrade (apt purge deletes it, with the added keys and the replay records).  The units are never stopped or
+restarted by an upgrade of the package (the helper may be the process that runs it).
+"kingres-upgrade-helper version" shows the build.  Details: the README of
+kingres/verifier/cmd/kingres-upgrade-helper in the source tree.
+
 The service unit sets LimitCORE=0: kingresd can hold the ledger signing key in
 memory, and a core file would write it to disk.  Keep that line in any drop-in
 that changes the unit.

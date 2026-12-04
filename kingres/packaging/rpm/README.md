@@ -221,7 +221,7 @@ messages and why:
 |---|---|
 | `dir-or-file-in-opt` (error) | The product is one self-contained tree under `/opt/kingres`, next to the distribution's PostgreSQL (the lintian override of the Debian package) |
 | `binary-or-shlib-defines-rpath` (error), `postin-without-ldconfig`, `postun-without-ldconfig` (errors) | The programs and modules find the private `libpq` through their RUNPATH `/opt/kingres/lib`, so it never shadows the distribution's `libpq`; the directory is not on the ldconfig path on purpose |
-| `statically-linked-binary` (error) | `kingresd`, `kingres-watchdog` and `kingres-verify` are static Go programs on purpose |
+| `statically-linked-binary` (error) | `kingresd`, `kingres-watchdog`, `kingres-verify` and `kingres-upgrade-helper` are static Go programs on purpose |
 | `shared-lib-without-dependency-information` (error), `library-not-linked-against-libc` (warning) | PostgreSQL loadable modules are not linked against libc; the server that loads them provides it (rpmlint 1.11) |
 | `non-readable /etc/kingres/kingresd.env` (error) | The file may hold secrets: root only, 0600 |
 | `non-standard-dir-perm /var/lib/kingres` (error) | The directory holds the setup token, the CA key and the databases: 0750 |
@@ -303,6 +303,12 @@ The spec and `make-rpm.sh` take in two further parts of the product.
   `build/man-pages.sh` writes its manual page `kingres-cli(1)`; `make-rpm.sh` links the binary into `/usr/bin` and lists the binary
   and the page ("HOOK: kingres-cli" in `make-rpm.sh`), as the Debian package does. If the project prefers a package of its own,
   the same place says how to take it out.
+- **The upgrade helper** (phase 19, `kingres-upgrade-helper`). `build.sh` builds it for `rpm` (it sees `KINGRES_SKIP_SHLIBDEPS`) at
+  `/opt/kingres/bin/kingres-upgrade-helper`; `make-rpm.sh` refuses a staged tree whose helper is not the `rpm` build, installs the units
+  `kingres-upgrade.socket` and `kingres-upgrade@.service` (the files of `packaging/deb`, with `README.rpm` named in `Documentation=`) and
+  the spec lists them. `%post` writes down the shipped keys (`keys record-shipped`), enables the socket on a first installation and on an
+  upgrade from a version that had none, and starts it; it never restarts it (the helper can be the process that runs the upgrade). The socket
+  is `root:kingres` 0660; `/var/lib/kingres-upgrade` is made by the unit and kept by an erase.
 - **Third-party extensions** (pgvector, pg_cron, pgaudit) are part of this package, not packages of their own (ADR 0029; the Debian
   package and the image carry them the same way). `build.sh` builds them against the staged `pg_config` of the target, in the builder
   of that target, as the unprivileged user `kingres-ext`; the files are in `/opt/kingres/extensions/<project>/` with links in

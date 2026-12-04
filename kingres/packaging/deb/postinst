@@ -25,6 +25,10 @@ case "$1" in
         # is made by the service user itself, who can change nothing that he does not own; review of 2026-12-03).
         if [ -L /var/lib/kingres/secrets ]; then rm -f /var/lib/kingres/secrets; fi
         runuser -u kingres -- install -d -m 0700 /var/lib/kingres/secrets
+        # The keys of this package that the upgrade helper trusts as shipped are written down (phase 19, ADR 0039).  The helper may be the process that runs this
+        # script (it holds its lock now): the command takes no lock and only creates files that do not exist.  A failure must not fail the install; the helper
+        # records the keys itself at its next request.  /var/lib/kingres-upgrade is made by the unit (StateDirectory=); the package does not own keys/ or seen/.
+        /opt/kingres/bin/kingres-upgrade-helper keys record-shipped >/dev/null 2>&1 || true
         # The environment file may hold secrets.
         chown root:root /etc/kingres/kingresd.env
         chmod 0600 /etc/kingres/kingresd.env
@@ -39,6 +43,13 @@ esac
 # Enable the unit and start it (restart on upgrade), the way debhelper does.
 if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ]; then
     deb-systemd-helper unmask 'kingres.service' >/dev/null || true
+    # The socket of the upgrade helper (phase 19): enabled like the service.  Never stopped or restarted here: the helper can be the process that runs this script.
+    deb-systemd-helper unmask 'kingres-upgrade.socket' >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled 'kingres-upgrade.socket'; then
+        deb-systemd-helper enable 'kingres-upgrade.socket' >/dev/null || true
+    else
+        deb-systemd-helper update-state 'kingres-upgrade.socket' >/dev/null || true
+    fi
     if deb-systemd-helper --quiet was-enabled 'kingres.service'; then
         deb-systemd-helper enable 'kingres.service' >/dev/null || true
     else
@@ -46,6 +57,33 @@ if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-decon
     fi
     if [ -d /run/systemd/system ]; then
         systemctl --system daemon-reload >/dev/null || true
+        # The socket of the upgrade helper (phase 19).  Rules (the helper can be the process that runs this script, and a helper instance holds an install that may
+        # take minutes):
+        #  - a first installation starts it (it was just enabled);
+        #  - an upgrade restarts it so that a changed unit file reaches the running system, but ONLY when no instance kingres-upgrade@*.service is active (a restart
+        #    would otherwise cut the connection of the helper that runs this very script); with an instance active it leaves the note
+        #    /run/kingres-upgrade-socket-restart-pending and the new unit applies at the next start of the socket or at the next boot;
+        #  - a socket that the administrator disabled stays stopped;
+        #  - an aborted removal or deconfigure starts again the socket that prerm stopped.
+        sock_note=/run/kingres-upgrade-socket-restart-pending
+        if systemctl is-enabled --quiet kingres-upgrade.socket 2>/dev/null; then
+            case "$1" in
+                configure)
+                    if [ -z "$2" ]; then
+                        deb-systemd-invoke start 'kingres-upgrade.socket' >/dev/null || true
+                    elif [ -n "$(systemctl list-units --no-legend --state=active,activating 'kingres-upgrade@*.service' 2>/dev/null)" ]; then
+                        : >"${sock_note}" || true
+                        echo "kingres: kingres-upgrade.socket is not restarted now (an upgrade helper instance is running); a changed unit applies at its next start or at the next boot" >&2
+                    else
+                        rm -f "${sock_note}"
+                        deb-systemd-invoke restart 'kingres-upgrade.socket' >/dev/null || true
+                    fi
+                    ;;
+                abort-remove | abort-deconfigure)
+                    deb-systemd-invoke start 'kingres-upgrade.socket' >/dev/null || true
+                    ;;
+            esac
+        fi
         # Only "configure" starts or restarts anything.  A first installation starts the service.
         # An upgrade that went through (configure with an old version) restarts a service that
         # was running when it began and leaves a stopped one stopped: the preinst noted which it
