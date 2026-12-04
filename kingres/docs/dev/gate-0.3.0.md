@@ -6,7 +6,7 @@ The gate is item 8 of section 6.2 of [the integration plan](../design/releases-0
 
 ## Result
 
-**Not green until the two points under "Holds" are decided.** Everything the gate names ran and passed except test T7 (not run, by decision) and the items marked below. No product defect that holds the release was found; one intermittent fault of the standby creation was seen on PostgreSQL 19 (see "Defects").
+**Green (settled on 2026-12-05): both points under "Holds" are decided.** No `wal.move` fault test failed once the harness was right, so M10 does not hold the release; T7 moves to the next release by decision R-P21-4. Everything the gate names ran and passed except test T7 (not run, by decision) and the items marked below. No product defect that holds the release was found; one intermittent fault of the standby creation was seen on PostgreSQL 19 (see "Defects").
 
 | Gate item | Result | Runs | Majors | Time |
 |---|---|---|---|---|
