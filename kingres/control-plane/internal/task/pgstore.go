@@ -360,3 +360,42 @@ func (s *PGStore) SetDetail(ctx context.Context, id int64, l Lease, detail strin
 	}
 	return s.heldOrErr(ctx, tag, id)
 }
+
+// ResumeIf implements CondResumeStore: the update matches the pause that the caller saw (its time and its detail), in one statement.
+func (s *PGStore) ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE kingres_cp.task SET state = 'pending', cancel_requested = false, updated_at = clock_timestamp()
+		WHERE id = $1 AND state = 'paused' AND updated_at = $2 AND coalesce(progress->>'detail', '') = $3`, id, pausedAt, detail)
+	if err != nil {
+		kind := "rebalance"
+		if t, gerr := s.Get(ctx, id); gerr == nil {
+			kind = t.Kind
+		}
+		if x := excluded(kind, err); x != nil {
+			return x
+		}
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	if _, err := s.Get(ctx, id); err != nil {
+		return err
+	}
+	return ErrNotPaused
+}
+
+// SetPausedDetailIf implements CondResumeStore. It leaves updated_at as it is, so that the pause keeps its time.
+func (s *PGStore) SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE kingres_cp.task SET progress = jsonb_set(progress, '{detail}', to_jsonb($4::text))
+		WHERE id = $1 AND state = 'paused' AND updated_at = $2 AND coalesce(progress->>'detail', '') = $3`, id, pausedAt, detail, newDetail)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	if _, err := s.Get(ctx, id); err != nil {
+		return err
+	}
+	return ErrNotPaused
+}

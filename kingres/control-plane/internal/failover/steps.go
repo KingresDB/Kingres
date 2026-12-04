@@ -1940,7 +1940,7 @@ func (sc *stepCtx) targetsPause(ctx context.Context, err error) error {
 	}
 	sc.r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(sc.group, sc.old()), "The catalogs cannot be followed: "+err.Error(), true)
 	return &PauseError{Reason: "The catalogs of shard group " + fmt.Sprint(sc.group) + " cannot be moved to the promoted standby yet (" + err.Error() +
-		"). The group was promoted and holds the lease; repair what the message names, then repeat the request."}
+		"). The group was promoted and holds the lease; repair what the message names, then repeat the request.", Transient: transientCause(err)}
 }
 
 // someStandbyReadable reads the position of every ready standby of the group once and says whether at least one answers

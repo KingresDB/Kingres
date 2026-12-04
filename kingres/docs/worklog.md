@@ -7,6 +7,92 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-04 (branch ha-pause-retry): cluster proof of the repetition of a paused failover (ADR 0061)
+
+### What was done
+
+- A test-only fault point `promote:nodeconnect` (mode `connect`, set with `FailoverPoint` in the fault file of the leader, read only when `fault-dir` is set): `foCatalog.PromoteNode` answers with SQLSTATE `08006` "could not connect to node N", as the extension does when a node cannot be connected to. `RunPromoteNode` waits for it for `WaitBound` (2 minutes), the step hands the lease over and tries a second time (2 more minutes), then pauses with `promote_incomplete` and the prefix (the pause is reached about 5 minutes after the request).
+- Cluster tests in `internal/clustertest/failover_pauseretry_test.go` (three servers, processes on loopback, kingresd built with `-tags kingres_testhooks`): `TestPausedFailoverIsRepeatedByTheLeaderUntilTheConnectionWorks` (Run 1), `TestOrdinaryFailoverPauseIsNotRepeated` (control: a pause injected at the step, no prefix), `TestPausedFailoverRepetitionsEndAndTheOperatorFinishesIt` (Run 2, real bounds, only with `KINGRES_TEST_HAPAUSE_LONG=1`).
+- Run in WSL as user kingres, in `~/kw-hapause` (own GOCACHE, private `cp -a` copies of the installs `kw-rg21-int18/w/install` and `kw-rg21-int19/w/install`), ports 15000-15299, tests under `timeout`; the directory and its processes were removed afterwards.
+
+### How it was verified
+
+Before the review fixes (commit aeabb823c4 plus the fault point), PostgreSQL 18, Run 1: PASS in 630 s. Paused with the prefix at +5m28s; the leader made two repetitions on its own (audit events at +30 s and about +4m20 s after each pause); the fault was lifted during the second; the task was `done` 14 s later with no request of an operator; two `autoFailover` events and two log lines; `failoverBlocked` cleared. Defect found in that tree: the audit events had resource type `shardGroup`/`0` (the review fixed it).
+
+After the fixes (merge of `ha-pause-fix`, 99a4ff529e and 97563103f7), PostgreSQL 18 and 19:
+
+| Test | PG | Result | Time |
+|---|---|---|---|
+| Run 1 (two repetitions, fault lifted, ends done, no request, alert cleared, audit resource type `server`) | 18 | PASS | 630 s |
+| Run 1 again after a fix of the test's log text | 18 | PASS | 630 s |
+| Run 1 | 19 | PASS | 601 s |
+| Control: ordinary pause (injected) not repeated: stays paused 3 minutes, no prefix, no audit event, no log line; the operator's request finishes it | 18 | PASS | 266 s |
+| Run 2 (real bounds, fault held until the end) | 18 | PASS | 2583 s |
+
+Run 2: seven repetitions, each step run against the fault takes about 4 minutes, so the 30-minute window ended it after 7 repetitions in 33 min 1 s (the ADR says 8 at about 27.5 minutes for an instant step). One audit event with `retry: ended`; the detail of the task starts with `[automatic repetitions ended]`; the alert `failoverBlocked` says so and stayed open for the 4 minutes watched while the task stayed paused; no further repetition; after the fault was lifted, the operator's repeated request finished the task and the alert was cleared. The audit events name the server (`resourceType` `server`, `resourceId` the server).
+
+PostgreSQL tests of the fix, run in WSL with `KINGRES_PG_BIN` of the private PG 18 copy and a port range of their own: `TestConditionalResumeOnThePGStore` (7.7 s) and `TestPausedTasksReadsThePausedFailoversOnly` (8.9 s) pass, not skipped.
+
+### Decisions and deviations
+
+- No setting lowers the bounds, so Run 2 uses the real ones (about 43 minutes).
+- Not run: PostgreSQL 19 for Run 2 and the control.
+
+### Still open
+
+- None for the proof.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-04 (branch ha-pause-retry): a failover that paused for a connection is repeated by the leader (ADR 0061)
+
+### What was done
+
+- Investigation of the kind finding of phase 21 (a node vanished, name resolution failed for about 4 minutes, the failover paused in "Make the catalog follow" with `promote_incomplete` and stayed paused). The pause comes from `promoteNodePastPromotion` and `targetsPause` in `internal/failover/steps.go` (the loop `RunPromoteNode` in `promote.go` ends its `WaitBound` with `promote_incomplete`; the task is paused with a `PauseError` and the alert `failoverBlocked`). Catalog reads that stay unavailable pause in `readPause` (`catalogwait.go`). Nothing resumed a paused failover task: `failover.Auto` only starts tasks and waits while one is unfinished, and the engine claims only pending tasks and expired leases. The operator's resume is the repeated request (`Service.start` then `Service.resume`: paused to pending and the options replaced in one transaction) or `Engine.Resume`; the step runs again from its start, and it is idempotent (`kingres.promote_node` answers "already").
+- ADR 0061 (next free number on `kingres-18` and `p20-impl`, which have 0060 as the highest; no branch has 0061) decides: only a pause whose cause is a connection is repeated, by the leader only, with a bounded backoff (30 s, doubling up to 5 minutes), at most 12 times or 30 minutes, with an audit event per repetition and a changed alert text when it gives up; the operator's resume works at any time; no REST change.
+- Code: `task.PauseError.Transient`, `task.TransientPausePrefix` and `task.IsTransientPause` (the engine writes the prefix into the detail); `targetsPause` and `readPause` mark the pause when `transientCause` or `catalogUnavailable` says it is a connection; the loop `failover.PauseRetry` (`pauseretry.go`), the service methods `PausedTasks` and `ResumeAutomatic` (`service_pauseretry.go`), the ports and wiring in `cmd/kingresd/pauseretry.go` and `main.go` (next to the automatic failover). The audit event is `autoFailover` with details; the alert text of `failoverBlocked` is changed in place.
+- Documents: ADR 0061 and its index row, the limitations page, the operator guide (section 6), the CHANGELOG `[Unreleased]`.
+
+### How it was verified
+
+- In `kingres/control-plane`, with a private GOCACHE: `go build ./...`, `go vet ./...` and `gofmt -l .` are clean. `go test -count=1 ./internal/failover/... ./internal/task/...`: ok; in `internal/failover` and `internal/task` 255 top-level tests pass, none fails. `go test ./cmd/kingresd/`: ok.
+- New tests (9): the backoff and its audit (`TestAPausedTaskIsRepeatedWithABoundedBackoff`), the end after 12 tries and after the window, an ordinary pause is never repeated, only the leader repeats, the operator wins the race, repeated pauses share one bound, the classification `transientCause` (ten rows), and in `internal/task` that the engine marks a transient pause and not an ordinary one and that the operator's resume works for both. Two existing tests of `catalogwait_test.go` now also check that an unavailable instance is a transient pause and a permission error is not.
+- Not run: any Docker, kind or WSL cluster test (both heavy slots were in use).
+
+### Decisions and deviations
+
+- The audit event reuses the action `autoFailover` and the alert reuses `failoverBlocked`: both are enumerated in the REST contract, whose numbers are coordinated. If a distinct action or alert kind is wanted, that is a contract change and needs kingres-cli.
+- The count is in memory (a new leader starts again); stored on purpose in no table.
+
+### Still open
+
+- Proof on a cluster. Proposed test: a fault point that makes the connections to one node (or the name of one server) fail while the step "Make the catalog follow" runs, held longer than `WaitBound` and shorter than 30 minutes, then lifted; the task must be paused with the prefix `[repeated automatically]`, resumed by the leader without a request, and end `done`, with an audit event per repetition and the alert cleared. A second run holds the fault past 30 minutes (or sets the bounds low) and checks that the alert text says the repetitions ended and that the operator's request still finishes the task.
+- The map group failover and the other task kinds are not covered (ADR 0061, consequences).
+
+### Review of aeabb823c4 and its fixes (branch ha-pause-fix)
+
+An independent review approved the change after fixes. All were made on `ha-pause-fix`, cut from `aeabb823c4`:
+
+- **Race (medium).** The loop listed a transient pause, an operator could resume the task, the step could pause again for a cause that needs a decision (`allowDataLoss`, quorum, `promote_unsafe`), and the loop then resumed that pause too, because `PGStore.Resume` only checked `state = 'paused'`. New store interface `task.CondResumeStore` (`ResumeIf`, `SetPausedDetailIf`, on `MemStore` and `PGStore`, and `Engine.ResumeIf`, `Engine.SetPausedDetailIf`): the update matches the pause that was read, its `updated_at` and its detail, in one statement; zero rows is `ErrNotPaused`. `Service.ResumeAutomatic` takes the `PausedTask` and uses it.
+- **Count and audit (low).** A repetition is counted and audited only after the resume was accepted; a refusal or a failure uses no try (the next look still waits the delay). The audit event has the resource type `server` and the server as the resource id (it had `shardGroup`/0, the map group), through `Service.AuditPauseRetry`.
+- **Stale prefix (low).** At the end the detail is rewritten (`EndedDetail`, `Service.EndPauseRepetitions`, conditional on the same pause) and the open alert is changed; when no `failoverBlocked` alert of the server is open one is raised with the subject `server:S|task:ID` and ended when the task is no longer paused (`Settled`).
+- **Leadership (low).** The port asks the leader resolver again right before `ResumeAutomatic`; the loop drops the rest of a pass on `ErrAutoNotLeader`.
+- **Tests (low).** `TestOnlyTheRecordedTransientPauseIsRepeated` takes the pauses from the real runner and from the real answers of `RunPromoteNode` and records them through a real engine; `TestAnOperatorResumeBetweenTheListAndTheResumeIsNotOverridden` is the race with the real runner, engine and memory store (it fails when the resume is made unconditional); also the end of the repetitions in the detail, only accepted repetitions counted, `ResumeAutomatic`, `EndPauseRepetitions`, `AuditPauseRetry`, and the conditional store calls on the memory store. Two tests need a PostgreSQL instance (`TestConditionalResumeOnThePGStore`, `TestPausedTasksReadsThePausedFailoversOnly`) and are skipped on this host (`KINGRES_PG_BIN` is not set); they compile and vet clean but have not run.
+- **Documents.** ADR 0061 says that with the defaults the 30-minute window ends the repetitions first (after 8, at about 27.5 minutes) and describes the conditional resume, the audit resource and the rewritten detail.
+
+A second review of `99a4ff529e` approved it after three more fixes (second commit on `ha-pause-fix`):
+
+- **The alert of the give-up was ended too early (medium).** After the detail was rewritten without the mark, the next look no longer counted the task as live (live was set only for transient details), so `Settled` ended the alert of the give-up while the task was still paused. Every paused task in the list now counts as live; `Settled` runs only when the task is not listed as paused at all. `TestTheEndOfTheRepetitionsIsWrittenIntoTheDetail` now asserts that nothing is settled across six looks after the give-up and that the task id is settled after the operator's resume.
+- **A cut inside a character (low).** `EndPauseRepetitions` cuts the new detail at 1000 bytes and now removes an invalid ending with `strings.ToValidUTF8`, so the database accepts the text (`TestEndPauseRepetitionsKeepsTheDetailValidText`).
+- **File store (low).** `FileStore` wraps the memory store, which has the conditional calls, so it now delegates `ResumeIf` and `SetPausedDetailIf` and saves (`TestConditionalResumeOnTheFileStore`).
+
+### Core patches
+
+- None.
+---
 ## 2026-12-04: the monitor of a server with a standby home instance (read-only transaction)
 
 ### What was done
