@@ -8,6 +8,12 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch p20-impl): phase 20, what the resume of a `startedWithWarning` pause does, said before the click
+
+Read in the code (`walmove.Run`, `walmove.Recover`, `walserver.Sweep`): at `startedWithWarning` the move is past its point of no return (phase `cleanup`); the instance runs on the new directory and only the removal of the old directory is left. **Resume** (`Run` again) removes it at once. **Cancel** does not keep it either: nothing is rolled back past the point of no return, and the server's own sweep (`Sweep`: a move with no call of the leader for `walMove.orphanMinutes`, the value copied into its state file when it started, 10 by default, at most 120; it does not look at the pause) or the next start of `kingresd` (`RecoverAll`) finishes the cleanup. So the old directory is kept for at most `orphanMinutes` of silence, not "until you resume or cancel" as the guide said. Fixed: the operator guide states this; the task dialog shows the sentence (`WAL_MOVE_WARNING_RESUME`, `src/lib/walmove.ts`) before Resume for a paused `wal.move` whose detail starts with `startedWithWarning` and not for `stopWaitExceeded`; the task list shows it beside that pause (its Resume has no dialog); `kingres-cli task resume -h` has the same sentence. Tests: `walmove-resume-warning-0-41.test.ts` (3), `TestTaskResumeHelpSaysWhatAResumedWarningDoes`; web suite 2330 tests, typecheck, lint, `check-contract.mjs`, the cli tests pass. Not changed: the sweep does finish the cleanup while the task is paused with the warning (a design choice of the sweep, not of this change); a longer look at the old directory needs a larger `walMove.orphanMinutes` before the move starts.
+
+---
+
 ## 2026-12-04 (branch p20-impl): phase 20, `resumeTask` takes a paused `wal.move` (contract 0.41.0, no new operation)
 
 Decided by the coordinator after the review: a move paused with `startedWithWarning` or `stopWaitExceeded` had no way on except the cancel (the call refused every kind but `preload.update`, 422).

@@ -470,3 +470,14 @@ func TestGoldenOutputs(t *testing.T) {
 		})
 	}
 }
+
+// The help of `task resume` says what the resume of a move that paused with a warning does (it removes the old WAL directory, and the cancel does not keep
+// it): the console says the same before its Resume button.
+func TestTaskResumeHelpSaysWhatAResumedWarningDoes(t *testing.T) {
+	e := newEnv(t, newFake(t, nil))
+	code, out, _ := e.run("task", "resume", "-h")
+	if code != 0 || !strings.Contains(out, "removes the old WAL directory") || !strings.Contains(out, "Cancelling does not keep it either") ||
+		!strings.Contains(out, "walMove.orphanMinutes") {
+		t.Fatalf("help of task resume: %d\n%s", code, out)
+	}
+}
