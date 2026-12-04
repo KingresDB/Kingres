@@ -67,6 +67,8 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 		if err := a.mgr().Remove(ctx, id); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
 		}
+	} else if err := a.removeHalfMade(id); err != nil {
+		return CreateResponse{}, err
 	}
 	if a.CreateDelay != nil {
 		if d := a.CreateDelay(); d > 0 { // tests only (fault-dir): the copy begins late, so that the standby stays "creating" for a known time
@@ -111,7 +113,7 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 	s.Extra["hot_standby"] = "on"
 	s.Extra["primary_conninfo"] = conninfo
 	s.Extra["primary_slot_name"] = slot
-	if err := a.mgr().InitStandby(ctx, instance.StandbySpec{ID: id, Settings: s, Trust: trust, Conninfo: conninfo, Slot: slot, PickPort: a.freePort}); err != nil {
+	if err := a.mgr().InitStandby(ctx, instance.StandbySpec{ID: id, Settings: s, Trust: trust, Conninfo: conninfo, Slot: slot, PickPort: a.freePort, Point: a.CopyPoint}); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: creating the standby of group %d: %w", e.Group, err)
 	}
 	if _, err := a.syncAccess(ctx, id); err != nil {
@@ -629,4 +631,30 @@ func physicalMB() (int64, bool) {
 		return 0, false
 	}
 	return *r.Memory.TotalBytes >> 20, true
+}
+
+// removeHalfMade removes the directory of standby id when a creation was cut off before the instance had a valid marker (the kill of kingresd right after the
+// directory was made, or in the middle of the write of the marker, or in the middle of the removal of an unfinished copy): a directory that instance.Manager.Exists
+// does not see, which InitStandby refuses with ErrExists on every try. The directory has to have no complete record of the standby of its own (the meta file), and
+// instance.Manager.RemoveHalfMadeStandby proves the rest (no marker, no postmaster.pid, a standby or no role, and the mark of an unfinished copy or no data). An
+// unproved directory stays, and the error says so (fail closed).
+func (a *Agent) removeHalfMade(id int) error {
+	dir, err := a.mgr().Dir(id)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(dir, metaFile)); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: the directory %s of the standby has a record file but no valid marker", ErrNotProvedStandby, dir)
+	}
+	removed, err := a.mgr().RemoveHalfMadeStandby(id, a.Svc.AccessSourceID())
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotProvedStandby, err)
+	}
+	if removed {
+		a.Log.Warn("removed the leftover of a standby creation that was cut off", "instance", id)
+	}
+	return nil
 }

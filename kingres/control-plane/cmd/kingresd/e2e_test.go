@@ -93,7 +93,7 @@ func newServerWith(t testing.TB, useTLS bool) *cp {
 		"-login-rate-limit", "1000", "-internal-listen", e.internal, "-pg-bin-dir", pgtest.BinDir(), "-pg-port", fmt.Sprint(e.pgPort), "-server-host", "127.0.0.1"}
 	if findWatchdog(pgtest.BinDir()) == "" {
 		// a development machine without the program built next to the test binary
-		args = append(args, "-allow-no-watchdog")
+		args = append(args, "-allow-no-watchdog", "true")
 	}
 	if useTLS {
 		crt, key := writeSelfSigned(t, root)

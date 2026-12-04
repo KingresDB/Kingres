@@ -5,8 +5,11 @@ package httpapi
 
 import (
 	"net/http"
+	"path/filepath"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 )
 
@@ -60,13 +63,31 @@ func (s *Server) getExtensionCatalogEntry(_ *call, w http.ResponseWriter, r *htt
 }
 
 // getServerPackages is getServerPackages (contract 0.40.0): the build options, the optional packages and the authentication files of every server.
-func (s *Server) getServerPackages(_ *call, w http.ResponseWriter, r *http.Request) error {
+// A role below kingres_ops sees the source of the LDAP TLS setting without the directory it is in (security review of increment 11, L7).
+func (s *Server) getServerPackages(c *call, w http.ResponseWriter, r *http.Request) error {
 	o, err := s.needOps()
 	if err != nil {
 		return err
 	}
-	s.writeJSON(w, r, http.StatusOK, o.GetServerPackages(r.Context()))
+	out := o.GetServerPackages(r.Context())
+	if c == nil || c.session == nil || !auth.Allows(c.session.ClusterRoles, auth.RoleOps) {
+		out = hidePackagePaths(out)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
+}
+
+// hidePackagePaths cuts the directories out of the sources of the LDAP TLS setting (a file name stays: "ldaprc", "ldap.conf").
+func hidePackagePaths(p api.ServerPackages) api.ServerPackages {
+	items := make([]api.ServerPackageState, len(p.Items))
+	copy(items, p.Items)
+	for i := range items {
+		if src := items[i].LdapTLS.Source; strings.ContainsAny(src, `/\`) {
+			items[i].LdapTLS.Source = filepath.Base(filepath.FromSlash(strings.ReplaceAll(src, `\`, "/")))
+		}
+	}
+	p.Items = items
+	return p
 }
 
 func (s *Server) getExtensionPackages(_ *call, w http.ResponseWriter, r *http.Request) error {

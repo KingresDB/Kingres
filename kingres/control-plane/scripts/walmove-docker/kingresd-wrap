@@ -10,4 +10,4 @@ for a in "$@"; do [ "$prev" = "-server-host" ] && host="$a"; prev="$a"; done
 src="${KW_WALBASE:?}/n${host##*.}"
 [ -d "$src" ] || { mkdir -p "$src"; chmod 0700 "$src"; }
 export KW_LD="$LD_LIBRARY_PATH"
-exec sudo --preserve-env unshare -m --propagation private bash -c 'mount --bind "$1" /var/lib/kingres/wal && shift && exec setpriv --reuid=1000 --regid=1000 --clear-groups env LD_LIBRARY_PATH="$KW_LD" "$@"' _ "$src" /opt/kw/kingresd.real "$@"
+exec sudo --preserve-env unshare -m --propagation private bash -c 'if [ -z "${KW_NO_WALMOUNT:-}" ]; then mount --bind "$1" /var/lib/kingres/wal; fi && shift && exec setpriv --reuid=1000 --regid=1000 --clear-groups env LD_LIBRARY_PATH="$KW_LD" "$@"' _ "$src" /opt/kw/kingresd.real "$@"

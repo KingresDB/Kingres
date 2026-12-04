@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,21 +97,20 @@ func TestAStepThatWaitsFreesTheOnlyLoopForTheTaskItWaitsFor(t *testing.T) {
 // flakyStore fails its first claims the way a restarted system database does (SQLSTATE 57P01), and then works.
 type flakyStore struct {
 	*task.MemStore
+	mu       sync.Mutex
 	failures int
 }
 
 // ClaimKinds is what the normal loop calls (the HA kinds are split off).
 func (f *flakyStore) ClaimKinds(ctx context.Context, holder string, lease time.Duration, kf task.KindFilter) (*task.Task, error) {
-	if f.failures > 0 {
-		f.failures--
+	if f.fail() {
 		return nil, &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
 	}
 	return f.MemStore.ClaimKinds(ctx, holder, lease, kf)
 }
 
 func (f *flakyStore) Claim(ctx context.Context, holder string, lease time.Duration) (*task.Task, error) {
-	if f.failures > 0 {
-		f.failures--
+	if f.fail() {
 		return nil, &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
 	}
 	return f.MemStore.Claim(ctx, holder, lease)
@@ -275,4 +275,15 @@ func TestAStoreThatCannotClaimByKindFallsBackToOneLoop(t *testing.T) {
 	}
 	cancel()
 	<-finished
+}
+
+// fail says whether this claim is one of the first ones, which fail (the claims come from several goroutines of the loop).
+func (f *flakyStore) fail() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failures > 0 {
+		f.failures--
+		return true
+	}
+	return false
 }

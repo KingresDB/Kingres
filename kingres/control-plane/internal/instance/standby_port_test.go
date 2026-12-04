@@ -117,6 +117,10 @@ func (f *fakeServer) run(ctx context.Context, prog string, args ...string) (stri
 			return "waiting for server to start.... done", nil
 		}
 		return "waiting for server to start.... stopped waiting\npg_ctl: could not start server", exitError(f.t, 1)
+	case prog == "pg_ctl" && args[0] == "stop":
+		f.events = append(f.events, "stop")
+		f.running = false
+		return "waiting for server to shut down.... done", nil
 	case prog == "pg_basebackup":
 		f.events = append(f.events, "basebackup")
 		for i, a := range args {
