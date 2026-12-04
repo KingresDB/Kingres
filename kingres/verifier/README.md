@@ -1604,6 +1604,7 @@ Run one with `go test ./internal/proof -run '^$' -fuzz '^FuzzVerify$' -fuzztime 
 | `internal/otsproof` | the OpenTimestamps fragments of an anchor and the check of a Bitcoin attestation against a block header the auditor supplies |
 | `internal/logsjson` | `logs.json`, the list of the logs of a publication, read strictly and never believed |
 | `internal/release` | the sums file and the release note of `release verify` (the verifier never signs; signing is `cmd/kingres-release-tool`) |
+| `internal/upgrade` | the code of the root-owned upgrade helper of the cluster upgrade (phase 19, not released): the checks of a package against a signed sums file and a set of release keys, the one install action, the key set (`cmd/kingres-upgrade-helper`, its README) |
 | `internal/anchortest` | helpers shared by the tests of the anchor packages; nothing but tests imports it |
 | `internal/crosscheck` | the tests against fixtures exported from a real server (`scripts/gen-fixtures.sh`) |
 | `internal/cli` | the command line (`cmd/kingres-verify` is a thin `main`) |

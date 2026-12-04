@@ -192,9 +192,9 @@ for (const o of operations) {
 
 // Audit actions: operationIds plus a small closed list of non-operation events.
 // certificateRenewed and certificateRenewalFailed are the events of the certificate renewal job (0.5.0).
-const NON_OPERATION_EVENTS = ['releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged', 'atomicVisibilityNotReady', 'atomicVisibilityReady', 'atomicVisibilityModeChanged', 'atomicVisibilityKillApplied', 'atomicVisibilityPromotion'];
+const NON_OPERATION_EVENTS = ['releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged', 'warmupKeeperPass', 'language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed', 'walMoveLocalRecovery', 'warmupExtensionInstalled', 'warmupExtensionRemoved', 'atomicVisibilityNotReady', 'atomicVisibilityReady', 'atomicVisibilityModeChanged', 'atomicVisibilityKillApplied', 'atomicVisibilityPromotion'];
 // uploadDataChunk: a chunk of an upload is not an event (the creation, the completion and the use of the upload are).
-const NOT_AUDITED_MUTATIONS = ['previewRebalancePlan', 'createInclusionProof', 'checkSetupToken', 'previewConfigChange', 'planPartitionPolicy', 'uploadDataChunk'];
+const NOT_AUDITED_MUTATIONS = ['previewRebalancePlan', 'createInclusionProof', 'checkSetupToken', 'previewConfigChange', 'planPartitionPolicy', 'uploadDataChunk', 'uploadUpgradeChunk', 'previewWarmPolicy', 'computeMemoryAdvice', 'calculateMemory', 'checkSetupMemory'];
 const auditEnum = schemas.AuditAction?.enum;
 if (!Array.isArray(auditEnum)) fail('components.schemas.AuditAction', 'must be an enum');
 else {
@@ -388,9 +388,13 @@ const MUST_MENTION = {
   '0.13.0': ['certificateAuthorityUnavailable', 'failoverServer', 'taskId', 'additive'],
   '0.15.0': ['byDiskSize', 'RebalanceOptions', 'weight', 'RebalanceSettingsUpdate', 'excludeServerIds', 'drainServer', 'previewServerDrain', 'replicas_cannot_be_kept', 'RebalanceAutomaticSettings', 'rebalanceFailed', 'previewBucketSplit', 'splitBucket', 'bucket.split', 'splitting', 'listSchemas', 'distributeSchema', 'moveSchema', 'schema_pinned', 'ShardingMode', 'additive'],
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
+  '0.40.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'getLdapBindSecretStatus', 'listLdapBindSecrets', 'bindPasswordRef', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe', 'serverFactsUnreadable', 'secret_generation_mismatch', 'additive'],
+  '0.41.0': ['getWarmup', 'updateWarmupSettings', 'putWarmPolicy', 'startWarmupRun', 'warmup_disabled', 'warmup.install', 'wal.move', 'additive'],
+  '0.38.0': ['description', 'extensionConflicts', 'OtherExtensionConflict', 'additive'],
   '0.37.0': ['resumeTask', 'PreloadInstanceState', 'instances', 'operation_in_progress', 'additive'],
   '0.36.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
   '0.35.0': ['getDatabaseExtensionCatalogue', 'planDatabaseExtensionSwitch', 'getDatabaseFeatureSet', 'installDatabaseExtension', 'setPreloadLibraries', 'checkPreloadLibraries', 'extension.install', 'preload.update', 'feature_locked', 'extension_not_listed', 'unsupported_operation', 'additive'],
+  '0.39.0': ['createUpgradeUpload', 'uploadUpgradeChunk', 'upgrade_upload_order', 'getUpgradeStatus', 'startUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'addUpgradeKey', 'retireUpgradeKey', 'cluster.upgrade', 'cluster_upgrade_in_progress', 'use_cancel_upgrade', 'clusterMixed', 'additive'],
   '0.18.0': ['abandonMapGroupBootstrap', 'skipped', 'mapGroup', 'additive'],
   '0.26.0': ['getCaEscrow', 'setCaEscrow', 'rotateCaEscrow', 'additive'],
   '0.14.0': ['previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'table_not_eligible', 'dependentViews', 'additive'],
@@ -411,7 +415,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.80.0', '0.81.0']) {
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.38.0', '0.39.0', '0.40.0', '0.41.0', '0.80.0', '0.81.0']) {
   const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
@@ -424,6 +428,21 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
 if (doc.info?.version !== '0.81.0') fail('info.version', 'the contract is revision 0.81.0');
+
+// 0.38.0 rules: the descriptions of the extensions and the conflicts between them (additive; information only).
+{
+  for (const n of ['ExtensionCatalogEntry', 'DatabaseExtensionCatalogueEntry']) {
+    for (const p of ['description', 'extensionConflicts']) {
+      if (!schemas[n]?.properties?.[p]) fail(n, p + ' is missing');
+      if (!(schemas[n]?.required ?? []).includes(p)) fail(n, p + ' must be required (always present)');
+    }
+    if (schemas[n]?.properties?.description?.type !== 'string') fail(n, 'description must be a string');
+    if (schemas[n]?.properties?.extensionConflicts?.items?.$ref !== '#/components/schemas/OtherExtensionConflict') fail(n, 'extensionConflicts must be a list of OtherExtensionConflict');
+  }
+  const o = schemas.OtherExtensionConflict;
+  if (JSON.stringify(o?.required) !== '["name","text"]') fail('OtherExtensionConflict', 'must require name and text');
+  if (o?.properties?.name?.$ref !== '#/components/schemas/ExtensionName') fail('OtherExtensionConflict', 'name must be an ExtensionName');
+}
 
 
 // 0.5.0 rules: certificate operations, partial answers, additive changes only.
@@ -627,9 +646,9 @@ for (const [n, prop] of [['SetupTaskSummary', 'detail'], ['NodeStateInfo', 'inte
   for (const o of streams) {
     const id = o.op.operationId;
     const v = o.op['x-streams'];
-    if (!(id === 'uploadDataChunk' && v === 'upload') && !(id === 'downloadDataExport' && v === 'download')) fail(id, 'x-streams ' + JSON.stringify(v) + ' is not known (uploadDataChunk is upload, downloadDataExport is download)');
+    if (!(id === 'uploadDataChunk' && v === 'upload') && !(id === 'uploadUpgradeChunk' && v === 'upload') && !(id === 'downloadDataExport' && v === 'download')) fail(id, 'x-streams ' + JSON.stringify(v) + ' is not known (uploadDataChunk is upload, downloadDataExport is download)');
   }
-  if (streams.length !== 2) fail('x-streams', 'exactly two operations stream in 0.19.0, found ' + streams.length);
+  if (streams.length !== 3) fail('x-streams', 'exactly three operations stream (0.39.0 adds uploadUpgradeChunk), found ' + streams.length);
   const headerParams = (id) => (opById.get(id)?.op.parameters ?? []).map((p) => deref(p)).filter((p) => p?.in === 'header');
   const up = headerParams('uploadDataChunk').find((p) => p.name === 'Upload-Offset');
   if (!up || up.required !== true) fail('uploadDataChunk', 'must have the required header parameter Upload-Offset');
@@ -775,6 +794,39 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   if (JSON.stringify(Object.keys(schemas.ExtensionCatalogEntry?.properties ?? {}).filter((k) => /url|download/i.test(k))) !== '[]') fail('ExtensionCatalogEntry', 'has no download or URL member');
   if (!(schemas.DatabaseFeatureSet?.required ?? []).includes('source')) fail('DatabaseFeatureSet', 'source must be required (it says whether the answer waits for the extension view)');
 }
+// 0.39.0 rules, upgrade of a cluster from the console (phase 19; additive only).
+{
+  const ADDED = {
+    getUpgradeStatus: ['get', 'kingres_readonly'], getUpgradeSettings: ['get', 'kingres_readonly'], updateUpgradeSettings: ['put', 'kingres_admin'],
+    checkUpgrade: ['post', 'kingres_admin'], listUpgradeReleases: ['get', 'kingres_readonly'], fetchUpgradeRelease: ['post', 'kingres_admin'],
+    getUpgradePreflight: ['post', 'kingres_admin'], startUpgrade: ['post', 'kingres_admin'], pauseUpgrade: ['post', 'kingres_admin'], resumeUpgrade: ['post', 'kingres_admin'],
+    cancelUpgrade: ['post', 'kingres_admin'], declareUpgradeConsistent: ['post', 'kingres_admin'], restoreUpgradePrimaries: ['post', 'kingres_admin'],
+    listUpgradeKeys: ['get', 'kingres_readonly'], addUpgradeKey: ['post', 'kingres_admin'], retireUpgradeKey: ['post', 'kingres_admin'],
+    createUpgradeUpload: ['post', 'kingres_admin'], getUpgradeUpload: ['get', 'kingres_admin'], uploadUpgradeChunk: ['patch', 'kingres_admin'], deleteUpgradeUpload: ['delete', 'kingres_admin'],
+  };
+  for (const [id, [method, role]] of Object.entries(ADDED)) {
+    const o = opById.get(id);
+    if (!o) { fail(id, 'operation of 0.39.0 does not exist'); continue; }
+    if (o.method !== method) fail(id, 'must be a ' + method.toUpperCase());
+    if (o.op['x-required-role'] !== role) fail(id, 'must need ' + role + ' (kingres_ops may read and nothing more, design Q6)');
+    if (!opDesc(id).includes('0.39.0')) fail(id, 'the description must say "Added in 0.39.0"');
+  }
+  if (opById.get('uploadUpgradeChunk')?.op['x-streams'] !== 'upload') fail('uploadUpgradeChunk', 'must stream (x-streams: upload)');
+  for (const id of ['uploadUpgradeChunk', 'deleteUpgradeUpload']) if (!respCodes(id).includes('204')) fail(id, 'must list 204');
+  if (!(schemas.ProblemCode?.enum ?? []).includes('upgrade_upload_order')) fail('ProblemCode', 'missing upgrade_upload_order');
+  for (const id of ['fetchUpgradeRelease', 'startUpgrade', 'restoreUpgradePrimaries']) if (!respCodes(id).includes('202')) fail(id, 'must list 202');
+  for (const id of ['getUpgradeStatus', 'listUpgradeReleases', 'listUpgradeKeys', 'getUpgradePreflight']) if (respCodes(id).includes('202')) fail(id, 'must not start a task');
+  for (const n of ['StartUpgradeRequest', 'CancelUpgradeRequest', 'UpgradePreflightRequest', 'AddUpgradeKeyRequest', 'RetireUpgradeKeyRequest', 'DeclareUpgradeConsistentRequest', 'UpgradeSettings']) if (schemas[n]?.additionalProperties !== false) fail(n, 'must be closed (additionalProperties: false)');
+  for (const c of ['cluster_upgrade_in_progress', 'upgrade_in_progress', 'upgrade_blocked', 'upgrade_check_unavailable', 'upgrade_fetch_unavailable', 'upgrade_not_consistent', 'key_withdrawn', 'statement_invalid', 'use_cancel_upgrade']) if (!problemCodes.has(c)) fail('ProblemCode', 'missing ' + c);
+  for (const k of ['cluster.upgrade', 'upgrade.fetch']) if (!(schemas.TaskKind?.enum ?? []).includes(k)) fail('TaskKind', 'missing ' + k);
+  for (const a of ['updateUpgradeSettings', 'checkUpgrade', 'fetchUpgradeRelease', 'startUpgrade', 'pauseUpgrade', 'resumeUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'restoreUpgradePrimaries', 'addUpgradeKey', 'retireUpgradeKey']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  for (const k of ['upgradeAvailable', 'upgradeStopped', 'releaseKeyPending', 'upgradeHelperMissing', 'clusterMixed']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  // The start asks for the typed target version and the backup confirmation; a retirement needs the project's statement.
+  for (const p of ['version', 'confirm', 'confirmBackup']) if (!(schemas.StartUpgradeRequest?.required ?? []).includes(p)) fail('StartUpgradeRequest', p + ' must be required');
+  if (!(schemas.RetireUpgradeKeyRequest?.required ?? []).includes('statement')) fail('RetireUpgradeKeyRequest', 'statement must be required (an administrator alone cannot retire a key)');
+  if (!opDesc('cancelUpgrade').includes('use_cancel_upgrade')) fail('cancelUpgrade', 'must say that cancelTask refuses the kind');
+  for (const id of ['cancelTask']) if (!opDesc(id).includes('cluster.upgrade')) fail(id, 'must say that it refuses the kind cluster.upgrade (0.39.0)');
+}
 // 0.36.0 rules, the check anchors and the audit of the publication (phase 18 task 1; additive only).
 {
   const ADDED = {
@@ -795,6 +847,69 @@ for (const [name, props] of [['PlannedMove', schemas.PlannedMove?.properties], [
   for (const n of ['checked', 'notChecked', 'problems']) if (!(schemas.LedgerAnchorCheckItem?.required ?? []).includes(n)) fail('LedgerAnchorCheckItem', n + ' must be required: every item says what it compared and what it did not');
   if (schemas.LedgerPublicationAuditUpdate?.additionalProperties !== false) fail('LedgerPublicationAuditUpdate', 'must be closed (additionalProperties: false)');
   if (!opDesc('startLedgerVerification').includes('implemented')) fail('startLedgerVerification', 'the description of checks must say that anchors is implemented since 0.36.0');
+}
+// 0.40.0 rules, build options and package split (phase 16; additive only).
+{
+  const o = opById.get('getServerPackages');
+  if (!o) fail('getServerPackages', 'operation of 0.40.0 does not exist');
+  else {
+    if (o.method !== 'get') fail('getServerPackages', 'must be a GET');
+    if (o.op['x-required-role'] !== 'kingres_readonly') fail('getServerPackages', 'must need kingres_readonly');
+    if (!opDesc('getServerPackages').includes('0.40.0')) fail('getServerPackages', 'the description must say "Added in 0.40.0"');
+  }
+  for (const k of ['packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapBindSecretStale', 'ldapTlsUnverified', 'serverFactsUnreadable']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  for (const a of ['language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed']) if (!(schemas.AuditAction?.enum ?? []).includes(a)) fail('AuditAction', 'missing ' + a);
+  const rule = schemas.NetworkAccessRule?.properties ?? {};
+  for (const m of ['scram-sha-256', 'cert', 'reject', 'gss', 'ldap', 'pam']) if (!(rule.method?.enum ?? []).includes(m)) fail('NetworkAccessRule', 'method must list ' + m);
+  if (!(rule.type?.enum ?? []).includes('hostgssenc')) fail('NetworkAccessRule', 'type must list hostgssenc');
+  if ((schemas.NetworkAccessRule?.required ?? []).includes('options')) fail('NetworkAccessRule', 'options must stay optional (additive change)');
+  if (schemas.NetworkRuleOptions?.additionalProperties !== false) fail('NetworkRuleOptions', 'must be closed (additionalProperties: false)');
+  for (const n of ['externalAuth']) {
+    if ((schemas.Role?.required ?? []).includes(n)) fail('Role', n + ' must stay optional (additive change)');
+    if ((schemas.RoleCreateRequest?.required ?? []).includes(n)) fail('RoleCreateRequest', n + ' must stay optional (additive change)');
+  }
+  for (const n of ['acknowledgeUntrustedLanguage', 'reason']) if ((schemas.InstallExtensionRequest?.required ?? []).includes(n)) fail('InstallExtensionRequest', n + ' must stay optional in the schema (the server requires it for an untrusted language)');
+}
+// 0.40.0 rules, the stored LDAP bind password (phase 16, 9b; additive only): six operations, admin only, never a password in an answer.
+{
+  const secretOps = { listLdapBindSecrets: ['get', '/settings/ldap-bind-secrets'], getLdapBindSecretStatus: ['get', '/settings/ldap-bind-secrets/{secretId}'], setLdapBindSecret: ['put', '/settings/ldap-bind-secrets/{secretId}'], deleteLdapBindSecret: ['delete', '/settings/ldap-bind-secrets/{secretId}'], activateLdapBindSecret: ['post', '/settings/ldap-bind-secrets/{secretId}/activation'], confirmLdapBindPasswordChanged: ['post', '/settings/ldap-bind-secrets/{secretId}/directory-confirmation'] };
+  for (const [id, [method, path]] of Object.entries(secretOps)) {
+    const o = opById.get(id);
+    if (!o) { fail(id, 'operation of 0.40.0 does not exist'); continue; }
+    if (o.method !== method || o.path !== path) fail(id, `must be ${method.toUpperCase()} ${path}`);
+    if (o.op['x-required-role'] !== 'kingres_admin') fail(id, 'must need kingres_admin');
+    if (!opDesc(id).includes('Added in 0.40.0')) fail(id, 'the description must say "Added in 0.40.0"');
+    if (!(schemas.AuditAction?.enum ?? []).includes(id) && method !== 'get') fail('AuditAction', 'missing ' + id);
+  }
+  for (const id of ['setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret']) if (!respCodes(id).includes('202')) fail(id, 'must answer 202 with a task');
+  for (const k of ['ldapBindSecretStale', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe']) if (!(schemas.AlertKind?.enum ?? []).includes(k)) fail('AlertKind', 'missing ' + k);
+  for (const c of ['secret_generation_mismatch', 'secret_in_use', 'secret_servers_unavailable']) if (!(schemas.ProblemCode?.enum ?? []).includes(c)) fail('ProblemCode', 'missing ' + c);
+  if (!(schemas.LdapBindSecretWriteRequest?.required ?? []).includes('acknowledgeClearPassword')) fail('LdapBindSecretWriteRequest', 'acknowledgeClearPassword must be required');
+  if (!(schemas.LdapBindSecretActivationRequest?.required ?? []).includes('generation')) fail('LdapBindSecretActivationRequest', 'generation must be required');
+  if (schemas.LdapBindSecretWriteRequest?.properties?.password?.writeOnly !== true) fail('LdapBindSecretWriteRequest', 'password must be writeOnly');
+  // No schema that an answer can reach has a password member: collect everything reachable from any response, by reference, and refuse a member named like a secret.
+  const seenSchemas = new Set();
+  const visit = (node, trail) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.$ref) {
+      const n = String(node.$ref).split('/').pop();
+      if (seenSchemas.has(n)) return;
+      seenSchemas.add(n);
+      visit(schemas[n], trail + '>' + n);
+      return;
+    }
+    for (const [k, v] of Object.entries(node.properties ?? {})) {
+      if (/^(password|bindPassword|secret|bindpasswd)$/i.test(k)) fail('response', `${trail} has a member named ${k}: no answer may carry a password`);
+      visit(v, trail);
+    }
+    for (const key of ['items', 'additionalProperties']) visit(node[key], trail);
+    for (const key of ['allOf', 'oneOf', 'anyOf']) for (const v of node[key] ?? []) visit(v, trail);
+  };
+  for (const id of Object.keys(secretOps)) for (const r of Object.values(opById.get(id)?.op.responses ?? {})) visit(r?.content?.['application/json']?.schema, id);
+  for (const [n, s] of Object.entries(schemas)) if (/^LdapBindSecret/.test(n) && n !== 'LdapBindSecretWriteRequest') for (const k of Object.keys(s.properties ?? {})) if (/password/i.test(k)) fail(n, 'must not have a password member: ' + k);
+  const o = schemas.NetworkRuleOptions?.properties ?? {};
+  for (const m of ['bindDn', 'bindPasswordRef', 'acknowledgeClearPassword']) if (!o[m]) fail('NetworkRuleOptions', 'missing ' + m);
+  if ((schemas.NetworkRuleOptions?.required ?? []).length) fail('NetworkRuleOptions', 'every member must stay optional (additive change)');
 }
 // ------------------------------------------------------------------ report
 const pathCount = Object.keys(doc.paths ?? {}).length;

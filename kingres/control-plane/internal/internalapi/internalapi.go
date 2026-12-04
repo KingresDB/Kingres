@@ -107,11 +107,38 @@ var Calls = map[string]Policy{
 	"POST /instance/trust":    LeaderOrJoining,
 	"POST /pki/install":       LeaderOrJoining,
 	"POST /peers":             LeaderOrJoining,
+	// A server that started asks the others to look up its address again (K21-C3, only used on Kubernetes).
+	"POST /peers/refresh":     AnyPeer,
 	"POST /globals/apply":     LeaderOrJoining,
 	"POST /node/finish":       LeaderOrJoining,
 	"POST /node/reset":        LeaderOrJoining,
 	"POST /apply":             LeaderOnly,
 	"POST /preload/instances": LeaderOnly,
+	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
+	"POST /host/facts": LeaderOnly,
+	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
+	// generations of another and fetches a slot from a holder (a server that joins or comes back brings itself up to date by generation). The body of a call that
+	// carries a slot holds the password and is never logged.
+	// state and fetch need a member (memberRequired), not only a certificate.
+	"POST /secret/state":   AnyPeer,
+	"POST /secret/fetch":   AnyPeer,
+	"POST /secret/install": LeaderOnly,
+	"POST /secret/promote": LeaderOnly,
+	"POST /secret/delete":  LeaderOnly,
+
+	// Warm-up (phase 20, internal-api.md, "Warm-up"): all from the leader, each acting on the callee's own instances only.
+	"POST /warmup/inspect":          LeaderOnly,
+	"POST /warmup/slice":            LeaderOnly,
+	"POST /warmup/stop":             LeaderOnly,
+	"POST /warmup/install":          LeaderOnly,
+	"POST /memory/stage":            LeaderOnly,
+	"POST /warmup/autoprewarm/stop": LeaderOnly,
+	"POST /wal/check":               LeaderOnly,
+	"POST /wal/prepare":             LeaderOnly,
+	"POST /wal/move":                LeaderOnly,
+	"POST /wal/state":               LeaderOnly,
+	"POST /standby/move-sync":       LeaderOnly,
+	"POST /host/report":             LeaderOnly,
 
 	// Certificate renewal: a server asks the manager leader, which holds the CA, for a
 	// new certificate for itself; the leader asks a server for a certificate
@@ -216,6 +243,16 @@ var Calls = map[string]Policy{
 	"POST /config/check":   LeaderOnly,
 	"POST /config/restart": LeaderOnly,
 	"GET /time":            AnyPeer,
+
+	// The distribution and installation of a release on the servers (phase 19, internal-api.md, "The upgrade calls"): the leader sends a server the files of its set, has its
+	// helper verify them, reads the helper's status, installs, and gives or retires a key. None takes a path or a program name: a file is named by the release version, the
+	// PostgreSQL major and a plain file name that the store checks.
+	"POST /upgrade/receive": LeaderOnly,
+	"POST /upgrade/verify":  LeaderOnly,
+	"GET /upgrade/status":   LeaderOnly,
+	"POST /upgrade/install": LeaderOnly,
+	"POST /upgrade/keys":    LeaderOnly,
+	"POST /upgrade/clean":   LeaderOnly,
 }
 
 // handled lists the calls dispatched to Backend.Handle (the rest have their
@@ -225,7 +262,8 @@ var handled = map[string]bool{
 	"POST /leave-cluster": true, "POST /leave-status": true,
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
-	"POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true,
+	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
+	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,
@@ -239,6 +277,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
+	"POST /upgrade/verify": true, "GET /upgrade/status": true, "POST /upgrade/install": true, "POST /upgrade/keys": true, "POST /upgrade/clean": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence
@@ -250,7 +289,16 @@ var fenceRequired = map[string]bool{"POST /failover/demote": true, "POST /failov
 	"POST /failover/quiesce": true, "POST /failover/mark": true, "POST /failover/verify": true,
 	// The freeze blocks every commit of a group that has a dead synchronous standby: a leader whose run was superseded must not set it (phase 5 review L5).
 	// Every caller is a step of a task run; the lifting of a freeze is an undo call and stays unfenced.
-	"POST /failover/freeze": true}
+	"POST /failover/freeze": true,
+	// The WAL root (phase 20, design section 8): the preparation of the root and every phase of a move change files, so they come from a live run of the task only.
+	"POST /wal/prepare": true, "POST /wal/move": true, "POST /standby/move-sync": true,
+	// The sealed store of the stored LDAP bind password (phase 16, security review of increment 11, L1): stage, promote and delete are steps of a task run.
+	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true}
+
+// memberRequired are the calls of policy AnyPeer that give out or reveal a secret: a valid certificate is not enough, the caller must also be a current member of
+// the cluster (security review of increment 11, M2). A removed server whose revocation has not arrived, or a server in the middle of its join, holds a valid
+// certificate and is not a member.
+var memberRequired = map[string]bool{"POST /secret/state": true, "POST /secret/fetch": true}
 
 // heldBackFenced are the calls of policy LeaderOrHeldBack that a held-back server accepts only with the fence header of a task run: the
 // server cannot read its catalog term, so the live run (task and epoch) is what proves that the caller is not a superseded leader.
@@ -397,6 +445,9 @@ type Backend struct {
 	// Gather answers one cluster-wide read for the server peer (nil: not
 	// available). The answer is relayed as it is.
 	Gather func(ctx context.Context, peer string, req ForwardRequest) (ForwardResponse, error)
+	// UpgradeReceive stores one release file that the leader sends (POST /upgrade/receive): f is the frame, body the raw bytes that follow it, which are as many as f.Size
+	// says and are not buffered. The answer is JSON. nil: this server cannot receive.
+	UpgradeReceive func(ctx context.Context, peer string, f UpgradeFrame, body io.Reader) (any, error)
 	// Handle runs one of the membership calls (the keys of Calls that are not
 	// handled by the server itself) with the raw JSON body; peer is the
 	// verified server id of the caller. It returns the answer or a *CallError.
@@ -434,6 +485,9 @@ type Backend struct {
 	// catalog (nil: it cannot); "" when they do not agree or do not answer. Only the calls of policy LeaderOrHeldBack
 	// use it, and only while the server is held back.
 	PeerLeader func(ctx context.Context) string
+	// Diagnose describes, for the log line of a not_leader refusal, what this server knows about the leader and about its instance
+	// (the leader remembered, how old it is, whether the instance is down or waits for its lease); nil: nothing is added. It must be cheap.
+	Diagnose func() string
 	// Fault is the fault-injection hook of the tests (nil in production): a call from
 	// a blocked peer is dropped without an answer.
 	Fault *fault.Hook
@@ -554,7 +608,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if !heldBack {
 				if l := s.leader(r.Context()); l == "" || l != peer {
-					s.log.Warn("internal call refused", "reason", "not the leader", "call", key, "peer", peer)
+					s.log.Warn("internal call refused", "reason", "not the leader", "call", key, "peer", peer, "known_leader", l, "view", s.diagnose())
 					fail(w, http.StatusForbidden, "not_leader", "Only the manager leader may make this call.")
 					return
 				}
@@ -587,7 +641,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A forwarded operation is gated by the backend's Forward (it must answer the stopped
 	// instance of the leader in the documented way, see cmd/kingresd forwardGate).
-	if policy == ToLeader && key != "POST /forward" && key != "POST /forward-stream" && s.be.Member != nil {
+	if (policy == ToLeader && key != "POST /forward" && key != "POST /forward-stream" || memberRequired[key]) && s.be.Member != nil {
 		member, err := s.isMember(r.Context(), peer)
 		switch {
 		case err != nil:
@@ -604,7 +658,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if policy == ToLeader || key == "POST /globals/apply" || key == "POST /apply" || key == "POST /pki/install" {
 		limit = 16 << 20
 	}
-	if key != "POST /forward-stream" {
+	if key != "POST /forward-stream" && key != "POST /upgrade/receive" {
 		// The body of a streaming call is the frame and then the raw bytes of a chunk (up to 256 MiB) and has no limit here: its size is
 		// the operation's to check, and the connection's idle deadline is moved by the reads (package relay).
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -642,6 +696,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.forward(w, r, peer)
 	case "POST /forward-stream":
 		s.forwardStream(w, r, peer)
+	case "POST /upgrade/receive":
+		s.upgradeReceive(w, r, peer)
 	case "POST /gather":
 		s.gather(w, r, peer)
 	case "POST /gather-authorize":
@@ -795,6 +851,14 @@ func (s *Server) notReady(ctx context.Context) bool {
 		return false
 	}
 	return s.be.Unavailable()
+}
+
+// diagnose is the Backend.Diagnose text, "" without one.
+func (s *Server) diagnose() string {
+	if s.be.Diagnose == nil {
+		return ""
+	}
+	return s.be.Diagnose()
 }
 
 func failNotReady(w http.ResponseWriter) {

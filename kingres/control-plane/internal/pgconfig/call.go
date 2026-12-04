@@ -67,9 +67,12 @@ func (a *Agent) HandleCall(ctx context.Context, key string, body []byte) (any, e
 			return nil, bad(errors.New("the body is not a restart request"))
 		}
 		if err := a.RestartInstance(ctx, r.Instance, r.IfPending); err != nil {
+			if errors.Is(err, ErrSkippedForMove) {
+				return RestartResponse{Skipped: "wal_move_in_progress"}, nil
+			}
 			return nil, fail(err)
 		}
-		return struct{}{}, nil
+		return RestartResponse{}, nil
 	}
 	return nil, bad(errors.New("unknown call"))
 }

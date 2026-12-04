@@ -155,3 +155,11 @@ The owner answered the four questions of the second revision of the design. They
 - **If phase 19 has not accepted the container requirements (decision 14) when 0.3.0 ships, the operator ships without upgrades (R-P21-4):** it reports `UpgradeUnsupported`, the manual procedure of the guide is the only one, and the upgrade arrives in the next release. The release is not held, and the chart and the operator are still released together.
 - **The console upgrade ships in 0.3.0 with the backup confirmed by the administrator (R-INT-2),** which is the confirmation the operator passes through and never gives (decision 5).
 - **The name of the changes** of this phase is now K21-C1 to K21-C10.
+
+## Update 2026-11-30: three points accepted while the operator was built
+
+- `root_admin` is the first administrator the operator makes (the default of `admin-username`); the operator's own account is the separate `k8s_operator`, whose password is rotated by `spec.auth.rotateOperatorPassword` and never touches `root_admin`.
+- `initial.networkRules` leaves the resource `Blocked` with reason `InvalidSpec` and nothing is formed, until the read of the current revision of the network access page is on the closed table of operations (K1). The operator never guesses a revision.
+- `CaKeyEscrowPending` is a reason of the condition `CaKeyNotEscrowed` (one condition type), not a second condition.
+
+The design says the same in section 24, "Decisions accepted for the operator's first increment".

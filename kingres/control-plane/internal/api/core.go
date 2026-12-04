@@ -176,6 +176,35 @@ type DataPaths struct {
 type MemoryQuota struct {
 	// TotalMegabytes is the budget in MiB, at least 512.
 	TotalMegabytes int `json:"totalMegabytes"`
+	// Profile is the memory profile (balanced, cache, analytic or custom; phase 20, contract 0.41.0). A request without it keeps the profile in
+	// force (the setup: balanced); an answer always names it.
+	Profile string `json:"profile,omitempty"`
+	// Custom are the ratios of the profile custom.
+	Custom *MemoryCustomRatios `json:"custom,omitempty"`
+}
+
+// MemoryCustomRatios are the ratios of the profile custom as the contract names them.
+type MemoryCustomRatios struct {
+	SharedBuffers           float64 `json:"sharedBuffers"`
+	EffectiveCacheSize      float64 `json:"effectiveCacheSize"`
+	MaintenanceWorkMem      float64 `json:"maintenanceWorkMem"`
+	MaintenanceWorkMemMaxMB int     `json:"maintenanceWorkMemMaxMB"`
+	WorkMemMB               *int    `json:"workMemMB"`
+}
+
+// StagedMemorySetting is one setting that a staged memory change changes.
+type StagedMemorySetting struct {
+	Setting         string `json:"setting"`
+	Current         string `json:"current"`
+	Staged          string `json:"staged"`
+	RestartRequired bool   `json:"restartRequired"`
+}
+
+// StagedMemory is the memory change that waits for a restart an administrator starts (phase 20).
+type StagedMemory struct {
+	MemoryQuota MemoryQuota           `json:"memoryQuota"`
+	StagedAt    time.Time             `json:"stagedAt"`
+	Settings    []StagedMemorySetting `json:"settings"`
 }
 
 // InitClusterRequest is the body of POST /setup/init-cluster.

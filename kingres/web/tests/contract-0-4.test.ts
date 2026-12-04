@@ -63,6 +63,10 @@ describe('contract 0.4.0', () => {
       '0.35.0',
       '0.36.0',
       '0.37.0', // resumeTask and the instances of the preload list
+      '0.38.0', // the descriptions of the extensions (no operation)
+      '0.39.0',
+      '0.40.0', // phase 16: package state, authentication methods
+      '0.41.0', // Warm-up (phase 20)
       '0.80.0', // placeholder revision of the ledger line (witnesses and epochs)
       '0.81.0', // placeholder revision of atomic visibility (phase 8)
     ]).toContain(spec.info.version)
@@ -100,8 +104,12 @@ describe('contract 0.4.0', () => {
       '0.35.0': 192,
       '0.36.0': 198,
       '0.37.0': 199,
+      '0.38.0': 199,
+      '0.39.0': 219,
+      '0.40.0': 226,
+      '0.41.0': 257,
       '0.80.0': 211,
-      '0.81.0': 215,
+      '0.81.0': 273,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

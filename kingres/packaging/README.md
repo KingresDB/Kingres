@@ -46,7 +46,7 @@ either from **the source it is given**; the major is never typed a second time:
 
 `kingres:<version>` without a suffix is not produced.
 
-`<version>` is `kingres_version` in the top-level `meson.build`, `0.2.1` for release 0.2.1 (0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
+`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.2.3 was set on the maintenance branches `kingres-18-0.2` and `kingres-19-0.2`; the main branches carry the version of their last release line until the next release sets it; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
 
 ### Checking the files of a release
 
@@ -243,7 +243,8 @@ future `kingres-dev` package would carry them.
 | `-Dsystemd=enabled` | `sd_notify` support (the option exists) |
 | `-Dlibxml`, `-Duuid=e2fs`, `-Dliburing`, `-Dlibnuma` | SQL/XML, `uuid-ossp` from libuuid, `io_uring` I/O method, NUMA views |
 | `-Dsystem_tzdata=/usr/share/zoneinfo` | time zone rules come from the OS `tzdata` package (package depends on it) |
-| `-Dllvm`, `-Dgssapi`, `-Dldap`, `-Dpam`, `-Dselinux`, `-Dlibcurl`, `-Dlibxslt`, `-Dnls`, `-Dplperl/plpython/pltcl` `=disabled` | not in the first release: each adds a run-time dependency and attack surface not needed yet |
+| `-Dgssapi`, `-Dldap`, `-Dpam` `=enabled` | authentication by Kerberos, LDAP and PAM from release 0.3.0 (owner decision of 2026-12-03); run-time dependencies on `libgssapi-krb5`, `libldap`, `libpam` (found by `dpkg-shlibdeps` and `rpm`); `share/BUILD-OPTIONS` says so and `build.sh` checks that `bin/postgres` links the three libraries |
+| `-Dllvm`, `-Dselinux`, `-Dlibcurl`, `-Dlibxslt`, `-Dnls`, `-Dplperl/plpython/pltcl` `=disabled` | not in the product: each adds a run-time dependency and attack surface not needed yet (JIT, PL/Python and PL/Perl come with the split into packages, a later release) |
 | `--libdir lib` | libraries in `<prefix>/lib`, the same in every container |
 | `-Dc_link_args=['-Wl,-z,relro,-z,now']` | full RELRO and immediate binding |
 | rpath (default on) | binaries find `libpq` in `/opt/kingres/lib` without `ld.so` configuration |
@@ -347,6 +348,10 @@ without it uses every CPU, as before.
   no-new-privileges` (the tests do). Sockets are in the volume, never in `/tmp`.
 - A bind-mounted data directory must belong to uid 10001. A named volume is
   initialized with the right owner.
+- **No WAL root in the image (phase 20).** The WAL of every instance stays in its data directory: the image sets `KINGRES_PACKAGING=image`, `kingresd` answers the
+  check of a WAL directory with `container` before it opens anything, and neither the setup nor the move of the WAL accepts a directory there. A volume for
+  `/var/lib/kingres/wal` is not offered; the data volume is the one place of the files of an instance. A later release may add it with the container
+  orchestrator (phase 21).
 - `server-host` (the id of the server in the catalog) defaults to the container's
   host name, which is random unless you pass `--hostname` (compose does).
 - The base image is pinned by digest (`ubuntu:24.04@sha256:2198e4c6...`, the
@@ -387,6 +392,7 @@ set in `compose.yaml` (see [../control-plane/README.md](../control-plane/README.
 | `KINGRES_SERVER_HOST` | `kingres-N` | the server id: its certificate names it, the other nodes and the sharding extension connect to it. It is the container host name and resolves on the network |
 | `KINGRES_PG_LISTEN` | `0.0.0.0` (image default) | the other nodes' instances connect to the database port |
 | `KINGRES_ALLOW_REMOTE_SETUP` | `true` (image default) | the setup calls reach the panel port through the published port |
+| `KINGRES_PACKAGING` | `image` (image default) | how this server is installed; read by nothing until phase 19 adds its field (K21-C8) |
 | volume `kingres-N-data` | `/var/lib/kingres` | key, certificates, instance; a node keeps its membership across `docker compose restart` and `stop`/`start` |
 
 There are two ways to make a node a member (both are in `test/test-compose.sh`):
@@ -479,6 +485,7 @@ before the package is looked at.
 | `/usr/lib/systemd/system/kingres.service` | the one service of the node |
 | `/etc/kingres/kingresd.json` | settings (conffile, 0644): listen address, data directory, `pg-bin-dir`, `socket-dir`, `pg-port`, `pg-listen`, log settings |
 | `/etc/kingres/kingresd.env` | environment and secrets such as `KINGRES_METRICS_TOKEN`, TLS file names (conffile, 0600 root) |
+| `/var/lib/kingres/secrets` | the sealed store of the secrets that `kingresd` hands to a server process (the bind password of an LDAP rule, phase 16): mode 0700, owner `kingres`, made empty by the package, outside every instance directory so that no base backup or standby copy carries it; a backup of the data directory by hand must leave it out or protect it as the access files (the key `store.key` and the sealed files stay together or not at all) |
 | `/var/lib/kingres` | the node's state (0750 `kingres:kingres`, created by `postinst`, not shipped): `node-state.json`, `setup-token` (0600, only while uninitialized), `audit.jsonl`, `pki/` (cluster CA `ca.key` 0600 and certificates, 0700), `service-credentials` (0600), `instances/1/pgdata` (the database, 0700) |
 | `/var/lib/kingres/instances/1/pgdata/log/` | PostgreSQL server log (weekday-rotated `postgresql-Mon.log`...); the manager's log is in the journal: `journalctl -u kingres` |
 | `/run/kingres/1` | the instance's Unix socket (`/run/kingres` is created by the unit, 0750; the directory of each instance by `kingresd`, 0700) |
@@ -560,6 +567,30 @@ To let the panel listen on another address set `KINGRES_LISTEN` in
 the setup only with `KINGRES_ALLOW_REMOTE_SETUP=true`. The database port is
 5432 (`pg-port`); change it in `kingresd.json` before the setup if a PostgreSQL
 of the distribution already uses it.
+
+### The WAL root
+
+The WAL of the instances of a server can live on a device of its own (phase 20, [ADR 0051](../docs/adr/0051-the-wal-of-a-server-lives-below-one-fixed-root-and-the-service-gets-no-new-access.md)).
+What an administrator does is only this: mount the device at `/var/lib/kingres/wal` (a line in `/etc/fstab`). What the package does:
+
+- ships **one fixed rule**, `/usr/lib/tmpfiles.d/kingres-wal.conf`, the single line `d /var/lib/kingres/wal 0700 kingres kingres -`. The root directory of a new
+  file system belongs to root, so the rule puts the owner and the mode right. systemd applies it at boot, after the local file systems are mounted, and
+  the unit applies it again at **every start** of the service by `ExecStartPre=+/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/kingres-wal.conf`
+  (the `+` runs this one constant command with privilege), which covers a device mounted after the boot and before the next start;
+- names the root in the unit by `RequiresMountsFor=/var/lib/kingres /var/lib/kingres/wal`, so that a device that is configured and not mounted keeps the
+  service from starting; with no device configured the directive adds only the mounts of the parents.
+
+**`kingresd` gets nothing new.** The unit keeps `ProtectSystem=strict`, its `ReadWritePaths` are not widened (the root is below the data path, which the
+service may already write), its capability sets stay empty and there is no helper. `kingresd` checks the root (a mount point on another device than the data,
+a file system of the allowlist, owner and mode, only its own markers, the size, a write probe) before it uses it, and refuses any other path. An `umount` of
+the device on the host while the service runs can succeed outside the mount namespace of the service while the instances still write to it, so the device is
+unmounted only with the service stopped. An instance that has its WAL below the root is not started when the directory is not recognised (a device that is
+not mounted), and the alert `walDirectoryUnrecognised` says so. A file-level backup made by the administrator must include the WAL root; `pg_basebackup`
+follows `pg_wal` as PostgreSQL does. `test/test-wal-root.sh` checks the inputs of the packages (the rule, the unit lines, that the sandbox is not widened,
+that no capability or setuid helper exists, that both builds and the spec file carry the rule) without a build and without Docker. The run of the real unit
+under systemd (W-M1: the service does not start with a device that is not mounted, and the rule puts the ownership right after a mount) belongs to
+`test-deb.sh` and `test-rpm.sh` and needs Docker; it was **not run** for this change. In a container (the image) there is no WAL root in this release: the
+check answers `container`, and the image offers no volume for it.
 
 ### Connecting to the database
 
@@ -680,6 +711,7 @@ test/test-verifier-package.sh [--work DIR]                 # the verifier in the
 test/test-modes.sh [--rev REV]                              # the scripts are committed (and archived) as executable, no Docker
 test/test-release.sh [--work DIR]                          # the release script, no Docker, no build
 test/test-modules.sh --deb FILE.deb | --tree DIR             # pg_stat_statements and plpgsql are in the package, no Docker
+test/test-wal-root.sh                                       # the inputs of the packages for the WAL root (rule, unit lines, sandbox), no Docker, no build
 ```
 
 Each test is run once per major, on the source of that major. The image and
@@ -910,8 +942,8 @@ with the files of the package, and the flow test of this directory expects the n
 - RPM for other distributions than the RHEL 9 and 10 families and Fedora 44 and 45 (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
   publishing; SBOM; debug symbols package (`-dbgsym`); a `kingres-dev` package;
   man pages beyond one-page stubs; the licences of every compiled-in Go and npm
-  dependency as full texts (only the dependency lists are shipped); NLS, GSSAPI,
-  LDAP, PAM, JIT, PL languages.
+  dependency as full texts (only the dependency lists are shipped); NLS, JIT, PL languages (GSSAPI, LDAP and PAM
+  are built in from release 0.3.0).
 - Package upgrades are tested for a revision bump, and the extensions of a database made by
   an earlier package are updated with `ALTER EXTENSION ... UPDATE` (from `kingres_shard` 0.6 and from 0.7,
   `kingres_ledger` 0.1, `kingres_timepart` 0.1 and `kingres_columnar` 0.1); there is no

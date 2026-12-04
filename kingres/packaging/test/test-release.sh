@@ -20,6 +20,8 @@
 #     the verifier checks against its signed note (a throwaway key made in the test),
 #     write the release notes from the template, prepare both tags on the right commits and
 #     push nothing (a bare repository configured as the remote stays empty)
+#   - a CHANGELOG heading of the version whose date is not --date, and a README file or the
+#     install page that still says "not released yet", on either commit, are refused (gate 6c)
 #   - a missing git committer identity, a missing or unusable key, and a bad --date are
 #     refused before anything is built; the date of the notes is the local date or --date
 #
@@ -147,7 +149,13 @@ if [ -z "${KINGRES_REL_TOOL:-}" ] || [ -z "${KINGRES_REL_VERIFY:-}" ]; then
     export KINGRES_REL_VERIFY="${run}/tools/kingres-verify"
 fi
 keyfile="${run}/test-release.key"
-pubkey="$("${KINGRES_REL_TOOL}" keygen --out "${keyfile}" | sed -n 's/^public key:  //p')"
+keygen_out="$("${KINGRES_REL_TOOL}" keygen --out "${keyfile}")"
+pubkey="$(printf '%s
+' "${keygen_out}" | sed -n 's/^public key:  //p')"
+keystring="$(printf '%s
+' "${keygen_out}" | sed -n 's/^key string:  //p')"
+keyfp="$(printf '%s
+' "${keygen_out}" | sed -n 's/^fingerprint: //p')"
 [ -n "${pubkey}" ] || { echo "test-release.sh: keygen made no key" >&2; exit 2; }
 unset GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 
@@ -167,6 +175,7 @@ tg init -q -b kingres-18
 tg config user.name "Release Test"
 tg config user.email "release-test@example.invalid"
 tg config commit.gpgsign false
+tg config core.autocrlf false   # a key file is exact bytes: a checkout that rewrote its line end would not be read by the helper
 mkdir -p "${repo}/contrib/kingres_x" "${repo}/kingres/docs"
 write_meson 18.7 "${version}"
 echo "extension" >"${repo}/contrib/kingres_x/kingres_x.control"
@@ -195,15 +204,35 @@ mkdir -p "${repo}/kingres/extensions"
         printf '      - {major: %s, path: "$extdir/pgvector/vector.so", sha256: "%s", platform: "%s"}\n' "${mj}" "${h64}" "${pf}"
     done; done
 } >"${repo}/kingres/extensions/extensions.yaml"
+# what the upgrade from the console needs in a commit (gate 2b; the tool reads them from the commit of kingres-18): the key directory that the packages ship, with the
+# throwaway key, the hand written part of the manifest, the highest migration, the version of the internal API and the preload list
+mkdir -p "${repo}/kingres/packaging/release-keys" "${repo}/kingres/packaging/release" "${repo}/kingres/control-plane/internal/sysdb/migrations" \
+    "${repo}/kingres/control-plane/internal/internalapi" "${repo}/kingres/control-plane/internal/instance"
+printf '%s\n' "${keystring}" >"${repo}/kingres/packaging/release-keys/${keyfp}.key"
+cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<'JSON'
+{
+  "min_from": "0.0.1",
+  "packages": {"pg18": {"deb-amd64": {"system": ["libssl3"]}}},
+  "extensions": {"kingres_shard": {"default_version": "0.10", "updates_from": "0.1"}},
+  "routing_settings": ["kingres.routing"],
+  "conffile_changes": {"removed": [], "renamed": {}, "new_mandatory": []},
+  "notes_url": "https://example.invalid/releases"
+}
+JSON
+for n in 0001_first 0002_second 0047_latest; do echo "-- migration" >"${repo}/kingres/control-plane/internal/sysdb/migrations/${n}.sql"; done
+printf 'package internalapi\n\nconst Version = "1"\n' >"${repo}/kingres/control-plane/internal/internalapi/internalapi.go"
+printf 'package instance\n\nconst PreloadLibraries = "kingres_shard,kingres_ledger,pg_stat_statements"\n' >"${repo}/kingres/control-plane/internal/instance/render.go"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
 # the packaging scripts are executable in the repository, as test-modes.sh requires of a release (the hook of gate 4b)
 chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/build/*.sh
+# the heading of the release carries the date that release.sh takes by default (the local date of the machine): it must equal --date (gate 6c)
+today="$(date +%Y-%m-%d)"
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 # Changelog
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-01
+## [0.1.0] - @TODAY@
 
 - The first release marker line.
 
@@ -211,6 +240,7 @@ cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
 
 - An older line.
 CL
+sed -i "s/@TODAY@/${today}/" "${repo}/kingres/CHANGELOG.md"
 # The older sections are longer than a pipe buffer (64 KiB), as the real changelog is since 0.2.1: the extraction of the section of
 # the release must read past its end without killing the writer of the pipe (the release run of 0.2.1 ended on SIGPIPE there).
 for i in $(seq 1 1500); do printf -- '- An older filler line number %04d of the history of the changelog.\n' "${i}"; done >>"${repo}/kingres/CHANGELOG.md"
@@ -261,7 +291,7 @@ release() {
     rc=$?
     set -e
 }
-good_args=(--version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work")
+good_args=(--version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --first-release)
 has() { printf '%s\n' "${text}" | grep -q -- "$1"; }
 no_tags() { [ -z "$(tg tag -l 'kingres-*')" ]; }
 remote_empty() { [ -z "$(git -c safe.directory='*' -C "${remote}" for-each-ref)" ]; }
@@ -437,7 +467,7 @@ release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset
 if [ "${rc}" -eq 0 ]; then pass "with --skip-rpm the digest sets are not looked for"; else fail "skip-rpm and a missing digest set: rc ${rc}"; fi
 # a real run (stand-in builders) for the target that ships without the extensions on purpose: the release notes say so, and no fc45 RPM is built
 rm -f "${KINGRES_TEST_LOG}"
-release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o14e" --skip-images --rpm-without-extensions fc45
+release --version "${version}" --commit18 "${c18_noset}" --commit19 "${c19_noset}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o14e" --skip-images --first-release --rpm-without-extensions fc45
 check_eq "the real run for a target without extensions exits 0" 0 "${rc}"
 check "the notes name the target that ships without the extensions" grep -q 'ship \*\*without\*\* pgvector, pg_cron and pgaudit.*: fc45 ' "${run}/o14e/RELEASE-NOTES.md"
 check "the other targets are in the notes as usual" grep -q 'kingres-pg18-.*\.el10\.x86_64\.rpm' "${run}/o14e/RELEASE-NOTES.md"
@@ -474,6 +504,53 @@ tg commit -q -a -m "kingres-18 with a draft changelog"
 c18_draft="$(tg rev-parse HEAD)"
 release --version "${version}" --commit18 "${c18_draft}" --commit19 "${c19}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o16" --dry-run
 if [ "${rc}" -ne 0 ] && has "still has a '### Pending' part"; then pass "refused: the changelog section still has a Pending part"; else fail "pending part: rc ${rc}"; fi
+tg reset -q --hard "${c18}"
+# the date of the release and the "not released yet" marker, on both commits (gate 6c)
+note "the date and the marker of an unreleased version"
+release "${good_args[@]}" --out "${run}/o16a" --dry-run
+if [ "${rc}" -eq 0 ] && has "PASS  kingres-18: the CHANGELOG heading of ${version} is '## \[${version}\] - ${today}'" && has "PASS  kingres-19: the CHANGELOG heading of ${version} is"; then pass "a dated heading equal to the date passes on both commits"; else fail "dated heading: rc ${rc}"; fi
+if has "PASS  kingres-18: no README file, install page or release notes heading says ${version} is 'not released yet'" && has "PASS  kingres-19: no README file, install page or release notes heading says ${version} is 'not released yet'"; then pass "no marker passes on both commits"; else fail "no marker: rc ${rc}"; fi
+refuses "a --date that is not the date of the CHANGELOG heading" "kingres-18: the CHANGELOG heading of ${version} is '## \[${version}\] - ${today}', expected '## \[${version}\] - 2026-11-30'" "${good_args[@]}" --date 2026-11-30 --out "${run}/o16b" --dry-run
+sed -i "s/^## \[${version}\] - ${today}\$/## [${version}] - not released/" "${repo}/kingres/CHANGELOG.md"
+tg commit -q -a -m "kingres-18 with an undated heading"
+c18_undated="$(tg rev-parse HEAD)"
+refuses "a CHANGELOG heading without a date" "kingres-18: the CHANGELOG heading of ${version} is '## \[${version}\] - not released', expected" --version "${version}" --commit18 "${c18_undated}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16c" --dry-run
+tg reset -q --hard "${c18}"
+tg checkout -q kingres-19
+printf 'The current release is 0.1.0 (not released yet; the date is set in the commit that is tagged).\n' >"${repo}/README.md"
+tg add README.md
+tg commit -q -m "kingres-19 with a README that says not released yet"
+c19_readme="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+refuses "a README.md that says not released yet (kingres-19)" "kingres-19: README.md still says 'not released yet'" --version "${version}" --commit18 "${c18}" --commit19 "${c19_readme}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16d" --dry-run
+if ! has "PASS  kingres-19: no README file"; then pass "no PASS line for the marker check of kingres-19 after its README was refused"; else fail "a PASS line for the marker check follows the FAIL of kingres-19"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+mkdir -p "${repo}/kingres/docs/guide"
+printf 'The current release is KingresDB 0.1.0 (not released yet; the date is set in the commit that is tagged).\n' >"${repo}/kingres/docs/guide/install.md"
+tg add kingres/docs/guide/install.md
+tg commit -q -m "kingres-18 with an install page that says not released yet"
+c18_install="$(tg rev-parse HEAD)"
+refuses "an install page that says not released yet (kingres-18)" "kingres-18: kingres/docs/guide/install.md still says 'not released yet'" --version "${version}" --commit18 "${c18_install}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16e" --dry-run
+if ! has "PASS  kingres-18: no README file"; then pass "no PASS line for the marker check of kingres-18 after its install page was refused"; else fail "a PASS line for the marker check follows the FAIL of kingres-18"; fi
+tg reset -q --hard "${c18}"
+mkdir -p "${repo}/kingres/docs/dev"
+printf '## The patch release 0.1.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md"
+tg add kingres/docs/dev/releases.md
+tg commit -q -m "kingres-18 with a releases.md heading that says not released"
+c18_rel="$(tg rev-parse HEAD)"
+refuses "a heading of releases.md that says the version is not released (kingres-18)" "kingres-18: a heading of kingres/docs/dev/releases.md still says '(not released)' of ${version}" --version "${version}" --commit18 "${c18_rel}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16f" --dry-run
+if ! has "PASS  kingres-18: no README file"; then pass "no PASS line for the marker check of kingres-18 after the releases.md heading was refused"; else fail "a PASS line follows the FAIL of the releases.md heading"; fi
+tg reset -q --hard "${c18}"
+printf 'The pgvector support of 0.9.0 is not released yet; this is 0.1.0 (2026-12-01).\n' >"${repo}/README.md"
+mkdir -p "${repo}/kingres/docs/dev"
+printf '## The patch release 0.9.0 (not released)\n' >"${repo}/kingres/docs/dev/releases.md"
+tg add README.md kingres/docs/dev/releases.md
+tg commit -q -m "kingres-18 where another version is not released yet"
+c18_other="$(tg rev-parse HEAD)"
+release --version "${version}" --commit18 "${c18_other}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o16g" --dry-run
+if has "PASS  kingres-18: no README file, install page or release notes heading says ${version} is 'not released yet'"; then pass "another version that is not released yet does not stop the marker check"; else fail "another version stopped the marker check"; fi
 tg reset -q --hard "${c18}"
 note "identity, key and date"
 # no committer identity: neither in the environment nor in any configuration
@@ -519,6 +596,25 @@ if [ "${rc}" -ne 0 ] && has "check package-rpm-selinux-el9 on PostgreSQL 18: mis
 rm -f "${checks}.nosel"
 rm -f "${checks}.norpm" "${checks}.rpmfail"
 
+# a missing previous tag is an error unless --first-release says this is the first release (a real run; nothing is built or tagged)
+note "the previous release"
+rm -f "${KINGRES_TEST_LOG}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o50" --skip-images
+if [ "${rc}" -ne 0 ] && has "no earlier release tag" && has "first-release" && no_tags && [ ! -e "${KINGRES_TEST_LOG}" ]; then pass "refused: no previous tag and no --first-release"; else fail "no previous tag: rc ${rc}: $(printf "%s" "${text}" | tail -3 | tr "
+" " ")"; fi
+# the pg19 package must carry the same release keys as the pg18 one
+tg checkout -q kingres-19
+tg rm -q -r kingres/packaging/release-keys
+tg commit -q -m "kingres-19 without the release keys"
+c19_nokeys="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19_nokeys}"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19_nokeys}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o51" --dry-run
+if [ "${rc}" -ne 0 ] && has "kingres-19 does not have the directory kingres/packaging/release-keys"; then pass "refused: kingres-19 without the release keys"; else fail "kingres-19 without keys: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+write_checks "${c18}" "${c19}"
 note "release with --skip-images --skip-rpm and no docker"
 out1="${run}/release-noimg"
 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${out1}" --skip-images --skip-rpm
@@ -527,10 +623,16 @@ check "the skipped images are announced" has "SKIPPED: container images"
 check "the pg18 package exists" test -f "${out1}/pg18/kingres_${version}+pg18-1_amd64.deb"
 check "the pg19 package exists" test -f "${out1}/pg19/kingres_${version}+pg19-1_amd64.deb"
 check "no image file was written" bash -c "! ls '${out1}'/pg*/*image* "
-check_eq "kingres-SHA256SUMS lists the two packages by their plain names" "kingres_${version}+pg18-1_amd64.deb kingres_${version}+pg19-1_amd64.deb " "$(awk '{print $2}' "${out1}/kingres-SHA256SUMS" | sort | tr '\n' ' ')"
-check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat1' && mkdir -p \"\$d\" && cp '${out1}'/pg*/*.deb \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out1}/kingres-SHA256SUMS'"
+check_eq "kingres-SHA256SUMS lists the two packages by their plain names" "kingres-upgrade-${version}.json kingres_${version}+pg18-1_amd64.deb kingres_${version}+pg19-1_amd64.deb " "$(awk '{print $2}' "${out1}/kingres-SHA256SUMS" | sort | tr '\n' ' ')"
+check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat1' && mkdir -p \"\$d\" && cp '${out1}'/pg*/*.deb \"\$d\"/ && cp '${out1}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out1}/kingres-SHA256SUMS'"
 check "no file named SHA256SUMS is written (it would collide with the sums of the verifier on the release page)" test ! -e "${out1}/SHA256SUMS"
 check "the signed note exists" test -s "${out1}/kingres-SHA256SUMS.note"
+check "the output has the upgrade manifest, listed in the signed sums" bash -c "test -s '${out1}/kingres-upgrade-${version}.json' && grep -q ' kingres-upgrade-${version}.json\$' '${out1}/kingres-SHA256SUMS'"
+check "the manifest reads back against the sums" "${KINGRES_REL_TOOL}" manifest-verify --manifest "${out1}/kingres-upgrade-${version}.json" --sums "${out1}/kingres-SHA256SUMS"
+check "the manifest has the schema version (the highest migration), the internal version and the files of both majors" bash -c "grep -q '\"sysdb_version\": 47' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"internal_version\": \"1\"' '${out1}/kingres-upgrade-${version}.json' && grep -q 'kingres_${version}+pg19-1_amd64.deb' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"libssl3\"' '${out1}/kingres-upgrade-${version}.json'"
+check "the manifest says the preload list does not change (no earlier release to compare with: the script warns)" bash -c "grep -q '\"preload_changes\": false' '${out1}/kingres-upgrade-${version}.json'"
+check "the verifier accepts the manifest as a file of the release" "${KINGRES_REL_VERIFY}" release verify --sums "${out1}/kingres-SHA256SUMS" --note "${out1}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out1}/kingres-upgrade-${version}.json"
+check "the shipped key directory of the commit passes keys-check with the key that signed" "${KINGRES_REL_TOOL}" keys-check --dir "${repo}/kingres/packaging/release-keys" --key-file "${keyfile}"
 check "the verifier accepts the note and every file with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out1}/kingres-SHA256SUMS" --note "${out1}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out1}/pg18/kingres_${version}+pg18-1_amd64.deb" --binary "${out1}/pg19/kingres_${version}+pg19-1_amd64.deb"
 check "the verifier refuses a changed sums file" bash -c "cp '${out1}/kingres-SHA256SUMS' '${run}/tampered' && sed -i '1s/^./0/' '${run}/tampered' && ! '${KINGRES_REL_VERIFY}' release verify --sums '${run}/tampered' --note '${out1}/kingres-SHA256SUMS.note' --key '${pubkey}' >/dev/null"
 check "the notes carry the local date of the machine" grep -q "^Date $(date +%Y-%m-%d)\." "${out1}/RELEASE-NOTES.md"
@@ -597,7 +699,7 @@ note "release with images (stand-in docker)"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
 out2="${run}/release-img"
-release "${good_args[@]}" --out "${out2}" --revision 2 --date 2026-11-30
+release "${good_args[@]}" --out "${out2}" --revision 2 --date "${today}"
 check_eq "the run exits 0" 0 "${rc}"
 check "the image of each major is built first, its extension tree taken out of it, and the package built from that tree" bash -c "
   for m in 18 19; do
@@ -612,13 +714,13 @@ check "the revision 2 package exists" test -f "${out2}/pg18/kingres_${version}+p
 check "the revision 2 RPM of each major and target exists, next to the package" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-2.$d.x86_64.rpm" && test -f "$1/pg19/kingres-pg19-$2-2.$d.x86_64.rpm" || exit 1; done' _ "${out2}" "${version}"
 check "the RPM builder was called for every target with the commit of each branch, a work directory of its own and the revision" bash -c 'for d in el9 el10 fc45; do grep -q "rpm 18 2 $3 $4/work/pg18-rpm-$d $d" "$1" && grep -q "rpm 19 2 $5 $4/work/pg19-rpm-$d $d" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}" "" "${c18}" "${run}" "${c19}"
 check "what the RPM builder writes besides the package does not reach the release" bash -c "! ls '${out2}'/pg*/ | grep -q 'rpmlint.txt\|dependencies.txt\|^SHA256SUMS' && test ! -e '${out2}/pg18/SHA256SUMS'"
-check_eq "kingres-SHA256SUMS has ten lines (deb, three RPMs and image of each major)" 10 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
+check_eq "kingres-SHA256SUMS has eleven lines (deb, three RPMs and image of each major, and the upgrade manifest)" 11 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
 check "the sums name the RPMs of every target by their plain names" bash -c 'for d in el9 el10 fc45; do grep -q " kingres-pg18-$2-2.$d.x86_64.rpm$" "$1" && grep -q " kingres-pg19-$2-2.$d.x86_64.rpm$" "$1" || exit 1; done' _ "${out2}/kingres-SHA256SUMS" "${version}"
 for d in el9 el10 fc45; do check "the verifier accepts the ${d} RPM with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres-pg18-${version}-2.${d}.x86_64.rpm"; done
 check "the notes list the RPMs of every target, with what each is for" bash -c 'grep -q "kingres-pg19-$2-2.el9.x86_64.rpm. (RHEL 9 family" "$1" && grep -q "kingres-pg19-$2-2.el10.x86_64.rpm. (RHEL 10 family" "$1" && grep -q "kingres-pg19-$2-2.fc45.x86_64.rpm. (Fedora 45" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
-check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat2' && mkdir -p \"\$d\" && cp '${out2}'/pg*/* \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out2}/kingres-SHA256SUMS'"
+check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat2' && mkdir -p \"\$d\" && cp '${out2}'/pg*/* \"\$d\"/ && cp '${out2}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out2}/kingres-SHA256SUMS'"
 check "the verifier accepts an image file with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg19/kingres-${version}-pg19-image.tar.gz"
-check "the date given with --date is in the notes" grep -q "^Date 2026-11-30\." "${out2}/RELEASE-NOTES.md"
+check "the date given with --date is in the notes" grep -q "^Date ${today}." "${out2}/RELEASE-NOTES.md"
 check "the image of pg18 carries the major in its tag" grep -q "image ${c18} kingres:${version}-pg18" "${KINGRES_TEST_LOG}"
 check "the image of pg19 carries the major in its tag" grep -q "image ${c19} kingres:${version}-pg19" "${KINGRES_TEST_LOG}"
 check "the saved image is the image of that tag" bash -c "gzip -dc '${out2}/pg19/kingres-${version}-pg19-image.tar.gz' | grep -q 'kingres:${version}-pg19'"
@@ -633,8 +735,8 @@ out3="${run}/release-rpm"
 release "${good_args[@]}" --out "${out3}" --skip-images
 check_eq "the run exits 0" 0 "${rc}"
 check "the RPMs of every target, the package and no image exist" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-1.$d.x86_64.rpm" || exit 1; done; test -f "$1/pg19/kingres_$2+pg19-1_amd64.deb" && ! ls "$1"/pg*/*image* 2>/dev/null' _ "${out3}" "${version}"
-check_eq "kingres-SHA256SUMS has eight lines (deb and three RPMs of each major)" 8 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
-check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out3}/kingres-SHA256SUMS'"
+check_eq "kingres-SHA256SUMS has nine lines (deb and three RPMs of each major, and the upgrade manifest)" 9 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
+check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cp '${out3}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out3}/kingres-SHA256SUMS'"
 check "the notes say the images were not built, and not that the RPMs were not" bash -c "grep -q 'Container images: \*\*not built' '${out3}/RELEASE-NOTES.md' && ! grep -q 'RPMs: \*\*not built' '${out3}/RELEASE-NOTES.md'"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 
@@ -651,8 +753,8 @@ tg config user.email "no-at-sign"
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 release "${good_args[@]}" --out "${run}/o32" --dry-run
 if [ "${rc}" -ne 0 ] && has "no git committer identity"; then pass "refused: an e-mail without an @"; else fail "e-mail without at: rc ${rc}"; fi
 tg config user.email "release-test@example.invalid"
-release "${good_args[@]}" --out "${run}/o33" --dry-run --date 2020-01-01
-if [ "${rc}" -eq 0 ] && has "WARNING: the release date 2020-01-01 is not today"; then pass "a date that is not today is warned about"; else fail "date warning: rc ${rc}"; fi
+release "${good_args[@]}" --out "${run}/o33" --dry-run --date 2020-01-01 # the date guard refuses it (the heading has another date); the warning comes first
+if has "WARNING: the release date 2020-01-01 is not today"; then pass "a date that is not today is warned about"; else fail "date warning: rc ${rc}"; fi
 release "${good_args[@]}" --out "${run}/o34" --dry-run
 if ! has "WARNING: the release date"; then pass "no warning for the local date"; else fail "warning for today"; fi
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
@@ -671,6 +773,12 @@ chmod +x "${stubs}/verify-fail"
 KINGRES_REL_VERIFY="${stubs}/verify-fail" release "${good_args[@]}" --out "${run}/o36" --skip-images
 if [ "${rc}" -ne 0 ] && has "does not verify" && no_tags; then pass "refused: a note that does not verify, nothing tagged"; else fail "verify failure: rc ${rc}"; fi
 check "no sums and no note are left in the output after the failed verify" bash -c "test ! -e '${run}/o36/kingres-SHA256SUMS' && test ! -e '${run}/o36/kingres-SHA256SUMS.note'"
+# a key that signs the release must be in the key directory that the packages ship (a server that installs the release would not trust what signed it)
+other_key="${run}/other-release.key"
+"${KINGRES_REL_TOOL}" keygen --out "${other_key}" >/dev/null
+release "${good_args[@]}" --key-file "${other_key}" --out "${run}/o37" --skip-images
+if [ "${rc}" -ne 0 ] && has "that signs this release is not in" && has "does not pass keys-check" && no_tags; then pass "refused: a signing key that no package ships, nothing tagged"; else fail "signing key not shipped: rc ${rc}"; fi
+check "nothing is left in the output after the refused key" bash -c "test ! -e '${run}/o37/kingres-SHA256SUMS' && test -z \"\$(ls '${run}/o37' 2>/dev/null)\""
 
 
 
@@ -678,13 +786,13 @@ check "no sums and no note are left in the output after the failed verify" bash 
 note "an image labelled unpinned is refused"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
-KINGRES_TEST_UNPINNED_LABEL=true release "${good_args[@]}" --out "${run}/o-unpinned" --revision 3 --date 2026-11-30
+KINGRES_TEST_UNPINNED_LABEL=true release "${good_args[@]}" --out "${run}/o-unpinned" --revision 3 --date "${today}"
 if [ "${rc}" -ne 0 ] && has "org.kingres.extensions.unpinned=true"; then pass "refused: the image says its extensions are unpinned"; else fail "unpinned image accepted: rc ${rc}"; fi
 check "nothing was extracted from it, no package was built from it" bash -c "! grep -q '^extract\|^deb' '${KINGRES_TEST_LOG}'"
 check "no tag was made" bash -c "test -z \"\$(git -C '${repo}' tag -l 'kingres-0.1.0-pg*')\""
 # without images the package build stages nothing from an image
 rm -f "${KINGRES_TEST_LOG}"
-KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-noimg" --revision 3 --skip-images --skip-rpm --date 2026-11-30
+KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-noimg" --revision 3 --skip-images --skip-rpm --date "${today}"
 check_eq "the run without images exits 0" 0 "${rc}"
 check "without images the build gets no extension tree" bash -c "grep -q '^build ' '${KINGRES_TEST_LOG}' && ! grep -q 'prebuilt\|^extract' '${KINGRES_TEST_LOG}'"
 
@@ -692,13 +800,13 @@ check "without images the build gets no extension tree" bash -c "grep -q '^build
 note "the source archives of the bundled extensions"
 tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
-KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch" --revision 5 --skip-images --skip-rpm --date 2026-11-30
+KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch" --revision 5 --skip-images --skip-rpm --date "${today}"
 check_eq "the run that fetches the sources exits 0" 0 "${rc}"
 check "the first thing in the log is a fetch, for PostgreSQL 18 and then 19, before any build" bash -c "[ \"\$(grep -c '^fetch' '${KINGRES_TEST_LOG}')\" = 2 ] && [ \"\$(head -1 '${KINGRES_TEST_LOG}' | cut -c1-5)\" = fetch ] && [ \"\$(grep -n '^fetch' '${KINGRES_TEST_LOG}' | tail -1 | cut -d: -f1)\" -lt \"\$(grep -n '^build ' '${KINGRES_TEST_LOG}' | head -1 | cut -d: -f1)\" ]"
 check "each fetch names the extension folder of the commit and the major" bash -c "grep -q -- '--major 18' '${KINGRES_TEST_LOG}' && grep -q -- '--major 19' '${KINGRES_TEST_LOG}' && grep -q -- '--ext-root .*/kingres/extensions' '${KINGRES_TEST_LOG}'"
 rm -f "${KINGRES_TEST_LOG}"
 tg tag -d "kingres-${version}-pg18" "kingres-${version}-pg19" >/dev/null 2>&1 || true
-KINGRES_TEST_FETCH_FAIL=1 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch2" --revision 6 --skip-images --skip-rpm --date 2026-11-30
+KINGRES_TEST_FETCH_FAIL=1 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-fetch2" --revision 6 --skip-images --skip-rpm --date "${today}"
 if [ "${rc}" -ne 0 ] && has "could not be fetched" && has "offline"; then pass "refused: an archive cannot be fetched (the message of the fetch is shown)"; else fail "fetch failure: rc ${rc}"; fi
 check "nothing was built after the failed fetch" bash -c "! grep -q '^build \|^deb\|^image' '${KINGRES_TEST_LOG}'"
 check "no tag was made after the failed fetch" no_tags
@@ -757,4 +865,5 @@ miss="$("${ps}" missing "${reg2}" el10 18 || true)"
 check_eq "el10 has a set of vector only: pg_cron is named as missing" "pg_cron" "${miss}"
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
+
 summary

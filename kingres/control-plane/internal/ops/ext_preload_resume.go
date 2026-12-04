@@ -11,7 +11,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// ResumeTask is resumeTask (contract 0.37.0): a paused preload.update task goes on from the step where it paused. The preload task pauses
+// ResumeTask is resumeTask (contract 0.37.0; 0.41.0 adds wal.move): a paused preload.update task goes on from the step where it paused. The preload task pauses
 // for a failover or an instance task that is unfinished, for a standby copy that outlasts the wait of the read back, and for an instance that an operator stopped
 // or whose server is being stopped; every step of it is idempotent, so it simply runs again. Other kinds are not resumable by this call (a rebalance or a drain
 // has its own request; a database import goes on when its request is repeated).
@@ -24,8 +24,11 @@ func (o *Ops) ResumeTask(ctx context.Context, id int64) (task.Task, error) {
 	if err != nil {
 		return task.Task{}, err
 	}
+	if t.Kind == KindWalMove {
+		return o.resumeWalMove(ctx, t)
+	}
 	if t.Kind != KindPreloadUpdate {
-		return task.Task{}, problem.New(problem.UnsupportedOp, "Only a paused change of the preload list can be resumed with this request.")
+		return task.Task{}, problem.New(problem.UnsupportedOp, "Only a paused change of the preload list or a paused move of the WAL can be resumed with this request.")
 	}
 	if t.State != task.Paused {
 		return task.Task{}, problem.New(problem.OperationInProgress, "The task is not paused.")

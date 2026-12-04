@@ -59,7 +59,7 @@ type failoverDeps struct {
 // the peer client, the extension's functions and the records of the leader.
 func newFailover(svc *cluster.Service, o *ops.Ops, m *membership.Manager, stby *standbyParts, reg *ha.Registry, calls *callTable, self string, fh *fault.Hook,
 	dataDir string, log *slog.Logger, auditFn func(context.Context, audit.Event), fd *failoverDeps) *failover.Service {
-	cat := &foCatalog{svc: svc, log: log}
+	cat := &foCatalog{svc: svc, log: log, fh: fh}
 	pl := &foPlanner{svc: svc, self: self, reg: reg, stby: stby, cat: cat, log: log, audit: auditFn, calls: calls, client: m.Client}
 	peers := &foPeers{self: self, calls: calls, client: m.Client}
 	r := &failover.Runner{Peers: peers, Cat: cat, Plan: pl, Log: log, Inject: fh.FailoverInjection,
@@ -249,6 +249,7 @@ func (p *foPeers) Repoint(ctx context.Context, server string, r failover.Repoint
 type foCatalog struct {
 	svc *cluster.Service
 	log *slog.Logger
+	fh  *fault.Hook // tests only: nil without the setting fault-dir
 }
 
 // Deadlines of the control calls, named. The README of the extension bounds a call by its
@@ -355,6 +356,11 @@ func sqlErr(err error) error {
 }
 
 func (c *foCatalog) PromoteNode(ctx context.Context, db string, id int32) (failover.PromoteResult, error) {
+	// A test (ADR 0061): kingres.promote_node cannot connect to a node, as during an outage of the name service. The answer is the one of the extension
+	// (SQLSTATE class 08), which the loop of RunPromoteNode waits for until its WaitBound ends.
+	if c.fh.FailoverInjection("promote:nodeconnect") == "connect" {
+		return failover.PromoteResult{}, &failover.SQLError{Code: "08006", Text: fmt.Sprintf("could not connect to node %d (injected by a test)", id)}
+	}
 	conn, err := c.session(ctx, db)
 	if err != nil {
 		return failover.PromoteResult{}, sqlErr(err)
@@ -535,10 +541,7 @@ func (p *foPlanner) Facts(ctx context.Context, group int32) (failover.GroupFacts
 			f.PrimaryPlanned = planned
 			// The age that counts is the age of the last check at the moment the primary was last heard, not now: a failover
 			// takes longer than the check's validity, and the check stops when the primary's server stops answering.
-			f.LastKnownAge = time.Since(seen)
-			if primary != "" {
-				f.LastKnownAge = p.unobservedAge(ctx, primary, f.LastKnownAge)
-			}
+			f.LastKnownAge = p.checkAge(ctx, primary, seen)
 			if lsn != nil {
 				f.LastKnownLsn = *lsn
 			}
@@ -1331,44 +1334,46 @@ func dbOrSystem(db string) string {
 	return db
 }
 
-// unobservedAge corrects the age of the last check of a group for a primary's server that this leader did not hear (F3-03,
-// failover.UnobservedAge): the silences are asked of the other members, because the silence of the leader alone says
-// nothing about the server.
-func (p *foPlanner) unobservedAge(ctx context.Context, primary string, plain time.Duration) time.Duration {
-	if primary == p.self {
-		return plain
+// checkAge is the age of the last check of a group (seen) for the verdict, corrected for a primary's server that this leader did not hear
+// (F3-03, failover.UnobservedAge; decided by the owner on 2026-12-02). The silences are asked of the other members, in parallel under one
+// deadline, because the silence of the leader alone says nothing about the server. The age is taken after the answers are in, so that the
+// time the questions took is in it: an age taken before them would be understated by it, and the guard would be less strict.
+func (p *foPlanner) checkAge(ctx context.Context, primary string, seen time.Time) time.Duration {
+	if primary == "" || primary == p.self {
+		return time.Since(seen)
 	}
 	members, err := p.Members(ctx)
 	if err != nil {
-		return plain
+		return time.Since(seen)
 	}
 	var silences []time.Duration
 	if s, ok := p.reg.Liveness().Silence(primary); ok {
 		silences = append(silences, s)
 	}
+	var others []string
 	for _, m := range members {
-		if m == p.self || m == primary {
-			continue
+		if m != p.self && m != primary {
+			others = append(others, m)
 		}
-		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	}
+	silences = append(silences, failover.GatherSilences(ctx, others, 5*time.Second, func(cctx context.Context, m string) (time.Duration, bool) {
 		var ans LivenessAnswer
-		err := p.client.Do(cctx, m, "GET", "/liveness", nil, &ans)
-		cancel()
-		if err != nil {
-			continue
+		if err := p.client.Do(cctx, m, "GET", "/liveness", nil, &ans); err != nil {
+			return 0, false
 		}
 		for _, lp := range ans.Peers {
 			if lp.Server == primary && lp.SilenceMs != nil {
-				silences = append(silences, time.Duration(*lp.SilenceMs)*time.Millisecond)
+				return time.Duration(*lp.SilenceMs) * time.Millisecond, true
 			}
 		}
-	}
+		return 0, false
+	})...)
 	peers := &foPeers{self: p.self, calls: p.calls, client: p.client}
 	ls, err := peers.LeaseSettings(ctx, p.self)
 	if err != nil {
-		return plain
+		return time.Since(seen)
 	}
-	return failover.UnobservedAge(plain, silences, len(members), time.Duration(ls.DurationMs)*time.Millisecond, time.Duration(ls.MarginMs)*time.Millisecond)
+	return failover.UnobservedAge(time.Since(seen), silences, len(members), time.Duration(ls.DurationMs)*time.Millisecond, time.Duration(ls.MarginMs)*time.Millisecond)
 }
 
 // What the promote call does for an instance, from its state and its role file.

@@ -66,6 +66,9 @@ func (o *Ops) ExecuteQuery(ctx context.Context, actor string, req api.QueryReque
 	if len(errs) > 0 {
 		return api.QueryResult{}, problem.Validation("The query request is invalid.", errs...)
 	}
+	if err := refuseServerFiles(req.SQL); err != nil {
+		return api.QueryResult{}, err
+	}
 	if o.Roles == nil {
 		return api.QueryResult{}, problem.New(problem.UnsupportedOp, "This server cannot act as the signed-in role (no managed instance).")
 	}

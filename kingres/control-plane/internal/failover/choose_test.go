@@ -90,6 +90,12 @@ func TestVerdicts(t *testing.T) {
 		{"the target is the best", two, "a", goodFacts, VerdictNone},
 		{"a ready standby cannot be read", append([]Candidate{{StandbyID: 3, Server: "c"}}, two...), "", goodFacts, VerdictUnknown},
 		{"the target is not a candidate", two, "zzz", goodFacts, VerdictUnknown},
+		{"the check is exactly as old as MaxCheckAge", two, "", GroupFacts{SyncStreaming: true, LastKnownAge: MaxCheckAge}, VerdictNone},
+		{"the check is a second older than MaxCheckAge", two, "", GroupFacts{SyncStreaming: true, LastKnownAge: MaxCheckAge + time.Second}, VerdictPossible},
+		{"the age is negative", two, "", GroupFacts{SyncStreaming: true, LastKnownAge: -time.Second}, VerdictPossible},
+		{"an unreadable standby and a group without a streaming standby: unknown wins", append([]Candidate{{StandbyID: 3, Server: "c"}}, two...), "", GroupFacts{LastKnownAge: time.Second}, VerdictUnknown},
+		{"the target is behind and the group did not stream", two, "b", GroupFacts{LastKnownAge: time.Second}, VerdictPossible},
+		{"an async database and a stale check", two, "", GroupFacts{SyncStreaming: true, LastKnownAge: time.Minute, AsyncDatabases: []string{"shop"}}, VerdictPossible},
 	} {
 		ch := Choose(ChooseInput{Candidates: tc.cands, Target: tc.target, Facts: tc.facts})
 		if ch.Verdict != tc.want {

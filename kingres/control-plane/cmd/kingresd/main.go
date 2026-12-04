@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -36,6 +38,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/httpapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
@@ -48,10 +51,13 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/rebalance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sdnotify"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walserver"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/webui"
 )
 
@@ -107,6 +113,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	// the version that this server reports: the one of the build, and in the build of the cluster tests the one that a test gives it to stand for a server that was upgraded
+	version := effectiveVersion(version, cfg)
 	if rh.requested {
 		var lvl slog.LevelVar
 		lvl.Set(cfg.SlogLevel())
@@ -125,6 +133,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	logLevel.Set(cfg.SlogLevel())
 	log := newLogger(cfg, stderr, &logLevel)
 	log.Info("starting kingresd", "version", version, "config", cfg)
+	if w := ephemeralWarning(ephemeralRangeFile, ephemeralReservedFS, configPortSpans(&cfg)); w != "" {
+		log.Warn(w)
+	}
 
 	hostname, err := os.Hostname()
 	if err != nil {
@@ -196,8 +207,44 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if m := svc.Manager(); m != nil {
 		m.SetStopTimeoutHook(faultHook.InstanceStopTimeout) // inert unless a fault file sets it (tests)
 	}
+	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.1): one directory outside every instance directory, the standby copy and the backup of
+	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
+	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
+	secrets, serr := secretstore.Open(filepath.Join(cfg.DataDir, "secrets"))
+	if serr != nil {
+		log.Error("the store of the secrets could not be opened; stored bind passwords are not available on this server", "error", serr.Error())
+	} else if err := secrets.RemoveStaleTemps(); err != nil {
+		log.Warn("stale temp files of the secret store were not removed", "error", err.Error())
+	}
+	var secretOps atomic.Pointer[ops.Ops]
+	if m := svc.Manager(); m != nil {
+		facts := hostFactsOf(cfg)
+		m.SetRenderPolicy(func(ref string) (string, string, error) {
+			if secrets == nil {
+				return "", "", errors.New("no secret store")
+			}
+			_, tuple, pw, err := secrets.Active(ref)
+			if err != nil {
+				return "", "", err
+			}
+			return tuple, pw.Reveal(), nil
+		}, func() bool {
+			if o := secretOps.Load(); o != nil {
+				return o.LdapVerified()
+			}
+			return facts().LdapTLS.Verified
+		})
+	}
 	svc.SetExtensionSkippedHandler(raiseExtensionSkipped(serviceAlertSys(svc), serverHost, log))
 	svc.SetExtensionAppliedHandler(clearExtensionSkipped(serviceAlertSys(svc), serverHost, log))
+	// The WAL root of this server (phase 20): the server side of its internal calls, the local recovery of an interrupted move, and the token an instance under a
+	// move must carry when it starts.
+	var walSrv *walserver.Server
+	walAud := &walAudit{host: serverHost}
+	if svc.Enabled() {
+		walSrv = newWalServer(svc, serverHost, log, faultHook)
+		svc.Manager().SetWalMoveHook(walSrv.Expect)
+	}
 	if svc.Enabled() {
 		// An instance that fenced itself (its group lease was lost) is not started as a
 		// primary again until the lease manager holds a lease (package lease).
@@ -292,6 +339,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	authn.Log = log
 	if svc.Enabled() {
 		authn.SetVerifierSource(svc.RoleVerifier)
 	}
@@ -324,13 +372,23 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		// Local is set whether or not the internal API is on: the steps of a task that run on this server (the preload change, the restart of an
 		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
 		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
+		opsSvc.Audit = auditFn(sink, log)
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
+		opsSvc.HostFacts = hostFactsOf(cfg)
+		opsSvc.SecretStore = secrets
+		secretOps.Store(opsSvc)
+		opsSvc.ActorAudit = func(ctx context.Context, actor, action string, details map[string]any) {
+			auditFn(sink, log)(ctx, audit.Event{Actor: actor, Source: "rest", Action: action, ResourceType: "extension", Outcome: audit.OutcomeSuccess, Details: details})
+		}
+		opsSvc.SystemAudit = func(ctx context.Context, action string, details map[string]any) {
+			auditFn(sink, log)(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "server", Outcome: audit.OutcomeSuccess, Details: details})
+		}
 		opsSvc.ExtRegistry, opsSvc.ExtTestHook = testRegistry(log)
 	}
 	deps := httpapi.Deps{
 		Logger: log, Store: pg, Setup: node, Sessions: sessions, Authenticator: checkedAuthn, Audit: sink,
 		Web: web, Version: version, Commit: commit, Hostname: hostname, ListenAddr: cfg.Listen,
-		LoopbackOnly: !cfg.AllowRemoteSetup, SetupService: svc, DataDir: cfg.DataDir, Ops: opsSvc, Started: started, Metrics: ring, MetricsToken: cfg.MetricsToken,
+		LoopbackOnly: !cfg.AllowRemoteSetup, TrustedProxies: cfg.TrustedProxies, SetupService: svc, DataDir: cfg.DataDir, Ops: opsSvc, Started: started, Metrics: ring, MetricsToken: cfg.MetricsToken,
 		LogDir: svc.LogDir, MaxBodyBytes: cfg.MaxBodyBytes,
 		RequestTimeout: cfg.RequestTimeout, LoginRateLimit: cfg.LoginRateLimit,
 		LoginRateWindow: cfg.LoginRateWindow, SessionTTL: cfg.SessionTTL, TLS: cfg.TLSCertFile != "",
@@ -342,8 +400,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.ExtraMetrics = partitionMetrics(opsSvc)
 	}
 	if svc.Enabled() {
-		deps.LocalSettings, err = localsettings.New(localsettings.Options{
-			DataDir: cfg.DataDir, Instances: svc.Manager(), InstanceID: cluster.NodeID, PGPort: cfg.PGPort, Level: &logLevel, Log: log})
+		lso := localsettings.Options{
+			DataDir: cfg.DataDir, Instances: svc.Manager(), InstanceID: cluster.NodeID, PGPort: cfg.PGPort, Level: &logLevel, Log: log}
+		if opsSvc != nil {
+			// The profile change of this server (phase 20): its instances, and the bounds of the calculator read from the system database.
+			lso.Memory = localMemory{svc: svc}
+			lso.Bounds = func(ctx context.Context, profileChange bool) (instance.CalcParams, error) {
+				return opsSvc.WarmupMemoryBounds(ctx, serverHost, profileChange)
+			}
+		}
+		deps.LocalSettings, err = localsettings.New(lso)
 		if err != nil {
 			return err
 		}
@@ -376,7 +442,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		opsSvc.Recorder = opsSvc.NewPeerRecorder(func(ctx context.Context) (string, bool, error) {
 			return lastLeader.resolve(ctx, leaders, serverHost)
 		}, pc)
-		members = &membership.Manager{Svc: svc, Ops: opsSvc, Peers: peerDir, Client: peerclient.New(peerclient.Config{Self: serverHost, PKIDir: svc.PKIDir(), Peers: peerDir, Revoked: svc.RevokedSerials, Timeout: 10 * time.Minute, Fault: faultHook}), Leaders: leaders, Self: serverHost, Version: version, Log: log, GatherSigner: gatherSigner, Fault: faultHook,
+		members = &membership.Manager{Svc: svc, Ops: opsSvc, Peers: peerDir, Client: peerclient.New(peerclient.Config{Self: serverHost, PKIDir: svc.PKIDir(), Peers: peerDir, Revoked: svc.RevokedSerials, Timeout: 10 * time.Minute, Fault: faultHook,
+			Lost: func(id string) bool { return haReg.Liveness().State(id) == ha.PeerDead }}), Leaders: leaders, Self: serverHost, Version: version, Log: log, GatherSigner: gatherSigner, Fault: faultHook,
 			SelfPeer: peers.Peer{ServerID: serverHost, InternalAddr: net.JoinHostPort(serverHost, iport)},
 			Audit: func(ctx context.Context, ev audit.Event) {
 				if _, err := sink.Append(ctx, ev); err != nil {
@@ -384,12 +451,26 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				}
 			}}
 		receiver = &membership.Receiver{M: members, Authn: joinAuthn, VerifyToken: svc.VerifyToken}
+		warmSrv := &local.Server{Instances: warmupInstances{svc: svc}, Memory: warmupMemory{svc: svc}, DataDir: func(id int) (string, error) { return svc.Manager().DataDir(id) }}
+		members.Warmup = warmSrv
+		if walSrv != nil {
+			members.Wal = walSrv
+			opsSvc.Wal = walRemote{self: serverHost, local: walSrv, members: members}
+			walAud.emit = members.Audit
+		}
+		wi := warmupInstaller{self: serverHost, local: warmSrv, members: members}
+		opsSvc.WarmInstaller, opsSvc.WarmInspector, opsSvc.WarmSlicer, opsSvc.WarmMemory, opsSvc.WarmAutoPrewarm = wi, wi, wi, wi, wi
 		members.OnCertificateInstalled = func() { pc.ForgetAll(); members.Client.ForgetAll(); certHooks.run() }
 		opsSvc.Fanout, opsSvc.InstanceOwner = members, members.InstanceBelongsTo
 		opsSvc.Remote = members
 		stby, err = newStandbyParts(cfg, svc, serverHost, log, members.Audit, members, opsSvc, haReg)
 		if err != nil {
 			return fmt.Errorf("preparing the standbys: %w", err)
+		}
+		opsSvc.Host = hostRemote{self: serverHost, svc: svc, client: members.Client}
+		haCalls.Register(callHostReport, func(ctx context.Context, _ string, _ []byte) (any, error) { return localHostReport(ctx, svc), nil })
+		if walSrv != nil && stby != nil {
+			opsSvc.WalSync = walMoveSync{self: serverHost, agent: stby.agent, client: members.Client}
 		}
 		deps.Members = members
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout
@@ -437,6 +518,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts
 	if opsSvc != nil && svc.Enabled() {
+		opsSvc.WarmTopology = warmTopology(pg)
 		lgs, err = newLedgerParts(cfg, svc, serverHost, log, members, opsSvc, leaders, auditFn(sink, log), haCalls, faultHook)
 		if err != nil {
 			return fmt.Errorf("preparing the signing keys of the ledger: %w", err)
@@ -454,6 +536,15 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			if err := lgs.sched.Add(avs.schedulerJob(svc)); err != nil {
 				return fmt.Errorf("preparing the keeper of atomic visibility: %w", err)
 			}
+		}
+	}
+	// The upgrade of the cluster from the console (phase 19): the service, the backend of the two task kinds and the internal calls of the leader to the helpers. A server without the
+	// internal API, or without Unix sockets, keeps the backend that says it is not built.
+	var upg *upgradeParts
+	if opsSvc != nil && svc.Enabled() {
+		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
+			deps.Upgrade = upg.svc
+			opsSvc.UpgradeCluster, opsSvc.UpgradeFetch = upg.cluster, upg.fetch
 		}
 	}
 	deps.LeaderTrusted = leaderTrusted(haReg, lastLeader, serverHost, cfg.HA.LeaderLossBound)
@@ -499,6 +590,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				return
 			}
 			engSwap = newSwapDB(pool, dsn)
+			if upg != nil {
+				upg.db.set(engSwap)
+			}
 			var eng *task.Engine
 			defs := opsSvc.Definitions()
 			defs = append(defs, opsSvc.InstanceDefinitions()...)
@@ -532,7 +626,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			opsSvc.SetEngine(eng)
 			run := &monitor.Runner{Src: monSource{svc}, Ring: ring, Host: serverHost, Leases: func() []ha.LeaseInfo { return haReg.Leases().Info() }, DataDir: filepath.Join(cfg.DataDir, "instances"), Log: log, System: "kingres_system",
 				Interval: cfg.MonitorInterval, LedgerPendingMaxAge: cfg.LedgerPendingMaxAge, RenewFraction: cfg.CertificateRenewFraction,
-				Probes: append(probesOf(stby), transferProbe(opsSvc, serverHost)), Extra: transferMetrics(opsSvc),
+				Probes: append(append(probesOf(stby), transferProbe(opsSvc, serverHost)), walProbes(walSrv, opsSvc, serverHost)...), Extra: transferMetrics(opsSvc),
 				Cert: svc.ServerCertificate, CA: func() *x509.Certificate {
 					if ca, err := svc.CA(); err == nil {
 						return ca.Cert()
@@ -541,6 +635,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				}}
 			wg.Add(1)
 			go func() { defer wg.Done(); run.Run(bgCtx) }()
+			if opsSvc != nil {
+				// every server, not only the leader: the reconcile of the sealed store and the 60-second re-check of the LDAP TLS setting (phase 16)
+				wg.Add(1)
+				go func() { defer wg.Done(); opsSvc.RunSecretLoops(bgCtx, 30*time.Second, 60*time.Second) }()
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -550,6 +649,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			if lgs != nil {
 				wg.Add(1)
 				go func() { defer wg.Done(); lgs.run(bgCtx) }()
+			}
+			if upg != nil {
+				wg.Add(1)
+				go func() { defer wg.Done(); upg.run(bgCtx) }()
 			}
 			if rbs != nil {
 				// the automatic rebalance (off unless the cluster setting is on); it does nothing on a server that is not the leader
@@ -563,6 +666,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				auto := newAutoFailover(foDeps.mf, fos, rbs, leaders, serverHost, cfg.HA.FailureTimeout, log)
 				wg.Add(1)
 				go func() { defer wg.Done(); auto.Run(bgCtx) }()
+				pr := newPauseRetry(foDeps.mf, fos, leaders, serverHost, log)
+				wg.Add(1)
+				go func() { defer wg.Done(); pr.Run(bgCtx) }()
 				mm := newMapMonitor(foDeps.mf, cfg.HA.FailureTimeout)
 				wg.Add(1)
 				go func() { defer wg.Done(); mm.Run(bgCtx) }()
@@ -573,6 +679,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		})
 		return err
 	}
+	// K21-C3: where kingresd runs on Kubernetes the addresses of the trusted peers are
+	// looked up again, once before the instances start and then at an interval; a peer
+	// that restarted asks for a pass at once (POST /peers/refresh).
+	peerRefresh := make(chan struct{}, 1)
 	svc.OnDSN(func(d string) error {
 		if err := startEngine(d); err != nil {
 			return err
@@ -596,10 +706,34 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			return fmt.Errorf("resetting the role mapping: %w", err)
 		}
 	}
+	if walSrv != nil {
+		// The local recovery of an interrupted move of the WAL, before any instance is started: with no leader, no task and no system database.
+		walAud.add(walSrv.RecoverAll(bgCtx))
+		wg.Add(1)
+		go func() { defer wg.Done(); runWalSweep(bgCtx, walSrv, walAud) }()
+	}
+	if every := cfg.PeerRefreshInterval(); every > 0 {
+		rctx, rcancel := context.WithTimeout(bgCtx, 30*time.Second)
+		if n, err := svc.RefreshPeerAddresses(rctx); err != nil {
+			log.Warn("refreshing the addresses of the peers before the start", "error", err)
+		} else if n > 0 {
+			log.Info("the addresses of peers changed while this server was down", "peers", n)
+		}
+		rcancel()
+		wg.Add(1)
+		go func() { defer wg.Done(); svc.RunPeerRefresh(bgCtx, every, peerRefresh, log) }()
+	}
 	if err := svc.Resume(bgCtx); err != nil {
 		cancelBG()
 		wg.Wait()
 		return err
+	}
+	if cfg.PeerRefreshInterval() > 0 && members != nil {
+		// Tell the peers that this server is up, so that a rebuilt pod is refused for the time of one
+		// lookup and not for an interval plus the cache of the DNS (the peers that do not know the
+		// route answer 404 and are left to their interval).
+		wg.Add(1)
+		go func() { defer wg.Done(); notifyPeers(bgCtx, svc, members, serverHost, log) }()
 	}
 	if members != nil {
 		members.ResumeLeave() // a leave that was under way when kingresd stopped
@@ -659,8 +793,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			serveInternal(bgCtx, internalDeps{addr: cfg.InternalListen, svc: svc, node: node, ring: ring, log: log, started: started,
-				serverHost: serverHost, version: version, dataDir: cfg.DataDir, keys: authn, signer: gatherSigner, leaders: leaders, ops: opsSvc, lastLeader: lastLeader, members: members, calls: haCalls, fault: faultHook, fence: fenceMem, forward: func(ctx context.Context, peer string, fr internalapi.ForwardRequest) (internalapi.ForwardResponse, error) {
+			serveInternal(bgCtx, internalDeps{addr: cfg.InternalListen, refreshPeers: func() {
+				select {
+				case peerRefresh <- struct{}{}:
+				default:
+				}
+			}, svc: svc, node: node, ring: ring, log: log, started: started,
+				serverHost: serverHost, version: version, dataDir: cfg.DataDir, keys: authn, signer: gatherSigner, leaders: leaders, ops: opsSvc, lastLeader: lastLeader, members: members, calls: haCalls, upgradeReceive: upgradeReceiveOf(upg), fault: faultHook, fence: fenceMem, forward: func(ctx context.Context, peer string, fr internalapi.ForwardRequest) (internalapi.ForwardResponse, error) {
 					// A forwarding server must be a member of the cluster (CP-07); its certificate was
 					// already checked against the CA and the revocation list by the internal API.
 					if _, ok := peerDir.Get(peer); !ok {
@@ -702,7 +841,22 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	go func() {
 		var err error
 		if cfg.TLSCertFile != "" {
-			err = srv.ServeTLS(ln, cfg.TLSCertFile, cfg.TLSKeyFile)
+			// K21-C7: a renewed certificate (a Kubernetes Secret that changed) is served
+			// without a restart; the files are looked at once a minute.
+			rel, rerr := certreload.New(cfg.TLSCertFile, cfg.TLSKeyFile)
+			if rerr != nil {
+				serveErr <- rerr
+				return
+			}
+			rel.OnReload = func(e error) {
+				if e != nil {
+					log.Error("the TLS certificate of the REST port", "error", e)
+					return
+				}
+				log.Info("the TLS certificate of the REST port was renewed without a restart")
+			}
+			srv.TLSConfig = rel.Config()
+			err = srv.ServeTLS(ln, "", "")
 		} else {
 			err = srv.Serve(ln)
 		}

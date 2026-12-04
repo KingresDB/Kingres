@@ -32,7 +32,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | Thing | Taken on `kingres-18` | Held as a placeholder on another branch | Consequence |
 |---|---|---|---|
 | Migration of the system database | `0001` to `0018`, `0030` to `0036`, `0040` to `0046` (`0046_preload_task_exclusion.sql` is the last) | `p18-anchors`: `0070_ledger_checks.sql`; `p8-cp`: `0060_atomic_visibility.sql`; `p8-ledger-int` (the merged ledger line): `0980_p8_ledger_witness.sql` and `0981_p8_ledger_notary.sql`; `p8-cp-int` (atomic visibility): `0982_p8_atomic_visibility.sql`, so the two phase 8 lines no longer share a number (the older branches `p8-ledger`, `p8-notary` and `p8l-*` still hold `0046_ledger_witness.sql`) | `0046` is taken, so the phase 8 file must be renamed before its merge. `0070` and `0060` are placeholders and are renamed at merge (phase 18 task 1 takes `0047`) |
-| Contract revision (`openapi.yaml` `info.version`) | 0.35.0 | `p18-anchors`: 0.37.0 (placeholder); `p19-upgrade` design: 0.38.0 (placeholder); `p8-cp`: 0.36.0; `p8-ledger`: 0.35.0; `p8-ledger-int` (the merged ledger line): 0.80.0 (a placeholder no other branch holds); `p8-cp-int` (atomic visibility) and `p8-int` (both phase 8 lines merged): 0.81.0 (placeholders) | 0.35.0 is taken; phase 18 task 1 takes 0.36.0; no other branch keeps its number |
+| Contract revision (`openapi.yaml` `info.version`) | 0.35.0 | `p18-anchors`: 0.37.0 (placeholder); `p19-upgrade`: 0.39.0 (taken at its landing: 0.38.0 went to `ext-descriptions`); `p8-cp`: 0.36.0; `p8-ledger`: 0.35.0; `p8-ledger-int` (the merged ledger line): 0.80.0 (a placeholder no other branch holds); `p8-cp-int` (atomic visibility) and `p8-int` (both phase 8 lines merged): 0.81.0 (placeholders) | 0.35.0 is taken; phase 18 task 1 takes 0.36.0; no other branch keeps its number |
 | Exclusion codes (SQLSTATE) | `KX001` to `KX009` | the `p19-upgrade` design names `KX010` and `KX011` | The placeholders `KX-P<phase>-<letter>` of phases 20, 22, 23, 24 are not valid SQLSTATEs (five characters); the real codes are in 2.3 |
 | `kingres_shard` version | 0.10 (`kingres_shard.control`) | phase 8 designs name **0.11** (gate "every node reports 0.11") | the owner decided (R-INT-1, 2026-11-30) that phase 8 **gives the numbers up**: versions are taken in merge order, phase 23 takes 0.11, phase 8 takes the next at its own merge (section 2.3); until then `p8-cp-int` holds the placeholder **0.90** (`kingres_shard--0.10--0.90.sql`, `kingres_shard--0.90.sql`), renamed at the landing |
 | `kingres_ledger` version | 0.3 | phase 8 designs name **0.4** (multi-node ledger) | no new version in 0.4.0 (phase 23's ledger function is not built there, R-P23-2); phase 8 takes the next free at its own merge |
@@ -47,14 +47,17 @@ What is not in this plan: the content of any phase (its own design), the owner's
 |---|---|---|---|
 | 0.2.1 | 1 | 0.36.0 | 18 task 1 |
 | 0.2.1 | 2 | 0.37.0 | `preload-standby`: the instances of the preload list (`PreloadInstanceState`) and `resumeTask` (taken at the landing of that branch; the numbers of 0.3.0 and 0.4.0 below are one higher than before) |
-| 0.3.0 | 1 | 0.38.0 | 19 (its operations and the fields `awaitingServer`, `packaging`, `driver`, `approvedBy` that phase 21 asks for) |
-| 0.3.0 | 2 | 0.39.0 | 21 (additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
-| 0.3.0 | 3 | 0.40.0 | 20 |
-| 0.3.0 | 4 | 0.41.0 | 16 |
+| 0.3.0 | 1 | 0.39.0 | 19 (its 20 operations; the fields `awaitingServer`, `packaging`, `driver`, `approvedBy` that phase 21 asks for belong to the container variant G0, which is not built in 0.3.0) |
+| 0.3.0 | 2 | none (as built: phase 21 changes no contract; 0.39.0 went to phase 19) | 21 (planned, not built: additive fields: `memory.limitBytes`, `memory.source`, `cpu.limitCores`, `orchestrator`) |
+| 0.3.0 | 3 | 0.40.0 (renumbered on 2026-12-03: phase 16 lands before phase 20) | 16 |
+| 0.3.0 | 4 | 0.41.0 (renumbered on 2026-12-03, was 0.40.0) | 20 |
+| 0.3.0 | 5 | 0.38.0 (taken by landing first; p19 renumbers its own) | `ext-descriptions`: the fields `description` and `extensionConflicts` of the extension catalogue (additive, no operation; taken on 2026-12-02 as the next free number, because 0.42.0 to 0.44.0 are held for release 0.4.0; the numbers are taken in merge order, so at the merge it takes the next free entry of the block and the table is edited, rule 2.1.2) |
 | 0.4.0 | 1 | 0.42.0 | 22 |
 | 0.4.0 | 2 | 0.43.0 | 23 |
 | 0.4.0 | 3 | 0.44.0 | 24 |
 | 0.4.0 | | none | 17 (it changes no contract) |
+
+**Landing order of 0.3.0 (decided 2026-12-03):** phase 19, `ext-descriptions`, phase 16, phase 21, phase 20; so phase 16 is contract 0.40.0 and phase 20 is 0.41.0.
 
 **Migrations of the system database.** Each phase adds the files named; its exclusion rules are a function and a trigger of their own.
 
@@ -62,7 +65,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 |---|---|---|---|
 | 0.2.1 | 0047 | `0070_ledger_checks.sql` renamed | 18 task 1 |
 | 0.3.0 | 0048 (and the next if it needs two) | its state record, runs, keys, `cluster_upgrade_state` and its trigger | 19 |
-| 0.3.0 | next free (expected 0049) | `NNNN_20_warmup` (warm tables, runs, policy, `task_exclusion_warmup` and its trigger) | 20 |
+| 0.3.0 | 0049 | `0049_warmup.sql` (warm tables, runs, policy, `task_exclusion_warmup` and its trigger) | 20 |
 | 0.3.0 | none | phase 16 (the package state and the alerts are computed; the secrets are sealed files, not rows), phase 21 (no migration) | 16, 21 |
 | 0.4.0 | next free (expected 0050) | `NNNN_p22_backup` | 22 |
 | 0.4.0 | next free (expected 0051) | `NNNN_p22_backup_exclusion` | 22 |
@@ -181,7 +184,7 @@ Increment 9b of phase 16 ships in 0.3.0 (the owner accepted the stored bind pass
 ### 3.7 Packaging order
 
 1. **Phase 19's helper** (exists on its branch; takes a set, ADR 0046).
-2. **Phase 16's packages** (five packages per platform, the two images per major) after the helper takes a set; increments 1, 2, 4, 6, 9b (code and unit tests), 10 do not wait.
+2. **Phase 16's builds** (scope of 0.3.0 decided on 2026-12-03: the minimal one): GSSAPI, LDAP and PAM on in the main build of every package and image (one package, no split, so it no longer waits for the helper of phase 19 to take a set), the new runtime dependencies and the tests of them. The split into five packages, `kingres-dev`, PL/Python, PL/Perl, JIT, the RPM extension packages and the G1 measurement move to a later release. Increments 4, 6, 9b and 10 (code and unit tests) do not wait.
 3. **Phase 20's unit lines** (`ExecStartPre=+` of `systemd-tmpfiles`, `RequiresMountsFor=/var/lib/kingres/wal`, `/usr/lib/tmpfiles.d/kingres-wal.conf`, the root script for huge pages) go into phase 16's main package; they are on every server of 0.3.0 and give the service no new access.
 4. **Phase 21's images and charts** (`Dockerfile`, `release.sh`, `build-charts.sh`) after phase 16's two image tags exist (`image.variant`), because the chart selects `plain` or `full`.
 5. **Phase 22's helper `kingres-backup`** (0.4.0) is a file of the main package and of both images; it changes no line of the unit.
@@ -329,7 +332,7 @@ The four phases run in parallel; the points where one waits are marked.
    - Phase 19: the measurement of the pause of writes and of the stall of the neighbour group (its sections 10 and 11), and the helper container tests on Debian 12 and 13 and `el9`, `el10`, `fc44`, `fc45` on both majors; the helper exists. **G2.**
    - Phase 20: W-M1 (the WAL root writable inside the unit's mount namespace under `ProtectSystem=strict`, mounted before and after the start of the service, on Debian and RPM), T-W9 (SELinux rules read), T-P3, T-P4, T-P7 (warm-up facts), and for M25 the trial T-A7; the measurements E1 to E11 come after the keeper (step 14 of its design). **G3.**
    - Phase 21: spikes S1, S2, S5, S8 and test T8 on kind with hand-written manifests (its step 2). **G4.**
-2. **Small changes that everyone needs, first.** Phase 21's C1 (setup commands in `kingres-cli`, and `coverage.go`'s reason) before any phase adds commands; **K21-C2** (`serverinfo.Resources` with the cgroup) and C5 and C8; the contract revisions 0.37.0 (phase 19) and 0.38.0 (phase 21). **W:** phase 20's step 3 (calculator) waits for K21-C2.
+2. **Small changes that everyone needs, first.** Phase 21's C1 (setup commands in `kingres-cli`, and `coverage.go`'s reason) before any phase adds commands; **K21-C2** (`serverinfo.Resources` with the cgroup) and C5 and C8; the contract revisions 0.38.0 (`ext-descriptions`) and 0.39.0 (phase 19). **W:** phase 20's step 3 (calculator) waits for K21-C2.
 3. **Phase 19 control plane** (increments after the 0.2.0 merges): the state and its trigger (`KX010`, `KX011`), the run's task, the image variant (items 1 to 3 of section 5), the console page. **CP** (see below).
 4. **Phase 16** increments 2 (recipe and split), 4 (authentication in the rules), 6 (registry, languages, package state), 10 (JIT notes) in parallel; **W:** increment 3 (packages) and 5, 7, 8, 9 wait for G1 and for phase 19's helper taking a set (it does on its branch; the integration is the proof). Increment 9b (the stored LDAP password and the **shared credential store**) is in 0.3.0 (R-P16-1) and starts after increment 4; its three design points are confirmed by the security review before merge; the store is for phases 22 and 24 as well, so its format and its secret kinds are reviewed with their needs in view.
 5. **Phase 20** steps 1 to 12 and 14 to 15 as its own order (the contract, the system database and its own trigger `KX012`, memory, registry, host report, `warmup/local`, policies, `memory.run`, the keeper, advice, automatic prewarm, console, measurements, documents); step 13 (the WAL root at setup and join, the `tmpfiles.d` rule and the two unit lines) **W:** after G3 and after phase 16's packages exist for the lines to be put in them; step 16 (`wal.move`) last (M8). A failing fault test of `wal.move` holds 0.3.0 (M10).
@@ -367,6 +370,9 @@ Every item is a placeholder number that exists only on the branches of phase 8 (
 - the contract revisions **0.80.0** (ledger) and **0.81.0** (atomic visibility, which includes 0.80.0) and `ContractRevision` in `ops/dbexport_build.go`;
 - the migrations **0980**, **0981** and **0982** of the system database;
 - the extension version **0.90** of `kingres_shard`: the files `kingres_shard--0.10--0.90.sql` and `kingres_shard--0.90.sql`, `default_version` of the control file, `KINGRES_SHARD_EXT_VERSION`, the version handshake in the update script, the `Makefile` and `meson.build` lists, the generator `mk-install-script.sh` and the tests that name it. The version is the next free one at the merge (R-INT-1); a release with `0.90` in it is a mistake;
+- the version rules of `kingres/api/scripts/check-contract.mjs` (the entries `0.80.0` and `0.81.0`), the counts of `internal/httpapi/contract_test.go` (273 operations after the merge of kingres-18 on 2026-12-04), `web/tests/contract-0-4.test.ts`, `web/tests/ledger-0-11.test.ts` and `web/tests/kind-labels.test.ts`, and the changelog sections 0.80.0 and 0.81.0 of `kingres/api/README.md`;
+- the default version of `kingres_shard` in `kingres/packaging/release/upgrade-manifest.in.json` (it names the version of the control file; `TestTheInputOfTheManifestMatchesTheTree` of `kingres-release-tool` fails on `p8-int` while the control file says the placeholder 0.90, and that is the intended guard: the manifest takes the real version in the landing commit, never the placeholder);
+- the chapter number of the operator guide ("18. Atomic visibility" after the merge of 2026-12-04; phases 16 and 20 hold 16 and 17);
 - the generated files (`operations_gen.go`, `operations.generated.ts`, `schema.d.ts`), regenerated and never merged by hand.
 
 ## 7. Open points for the owner not yet in a design's questions
@@ -381,3 +387,7 @@ What is still open:
 4. **When the ledger function of phase 23 ships.** It ships with the release that calls it, together with the decision L-1 (clone of a database with an empty ledger); that release and decision are not set, and the next `kingres_ledger` version is taken then.
 
 Requirements on other lines of work that are not owner points (section 5): phase 19 (container variant, `backup.restore.cluster` and `transfer.abandon` in `mixed` and in its stop state, the wording of its allow-list, two preflight messages; none of it holds 0.3.0, because with R-P21-4 the operator ships without upgrades if it is late) and phase 8 (gate on its own objects, next free versions at its merge, its migration numbers).
+
+## Decision of 2026-12-03: Kubernetes upgrades in 0.3.0
+
+Phase 19's image variant (G0: `Await image`, `awaitingServer`, `driver: operator`, `approvedBy`, requirements A1 to A4 of the phase 21 design) is not part of 0.3.0, and with it phase 21's update controller. The fallback R-P21-4 applies: 0.3.0 ships the chart and the operator without upgrades; the operator reports `UpgradeUnsupported`; a cluster of pods is upgraded by the manual image-change procedure of [guide/kubernetes.md](../guide/kubernetes.md), which `deploy/test/upgrade/test-upgrade.sh` tests on kind (older and newer image, pods one at a time, the manager leader last, extensions updated in every database). G0 and the operator's update controller are built together for 0.3.1 or 0.4.0. Consequences for the plan: phase 21's tests T7 and T35 leave the 0.3.0 gate; phase 19's console upgrade offers no cluster of pods in 0.3.0.

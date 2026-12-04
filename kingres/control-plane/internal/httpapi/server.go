@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
 
 // Deps are the dependencies of the HTTP layer. All fields except Web are
@@ -38,6 +40,10 @@ import (
 type Deps struct {
 	// Logger receives access and diagnostic logs.
 	Logger *slog.Logger
+	// TrustedProxies are the networks whose forwarded client address is believed
+	// (design K21-C10); empty: a forwarded header is never believed. The caller
+	// sets it only where kingresd runs on Kubernetes.
+	TrustedProxies []netip.Prefix
 	// Store is the read side.
 	Store store.Store
 	// Setup holds the node state and the setup token.
@@ -52,6 +58,8 @@ type Deps struct {
 	// that change the cluster (nil makes them answer "not supported").
 	Proxy RoleConnector
 	Ops   *ops.Ops
+	// Upgrade is the service of the tag Upgrade (phase 19); nil makes its operations answer "not supported".
+	Upgrade *upgradesvc.Service
 	// SetupService creates the cluster; nil or disabled makes initCluster answer
 	// "not supported".
 	SetupService SetupService

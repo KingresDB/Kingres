@@ -111,6 +111,11 @@ func waitStandbys(t *testing.T, c *clustertest.Cluster, want int) {
 
 // waitStandbysFor is waitStandbys with its own bound (a second standby for every group is copied on every server at once and takes longer).
 func waitStandbysFor(t *testing.T, c *clustertest.Cluster, want int, bound time.Duration) {
+	waitStandbysOf(t, c, len(c.Nodes), want, bound)
+}
+
+// waitStandbysOf is waitStandbysFor for a cluster of n joined servers (the others of c are started and not joined).
+func waitStandbysOf(t *testing.T, c *clustertest.Cluster, n, want int, bound time.Duration) {
 	t.Helper()
 	defer func() {
 		if t.Failed() {
@@ -123,7 +128,7 @@ func waitStandbysFor(t *testing.T, c *clustertest.Cluster, want int, bound time.
 			return false
 		}
 		top := topology(t, c.Leader())
-		if len(top) < len(c.Nodes) {
+		if len(top) < n {
 			return false
 		}
 		for _, v := range top {

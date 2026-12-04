@@ -30,6 +30,15 @@ import (
 // KindFailover is the kind of the task (contract TaskKind server.failover).
 const KindFailover = "server.failover"
 
+// HACriticalKinds are the kinds of the tasks that must never wait for another task to be claimed: the failover of a
+// server (which is also the planned switchover, mode graceful) and the restore of the preferred primaries (a switchover
+// per group). The task engine of the leader polls for them on a loop of their own (cmd/kingresd runEngineLoop), so that
+// an orphaned failover (the server that ran it died) is taken over within a lease, even while the loop of the other
+// tasks runs a long one (a standby rebuild, a rebalance move, an import). Every kind whose name has "failover" or
+// "switchover" in it belongs here (TestHACriticalKindsHoldEveryFailoverKind); the kinds that only react to a failover
+// afterwards (standby.reconcile) do not.
+var HACriticalKinds = []string{KindFailover, KindRestore}
+
 // KindRestore is the kind of the task that restores the preferred primaries (contract TaskKind replication.restorePreferredPrimaries); its
 // subject is "replication" / "preferred-primaries".
 const (

@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
@@ -29,12 +30,17 @@ type joinParams struct {
 	// ExistingInternal is host:port of the internal API of the server the
 	// administrator named (its REST address with the port above it, see the
 	// README).
-	ExistingInternal string  `json:"existingInternal"`
-	AdminUser        string  `json:"adminUser"`
-	Pin              string  `json:"pinnedFingerprint,omitempty"`
-	MemoryMB         int     `json:"memoryMegabytes"`
-	AdvertiseHost    string  `json:"advertiseHost"`
-	ServerGroup      *string `json:"serverGroup,omitempty"`
+	ExistingInternal string `json:"existingInternal"`
+	AdminUser        string `json:"adminUser"`
+	Pin              string `json:"pinnedFingerprint,omitempty"`
+	MemoryMB         int    `json:"memoryMegabytes"`
+	// Profile and Custom are the memory profile this server chose (phase 20; balanced when empty).
+	Profile       string                  `json:"memoryProfile,omitempty"`
+	Custom        *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
+	AdvertiseHost string                  `json:"advertiseHost"`
+	ServerGroup   *string                 `json:"serverGroup,omitempty"`
+	// WalDirectory is the WAL root this server chose (phase 20; empty: the WAL stays in the data directory).
+	WalDirectory string `json:"walDirectory,omitempty"`
 }
 
 var nodeAddrRE = regexp.MustCompile(`^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):([1-9][0-9]{0,4})$`)
@@ -71,14 +77,17 @@ func ValidateJoin(req api.JoinClusterRequest, dataDir string) []FieldError {
 	if got := req.DataPaths.DataDirectory; !filepath.IsAbs(got) || filepath.Clean(got) != filepath.Clean(want) {
 		bad("/dataPaths/dataDirectory", "must be the data directory of this server ("+want+")", "mismatch")
 	}
-	if req.DataPaths.WalDirectory != nil {
-		bad("/dataPaths/walDirectory", "a separate WAL directory is not supported yet; use null", "unsupported")
+	if d := req.DataPaths.WalDirectory; d != nil && *d != walcheck.Root {
+		bad("/dataPaths/walDirectory", "only "+walcheck.Root+" is accepted: mount the device there; the WAL of every instance of this server lives below it", "outside_wal_root")
 	}
 	if req.DataPaths.LogDirectory != nil {
 		bad("/dataPaths/logDirectory", "a separate log directory is not supported yet; use null", "unsupported")
 	}
 	if req.MemoryQuota != nil && (req.MemoryQuota.TotalMegabytes < 512 || req.MemoryQuota.TotalMegabytes > 1<<24) {
 		bad("/memoryQuota/totalMegabytes", "must be at least 512", "out_of_range")
+	}
+	if req.MemoryQuota != nil {
+		errs = append(errs, validateMemoryProfile(*req.MemoryQuota, "/memoryQuota")...)
 	}
 	if req.ServerGroup != nil {
 		bad("/serverGroup", "server groups are not supported yet; use null", "unsupported")
@@ -108,6 +117,10 @@ func (s *Service) Join(req api.JoinClusterRequest, pin string) (task.Task, error
 	p := joinParams{ExistingInternal: internal, AdminUser: req.Admin.Username, Pin: pin, MemoryMB: 1024, AdvertiseHost: s.cfg.ServerHost}
 	if req.MemoryQuota != nil {
 		p.MemoryMB = req.MemoryQuota.TotalMegabytes
+		p.Profile, p.Custom = req.MemoryQuota.Profile, req.MemoryQuota.Custom
+	}
+	if d := req.DataPaths.WalDirectory; d != nil {
+		p.WalDirectory = *d
 	}
 	if req.AdvertiseAddress != nil {
 		if h, _, err := net.SplitHostPort(*req.AdvertiseAddress); err == nil {
@@ -159,7 +172,7 @@ func (s *Service) stepJoinIntroduce(ctx context.Context, env *task.Env) error {
 	seen, err := peerclient.BootstrapCall(ctx, p.ExistingInternal, p.Pin, "POST", "/bootstrap/join", nil, wire.JoinRequest{
 		Username: p.AdminUser, Password: pw, ServerID: prep.ServerID, CSR: prep.CSR, PGPort: prep.PGPort,
 		InternalAddress: net.JoinHostPort(p.AdvertiseHost, strconv.Itoa(s.cfg.InternalPort)),
-		ServerGroup:     p.ServerGroup, MemoryMegabytes: p.MemoryMB,
+		ServerGroup:     p.ServerGroup, MemoryMegabytes: p.MemoryMB, MemoryProfile: p.Profile, MemoryCustom: p.Custom, WalDirectory: p.WalDirectory,
 	}, &resp)
 	if seen != "" {
 		mode := "first use, not verified; compare it with the fingerprint shown on the existing server"

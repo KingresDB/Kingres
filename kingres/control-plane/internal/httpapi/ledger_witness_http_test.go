@@ -115,12 +115,3 @@ func TestLedgerWitnessOperationsMatchTheContractTheRolesAndTheLeaderRule(t *test
 	e2.initialize()
 	wantProblem(t, e2.do(req{method: "GET", path: "/api/v1/ledger/witnesses", bearer: e2.token(auth.RoleReadonly)}), 422, "unsupported_operation")
 }
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}

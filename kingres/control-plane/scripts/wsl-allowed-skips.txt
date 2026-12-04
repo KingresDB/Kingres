@@ -41,3 +41,4 @@ TestPgauditSwitchOnThroughTheAPI REAL-EXTENSION TESTS SKIPPED: the installation 
 TestTheRecipesOfTheRepositoryAreValid the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestTheRegistryAgreesWithTheRecipes the registry files of kingres/extensions are not beside a test binary that runs outside the source tree
 TestNoWriterOutsideThePackageWritesBackWhatItRead a source scan of the control plane: a prebuilt test binary outside the tree has no source; the unit run of internal/instance in the tree makes the check
+TestRenderedBindPasswordParsesBackToOneRule the installation is not built with LDAP, so PostgreSQL cannot parse an ldap line; the packages of phase 16 (the Docker build) run it with an LDAP-enabled installation

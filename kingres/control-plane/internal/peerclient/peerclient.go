@@ -84,7 +84,16 @@ type Config struct {
 	Timeout time.Duration
 	// Fault is the fault-injection hook of the tests (nil in production).
 	Fault *fault.Hook
+	// DialTimeout bounds the making of one connection (default 5 seconds). Without it a connection to a host that
+	// drops packets waits for the kernel (about two minutes), whatever Timeout says of the whole call.
+	DialTimeout time.Duration
+	// Lost says that the liveness tracker of this server calls a server dead (nil: none is). A call that ran
+	// into a dial timeout is not repeated against such a server: it does not come back within the call.
+	Lost func(serverID string) bool
 }
+
+// DefaultDialTimeout is the bound of the making of one connection when Config.DialTimeout is zero.
+const DefaultDialTimeout = 5 * time.Second
 
 // Client calls peers. It is safe for concurrent use.
 type Client struct {
@@ -98,6 +107,9 @@ type Client struct {
 func New(cfg Config) *Client {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 30 * time.Second
+	}
+	if cfg.DialTimeout == 0 {
+		cfg.DialTimeout = DefaultDialTimeout
 	}
 	return &Client{cfg: cfg, http: map[string]*http.Client{}}
 }
@@ -154,8 +166,9 @@ func (c *Client) clientFor(serverID string, checkRevoked bool) (*http.Client, er
 		return nil, err
 	}
 	hc := &http.Client{
-		Timeout:       c.cfg.Timeout,
-		Transport:     &http.Transport{TLSClientConfig: cfg, MaxIdleConnsPerHost: 2, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second},
+		Timeout: c.cfg.Timeout,
+		Transport: &http.Transport{TLSClientConfig: cfg, MaxIdleConnsPerHost: 2, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
+			DialContext: (&net.Dialer{Timeout: c.cfg.DialTimeout, KeepAlive: 30 * time.Second}).DialContext},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	c.http[key] = hc
@@ -251,12 +264,27 @@ func clientTimedOut(err error) bool {
 	return true
 }
 
+// dialTimedOut says that err is the end of the dial timeout: no request was sent, the host did not answer the connection.
+func dialTimedOut(err error) bool {
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		return false
+	}
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "dial"
+}
+
 func (c *Client) do(ctx context.Context, serverID string, checkRevoked bool, method, path string, in, out any) error {
 	_, inStep := fence.From(ctx)
 	start := time.Now()
 	tries := 0
 	for delay := time.Second; ; {
 		err := c.doOnce(ctx, serverID, checkRevoked, method, path, in, out)
+		// A dial timeout against a server that the tracker calls dead is not repeated: every try costs the dial timeout
+		// again, and the server does not come back within the call (the failover goes on without it).
+		if err != nil && c.cfg.Lost != nil && dialTimedOut(err) && c.cfg.Lost(serverID) {
+			return err
+		}
 		if err != nil && repeatable(inStep, method) && transient(ctx, err) && tries+1 < transportTries {
 			tries++
 			// The connection may be spoiled: do not reuse it.
@@ -299,6 +327,10 @@ func (c *Client) doOnce(ctx context.Context, serverID string, checkRevoked bool,
 		return fmt.Errorf("%w: %s", ErrUnknownPeer, serverID)
 	}
 	hc, err := c.clientFor(serverID, checkRevoked)
+	if isLong(path) {
+		// a call that waits for a helper (upgrade.go): no time limit but the context
+		hc, err = c.streamClient(serverID)
+	}
 	if err != nil {
 		return err
 	}

@@ -146,6 +146,12 @@ func (c *Ctx) Call(id string, r Request) (*Response, error) {
 // secret is never taken from an argument, so it is not in the process list
 // or in the shell history.
 func (c *Ctx) readSecret(file, envName, prompt string) (string, error) {
+	return c.readSecretMode(file, envName, prompt, false)
+}
+
+// readSecretMode is readSecret; strict refuses a file whose mode is wider than 0600, checked on the file that was opened (one open, then fstat: a path that is
+// replaced between a check and the open cannot change what is read).
+func (c *Ctx) readSecretMode(file, envName, prompt string, strict bool) (string, error) {
 	if file != "" {
 		var r io.Reader
 		if file == "-" {
@@ -156,6 +162,11 @@ func (c *Ctx) readSecret(file, envName, prompt string) (string, error) {
 				return "", exitf(ExitFailure, "%v", err)
 			}
 			defer f.Close()
+			if strict {
+				if err := checkSecretFileInfo(f, file); err != nil {
+					return "", err
+				}
+			}
 			r = f
 		}
 		line, err := bufio.NewReader(io.LimitReader(r, 64<<10)).ReadString('\n')

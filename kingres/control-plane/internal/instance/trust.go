@@ -191,8 +191,19 @@ func (m *Manager) Remove(ctx context.Context, id int) error {
 		}
 		return err
 	}
+	if err := m.moveGuard(ctx, id, opRemove); err != nil {
+		return err
+	}
 	if err := m.Stop(ctx, id); err != nil {
 		return err
+	}
+	// The directory below the WAL root goes with the instance (phase 20): after the link of pg_wal was seen to point into it and the marker matched, never
+	// the root itself, and the root marker when the last instance directory of the server is gone. A leftover is reported, not deleted.
+	cur, serr := m.Settings(id)
+	if serr == nil && cur.WantsWal() {
+		if werr := m.removeWalOfInstance(id, cur); werr != nil {
+			m.log.Warn("the WAL directory of a removed instance is left in place", "instance", id, "reason", werr.Error())
+		}
 	}
 	dir, _ := m.Dir(id)
 	if err := os.RemoveAll(dir); err != nil {
@@ -202,4 +213,21 @@ func (m *Manager) Remove(ctx context.Context, id int) error {
 		_ = os.RemoveAll(sock)
 	}
 	return nil
+}
+
+// The markers around the node rules of pg_hba.conf. The refresh of the addresses of the peers
+// (K21-C3) rewrites whatever lies between them and never matches on an address, so any state of
+// the file, however many times a peer moved, becomes the right one in one pass.
+const (
+	NodesBegin = "# kingres-nodes-begin (kingresd rewrites the rules between these two lines)"
+	NodesEnd   = "# kingres-nodes-end"
+)
+
+// hbaBlock is the node rules between their markers; empty when there are no rules.
+func (t NodeTrust) hbaBlock() string {
+	lines := t.hbaLines()
+	if lines == "" {
+		return ""
+	}
+	return NodesBegin + "\n" + lines + NodesEnd + "\n"
 }

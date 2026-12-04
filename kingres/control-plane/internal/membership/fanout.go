@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
@@ -54,6 +55,16 @@ func (m *Manager) Query(ctx context.Context, server, db, sql string) ([][]any, e
 		return nil, err
 	}
 	return res.Rows, nil
+}
+
+// Manager reads the package state of another server (the internal call POST /host/facts).
+var _ ops.HostFactsReader = (*Manager)(nil)
+
+// HostFacts asks a server for its package state.
+func (m *Manager) HostFacts(ctx context.Context, server string) (api.ServerPackageState, error) {
+	var res api.ServerPackageState
+	err := m.do(ctx, server, "POST", "/host/facts", wire.Empty{}, &res)
+	return res, err
 }
 
 // Manager reads the instances of another server for the preload list (the internal call POST /preload/instances).

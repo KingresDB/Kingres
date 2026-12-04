@@ -16,8 +16,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-
-	"golang.org/x/text/secure/precis"
 )
 
 // Iterations is PostgreSQL's default scram_iterations.
@@ -42,10 +40,7 @@ func VerifierWithSalt(password string, salt []byte, iter int) (string, error) {
 	}
 	// PostgreSQL applies SASLprep and falls back to the raw string when the
 	// password is not valid for it.
-	pw := password
-	if p, err := precis.OpaqueString.String(password); err == nil {
-		pw = p
-	}
+	pw := saslprep(password)
 	salted, err := pbkdf2.Key(sha256.New, pw, salt, iter, sha256.Size)
 	if err != nil {
 		return "", fmt.Errorf("scram: deriving key: %w", err)
@@ -117,10 +112,7 @@ func (p Parsed) ClientKey(password string) ([]byte, error) {
 	if password == "" || len(password) > MaxPasswordBytes || strings.ContainsRune(password, 0) {
 		return nil, fmt.Errorf("scram: the password must be 1 to %d bytes without NUL", MaxPasswordBytes)
 	}
-	pw := password
-	if s, err := precis.OpaqueString.String(password); err == nil {
-		pw = s
-	}
+	pw := saslprep(password)
 	salted, err := pbkdf2.Key(sha256.New, pw, p.Salt, p.Iterations, sha256.Size)
 	if err != nil {
 		return nil, fmt.Errorf("scram: deriving key: %w", err)

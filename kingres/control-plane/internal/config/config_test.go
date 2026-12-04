@@ -213,3 +213,26 @@ func TestPlaintextOnNetwork(t *testing.T) {
 		}
 	}
 }
+
+func TestOrchestratorSetting(t *testing.T) {
+	cfg, err := Load(nil, envOf(nil), &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Orchestrator != "none" {
+		t.Errorf("the default orchestrator is %q, want none", cfg.Orchestrator)
+	}
+	cfg, err = Load(nil, envOf(map[string]string{"KINGRES_ORCHESTRATOR": "kubernetes"}), &bytes.Buffer{})
+	if err != nil || cfg.Orchestrator != "kubernetes" {
+		t.Errorf("KINGRES_ORCHESTRATOR=kubernetes: %q, %v", cfg.Orchestrator, err)
+	}
+	cfg, err = Load([]string{"-orchestrator", "none"}, envOf(map[string]string{"KINGRES_ORCHESTRATOR": "kubernetes"}), &bytes.Buffer{})
+	if err != nil || cfg.Orchestrator != "none" {
+		t.Errorf("the flag does not win over the environment: %q, %v", cfg.Orchestrator, err)
+	}
+	for _, bad := range []string{"k8s", "Kubernetes", "nomad"} {
+		if _, err := Load(nil, envOf(map[string]string{"KINGRES_ORCHESTRATOR": bad}), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "orchestrator") {
+			t.Errorf("orchestrator %q: %v, want a refusal", bad, err)
+		}
+	}
+}

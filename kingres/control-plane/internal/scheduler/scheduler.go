@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"time"
 
@@ -59,6 +60,11 @@ type Job struct {
 	Every  time.Duration
 	Jitter float64
 	Run    func(ctx context.Context, term Term) error
+	// Gate, when set, says whether the job may run. It is evaluated when a term starts, before any job loop is
+	// started, and again by every Reconcile. A gate that answers false keeps the job dormant: no goroutine, no
+	// timer, no pass. A gate that cannot be read (it returns an error) changes nothing: a job that is not running
+	// is started (so one failed read never leaves a job off while its setting says on), a job that runs keeps running.
+	Gate func(ctx context.Context) (bool, error)
 }
 
 // Querier is what Guard needs: a transaction or a connection.
@@ -121,6 +127,12 @@ type Scheduler struct {
 	lead bool
 	// Started is incremented every time this scheduler starts leading (tests).
 	started int
+	// The state of the current term (nil outside a term): the context of the jobs, its cancel, the group of the
+	// loops and the cancel of each running job by name.
+	jctx    context.Context
+	jcancel context.CancelFunc
+	wg      *sync.WaitGroup
+	running map[string]context.CancelFunc
 }
 
 // New builds a scheduler.
@@ -223,20 +235,15 @@ func (s *Scheduler) lead1(ctx context.Context) {
 	}
 	s.log.Info("the scheduler leads", "term", int64(term))
 	jctx, cancel := context.WithCancel(ctx)
-	s.set(term, true)
 	var wg sync.WaitGroup
 	s.mu.Lock()
-	jobs := append([]Job(nil), s.jobs...)
+	s.jctx, s.jcancel, s.wg = jctx, cancel, &wg
+	s.running = map[string]context.CancelFunc{}
 	s.mu.Unlock()
-	for _, j := range jobs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if s.loop(jctx, j, term) {
-				cancel()
-			}
-		}()
-	}
+	s.set(term, true)
+	// The gates are evaluated before any loop is started, so that a server that becomes the leader later starts a
+	// gated job only if its setting says on (or cannot be read) at this moment.
+	s.Reconcile(ctx)
 	// Watch the leader view; a lost leadership cancels the jobs.
 	for jctx.Err() == nil {
 		sleep(jctx, s.cfg.Poll)
@@ -246,8 +253,77 @@ func (s *Scheduler) lead1(ctx context.Context) {
 		}
 	}
 	s.set(0, false)
-	wg.Wait()
 	cancel()
+	wg.Wait()
+	s.mu.Lock()
+	s.jctx, s.jcancel, s.wg, s.running = nil, nil, nil, nil
+	s.mu.Unlock()
+}
+
+// Reconcile makes the running jobs match the gates: a gated job whose gate reads false is stopped (its loop ends
+// within the pass that runs), a gated job that is not running and whose gate reads true or cannot be read is
+// started. A job without a gate is started once per term. It does nothing outside a term. ctx bounds the reads of
+// the gates only; the loops run under the context of the term.
+func (s *Scheduler) Reconcile(ctx context.Context) {
+	s.mu.Lock()
+	jctx, wg, term := s.jctx, s.wg, s.term
+	jobs := append([]Job(nil), s.jobs...)
+	s.mu.Unlock()
+	if jctx == nil || jctx.Err() != nil {
+		return
+	}
+	for _, j := range jobs {
+		on, known := true, false
+		if j.Gate != nil {
+			gctx, gcancel := context.WithTimeout(ctx, 5*time.Second)
+			v, err := j.Gate(gctx)
+			gcancel()
+			if err == nil {
+				on, known = v, true
+			} else {
+				s.log.Warn("the gate of a job could not be read", "job", j.Name, "error", err)
+			}
+		}
+		s.mu.Lock()
+		stop, isRunning := s.running[j.Name]
+		switch {
+		case isRunning && known && !on:
+			stop()
+			delete(s.running, j.Name)
+			s.mu.Unlock()
+			s.log.Info("a job is dormant: its gate reads off", "job", j.Name)
+		case !isRunning && on && s.jctx == jctx:
+			jc, jcancel := context.WithCancel(jctx)
+			s.running[j.Name] = jcancel
+			wg.Add(1)
+			s.mu.Unlock()
+			go func() {
+				defer wg.Done()
+				if s.loop(jc, j, term) {
+					s.mu.Lock()
+					c := s.jcancel
+					s.mu.Unlock()
+					if c != nil {
+						c()
+					}
+				}
+			}()
+		default:
+			s.mu.Unlock()
+		}
+	}
+}
+
+// Running lists the names of the jobs that have a loop now, sorted. A dormant job is not in it.
+func (s *Scheduler) Running() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.running))
+	for n := range s.running {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // loop runs one job until ctx ends; it reports whether the term was found to be over. The first pass

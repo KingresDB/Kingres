@@ -462,6 +462,13 @@ export interface paths {
          *     * `memoryQuota` and `logDirectory` are written to the managed configuration and take effect when
          *       the instances of this server are restarted; the response has `restartRequired: true`. A value
          *       equal to the current one changes nothing.
+         *     * A request that carries `memoryQuota.profile` (and `custom` with `custom`) is the memory profile change of phase 20 (0.41.0, placeholder
+         *       number): it needs the profiles switch of Warm-up (409 `warmup_disabled`), reads the bounds of the memory calculator from the system
+         *       database (503 `service_unavailable` when they cannot be read; nothing is staged), is refused by the calculator (409
+         *       `memory_ceiling_exceeded`, `memory_overcommitted`), and is STAGED whole for every instance of this server, its quota included: nothing
+         *       changes in a running instance, `memoryStaged` shows the values, and the restart that an administrator starts takes them up (a start
+         *       that fails with them is rolled back). A quota alone on a server whose profile in force or staged is not `balanced` is staged whole in the
+         *       same way. 409 `memory_shares_present` while the instances have shares; 409 `memory_change_staged` while another change waits.
          *     * A `memoryQuota` the machine cannot hold (more than its physical memory when that is known) and a
          *       `logDirectory` that is not an absolute path to an existing directory the server can write to are
          *       refused with 422 `unprocessable` (`errors[].field` names the member); nothing is changed.
@@ -2542,6 +2549,7 @@ export interface paths {
          * @description Requests cancellation of a `pending`, `running` or `paused` task. Steps already completed are not
          *     undone unless the task kind defines compensation (create database cleans up). The task ends as
          *     `failed` with error code `cancelled`. A running task stops at its next step boundary (a rebalance stops like a stop, between moves, and its run is recorded with outcome `cancelled`, not `failed`); a paused task (a stopped rebalance) ends at once. A cancel is a person's decision: it raises no `taskFailed` alert. A `database.import` is cancellable in every step until its commit point (also in its last step and while it waits for a server that does not answer): it is undone as after a failure and ends as `failed` with code `cancelled`; a cancel that is recorded before its commit mark is written wins over the commit. A `database.import` that passed its commit point is never undone by a cancel: a running one is paused (its `detail` says it is committed and not finished), and a paused or pending one (committed or not) is ended as `failed` with code `cancelled` and, when committed, a message that names the database and the servers where it is open and where it is not, nothing being undone (the way out of an import that cannot be resumed). Returns 409 `task_not_cancellable` for a task that is already `done` or `failed` or that is past the point after which its kind accepts no cancel, and 409 `operation_in_progress` when the task changed state at each of five tries to record the cancel (read the task and try again).
+         *     Added in 0.39.0 (phase 19): a task of kind `cluster.upgrade` is refused with 422 `use_cancel_upgrade`; `cancelUpgrade` (administrator, typed confirmation) is the only way to end it.
          */
         post: operations["cancelTask"];
         delete?: never;
@@ -2564,9 +2572,575 @@ export interface paths {
         put?: never;
         /**
          * Resume a paused task
-         * @description Added in 0.37.0. Resumes a `paused` task of kind `preload.update`: it runs again from the step where it paused (every step of it can be run again). That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated). A paused task can also be ended with `cancelTask` and the same request made again.
+         * @description Added in 0.37.0; `wal.move` since 0.41.0. Resumes a `paused` task of kind `preload.update` or `wal.move`: it runs again from the step where it paused (every step of it can be run again). A paused `wal.move` is entered again: the server goes on from the phase in its state file, so a cause that still holds (a shutdown that has not ended, a check that still fails) brings the same pause again and nothing is undone; the pauses `serverUnreachable` and `claimedByLoop` are also resumed by the leader by itself, the pauses `startedWithWarning` and `stopWaitExceeded` only by this request. A move whose server does not answer is refused with 503 `service_unavailable` and a `Retry-After`. That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated). A paused task can also be ended with `cancelTask` and the same request made again.
          */
         post: operations["resumeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the state of Warm-up
+         * @description Added in 0.41.0 (phase 20). Works while Warm-up is off: it answers `enabled: false`, the switches of the parts and the operations of the phase that were started before and are not finished (WAL moves, memory applies, staged memory); nothing is read from a server (the unfinished operations come from the system database, so that the page can show them while the feature is off).
+         */
+        get: operations["getWarmup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the settings of Warm-up
+         * @description Added in 0.41.0 (phase 20). The document `warmup` of the cluster settings with the per-server overrides. Every part is off in a new cluster and in a cluster upgraded from 0.2.x; a missing document reads as off. Every default is provisional until the measurements of the phase.
+         */
+        get: operations["getWarmupSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the settings of Warm-up
+         * @description Added in 0.41.0 (phase 20). The only way to switch the feature or one of its parts on. Partial: nested objects merge, a member that is absent is not changed. 400 `validation_failed` with the JSON pointer of the member that is out of its range; 422 `warmup_setting_conflict` when members disagree (`limits.chunkStatementTimeoutMs` below `limits.chunkTargetMillis`); 409 `revision_conflict` when `generation` is sent and is not the stored one. A value outside the tested range is accepted and listed in `warnings` of the answer. Switching a part or the master switch off cancels the runs that only read, stops the passes of the keeper of that part, closes the open alerts of that part and reconciles the scheduler; it does not touch a submitted `memory.apply` or `wal.move`, which are brought to their end. Switching on stores the switch and starts nothing by itself. Every write raises `generation`. Audited as `updateWarmupSettings`.
+         */
+        patch: operations["updateWarmupSettings"];
+        trace?: never;
+    };
+    "/warmup/pause-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop all warming for a time
+         * @description Added in 0.41.0 (phase 20). Stops every read of the feature at its next slice (the keeper's passes and every run) for `minutes` (at most `limits.maxPauseMinutes`) and nothing else: the page, the figures, the alerts and an unfinished WAL move or memory apply stay visible and reachable. `minutes: 0` ends the pause. It is the operator's "stop reading now", which the master switch is not. 409 `warmup_disabled` while Warm-up is off.
+         */
+        post: operations["pauseAllWarming"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/servers/{serverId}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the Warm-up overrides of a server
+         * @description Added in 0.41.0 (phase 20). Replaces the per-server overrides: `budgetPercent` (5..90), `readLimitMegabytesPerSecond` (1..1024) and `memoryCeilingPercent` (10..60, the memory ceiling of the server). `null` removes an override. 404 `not_found` for an unknown server; 409 `warmup_disabled` while Warm-up is off.
+         */
+        put: operations["setServerWarmupSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the last size and memory report
+         * @description Added in 0.41.0 (phase 20). The last stored report per server and per instance with its time; a GET never reads a server. 409 `warmup_disabled` (part `manual`).
+         */
+        get: operations["getWarmupReport"];
+        put?: never;
+        /**
+         * Read the servers and make a new report
+         * @description Added in 0.41.0 (phase 20). Reads the servers now, with an exact reading of the buffers when `exact` is true (default false). Single flight (a second request while one runs gets its result); bounded by `timeoutSeconds` (default 30, at most 120) and by the session cap of an instance (503 `warmup_busy` with `Retry-After`). An unreachable server is listed with `reachable: false`. Part `manual`; 409 `warmup_disabled` otherwise.
+         */
+        post: operations["refreshWarmupReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the databases and their Warm-up switch
+         * @description Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read.
+         */
+        get: operations["listWarmupDatabases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/databases/{databaseName}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Switch Warm-up on or off for a database
+         * @description Added in 0.41.0 (phase 20). Body `{enabled}`. `true` starts the task `warmup.install` (subject `warmup`, id `database:<name>`), which installs the extensions `pg_prewarm` and `pg_buffercache` on every node where they are missing (automatic: the switch is the administrator's consent) and switches the database on only when every node succeeded; otherwise it undoes what it created and the database stays off. 409 `extension_untrusted` (an existing installation fails the trust check and is not taken over), 409 `operation_in_progress` (an extension task of the database runs), 409 `warmup_disabled`. `false` answers 200: the database is off for the phase and nothing is removed; it stays reachable while the feature is off.
+         */
+        put: operations["setWarmupDatabase"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the warm tables
+         * @description Added in 0.41.0 (phase 20). All policies with their state per instance. 409 `warmup_disabled` (part `keeper`).
+         */
+        get: operations["listWarmTables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the warm policy of a table
+         * @description Added in 0.41.0 (phase 20). 404 `not_found` when the table has no policy, and the same code when the table does not exist (the `detail` says which). 409 `warmup_disabled` (part `keeper`).
+         */
+        get: operations["getWarmPolicy"];
+        /**
+         * Mark a table warm
+         * @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table; `revision` in the body for a replace. 409 `revision_conflict`; 409 `warm_budget_exceeded` with `instances` (the figures) when the policy does not fit the budget; 409 `table_not_warmable` (a view, a foreign table, a temporary table, an unlogged table, a table of a system schema, a partition on its own, an access method other than heap and columnar); 409 `newest_not_supported` (the table is not range-partitioned on one column); 409 `warmup_database_off` (Warm-up is not switched on for the database); 404 `not_found`; 409 `warmup_disabled` (part `keeper`). The policy is a row of the system database; nothing is created in the user's database. Audited as `putWarmPolicy`.
+         */
+        put: operations["putWarmPolicy"];
+        post?: never;
+        /**
+         * Remove the warm policy of a table
+         * @description Added in 0.41.0 (phase 20). 404 `not_found` when the table has no policy; 409 `warmup_disabled` (part `keeper`).
+         */
+        delete: operations["deleteWarmPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview the size of a warm policy
+         * @description Added in 0.41.0 (phase 20). The relations (counts) and their sizes per instance, the budget check and the room the budget leaves; writes nothing. It reads the servers (no exact reading), single flight per table, under the session cap (503 `warmup_busy`). It needs `kingres_admin` because it makes every server work and only an administrator can save a policy. 409 `warmup_disabled` (part `keeper`).
+         */
+        post: operations["previewWarmPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adopt the table now at the name
+         * @description Added in 0.41.0 (phase 20). Re-binds a policy in state `tableChanged` to the table now at the name; nothing is adopted automatically. The body carries the identity of the table that the page showed; 409 `adopt_stale` when the table at the name has another identity now. The same acceptance as `putWarmPolicy` runs on that table. 409 `policy_binding_ok` when there is nothing to adopt, 409 `table_not_found` for a policy in state `tableMissing`, 404 `not_found`, 409 `warmup_disabled`. Audited with the old and the new identity.
+         */
+        post: operations["adoptWarmPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the warm-up runs
+         * @description Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them.
+         */
+        get: operations["listWarmupRuns"];
+        put?: never;
+        /**
+         * Warm tables now
+         * @description Added in 0.41.0 (phase 20). Starts the task `memory.run` (subject `warmup`, id `run`): the chosen tables are read into the buffers of every instance, in order of priority, within the budget. 409 `warmup_run_in_progress` (the `detail` names it), 409 `warmup_no_target`, 409 `warmup_database_off`, 409 `extension_missing`, 409 `extension_untrusted`, 409 `warm_budget_exceeded`, 409 `warmup_disabled` (part `manual`).
+         */
+        post: operations["startWarmupRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs/{runId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a warm-up run
+         * @description Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`.
+         */
+        get: operations["getWarmupRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs/{runId}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause a warm-up run
+         * @description Added in 0.41.0 (phase 20). Sets `paused`: every instance waits at its next slice; the run ends canceled after `limits.maxPauseMinutes`. 409 `warmup_run_finished`, 409 `warmup_disabled`, 404 `not_found`.
+         */
+        post: operations["pauseWarmupRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs/{runId}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume a warm-up run
+         * @description Added in 0.41.0 (phase 20). Clears `paused`. For a run whose task paused itself after the poll loop of the task engine claimed it (`pauseReason: claimedByLoop`) it resumes the task and runs it in a goroutine of the handler, and resumes it again up to three times if the loop takes it once more. 409 `warmup_run_finished`, 409 `warmup_disabled`, 404 `not_found`. A run is ended with `cancelTask`.
+         */
+        post: operations["resumeWarmupRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/advice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Compute the memory advice
+         * @description Added in 0.41.0 (phase 20). A read: it asks every server and changes nothing. Single flight, under the session cap (503 `warmup_busy`). `reset` proposes the removal of the instance shares and keeps the quota. Part `advice`; 409 `warmup_disabled` otherwise.
+         */
+        post: operations["computeMemoryAdvice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/memory/calculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Calculate the memory of the servers
+         * @description Added in 0.41.0 (phase 20). The memory calculator: per server and instance what is taken, what the backends may take, the reserve and what is left, against the ceiling and the physical memory, and what would be refused and why. It works from the figures already collected (the last report); nothing is read from a server and nothing is written, so it is reachable while the feature is off. `fresh: true` first refreshes the report (it opens sessions), so it needs `kingres_ops` and the parts `enabled` and `manual` (409 `warmup_disabled` otherwise; 503 `warmup_busy` under the cap).
+         */
+        post: operations["calculateMemory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/advice/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stage the memory advice
+         * @description Added in 0.41.0 (phase 20). Starts the task `memory.apply` (subject `memory`, id `apply`), which stages the values after the memory calculator accepted them for every server concerned: nothing in a running instance changes and nothing is reloaded; the values are taken up at the next restart that an administrator starts. 409 `memory_lowering_not_acknowledged`, 409 `memory_ceiling_exceeded`, 409 `memory_overcommitted`, 409 `advice_stale`, 409 `advice_cannot_fit`, 409 `memory_override_present`, 409 `warmup_disabled` (part `advice`). 422 with a field error of code `exceeds_memory` per server before anything is written.
+         */
+        post: operations["applyMemoryAdvice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/memory/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take back staged memory settings
+         * @description Added in 0.41.0 (phase 20). Starts the task `memory.apply` in its revert mode: removes the staged record of each instance, so the instance keeps the values it runs. It does not pass the calculator and stays reachable while Warm-up is off. 409 `nothing_staged`.
+         */
+        post: operations["revertStagedMemory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/autoprewarm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the state of the automatic prewarm
+         * @description Added in 0.41.0 (phase 20). Whether the library `pg_prewarm` is in the preload list and loaded per server, the worker slots needed and available, the two settings and their values, `restartPending`, and per instance the state of the load (`loading` or `idle`). From what the last light probe stored, with its time; no server is read. Part `autoPrewarm`; 409 `warmup_disabled` otherwise.
+         */
+        get: operations["getAutoPrewarm"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/autoprewarm/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop the automatic prewarm while it loads
+         * @description Added in 0.41.0 (phase 20). A short, synchronous, idempotent action, not a task: the leader asks the servers to end the autoprewarm leader and its workers of the instances named (all when `instances` is null). The result has one line per instance: `stopped`, `noLoadRunning`, `notLoaded`, `unreachable` or `failed` with the reason. 400 `validation_failed` (no reason, or `confirm` is not true), 409 `autoprewarm_not_available`, 409 `warmup_disabled` (part `autoPrewarm`; no exception while Warm-up is off). A change of the leader during the call fails it with 503; repeating it is safe. Audited as `stopAutoPrewarm`.
+         */
+        post: operations["stopAutoPrewarm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the host memory report
+         * @description Added in 0.41.0 (phase 20). Per server: huge pages and the memory settings of the host. The stored report; no server is read. 409 `warmup_disabled`.
+         */
+        get: operations["getHostReport"];
+        put?: never;
+        /**
+         * Read the host memory settings now
+         * @description Added in 0.41.0 (phase 20). Reads now; single flight; the planned figures start a scratch `postgres -C` on each server. 409 `warmup_disabled`.
+         */
+        post: operations["refreshHostReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/servers/{serverId}/wal-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the WAL directory of a server
+         * @description Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
+         */
+        get: operations["getWalDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/servers/{serverId}/wal-directory/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move the WAL of a server to its own device
+         * @description Added in 0.41.0 (phase 20). Starts the task `wal.move` (subject `walmove`, id the server): the instances of the server are stopped one at a time, their WAL is copied to `/var/lib/kingres/wal` (the one accepted directory; a device must be mounted there) and they are started again. It needs the parts `enabled` and `walMove` (409 `warmup_disabled` naming the part). 400 `validation_failed` (`acknowledgeDowntime` is false); 409 `operation_in_progress` (also the exclusions of other tasks); 409 `wal_directory_unusable` with `reasons`; 409 `wal_move_system_database`; 409 `wal_move_switchover_required`; 422 `unsupported_operation` on a server that has no instance.
+         */
+        post: operations["moveWalDirectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/setup/memory-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check the memory quota and the WAL directory at the setup
+         * @description Added in 0.41.0 (phase 20). The check of the WAL directory (`reasons`, `warnings`) and the huge page figures for this machine, for the setup form. Local, reads only, needs no cluster. Valid only while the node state is `uninitialized`. Rate limited (429).
+         */
+        post: operations["checkSetupMemory"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2795,6 +3369,107 @@ export interface paths {
          */
         put: operations["replaceNetworkAccess"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/ldap-bind-secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the stored LDAP bind passwords
+         * @description Added in 0.40.0 (phase 16). The metadata of every stored bind password of an `ldap` search-and-bind rule: the reference name, the active and the staged generation, the tuple that says where the password may be sent, and the state on every server. **There is no read-back of a password, ever**: no answer of this contract carries one. `kingres_admin` only.
+         */
+        get: operations["listLdapBindSecrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/ldap-bind-secrets/{secretId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the state of a stored LDAP bind password
+         * @description Added in 0.40.0 (phase 16). Metadata only: the reference, the active and the staged generation, the tuple, who set it last and when, the rules that name it, and for every server the generation it holds and whether it is current, behind, only staged, missing or unreadable. The password is never in the answer. `kingres_admin` only.
+         */
+        get: operations["getLdapBindSecretStatus"];
+        /**
+         * Store a new generation of an LDAP bind password (stage)
+         * @description Added in 0.40.0 (phase 16). The write-only call: it stores the new password as the **staged** generation in the sealed store of every server and renders nothing; the generation that is active keeps being rendered, so no login fails (two-phase rotation). `activateLdapBindSecret` renders it. The task ends when every server holds the staged generation; a server that cannot be reached blocks the call and is named (409 `secret_servers_unavailable`).
+         *
+         *     **The exposure is told first.** The bind password is written in clear text in the access file `pg_hba.conf` of every server, so it is also in every base backup and every standby copy, and any database superuser can read it with the view `pg_hba_file_rules`. This is how PostgreSQL reads it and it is a deliberate exception to "credentials are stored encrypted". Give the bind account read access to the user entries and nothing else, and change its password when a server is removed. `acknowledgeClearPassword` must be `true` on every write; without it the call is 422.
+         *
+         *     **A reference never changes its tuple.** On an existing reference the tuple (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`) must equal the active one, with or without a password: otherwise 422 "use a new reference name". A tuple change is a new reference, a new password and a rule change (the two-account route). The password is 1 to 256 characters and contains no double quote, backslash, line break or other control character; the problem body never repeats any part of it. `startTls` or `scheme: ldaps` is required, and the call is refused while a server's effective LDAP client setting does not verify the certificate. The value is never in the audit record, a task, a log or an answer. `kingres_admin` only.
+         */
+        put: operations["setLdapBindSecret"];
+        post?: never;
+        /**
+         * Delete a stored LDAP bind password
+         * @description Added in 0.40.0 (phase 16). Writes a tombstone generation to every server and removes both sealed slots there; a server that was down gets the tombstone by generation and does not bring an old file back, and a secret made again continues above it. Refused with 409 `secret_in_use` while a network rule references it. The call leaves the reminder alert `ldapBindPasswordChangeDue` (the directory password must be changed: the sealed files are gone, but a removed server, a base backup and the access files of earlier copies still hold the password), which stays until `confirmLdapBindPasswordChanged`. `kingres_admin` only.
+         */
+        delete: operations["deleteLdapBindSecret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/ldap-bind-secrets/{secretId}/activation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate the staged generation of an LDAP bind password
+         * @description Added in 0.40.0 (phase 16). Promotes the staged slot to the active one on every server, records the activated generation, then renders `pg_hba.conf` and reloads every instance. `generation` is required: it is the staged generation that the administrator changed the directory for, and the call is 409 `secret_generation_mismatch` when the staged generation of any server differs (stage 7, stage 8, activate 7 is refused). It is refused with 409 `secret_servers_unavailable`, naming the server, while a server is down or lacks the staged generation, or when the membership of the cluster changed since the call began. Every step is idempotent, so the repeated call completes a half-done activation. The servers reload at slightly different moments: there is a window of seconds in which a server still renders the old password; it is zero only on the default route of two accounts (a new account, a new reference, a rule change, then the old account removed). `kingres_admin` only.
+         */
+        post: operations["activateLdapBindSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/ldap-bind-secrets/{secretId}/directory-confirmation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm that the directory password was changed
+         * @description Added in 0.40.0 (phase 16). The administrator says that the password of the service account was changed in the directory after a delete, a `removeServer` or a `leaveCluster`. It clears the reminders `ldapBindPasswordChangeDue` of the reference (one server with `serverId`, all of them without it). The reference need not exist: the reminder is made by the delete. Nothing is checked in the directory. `kingres_admin` only.
+         */
+        post: operations["confirmLdapBindPasswordChanged"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3182,6 +3857,26 @@ export interface paths {
          * @description Added in 0.35.0. For every server and every registry entry that has files: whether the library is present, the version of the control file, the SHA-256 of the library, and whether it equals the digest of the registry (`matches`; null when the registry has no digest for the version, which is the case until the packages of phase 15 exist). A server that cannot be read is listed in `missingServers` and the answer is `partial`, as for the other cluster-wide reads. The leader reads its own server directly and the others through the internal API (`extension.package-check`).
          */
         get: operations["getExtensionPackages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/servers/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the packages, the build options and the authentication files of every server
+         * @description Added in 0.40.0 (phase 16). For every server: the build options of its installation (`share/BUILD-OPTIONS`: which of GSSAPI, LDAP, PAM, PL/Python, PL/Perl and JIT the server has; a missing or unreadable file means none), the optional packages that are installed with their versions, the state of the Kerberos keytab file (`/etc/kingres/krb5.keytab`: its owner, mode and size are read, the keys never), the state of the PAM service file `/etc/pam.d/kingres` and the effective TLS verification setting of the LDAP client library. `requiredPackages` are the optional packages that an installed extension of a database needs; `differs` is true when two servers do not have the same optional packages or versions. A server that cannot be read is in `missingServers`. The leader reads its own server directly and the others through the internal API.
+         */
+        get: operations["getServerPackages"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4940,12 +5635,400 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The state of the upgrade of the cluster
+         * @description Added in 0.39.0 (phase 19). What the Upgrade page shows: the cluster state (`none`, or `mixed` while the servers run
+         *     different versions after an upgrade was started and until the versions agree again), the target version of the run that is on or stopped, the installed version, platform, package
+         *     set and helper of every server, the newest release that the cluster may be upgraded to (when the check found one), and the run (a task of kind `cluster.upgrade`) when there is one.
+         *     While the state is `mixed` the operations that the state refuses (rebalance, table operations, bucket moves, export and import, `config.restart`, `preload.*`, `extension.*`)
+         *     answer 409 `cluster_upgrade_in_progress`; the allow-list is in `design/cluster-upgrade-phase19.md`, section 9.
+         */
+        get: operations["getUpgradeStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The settings of the check for a newer release
+         * @description Added in 0.39.0 (phase 19). Whether the cluster asks GitHub for a newer release, how often, and whether it fetches one after a check found it. All three are off or at their defaults until an administrator changes them; nothing is ever installed by itself.
+         */
+        get: operations["getUpgradeSettings"];
+        /**
+         * Change the settings of the check for a newer release
+         * @description Added in 0.39.0 (phase 19). Replaces the settings. `checkIntervalSeconds` is at least 3600. Audit action `updateUpgradeSettings`.
+         */
+        put: operations["updateUpgradeSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask GitHub now for a newer release
+         * @description Added in 0.39.0 (phase 19). Makes the manager leader ask the releases of the project once, whatever the setting `checkEnabled` says. The request shows the address of the cluster
+         *     to GitHub, and an unauthenticated request to the GitHub API is rate limited. Returns the releases that the cluster may be upgraded to (a published, not pre-release version of the
+         *     cluster's PostgreSQL major that is newer than the oldest server). 409 `upgrade_check_unavailable` when the leader cannot reach GitHub (use an upload). Audit action `checkUpgrade`.
+         */
+        post: operations["checkUpgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The releases that the cluster may be upgraded to
+         * @description Added in 0.39.0 (phase 19). The releases that the last check found or that were uploaded, with whether their files are in the store of every server and verified there.
+         */
+        get: operations["listUpgradeReleases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/releases/{version}/fetch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A release version (added in 0.39.0), three numbers separated by dots, for example 0.3.0. */
+                version: components["parameters"]["UpgradeVersion"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch a release into the store of every server
+         * @description Added in 0.39.0 (phase 19). Starts the task `upgrade.fetch`: the manager leader fetches the sums, their signed note and the set of files of each platform in the cluster from
+         *     the GitHub release, keeps them in its store, sends each server the files it needs, and every server verifies them with its own helper. Nothing is installed. 409 `upgrade_fetch_unavailable`
+         *     when the leader cannot reach GitHub. Audit action `fetchUpgradeRelease`.
+         */
+        post: operations["fetchUpgradeRelease"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The preflight of an upgrade (a dry run)
+         * @description Added in 0.39.0 (phase 19). Runs the checks P1 to P14 of the design against the cluster and the release of `version` and changes nothing. Every check is `ok`, `warning` or `blocked`
+         *     with a reason; a `blocked` check refuses the start. Also lists, for every group, the expected pause of writes when its primary's server restarts (from the measured numbers, when there are
+         *     any), and the databases in an atomic visibility mode above `off`.
+         */
+        post: operations["getUpgradePreflight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start the upgrade of the cluster
+         * @description Added in 0.39.0 (phase 19). Starts the task `cluster.upgrade` (subject `cluster`/`upgrade`). The start is refused, with the reason in the problem code, unless the preflight
+         *     has no `blocked` check: 409 `upgrade_blocked` (the detail lists the checks), 409 `upgrade_in_progress` (a run is unfinished) and 409 `cluster_upgrade_in_progress` (the state is `mixed`
+         *     and `version` is not the target of the run). `confirm` must be the target version (the console and the CLI ask for it to be typed); `confirmBackup` must be true (the task does not
+         *     check that a backup exists and is restorable); `acceptOutageGroups` names the groups whose outage is accepted (a group without a synchronous standby); `acceptVisibilityGap` must be
+         *     true when a database is in an atomic visibility mode above `off`. The audit event `upgrade.start` is written before the first install.
+         */
+        post: operations["startUpgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/runs/{taskId}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause the upgrade between steps
+         * @description Added in 0.39.0 (phase 19). Pauses the run `taskId` at the next step boundary; the steps that are done stay done. 409 `operation_in_progress` when it is not running. Audit action `pauseUpgrade`.
+         */
+        post: operations["pauseUpgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/runs/{taskId}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume a paused upgrade
+         * @description Added in 0.39.0 (phase 19). Resumes the paused run `taskId` from the step that paused (the step is idempotent). 409 `operation_in_progress` when it is not paused. Audit action `resumeUpgrade`.
+         */
+        post: operations["resumeUpgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/runs/{taskId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel or abandon an upgrade
+         * @description Added in 0.39.0 (phase 19). The only way to end an upgrade run: `cancelTask` refuses the kind `cluster.upgrade` (422 `use_cancel_upgrade`), because it needs only
+         *     `kingres_ops`. `confirm` must be the target version. **Before the first install** the run ends and the state stays `none`. **After the first install** the run ends and the state
+         *     **stays `mixed`**, so that the exclusion, the banner and the stored files stay until a new run reaches the end or `declareUpgradeConsistent` clears the state. **After the point of no
+         *     return** (the first `ALTER EXTENSION ... UPDATE`) the operation is an abandon: it records a note, undoes nothing and leaves the state `mixed`. Audit action `cancelUpgrade`.
+         */
+        post: operations["cancelUpgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/state/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear the state "mixed" after the versions agree
+         * @description Added in 0.39.0 (phase 19). Clears the state `mixed` and the recorded routing settings (it restores them first) when every server is at the target version and the final check
+         *     is clean; 409 `upgrade_not_consistent` otherwise, with the servers that differ. **The forced form** (`force: true`, `confirm` the target version, `servers` the names of the servers that
+         *     are left out) is for servers that never return: each of them must be unreachable or no longer a member, and every other server must be at the target and healthy. Audit action
+         *     `declareUpgradeConsistent`.
+         */
+        post: operations["declareUpgradeConsistent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/state/restore-primaries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore the preferred primaries in the stop state
+         * @description Added in 0.39.0 (phase 19). Starts the restore of the preferred primaries (the task `replication.restorePreferredPrimaries`) while the state is `mixed`, which the state allows. It is for the groups that failed over during a run that was cancelled.
+         */
+        post: operations["restoreUpgradePrimaries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The release keys that the servers trust
+         * @description Added in 0.39.0 (phase 19). Every release key with its fingerprint, whether it is endorsed, its state for the cluster (`pending` until every server has it, `trusted`, `retired`) and its state on each server, from the helpers.
+         */
+        get: operations["listUpgradeKeys"];
+        put?: never;
+        /**
+         * Add a release key
+         * @description Added in 0.39.0 (phase 19). With an `endorsement` (a statement of the project signed by a key that the servers trust, valid today) every server's helper adds the key. Without
+         *     one the key is recorded as `pending` and trusted by no server until root has run `kingres-upgrade-helper keys add-local` on each server; the console says so and shows the fingerprint,
+         *     which is then the only check. 409 `key_withdrawn` for a key that was retired or shipped once. Audit action `addUpgradeKey`.
+         */
+        post: operations["addUpgradeKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/keys/{fingerprint}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Fingerprint of a release key (added in 0.39.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
+                fingerprint: components["parameters"]["UpgradeKeyFingerprint"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retire a release key with the project's statement
+         * @description Added in 0.39.0 (phase 19). Retires the key on every server on the strength of a retirement statement of the project, signed by another trusted key and valid today. **An
+         *     administrator's request alone does not retire a key** (ADR 0039, question Q17): without the statement root retires the key on each server. 422 `statement_invalid`. Audit action
+         *     `retireUpgradeKey`.
+         */
+        post: operations["retireUpgradeKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start the upload of one file of a release
+         * @description Added in 0.39.0 (phase 19). For a cluster that cannot reach GitHub: the files of a release (the sums `kingres-SHA256SUMS`, its signed note `kingres-SHA256SUMS.note`, the manifest
+         *     `kingres-upgrade-<version>.json` and the package files of each platform's set) are sent one by one in chunks to the manager leader's store, the same shape as `createDataUpload`.
+         *     `fileName` is a plain name of a release file (letters, digits, dot, dash, underscore, plus); a file that the signed sums do not list is refused when the sums and the note have been
+         *     uploaded first (409 `upgrade_upload_order` when they are not there yet). `sha256`, when given, is checked when the last byte is in. The answer carries `chunkBytesMax` (at most 256 MiB, 64 MiB
+         *     offered) and `chunkAlign` (65536). 409 `transfer_quota_exceeded` when the declared size does not fit the quota of the store. A run uses one source: an upload and a fetch of the same
+         *     version do not mix. Audit event `createUpgradeUpload` (a chunk is not an event).
+         */
+        post: operations["createUpgradeUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/upgrade/uploads/{uploadId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read an upload of a release file
+         * @description Added in 0.39.0 (phase 19). The state of the upload and the offset at which the next chunk must start, read from the staged file, so it is right after a crash. 404 for an upload that does not exist or was lost.
+         */
+        get: operations["getUpgradeUpload"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an upload of a release file
+         * @description Added in 0.39.0 (phase 19). Deletes the staged file and frees the reservation. 404 for an upload that does not exist; 409 `operation_in_progress` while a task uses it.
+         */
+        delete: operations["deleteUpgradeUpload"];
+        options?: never;
+        head?: never;
+        /**
+         * Send one chunk of an upload of a release file
+         * @description Added in 0.39.0 (phase 19). Appends one chunk; the rules of `uploadDataChunk` apply: `x-streams: upload` (the body is streamed to the manager leader, a follower relays it), the header
+         *     `Upload-Offset` must equal the server's offset (409 `upload_offset_mismatch`), `Content-Length` is at most `chunkBytesMax` (413 `chunk_too_large`) and a multiple of 65536 unless the chunk is
+         *     the last. After the last chunk the server checks the SHA-256 of the file against the signed sums that were uploaded first (422 `upload_checksum_mismatch`; the upload is deleted); a file whose
+         *     name the sums do not list is refused at the creation. The answer is 204 with the new `Upload-Offset`.
+         */
+        patch: operations["uploadUpgradeChunk"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
          * @description Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
+         *
+         *     Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
          *
          *     422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
          *
@@ -4995,7 +6078,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -5036,6 +6119,10 @@ export interface components {
             blockers?: components["schemas"]["TableBlocker"][];
             /** @description Added in 0.19.0, optional. Further reasons in the shape of `blockers`. From 0.29.0: for `export_not_readable` one entry per object the role cannot read (at most 20; `code` is `no_privilege` or `no_usage`, `object` the name), and for `archive_incompatible` the reasons the archive does not fit. From 0.35.0 also the objects behind a refusal of extension management (extension_has_dependents, feature_locked, server_requirement_missing and the other codes that name objects). From 0.81.0: for the `av_*` refusals of `setAtomicVisibility` every reason of the refusal (`code` is the problem code of that reason, `object` is `node <id>`, `group <id>` or `cluster`). */
             reasons?: components["schemas"]["TableBlocker"][];
+            /** @description Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits). */
+            instances?: {
+                [key: string]: unknown;
+            }[];
             /** @description Added in 0.12.0, optional. The whole plan of the request (the same body as `dryRun` answers), present only when `code` is `failover_needs_decision`: the console shows the groups, the candidates and the verdict without asking again. */
             plan?: components["schemas"]["FailoverPlan"];
             /** @description Added in 0.9.0, optional. Servers that can be opened instead; set for `leader_unavailable`: the manager leader first when this server knows it, then the other servers of the cluster as this server knows them. Empty or absent when it knows none. */
@@ -5249,10 +6336,51 @@ export interface components {
             /** @description Absolute path for log files; null means the system default. */
             logDirectory?: string | null;
         };
-        /** @description Memory budget of this server. */
+        /**
+         * @description Added in 0.41.0 (phase 20). How an instance derives its memory settings from its share. `balanced` is the values of 0.2.0.
+         *     `cache`, `analytic` and `custom` are provisional until measured.
+         * @enum {string}
+         */
+        MemoryProfile: "balanced" | "cache" | "analytic" | "custom";
+        /** @description Added in 0.41.0 (phase 20). The ratios of the profile `custom`, as fractions of the share of an instance. */
+        MemoryCustomRatios: {
+            /** @description Above 0.25 a page of the console warns of double buffering. The sum with maintenanceWorkMem is at most 0.9. */
+            sharedBuffers: number;
+            /** @description At least sharedBuffers. */
+            effectiveCacheSize: number;
+            maintenanceWorkMem: number;
+            maintenanceWorkMemMaxMB: number;
+            /** @description null leaves work_mem at the default of PostgreSQL. */
+            workMemMB?: number | null;
+        };
+        /**
+         * @description Memory budget of this server. `profile` and `custom` are added in 0.41.0 (phase 20); a request without them
+         *     keeps the profile in force (the setup requests: `balanced`).
+         */
         MemoryQuota: {
-            /** @description Total memory in MiB that KingresDB may use on this server; divided among its instances. */
+            /**
+             * @description Total memory in MiB that KingresDB may use on this server. Every instance of the server derives its memory settings from the whole quota,
+             *     unless the advice of the Warm-up page gave the instances shares of it (`MemoryAdvice`). In an answer this is the quota in force.
+             */
             totalMegabytes: number;
+            profile?: components["schemas"]["MemoryProfile"];
+            /** @description The ratios of the profile `custom`; required with it, refused with any other profile. */
+            custom?: components["schemas"]["MemoryCustomRatios"] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). One memory setting that a staged change will change at the next restart an administrator starts. */
+        StagedMemorySetting: {
+            /** @enum {string} */
+            setting: "shared_buffers" | "effective_cache_size" | "maintenance_work_mem" | "work_mem";
+            current: string;
+            staged: string;
+            restartRequired: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). A memory change that waits for a restart that an administrator starts (it is written beside the settings in force and changes nothing until then). */
+        StagedMemory: {
+            memoryQuota: components["schemas"]["MemoryQuota"];
+            /** Format: date-time */
+            stagedAt: string;
+            settings: components["schemas"]["StagedMemorySetting"][];
         };
         /** @description Optional engine features. Each can be turned on, never off again. */
         FeatureFlags: {
@@ -5281,7 +6409,12 @@ export interface components {
              */
             password: string;
         };
-        /** @description Settings for creating a new cluster on this server. */
+        /**
+         * @description Settings for creating a new cluster on this server. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
+         *     memory profile of this server (balanced when left out); a profile other than `balanced` that the memory calculator refuses for this machine is
+         *     409 `memory_ceiling_exceeded` or `memory_overcommitted` (`checkSetupMemory` shows the figures first). It is an installation option and is not
+         *     behind the switch of Warm-up.
+         */
         InitClusterRequest: {
             /** @description Display name of the cluster. */
             clusterName: string;
@@ -5296,7 +6429,10 @@ export interface components {
             defaultReplicaCount?: number;
             defaultDurability?: components["schemas"]["Durability"];
         };
-        /** @description Settings for joining this server to an existing cluster. */
+        /**
+         * @description Settings for joining this server to an existing cluster. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
+         *     memory profile of this server, checked on this machine as for `initCluster`.
+         */
         JoinClusterRequest: {
             existingNodeAddress: components["schemas"]["NodeAddress"];
             admin: components["schemas"]["AdminCredentials"];
@@ -5534,9 +6670,14 @@ export interface components {
             };
             /** @description True when a saved change needs a restart of this server's instances to take effect. */
             restartRequired: boolean;
+            /**
+             * @description Added in 0.41.0 (phase 20). The memory change (a quota, a profile) that waits for a restart an administrator starts,
+             *     with the value of each setting now and after it; absent or null when none waits. `memoryQuota` shows what is in force.
+             */
+            memoryStaged?: components["schemas"]["StagedMemory"] | null;
         };
         /**
-         * @description Partial update of local settings. Only the three members below exist; any other member (for
+         * @description Partial update of local settings. Only the three members below exist (`memoryQuota` also carries `profile` and `custom` from 0.41.0); any other member (for
          *     example `dataPaths` or `clientPorts`) is refused with 400 `validation_failed`. `memoryQuota` and
          *     `logDirectory` need a restart of this server's instances (`LocalSettings.restartRequired`),
          *     `logLevel` does not.
@@ -8066,12 +9207,1127 @@ export interface components {
             asOf: string;
             actions: components["schemas"]["PartitionAction"][];
         };
+        /** @description Added in 0.41.0 (phase 20). The settings of Warm-up (the cluster setting `warmup`). Every part is off in a new cluster and in a cluster upgraded from 0.2.x. Every default is provisional until the measurements of the phase. `warnings` lists the members that are outside their tested range. */
+        WarmupSettings: {
+            /**
+             * Format: int64
+             * @description Raised by every write of the document.
+             */
+            readonly generation: number;
+            /**
+             * Format: date-time
+             * @description Set by `pauseAllWarming`; `null` when warming is not paused.
+             */
+            readonly pausedUntil: string | null;
+            readonly servers: components["schemas"]["ServerWarmupSettings"][];
+            /** @description The members outside their tested range (the page says: outside the tested range, so the limits of a chunk and of the rate may not hold as stated). */
+            readonly warnings: components["schemas"]["WarmupSettingWarning"][];
+            /** @description The master switch. Off in a new cluster and in a cluster upgraded from 0.2.x; with it off the feature does nothing (no session, no task, no setting changed). Default false. */
+            enabled: boolean;
+            manual: {
+                /** @description Manual runs, the size report, the table list. Default false. */
+                enabled: boolean;
+            };
+            autoPrewarm: {
+                /** @description Offers the preload change and the settings of the library on the page; it starts nothing. Default false. */
+                enabled: boolean;
+                /**
+                 * @description How long the stop action waits for the leader and the workers of an instance to be gone before it answers `failed` for that instance.
+                 * @default 10
+                 */
+                stopWaitSeconds: number;
+            };
+            keeper: {
+                /** @description The policies and the keeper. Default false. */
+                enabled: boolean;
+                /**
+                 * @description The time between two passes of the keeper over one instance.
+                 * @default 300
+                 */
+                intervalSeconds: number;
+                /**
+                 * @description The period of the keeper job, the time between two light probes for events.
+                 * @default 30
+                 */
+                probeSeconds: number;
+                /**
+                 * @description The longest one warming pass of an instance runs.
+                 * @default 60
+                 */
+                maxPassMinutes: number;
+                /**
+                 * @description The keeper does not look at an instance for this long after its start.
+                 * @default 60
+                 */
+                afterStartDelaySeconds: number;
+                /**
+                 * @description The shortest time between two exact readings of the buffers of one instance.
+                 * @default 300
+                 */
+                bufferReadIntervalSeconds: number;
+                /**
+                 * @description The floor of that interval grows with the pool: seconds times GiB of shared buffers.
+                 * @default 60
+                 */
+                bufferReadSecondsPerGiB: number;
+                /**
+                 * @description The statement timeout of the reading session; a reading cut by it is reported as not made, never as a figure.
+                 * @default 60
+                 */
+                bufferReadTimeoutSeconds: number;
+                /**
+                 * @description How often the block-read counters of the warm tables are read; 0 switches that trigger off, otherwise 60 to 3600. The counters only bring the next exact reading forward.
+                 * @default 300
+                 */
+                lossCheckSeconds: number;
+                /**
+                 * @description The share of the expected blocks of a policy read from disk since the baseline that brings the next exact reading forward.
+                 * @default 5
+                 */
+                lossTriggerPercent: number;
+                /**
+                 * @description What the keeper may read in an hour for policies that were already at their target once, per instance; 0 means no re-warming.
+                 * @default 4096
+                 */
+                maxRewarmMegabytesPerHour: number;
+                /** @description Warm the standbys of a group that holds a database with durability `syncApply`, whose commits wait for the replay that a chunk can delay. Default false. */
+                warmSyncApplyStandbys: boolean;
+                events: {
+                    /** @description A pass after the start of an instance. Default true. */
+                    start: boolean;
+                    /** @description A pass after a promotion. Default true. */
+                    promotion: boolean;
+                    /** @description A pass after the end of a bucket move. Default true. */
+                    moveEnd: boolean;
+                    /** @description A pass when a new partition appears. Default true. */
+                    newPartition: boolean;
+                };
+                /** @description Warm the standbys too; a policy can override it. Default true. */
+                warmStandbys: boolean;
+                /**
+                 * @description A policy is warmed again when its share is below its target minus this.
+                 * @default 5
+                 */
+                hysteresisPercent: number;
+                /**
+                 * @description The longest back-off after repeated failures of a pass.
+                 * @default 360
+                 */
+                maxFailureBackoffMinutes: number;
+            };
+            advice: {
+                /** @description The memory advice and its apply. Default false. */
+                enabled: boolean;
+            };
+            profiles: {
+                /** @description Offers the memory profile choice; a profile that is stored stays in force when this is switched off. Default false. */
+                enabled: boolean;
+            };
+            walMove: {
+                /** @description The move of the WAL of an existing server. Separate from the master switch: switching `enabled` on never switches it on, and a move needs both. Default false. */
+                enabled: boolean;
+                /**
+                 * @description How long the stop step waits for a requested shutdown to end before the task pauses.
+                 * @default 30
+                 */
+                stopWaitMinutes: number;
+                /**
+                 * @description How long a server waits for the leader's next call after a phase of a move before it brings the move to a safe end by itself.
+                 * @default 10
+                 */
+                orphanMinutes: number;
+            };
+            limits: {
+                /**
+                 * @description The read rate of one instance. Tested range 1 to 256; a value outside it is accepted with a warning.
+                 * @default 64
+                 */
+                readLimitMegabytesPerSecond: number;
+                /**
+                 * @description The upper bound of the adaptive chunk, in blocks. Tested range 32 to 2048; a value outside it is accepted with a warning.
+                 * @default 1024
+                 */
+                chunkBlocks: number;
+                /**
+                 * @description The time one chunk aims for. Tested range 20 to 150; a value outside it is accepted with a warning.
+                 * @default 100
+                 */
+                chunkTargetMillis: number;
+                /**
+                 * @description The ceiling of one chunk; at least `chunkTargetMillis`. Tested range 100 to 1000; a value outside it is accepted with a warning.
+                 * @default 1000
+                 */
+                chunkStatementTimeoutMs: number;
+                /**
+                 * @description The lock timeout of a chunk. Tested range 10 to 200; a value outside it is accepted with a warning.
+                 * @default 100
+                 */
+                lockTimeoutMs: number;
+                /**
+                 * @description How long a slice runs before the leader decides again whether to give way. Tested range 200 to 1000; a value outside it is accepted with a warning.
+                 * @default 1000
+                 */
+                sliceMillis: number;
+                /**
+                 * Format: int64
+                 * @description The replication lag of a standby above which warming gives way; `null` follows `rebalance.maxStandbyLagBytes`.
+                 */
+                maxStandbyLagBytes: number | null;
+                /**
+                 * @description Give way when the replay of a standby of the group is behind by more than this. Tested range 50 to 1000; a value outside it is accepted with a warning.
+                 * @default 200
+                 */
+                maxReplayDelayMillis: number;
+                /**
+                 * @description A policy with more relations on one instance is refused. Tested range 1000 to 50000; a value outside it is accepted with a warning.
+                 * @default 20000
+                 */
+                maxRelationsPerPolicy: number;
+                /** @description Up to four windows in which warming may run (the type of the rebalance windows); empty means always. */
+                hours: components["schemas"]["RebalanceWindow"][];
+                /**
+                 * @description How long a step waits for a reason to give way to end before it skips.
+                 * @default 30
+                 */
+                maxWaitMinutes: number;
+                /**
+                 * @description A paused run ends canceled after this.
+                 * @default 240
+                 */
+                maxPauseMinutes: number;
+            };
+            budget: {
+                /**
+                 * @description The share of the shared buffers of an instance that the warm tables may take. Tested range 5 to 60; a value outside it is accepted with a warning.
+                 * @default 50
+                 */
+                budgetPercent: number;
+                /**
+                 * @description The memory ceiling: the largest share of the physical memory of a server that the shared buffers of all its instances together may take. Tested range 10 to 50; a value outside it is accepted with a warning.
+                 * @default 50
+                 */
+                serverMemoryCeilingPercent: number;
+                /**
+                 * @description The part of the physical memory kept for the operating system and `kingresd` (at least 1 GiB).
+                 * @default 10
+                 */
+                osReservePercent: number;
+                /**
+                 * @description How many `work_mem` one connection is counted for in the worst case of the calculator.
+                 * @default 2
+                 */
+                backendWorkMemFactor: number;
+                /**
+                 * @description The private memory counted for each connection besides its `work_mem`.
+                 * @default 8
+                 */
+                backendBaseMegabytes: number;
+            };
+            alerts: {
+                /**
+                 * @description How long a warm table stays below its target before the alert is raised.
+                 * @default 15
+                 */
+                belowTargetMinutes: number;
+            };
+            /**
+             * @description Finished runs are removed after this many days.
+             * @default 14
+             */
+            runRetentionDays: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). A partial update of `WarmupSettings`: every member is optional and nested objects merge. An unknown member is refused (400). `generation`, when sent, must be the stored one (409 `revision_conflict`). */
+        WarmupSettingsUpdate: {
+            /**
+             * Format: int64
+             * @description The generation the caller read; the update is refused when it is not the stored one.
+             */
+            generation?: number;
+            /** @description The master switch. Off in a new cluster and in a cluster upgraded from 0.2.x; with it off the feature does nothing (no session, no task, no setting changed). */
+            enabled?: boolean;
+            manual?: {
+                /** @description Manual runs, the size report, the table list. */
+                enabled?: boolean;
+            };
+            autoPrewarm?: {
+                /** @description Offers the preload change and the settings of the library on the page; it starts nothing. */
+                enabled?: boolean;
+                /** @description How long the stop action waits for the leader and the workers of an instance to be gone before it answers `failed` for that instance. */
+                stopWaitSeconds?: number;
+            };
+            keeper?: {
+                /** @description The policies and the keeper. */
+                enabled?: boolean;
+                /** @description The time between two passes of the keeper over one instance. */
+                intervalSeconds?: number;
+                /** @description The period of the keeper job, the time between two light probes for events. */
+                probeSeconds?: number;
+                /** @description The longest one warming pass of an instance runs. */
+                maxPassMinutes?: number;
+                /** @description The keeper does not look at an instance for this long after its start. */
+                afterStartDelaySeconds?: number;
+                /** @description The shortest time between two exact readings of the buffers of one instance. */
+                bufferReadIntervalSeconds?: number;
+                /** @description The floor of that interval grows with the pool: seconds times GiB of shared buffers. */
+                bufferReadSecondsPerGiB?: number;
+                /** @description The statement timeout of the reading session; a reading cut by it is reported as not made, never as a figure. */
+                bufferReadTimeoutSeconds?: number;
+                /** @description How often the block-read counters of the warm tables are read; 0 switches that trigger off, otherwise 60 to 3600. The counters only bring the next exact reading forward. */
+                lossCheckSeconds?: number;
+                /** @description The share of the expected blocks of a policy read from disk since the baseline that brings the next exact reading forward. */
+                lossTriggerPercent?: number;
+                /** @description What the keeper may read in an hour for policies that were already at their target once, per instance; 0 means no re-warming. */
+                maxRewarmMegabytesPerHour?: number;
+                /** @description Warm the standbys of a group that holds a database with durability `syncApply`, whose commits wait for the replay that a chunk can delay. */
+                warmSyncApplyStandbys?: boolean;
+                events?: {
+                    /** @description A pass after the start of an instance. */
+                    start?: boolean;
+                    /** @description A pass after a promotion. */
+                    promotion?: boolean;
+                    /** @description A pass after the end of a bucket move. */
+                    moveEnd?: boolean;
+                    /** @description A pass when a new partition appears. */
+                    newPartition?: boolean;
+                };
+                /** @description Warm the standbys too; a policy can override it. */
+                warmStandbys?: boolean;
+                /** @description A policy is warmed again when its share is below its target minus this. */
+                hysteresisPercent?: number;
+                /** @description The longest back-off after repeated failures of a pass. */
+                maxFailureBackoffMinutes?: number;
+            };
+            advice?: {
+                /** @description The memory advice and its apply. */
+                enabled?: boolean;
+            };
+            profiles?: {
+                /** @description Offers the memory profile choice; a profile that is stored stays in force when this is switched off. */
+                enabled?: boolean;
+            };
+            walMove?: {
+                /** @description The move of the WAL of an existing server. Separate from the master switch: switching `enabled` on never switches it on, and a move needs both. */
+                enabled?: boolean;
+                /** @description How long the stop step waits for a requested shutdown to end before the task pauses. */
+                stopWaitMinutes?: number;
+                /** @description How long a server waits for the leader's next call after a phase of a move before it brings the move to a safe end by itself. */
+                orphanMinutes?: number;
+            };
+            limits?: {
+                /** @description The read rate of one instance. */
+                readLimitMegabytesPerSecond?: number;
+                /** @description The upper bound of the adaptive chunk, in blocks. */
+                chunkBlocks?: number;
+                /** @description The time one chunk aims for. */
+                chunkTargetMillis?: number;
+                /** @description The ceiling of one chunk; at least `chunkTargetMillis`. */
+                chunkStatementTimeoutMs?: number;
+                /** @description The lock timeout of a chunk. */
+                lockTimeoutMs?: number;
+                /** @description How long a slice runs before the leader decides again whether to give way. */
+                sliceMillis?: number;
+                /**
+                 * Format: int64
+                 * @description The replication lag of a standby above which warming gives way; `null` follows `rebalance.maxStandbyLagBytes`.
+                 */
+                maxStandbyLagBytes?: number | null;
+                /** @description Give way when the replay of a standby of the group is behind by more than this. */
+                maxReplayDelayMillis?: number;
+                /** @description A policy with more relations on one instance is refused. */
+                maxRelationsPerPolicy?: number;
+                /** @description Up to four windows in which warming may run (the type of the rebalance windows); empty means always. */
+                hours?: components["schemas"]["RebalanceWindow"][];
+                /** @description How long a step waits for a reason to give way to end before it skips. */
+                maxWaitMinutes?: number;
+                /** @description A paused run ends canceled after this. */
+                maxPauseMinutes?: number;
+            };
+            budget?: {
+                /** @description The share of the shared buffers of an instance that the warm tables may take. */
+                budgetPercent?: number;
+                /** @description The memory ceiling: the largest share of the physical memory of a server that the shared buffers of all its instances together may take. */
+                serverMemoryCeilingPercent?: number;
+                /** @description The part of the physical memory kept for the operating system and `kingresd` (at least 1 GiB). */
+                osReservePercent?: number;
+                /** @description How many `work_mem` one connection is counted for in the worst case of the calculator. */
+                backendWorkMemFactor?: number;
+                /** @description The private memory counted for each connection besides its `work_mem`. */
+                backendBaseMegabytes?: number;
+            };
+            alerts?: {
+                /** @description How long a warm table stays below its target before the alert is raised. */
+                belowTargetMinutes?: number;
+            };
+            /** @description Finished runs are removed after this many days. */
+            runRetentionDays?: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). A setting outside its tested range. */
+        WarmupSettingWarning: {
+            /** @description JSON pointer of the setting. */
+            field: string;
+            message: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). Whether each part of Warm-up works now (the master switch and the switch of the part). */
+        WarmupParts: {
+            manual: boolean;
+            autoPrewarm: boolean;
+            keeper: boolean;
+            advice: boolean;
+            profiles: boolean;
+            walMove: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). The state of Warm-up. It is the answer while the feature is off: the unfinished operations of the phase come from the system database, so that the page can show them without any switch. */
+        WarmupOverview: {
+            /** @description The master switch. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description The generation of the settings document.
+             */
+            generation: number;
+            parts: components["schemas"]["WarmupParts"];
+            /**
+             * Format: date-time
+             * @description Set while `pauseAllWarming` holds the reads of the feature.
+             */
+            pausedUntil: string | null;
+            /** @description What was started before and is not finished. */
+            unfinished: {
+                walMoves: {
+                    /** Format: int64 */
+                    taskId: number;
+                    serverId: components["schemas"]["ServerId"];
+                    state: string;
+                }[];
+                memoryApplies: {
+                    /** Format: int64 */
+                    taskId: number;
+                    state: string;
+                }[];
+                /** @description The instances that hold a staged memory change that no restart has taken up. */
+                stagedMemory: {
+                    serverId: components["schemas"]["ServerId"];
+                    instanceId: number;
+                }[];
+            };
+            /** @description Every paused run with its age (a paused run ends canceled after `limits.maxPauseMinutes`). */
+            pausedRuns: {
+                /** Format: int64 */
+                runId: number;
+                /** Format: date-time */
+                pausedAt: string;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        PauseAllWarmingRequest: {
+            /** @description How long all warming stops, at most `limits.maxPauseMinutes`; 0 ends the pause. */
+            minutes: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). The overrides of one server; `null` means no override. */
+        ServerWarmupSettings: {
+            serverId: components["schemas"]["ServerId"];
+            budgetPercent: number | null;
+            readLimitMegabytesPerSecond: number | null;
+            /** @description The memory ceiling of this server. */
+            memoryCeilingPercent: number | null;
+            /** Format: date-time */
+            updatedAt: string;
+            updatedBy: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). Replaces the overrides of a server; a member that is absent or `null` removes its override. */
+        ServerWarmupSettingsRequest: {
+            budgetPercent?: number | null;
+            readLimitMegabytesPerSecond?: number | null;
+            memoryCeilingPercent?: number | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupReportRequest: {
+            /**
+             * @description Read the buffers exactly (a longer read of `pg_buffercache`).
+             * @default false
+             */
+            exact?: boolean;
+            /** @default 30 */
+            timeoutSeconds?: number;
+            /** @description The servers to read; `null` is every server. */
+            serverIds?: components["schemas"]["ServerId"][] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). The size of the warm set against the memory of every server and instance. A figure that was not read is `null`, never zero, and a resident figure is always read from the buffers. */
+        WarmupReport: {
+            /**
+             * Format: date-time
+             * @description The time the servers were read; null while no report was ever made.
+             */
+            generatedAt: string | null;
+            exact: boolean;
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                name?: string | null;
+                reachable: boolean;
+                /** Format: int64 */
+                physicalMemoryMegabytes: number | null;
+                /** Format: int64 */
+                quotaMegabytes: number | null;
+                profile: string;
+                /** @description The memory settings that the Configuration page overrides. */
+                memoryOverrides: string[];
+                restartPending: boolean;
+                adviceStale: boolean;
+                instances: components["schemas"]["InstanceMemory"][];
+                hugePages?: components["schemas"]["HugePagesInfo"];
+            }[];
+            warmSet: {
+                /** Format: int64 */
+                bytes: number | null;
+                fits: boolean | null;
+            };
+        };
+        /** @description Added in 0.41.0 (phase 20). The memory of one instance and the warm set against it. */
+        InstanceMemory: {
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            shardGroupId: number;
+            /** Format: int64 */
+            sharedBuffersBytes: number | null;
+            /** Format: int64 */
+            effectiveCacheSizeBytes?: number | null;
+            /** Format: int64 */
+            maintenanceWorkMemBytes?: number | null;
+            /** Format: int64 */
+            workMemBytes?: number | null;
+            /** @description max_connections of the instance */
+            maxConnections?: number;
+            shareMegabytes?: number | null;
+            staged?: {
+                setting: string;
+                current: string;
+                staged: string;
+                restartRequired: boolean;
+            }[] | null;
+            /** Format: int64 */
+            budgetBytes: number;
+            /** Format: int64 */
+            warmSetBytes: number;
+            warmSetExact: boolean;
+            fits: boolean;
+            buffers?: {
+                /** Format: int64 */
+                used?: number;
+                /** Format: int64 */
+                unused?: number;
+                /** Format: int64 */
+                dirty?: number;
+                /** Format: int64 */
+                pinned?: number;
+                averageUsage?: number;
+            } | null;
+            /** Format: int64 */
+            residentWarmBytes?: number | null;
+            /** Format: date-time */
+            observedAt?: string | null;
+            /** Format: date-time */
+            postmasterStartedAt?: string | null;
+            autoPrewarm?: {
+                loaded?: boolean;
+                workerRunning?: boolean;
+            };
+        };
+        /** @description Added in 0.41.0 (phase 20). The huge page figures of a server; a figure that was not read is `null`. */
+        HugePagesInfo: {
+            hugePagesSetting?: string;
+            /** @enum {string} */
+            status?: "on" | "off" | "unknown";
+            instances?: {
+                instanceId?: number;
+                /** Format: int64 */
+                neededPages?: number | null;
+                /** Format: int64 */
+                plannedPages?: number | null;
+                /** @enum {string} */
+                plannedSource?: "scratch" | "none";
+            }[];
+            host?: {
+                pageSizeKiB?: number;
+                /** Format: int64 */
+                total?: number;
+                /** Format: int64 */
+                free?: number;
+                /** Format: int64 */
+                reserved?: number;
+                /** Format: int64 */
+                surplus?: number;
+            } | null;
+            thp?: {
+                enabled?: string;
+                defrag?: string;
+            } | null;
+            swappiness?: number | null;
+            overcommitMemory?: number | null;
+            overcommitRatio?: number | null;
+            recommendations?: {
+                key: string;
+                current: string | null;
+                recommended: string;
+                text: string;
+            }[];
+            script?: {
+                present?: boolean;
+            };
+        };
+        /** @description Added in 0.41.0 (phase 20). The host memory settings per server, with the time they were read. */
+        HostReport: {
+            /** Format: date-time */
+            generatedAt: string | null;
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                reachable: boolean;
+                hugePages?: components["schemas"]["HugePagesInfo"];
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupDatabaseRequest: {
+            enabled: boolean;
+            /**
+             * @description With `enabled: true`: also take EXECUTE from PUBLIC on the functions of an existing, trusted installation of `pg_prewarm` (the one-click revoke of the page; audited with the switch). Nothing is revoked from a schema that fails the trust check.
+             * @default false
+             */
+            revokePublic?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). The Warm-up switch of one database and what it installed. */
+        WarmupDatabase: {
+            database: string;
+            enabled: boolean;
+            /** @enum {string} */
+            state: "installing" | "on" | "off" | "failed";
+            /** @description For `failed`: a fixed key and the node it names. */
+            reason: string | null;
+            installed: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                extension: string;
+                schema: string;
+                version: string;
+                createdBySwitch: boolean;
+                /** @description For `pg_prewarm`: whether PUBLIC still has EXECUTE on its functions (a warning of the page, with the revoke); null for another extension or when it was not read. */
+                publicExecute?: boolean | null;
+            }[];
+            /** Format: date-time */
+            changedAt: string;
+            changedBy: string;
+            /** Format: int64 */
+            taskId: number | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupDatabasePage: {
+            items: components["schemas"]["WarmupDatabase"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /**
+         * @description Added in 0.41.0 (phase 20). The state of a policy on one instance.
+         * @enum {string}
+         */
+        WarmInstanceStateName: "unknown" | "off" | "absent" | "warming" | "warm" | "belowTarget" | "overBudget" | "waiting" | "tableMissing" | "tableChanged" | "failed";
+        /**
+         * @description Added in 0.41.0 (phase 20). Whether the policy still means the table it was made for.
+         * @enum {string}
+         */
+        WarmBindingState: "ok" | "tableMissing" | "tableChanged";
+        /** @description Added in 0.41.0 (phase 20). The options of a warm policy. */
+        WarmPolicyOptions: {
+            /**
+             * @description false keeps the policy and warms nothing (a pause of one table).
+             * @default true
+             */
+            enabled: boolean;
+            /** @default true */
+            indexes: boolean;
+            /** @default false */
+            toast: boolean;
+            /** @description Warm only the newest N partitions of a range-partitioned table; `null` is all. */
+            newestPartitions: number | null;
+            /**
+             * @description A higher number is warmed first.
+             * @default 100
+             */
+            priority: number;
+            /** @default 95 */
+            targetPercent: number;
+            /** @description `null` follows `keeper.warmStandbys`. */
+            standbys: boolean | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table. */
+        WarmPolicyRequest: {
+            options?: components["schemas"]["WarmPolicyOptions"];
+            /**
+             * Format: int64
+             * @description The revision the caller read
+             */
+            revision?: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). The identity of the table that the page showed. */
+        AdoptWarmPolicyRequest: {
+            /** Format: int64 */
+            expectedTableOid: number;
+            /** Format: int64 */
+            expectedDatabaseOid: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). What the keeper last saw of a policy on one instance. `residentBytes` is always read from the buffers, never estimated. */
+        WarmInstanceState: {
+            serverId: components["schemas"]["ServerId"];
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            state: components["schemas"]["WarmInstanceStateName"];
+            reason: string | null;
+            relations: number;
+            /** Format: int64 */
+            expectedBytes: number;
+            /** @description false means estimated from the page counts of the catalog. */
+            expectedExact: boolean;
+            /** Format: int64 */
+            residentBytes: number | null;
+            /** Format: date-time */
+            observedAt: string | null;
+            /** @description True when the keeper is dormant, paused or giving way and the reading is older than its interval. */
+            stale: boolean;
+            targetPercent: number;
+            /** Format: date-time */
+            lastPassAt: string | null;
+            lastPassReason: string | null;
+            /** Format: date-time */
+            nextPassNotBefore: string | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). A warm table: a policy in the system database of the control plane (the user's database holds nothing of it). */
+        WarmPolicy: {
+            /** Format: int64 */
+            id: number;
+            database: string;
+            schema: string;
+            table: string;
+            options: components["schemas"]["WarmPolicyOptions"];
+            binding: {
+                state: components["schemas"]["WarmBindingState"];
+                /** Format: int64 */
+                boundOid: number;
+                boundSignature: string;
+                /** Format: int64 */
+                nowOid: number | null;
+                nowSignature: string | null;
+                sameColumns: boolean | null;
+                /** Format: date-time */
+                checkedAt: string | null;
+            };
+            state: components["schemas"]["WarmInstanceStateName"];
+            instances: components["schemas"]["WarmInstanceState"][];
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: date-time */
+            updatedAt: string;
+            updatedBy: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmTablePage: {
+            items: components["schemas"]["WarmPolicy"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /** @description Added in 0.41.0 (phase 20). What a policy would cost per instance; nothing is written. */
+        WarmPolicyPreview: {
+            fits: boolean;
+            instances: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                relations: number;
+                /** Format: int64 */
+                bytes: number;
+                exact: boolean;
+                /** Format: int64 */
+                budgetBytes: number;
+                /**
+                 * Format: int64
+                 * @description What the other policies take.
+                 */
+                usedBytes: number;
+                /**
+                 * Format: int64
+                 * @description The room the budget leaves after this policy; negative when it does not fit.
+                 */
+                leftBytes: number;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). A table named in a request. */
+        WarmupRunTable: {
+            database: string;
+            schema: string;
+            table: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). Both lists `null` means every enabled policy; `tables` without a policy warms that table once with the default options (a one-off run), after the same checks as a policy. `force` only skips the hours window and the hysteresis, never a safety rule. */
+        WarmupRunRequest: {
+            policyIds?: number[] | null;
+            tables?: components["schemas"]["WarmupRunTable"][] | null;
+            serverIds?: components["schemas"]["ServerId"][] | null;
+            /** @default false */
+            force?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). One run and what came of it. `pauseReason` is `claimedByLoop` when the task paused itself after the poll loop of the engine claimed it. */
+        WarmupRun: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            taskId: number | null;
+            /** @enum {string} */
+            state: "pending" | "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled";
+            paused: boolean;
+            pauseReason: string | null;
+            startedBy: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+            totals: {
+                /** Format: int64 */
+                relations: number;
+                /** Format: int64 */
+                blocksRead: number;
+                secondsReading: number;
+                /** Format: int64 */
+                chunks: number;
+                /** Format: int64 */
+                chunksLocked: number;
+                /** Format: int64 */
+                chunksTimeout: number;
+                secondsGaveWay: number;
+            };
+            items: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                /** @enum {string} */
+                role?: "primary" | "standby";
+                /** @enum {string} */
+                state: "pending" | "running" | "succeeded" | "skipped" | "failed" | "canceled" | "interrupted";
+                relations: number;
+                /** Format: int64 */
+                blocksRead: number;
+                /** Format: int64 */
+                millis: number;
+                skippedLocked: number;
+                waitingReason: string | null;
+                errorCode: string | null;
+            }[];
+            /** @description At most 2000, the first ones in the order of the plan; `null` in a list of runs. */
+            relations: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                relation: string;
+                /** @enum {string} */
+                kind: "heap" | "index" | "toast" | "columnar";
+                /** Format: int64 */
+                blocksTotal: number;
+                /** Format: int64 */
+                blocksRead: number;
+                /** Format: int64 */
+                millis: number;
+                /** @enum {string} */
+                outcome: "done" | "locked" | "changed" | "timeout" | "conflict" | "failed" | "gaveWay";
+            }[] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupRunPage: {
+            items: components["schemas"]["WarmupRun"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        MemoryAdviceRequest: {
+            /** @enum {string|null} */
+            profile?: "balanced" | "cache" | "analytic" | "custom" | null;
+            budgetPercent?: number | null;
+            servers?: components["schemas"]["ServerId"][] | null;
+            /**
+             * @description Propose the removal of the instance shares and keep the quota.
+             * @default false
+             */
+            reset?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). What is taken, what the backends may take, the reserve and what is left, in bytes. */
+        MemoryFigures: {
+            /** Format: int64 */
+            takenBytes: number;
+            /** Format: int64 */
+            backendsBytes: number;
+            /** Format: int64 */
+            reserveBytes: number;
+            /** Format: int64 */
+            leftBytes: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). The memory of one server against its ceiling. */
+        ServerMemoryCalculation: {
+            serverId: components["schemas"]["ServerId"];
+            /** Format: int64 */
+            physicalBytes: number | null;
+            ceilingPercent: number;
+            /** Format: int64 */
+            ceilingBytes: number | null;
+            now: components["schemas"]["MemoryFigures"];
+            after: components["schemas"]["MemoryFigures"];
+            aboveCeilingNow: boolean;
+            refused: {
+                /** @enum {string} */
+                reason: "memory_ceiling_exceeded" | "memory_overcommitted";
+                detail: string;
+            }[];
+            instances: {
+                instanceId: number;
+                /** @enum {string} */
+                role: "primary" | "standby";
+                /** Format: int64 */
+                sharedBuffersBytes: number;
+                /** Format: int64 */
+                backendsBytes: number;
+                /** Format: int64 */
+                workMemBytes: number;
+                maxConnections: number;
+                after: {
+                    /** Format: int64 */
+                    sharedBuffersBytes?: number;
+                    /** Format: int64 */
+                    backendsBytes?: number;
+                };
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). The changes to calculate; `fresh` first refreshes the report. */
+        MemoryCalculationRequest: {
+            servers?: components["schemas"]["ServerId"][] | null;
+            changes?: {
+                quotaMegabytes?: number | null;
+                /** @enum {string|null} */
+                profile?: "balanced" | "cache" | "analytic" | "custom" | null;
+                custom?: components["schemas"]["MemoryCustomRatios"] | null;
+                shares?: {
+                    [key: string]: unknown;
+                }[] | null;
+            };
+            /** @default false */
+            fresh?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        MemoryCalculation: {
+            /** Format: date-time */
+            generatedAt: string;
+            /** Format: date-time */
+            figuresObservedAt: string | null;
+            servers: components["schemas"]["ServerMemoryCalculation"][];
+        };
+        /** @description Added in 0.41.0 (phase 20). The proposed memory of every server. `cannotFit.reason` is one of `exceeds_physical_memory`, `exceeds_ceiling`, `overcommitted`, `single_instance_too_large`, `unreachable`, `override_present`, `quota_range`. */
+        MemoryAdvice: {
+            adviceId: string;
+            /** @description A token of every input of the advice; the apply is refused (409 `advice_stale`) when an input changed. */
+            revision: string;
+            /** Format: date-time */
+            generatedAt: string;
+            assumptions: {
+                budgetPercent?: number;
+                serverMemoryCeilingPercent?: number;
+                profile?: string;
+            };
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                current: {
+                    /** Format: int64 */
+                    quotaMegabytes?: number;
+                    profile?: string;
+                };
+                proposed: {
+                    /** Format: int64 */
+                    quotaMegabytes?: number;
+                    profile?: string;
+                    instances?: {
+                        instanceId?: number;
+                        shareMegabytes?: number | null;
+                        /** Format: int64 */
+                        sharedBuffersBytes?: number;
+                        /** Format: int64 */
+                        effectiveCacheSizeBytes?: number;
+                        /** Format: int64 */
+                        maintenanceWorkMemBytes?: number;
+                        /** Format: int64 */
+                        workMemBytes?: number;
+                    }[];
+                };
+                calculation: components["schemas"]["ServerMemoryCalculation"];
+                canFit: boolean;
+                cannotFit: {
+                    reason: string;
+                    detail: string;
+                }[];
+                needsRestart: boolean;
+                changes: string[];
+                /** @description The instances whose shared buffers the advice makes smaller; the apply needs `acknowledgeLowering` when it is not empty. */
+                lowered?: {
+                    instanceId: number;
+                    /** Format: int64 */
+                    currentSharedBuffersBytes: number;
+                    /** Format: int64 */
+                    proposedSharedBuffersBytes: number;
+                }[];
+            }[];
+            summary: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        ApplyMemoryAdviceRequest: {
+            adviceId: string;
+            servers?: components["schemas"]["ServerId"][] | null;
+            /** @description Required true when the advice lowers the shared buffers of an instance. */
+            acknowledgeLowering: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        RevertStagedMemoryRequest: {
+            /** @description null is every server. */
+            servers?: components["schemas"]["ServerId"][] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). The automatic prewarm per server, from what the last probe stored. */
+        AutoPrewarmState: {
+            libraryInList: boolean;
+            /** Format: date-time */
+            observedAt: string | null;
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                loaded: boolean;
+                workerSlotsNeeded?: number | null;
+                workerSlotsAvailable?: number | null;
+                autoprewarm?: boolean | null;
+                autoprewarmIntervalSeconds?: number | null;
+                restartPending?: boolean;
+                instances: {
+                    instanceId: number;
+                    /** @enum {string} */
+                    state: "loading" | "idle" | "unknown";
+                    /** @description The database being loaded. */
+                    database?: string | null;
+                }[];
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        StopAutoPrewarmRequest: {
+            /** @description null is every instance. */
+            instances?: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+            }[] | null;
+            reason: string;
+            /** @description Must be true. */
+            confirm: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). One line per instance. */
+        AutoPrewarmStopResult: {
+            items: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                /** @enum {string} */
+                outcome: "stopped" | "noLoadRunning" | "notLoaded" | "unreachable" | "failed";
+                workersEnded?: number;
+                reason?: string | null;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        MoveWalDirectoryRequest: {
+            /**
+             * @description The one accepted directory.
+             * @enum {string}
+             */
+            directory: "/var/lib/kingres/wal";
+            acknowledgeDowntime: boolean;
+            /**
+             * @description Required only for a primary without a ready standby.
+             * @default false
+             */
+            acknowledgePrimaryOutage?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). The WAL directory of a server. A figure that was not read is `null`. */
+        WalDirectoryState: {
+            serverId: components["schemas"]["ServerId"];
+            /** @enum {string} */
+            walRoot: "/var/lib/kingres/wal";
+            mounted: boolean;
+            mountSource?: string | null;
+            filesystemType?: string | null;
+            owner?: string | null;
+            /** @description A warning only; the device number differs from the one recorded */
+            deviceChanged?: boolean;
+            instances: {
+                instanceId: number;
+                walPath: string;
+                /** Format: int64 */
+                walBytes: number | null;
+                linkTarget: string | null;
+                /** @enum {string|null} */
+                marker: "ok" | "missing" | "mismatch" | null;
+            }[];
+            /** Format: int64 */
+            freeBytes?: number | null;
+            /** Format: int64 */
+            neededBytes?: number | null;
+            sameDeviceAsData?: boolean | null;
+            move?: {
+                /** Format: int64 */
+                taskId?: number;
+                phase?: string;
+                instanceId?: number | null;
+                state?: string;
+                pointOfNoReturnPassed?: boolean;
+            } | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        SetupMemoryCheckRequest: {
+            /** @description The quota and the profile the form is about to send; with them the answer has the figures of the memory calculator for the one instance the setup creates. */
+            memoryQuota?: components["schemas"]["MemoryQuota"] | null;
+            walDirectory?: string | null;
+        };
+        /**
+         * @description Added in 0.41.0 (phase 20). The memory calculator for the instance the setup creates on this machine (the provisional
+         *     defaults of the budget: the system database does not exist yet). `refused` lists what `initCluster` or `joinCluster` would refuse for a profile
+         *     other than `balanced` (409 `memory_ceiling_exceeded`, `memory_overcommitted`); `balanced` and a quota alone are accepted as in 0.2.0, and their
+         *     figures are shown. `largestQuotaMegabytes` is the largest quota the profile fits with on this machine.
+         */
+        SetupMemoryFigures: {
+            /** Format: int64 */
+            physicalMegabytes: number | null;
+            ceilingPercent: number;
+            /** Format: int64 */
+            takenBytes: number;
+            /** Format: int64 */
+            backendsBytes: number;
+            /** Format: int64 */
+            reserveBytes: number;
+            /** Format: int64 */
+            leftBytes: number;
+            /** Format: int64 */
+            largestQuotaMegabytes: number | null;
+            refused: {
+                /** @enum {string} */
+                reason: "memory_ceiling_exceeded" | "memory_overcommitted";
+                detail: string;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). The WAL check and the huge page figures of this machine. */
+        SetupMemoryCheck: {
+            reasons: {
+                code: string;
+                text: string;
+            }[];
+            warnings: string[];
+            hugePages?: components["schemas"]["HugePagesInfo"];
+            /** @description Present when the request carried a memory quota. */
+            memory?: components["schemas"]["SetupMemoryFigures"] | null;
+        };
         /**
          * @description Kind of task. Each kind has one fixed `subject.type`; the table is in the README
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "atomicVisibility.setMode";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "cluster.upgrade" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move" | "atomicVisibility.setMode";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -8165,6 +10421,10 @@ export interface components {
             name: components["schemas"]["ExtensionName"];
             /** @description One line for the console. */
             summary: string;
+            /** @description Added in 0.38.0. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
+            description: string;
+            /** @description Added in 0.38.0. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
+            extensionConflicts: components["schemas"]["OtherExtensionConflict"][];
             status: components["schemas"]["ExtensionStatus"];
             classes: components["schemas"]["ExtensionClass"][];
             placement: components["schemas"]["ExtensionPlacement"];
@@ -8206,6 +10466,12 @@ export interface components {
             bundled: boolean;
             /** @description The tested version of the PostgreSQL 18 line (the version the package carries); null for a refused entry. */
             testedVersion: string | null;
+            /** @description Added in 0.40.0. The name of the optional package (`plpython`, `plperl`) that carries the files of the entry; null or absent for an entry of the main package. A server without the package has the blocker `packageMissing` and the install is refused with `KE004` before any SQL. */
+            package?: string | null;
+            /** @description Added in 0.40.0. True for an untrusted procedural language. Only `kingres_admin` may switch it on, with `acknowledgeUntrustedLanguage` and `reason`; the install runs as the service role. */
+            untrustedLanguage?: boolean;
+            /** @description Added in 0.40.0. The identifier of the confirmation text of an untrusted language (the value of `acknowledgeUntrustedLanguage`); null for the other entries. */
+            untrustedLanguageText?: string | null;
         };
         /** @description Added in 0.35.0. The registry. */
         ExtensionCatalog: {
@@ -8217,6 +10483,12 @@ export interface components {
         ExtensionConflict: {
             feature: components["schemas"]["FeatureName"];
             /** @description What happens to the feature while the extension is on. */
+            text: string;
+        };
+        /** @description Added in 0.38.0. A conflict or overlap between two extensions of the registry, said from one side. */
+        OtherExtensionConflict: {
+            name: components["schemas"]["ExtensionName"];
+            /** @description How the other extension conflicts or overlaps with this one. */
             text: string;
         };
         /**
@@ -8254,6 +10526,70 @@ export interface components {
         /** @description Added in 0.35.0. The extension files of every server. */
         ExtensionPackages: {
             items: components["schemas"]["ExtensionPackageServer"][];
+            /** @description Optional. True when a server did not answer. */
+            partial?: boolean;
+            missingServers?: components["schemas"]["MissingServer"][];
+        };
+        /** @description Added in 0.40.0. The options the installation of a server was built with (`share/BUILD-OPTIONS`). */
+        ServerBuildOptions: {
+            /** @description The server has the method gss. */
+            gssapi: boolean;
+            /** @description The server has the method ldap. */
+            ldap: boolean;
+            /** @description The server has the method pam. */
+            pam: boolean;
+            /** @description The build has PL/Python (its files are in the optional package plpython). */
+            plpython: boolean;
+            /** @description The build has PL/Perl (its files are in the optional package plperl). */
+            plperl: boolean;
+            /** @description The build has JIT (its files are in the optional package jit). */
+            jit: boolean;
+        };
+        /** @description Added in 0.40.0. An optional package that is installed on a server. */
+        InstalledPackage: {
+            /**
+             * @description The package.
+             * @enum {string}
+             */
+            name: "plpython" | "plperl" | "jit";
+            /** @description The version of the package (<version>+pg<major>-<revision>). */
+            version: string;
+        };
+        /** @description Added in 0.40.0. The state of a file that the administrator places on the server as root. */
+        ServerFileState: {
+            /**
+             * @description For the keytab: ok, missing, notReadable (the service user cannot read it), wrongOwner, tooOpen (a mode wider than 0640) or empty. For the PAM service file: default (the file of the package, which denies everything), modified, missing or unreadable. unknown when the check could not run.
+             * @enum {string}
+             */
+            state: "ok" | "missing" | "notReadable" | "wrongOwner" | "tooOpen" | "empty" | "default" | "modified" | "unreadable" | "unknown";
+            /** @description The path that was checked. */
+            path?: string;
+        };
+        /** @description Added in 0.40.0. What the LDAP client library will verify. */
+        LdapTlsState: {
+            /** @description False when the effective setting does not verify the certificate of the directory (never, allow, try). */
+            verified: boolean;
+            /** @description The effective TLS_REQCERT (demand is the default when nothing sets it). */
+            request: string;
+            /** @description The file or variable that decided: ldap.conf, LDAPTLS_REQCERT, .ldaprc or default. */
+            source?: string;
+        };
+        /** @description Added in 0.40.0. The package state of one server. */
+        ServerPackageState: {
+            serverId: components["schemas"]["ServerId"];
+            buildOptions: components["schemas"]["ServerBuildOptions"];
+            packages: components["schemas"]["InstalledPackage"][];
+            keytab: components["schemas"]["ServerFileState"];
+            pamService: components["schemas"]["ServerFileState"];
+            ldapTls: components["schemas"]["LdapTlsState"];
+        };
+        /** @description Added in 0.40.0. The package state of every server. */
+        ServerPackages: {
+            items: components["schemas"]["ServerPackageState"][];
+            /** @description The optional packages that an installed extension needs. */
+            requiredPackages: ("plpython" | "plperl" | "jit")[];
+            /** @description Whether two servers have different optional packages or versions. */
+            differs: boolean;
             /** @description Optional. True when a server did not answer. */
             partial?: boolean;
             missingServers?: components["schemas"]["MissingServer"][];
@@ -8337,6 +10673,10 @@ export interface components {
         DatabaseExtensionCatalogueEntry: {
             name: components["schemas"]["ExtensionName"];
             summary: string;
+            /** @description Added in 0.38.0. As in `ExtensionCatalogEntry`. A short paragraph in plain English, one line of text: what the extension is, what it does, its typical uses, and what it needs and forbids in KingresDB (sharding on in the database, trusted or a superuser, a preload library and a restart, settings, where it lives, what is not allowed). Information only; no operation refuses anything because of it. */
+            description: string;
+            /** @description Added in 0.38.0. As in `ExtensionCatalogEntry`. Other extensions of the registry that this one conflicts or overlaps with, and how (two that solve the same thing, two that ask for the same place in the preload list); empty for most. A relation is listed on both sides. It is information for a console and a command line, never a refusal; a conflict with a component of KingresDB is in `compatibility.conflicts`, and a dependency is in `requires`. */
+            extensionConflicts: components["schemas"]["OtherExtensionConflict"][];
             status: components["schemas"]["ExtensionStatus"];
             /** @description Why the entry is refused or only local, as in ExtensionCatalogEntry; null for a supported one. A console shows it next to the disabled switch of a refused entry. */
             reason: string | null;
@@ -8386,6 +10726,10 @@ export interface components {
             version?: string;
             /** @description The schema for the objects; omitted: the registry's schema for the extension, or `public`. */
             schema?: string;
+            /** @description Added in 0.40.0. Required for an untrusted language (`untrustedLanguage` of the catalogue entry): the identifier of the confirmation text that the catalogue entry names in `untrustedLanguageText`. 400 `validation_failed` when missing or not that identifier. */
+            acknowledgeUntrustedLanguage?: string;
+            /** @description Added in 0.40.0. Required with `acknowledgeUntrustedLanguage`: why the language is switched on. It goes into the audit record. */
+            reason?: string;
         };
         /** @description Added in 0.35.0. The version to update to. */
         UpdateExtensionRequest: {
@@ -8574,7 +10918,7 @@ export interface components {
              * @description Resource type.
              * @enum {string}
              */
-            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension";
+            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "ldapSecret" | "warmup" | "memory" | "walmove";
             /**
              * @description Resource identifier: database name; server id (`ServerId`); instance id (`node_id`) as a decimal
              *     string; `database/schema.table` for a table; the verification id; the task id for a rebalance;
@@ -8658,6 +11002,8 @@ export interface components {
             memberOf: string[];
             /** @description Built-in cluster roles this role is a member of. */
             clusterRoles: components["schemas"]["ClusterRoleName"][];
+            /** @description Added in 0.40.0. True for a role that can log in and has no password verifier, so that only an external method of the network access (`gss`, `ldap`, `pam`) or a certificate can authenticate it. Such a role cannot sign in to the console. */
+            externalAuth?: boolean;
         };
         /** @description A page of roles. */
         RolePage: {
@@ -8671,9 +11017,14 @@ export interface components {
             name: string;
             /**
              * Format: password
-             * @description Initial password; required when `canLogin` is true.
+             * @description Initial password; required when `canLogin` is true, unless `externalAuth` is true (then it must be absent).
              */
             password?: string;
+            /**
+             * @description Added in 0.40.0. Make a role that logs in with an external method (`gss`, `ldap`, `pam`): no password is accepted or stored. The role cannot sign in to the console.
+             * @default false
+             */
+            externalAuth?: boolean;
             /**
              * @description LOGIN attribute.
              * @default true
@@ -8795,10 +11146,10 @@ export interface components {
         /** @description One pg_hba-style rule. Rules are evaluated in list order, first match wins. */
         NetworkAccessRule: {
             /**
-             * @description Connection type.
+             * @description Connection type. `hostgssenc` (0.40.0) matches only connections that GSSAPI encrypts and is valid for the method `gss` only; `ldap` and `pam` need `hostssl` because the password reaches the server in clear; `host` and `hostnossl` are refused for `gss`, `ldap` and `pam`.
              * @enum {string}
              */
-            type: "host" | "hostssl" | "hostnossl";
+            type: "host" | "hostssl" | "hostnossl" | "hostgssenc";
             /** @description Database names, or `all`. */
             databases: string[];
             /** @description Role names, or `all`. */
@@ -8806,12 +11157,153 @@ export interface components {
             /** @description Client network in CIDR notation, or `all`. */
             address: string;
             /**
-             * @description Authentication method; `cert` requires a client certificate.
+             * @description Authentication method; `cert` requires a client certificate. 0.40.0 adds `gss` (Kerberos), `ldap` and `pam`. A server whose build lacks the method writes the rule as `reject` (the users of the rule are refused there, never admitted by a later rule) and the alert `authMethodUnavailable` is raised; a rule set that uses a method is refused (422) while a server of the cluster lacks it. Roles that sign in with these methods are made with `externalAuth`; the console sign-in stays password based.
              * @enum {string}
              */
-            method: "scram-sha-256" | "cert" | "reject";
+            method: "scram-sha-256" | "cert" | "reject" | "gss" | "ldap" | "pam";
+            options?: components["schemas"]["NetworkRuleOptions"];
             /** @description Free text. */
             comment?: string | null;
+        };
+        /** @description Added in 0.40.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. **Search and bind with a service account (0.40.0, the stored bind password):** `bindDn` and `bindPasswordRef` are accepted only together; the password itself is never in a rule, it is stored with `setLdapBindSecret` and the rule names it by reference. A rule that names a reference must carry exactly the tuple of the reference (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`), otherwise 422; the first rule that uses a reference needs `acknowledgeClearPassword: true`, because the password stands in clear text in `pg_hba.conf`. A `searchFilter` must contain `$username` at least once and at most eight times. A rule for `ldap` is refused with 422 while a role that it can match has a name outside letters, digits and `. _ - @`. */
+        NetworkRuleOptions: {
+            /** @description gss: keep the realm in the name that is passed to the user name map (PostgreSQL's default is true: the role name must then contain the realm). `false` needs `krbRealm`: without it a principal of any realm is accepted. */
+            includeRealm?: boolean;
+            /** @description gss: the realm that the principal must belong to. */
+            krbRealm?: string;
+            /** @description gss: refused (400/422) for the method gss until user-defined maps of pg_ident.conf exist: the maps of the file are the product's own. Reserved for later; the member stays so that the contract does not change. */
+            map?: string;
+            /**
+             * @description ldap: the URL scheme; `ldap` is accepted only with `startTls`.
+             * @enum {string}
+             */
+            scheme?: "ldap" | "ldaps";
+            /** @description ldap: the directory servers (host names or addresses). */
+            servers?: string[];
+            /** @description ldap: the port; the default of the scheme when absent. */
+            port?: number;
+            /** @description ldap: upgrade the connection with STARTTLS (`ldaptls`). */
+            startTls?: boolean;
+            /** @description ldap simple bind: text put before the user name in the DN. */
+            prefix?: string;
+            /** @description ldap simple bind: text put after the user name in the DN. */
+            suffix?: string;
+            /** @description ldap search and bind: the base of the search. */
+            baseDn?: string;
+            /** @description ldap search and bind: the attribute that holds the user name (`uid` when absent); exclusive with `searchFilter`. */
+            searchAttribute?: string;
+            /** @description ldap search and bind: an LDAP filter in which `$username` stands for the user name; exclusive with `searchAttribute`. */
+            searchFilter?: string;
+            /** @description ldap search and bind: the DN of the service account that searches (0.40.0). Accepted only together with `bindPasswordRef`; without both the search is anonymous. */
+            bindDn?: string;
+            /** @description ldap search and bind: the reference of the stored bind password (0.40.0, see `setLdapBindSecret`). The password is never part of a rule. */
+            bindPasswordRef?: string;
+            /** @description ldap search and bind: must be true on the rule that first names a reference (0.40.0): the bind password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. Rules that were stored before need not repeat it. */
+            acknowledgeClearPassword?: boolean;
+        };
+        /** @description Added in 0.40.0. Where a stored bind password may be sent: the directory servers, the scheme, the port, startTls, the bind DN and the base DN. A rule that names the reference must carry exactly this tuple (host names compare lower-cased, the port default made explicit); every server checks it again at render, from the authenticated sealed file. */
+        LdapBindSecretTuple: {
+            /** @description The directory servers, host names or IPv4 addresses, in order. */
+            servers: string[];
+            /**
+             * @description `ldap` is accepted only with `startTls`.
+             * @enum {string}
+             */
+            scheme: "ldap" | "ldaps";
+            /** @description The port; the default of the scheme (389, 636) when the request omitted it. */
+            port: number;
+            /** @description Upgrade the connection with STARTTLS. */
+            startTls: boolean;
+            /** @description The DN of the service account. */
+            bindDn: string;
+            /** @description The base of the search; may be empty. */
+            baseDn: string;
+        };
+        /** @description Added in 0.40.0. The write-only request of `setLdapBindSecret`. `password` is accepted here and never returned by any operation. */
+        LdapBindSecretWriteRequest: {
+            /**
+             * Format: password
+             * @description The bind password of the service account. No double quote, backslash or control character. Never echoed, logged, audited or stored in a task.
+             */
+            password: string;
+            servers: string[];
+            /**
+             * @description Default `ldaps`, or `ldap` when `startTls` is true.
+             * @enum {string}
+             */
+            scheme?: "ldap" | "ldaps";
+            port?: number;
+            startTls?: boolean;
+            bindDn: string;
+            baseDn?: string;
+            /** @description Must be true: the administrator has read that the password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. */
+            acknowledgeClearPassword: boolean;
+        };
+        /** @description Added in 0.40.0. The request of `activateLdapBindSecret`. */
+        LdapBindSecretActivationRequest: {
+            /**
+             * Format: int64
+             * @description The staged generation that the directory was changed for. 409 `secret_generation_mismatch` when the staged generation of any server differs.
+             */
+            generation: number;
+        };
+        /** @description Added in 0.40.0. The optional body of `confirmLdapBindPasswordChanged`. */
+        LdapBindPasswordConfirmation: {
+            serverId?: components["schemas"]["ServerId"];
+        };
+        /** @description Added in 0.40.0. The reminders cleared by `confirmLdapBindPasswordChanged`. */
+        LdapBindPasswordConfirmationResult: {
+            /** @description The servers whose reminder was cleared. */
+            cleared: components["schemas"]["ServerId"][];
+        };
+        /** @description Added in 0.40.0. What one server holds of a reference. */
+        LdapBindSecretServerState: {
+            serverId: components["schemas"]["ServerId"];
+            /**
+             * @description `current` holds the active generation of the record; `behind` an older one; `stagedOnly` has a staged slot and no active one; `missing` no file; `unreadable` a file that does not open or a lost key; `tombstoned` the reference was deleted there; `unknown` the server could not be read.
+             * @enum {string}
+             */
+            state: "current" | "behind" | "stagedOnly" | "missing" | "unreadable" | "tombstoned" | "unknown";
+            /**
+             * Format: int64
+             * @description The generation of the active slot; 0 when none; -1 when unreadable.
+             */
+            activeGeneration: number;
+            /**
+             * Format: int64
+             * @description The generation of the staged slot; 0 when none; -1 when unreadable.
+             */
+            stagedGeneration: number;
+        };
+        /** @description Added in 0.40.0. The metadata of a stored LDAP bind password. **No member carries the password.** */
+        LdapBindSecret: {
+            secretId: string;
+            /**
+             * Format: int64
+             * @description The generation that is rendered; 0 until the first activation.
+             */
+            activeGeneration: number;
+            /**
+             * Format: int64
+             * @description The generation that waits for the activation; 0 when none.
+             */
+            stagedGeneration: number;
+            tuple: components["schemas"]["LdapBindSecretTuple"];
+            /** @description SHA-256 of the canonical tuple. */
+            tupleDigest: string;
+            /** @description The number of rules of the current revision that name the reference. */
+            referencedBy: number;
+            servers: components["schemas"]["LdapBindSecretServerState"][];
+            /** @description The role that wrote the last generation. */
+            setBy: string;
+            /** Format: date-time */
+            setAt: string;
+            /** @description The servers for which `ldapBindPasswordChangeDue` is raised and not yet confirmed. */
+            pendingReminders?: components["schemas"]["ServerId"][];
+        };
+        /** @description Added in 0.40.0. Every reference. */
+        LdapBindSecretList: {
+            items: components["schemas"]["LdapBindSecret"][];
         };
         /** @description Network access configuration. */
         NetworkAccess: {
@@ -8834,6 +11326,8 @@ export interface components {
                 appliedRevision: number;
                 /** @description Error from the last attempt, if any. */
                 error: string | null;
+                /** @description Added in 0.40.0. The positions (from 0) of the rules that this server writes as `reject` because its build lacks the method; absent or empty when none. */
+                rejectedRules?: number[];
             }[];
         };
         /** @description Added in 0.6.0. The answer of a dry run of `replaceNetworkAccess`. A change that would be refused is answered with a problem, never with `valid` false. */
@@ -8871,11 +11365,11 @@ export interface components {
          *     or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
          *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event.
          *     From 0.80.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. From 0.80.0 also `updateLedgerNotarySettings`.
-         *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
+         *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          *     From 0.81.0 (phase 8, not released) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -9391,7 +11885,7 @@ export interface components {
             /**
              * @description `config_value_unusual` (a memory value more than ten times the parameter's default or below a tenth of it; exactly ten times and exactly a tenth
              *     are not flagged) and `config_reserved_connections` (on some server `max_connections` would not exceed
-             *     `superuser_reserved_connections + reserved_connections`, so PostgreSQL would not start; the warning names the server). Clients must tolerate other values.
+             *     `superuser_reserved_connections + reserved_connections`, so PostgreSQL would not start; the warning names the server) and, added in 0.41.0 (phase 20), `config_wal_device_too_small` (a push of `max_wal_size` or `wal_keep_size` would make the WAL of the instances of a server larger than its WAL device, by the figure of the size check of the setup; the warning names the server and the figures). Clients must tolerate other values.
              */
             code: string;
             /** @description A sentence. */
@@ -11279,7 +13773,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.81.0 (phase 8, atomic visibility; not released; subject `cluster` with `database`, and `shardGroupId` and `serverId` where a group or node is named): `dtxMemberBacklog` (`dtx_member` holds half or all of `dtx_member_max_rows` on a node; `warning`, `critical`), `atomicVisibilityWaitHigh` (covered statements wait long for decided transactions; `warning`), `inDoubtDecidedTransaction` (a transaction that is committed on one group is still prepared on another after 10 s, `critical` after 60 s), `atomicVisibilityErrorsHigh` (statements fail with the protocol's errors; `warning`, `critical` from 10 percent), `atomicVisibilityGroupNotReady` (a group, the cluster, or the settings of a node block covered statements; the group and node are named; `critical` in `enforce`, `warning` in `observe`, `info` for a young group), `dtxWindowOverrun` (a prepare phase was longer than `dtx_window`; only counted in `record` and `observe`, the transaction was rolled back in `enforce`), `dtxIncident` (a distributed transaction lost its part after an asynchronous failover; `warning`) and `monotonicClockAnomaly` (a node's clock check diverges; `warning`, `critical` in `enforce`). Added in 0.80.0 (the notary): `ledgerNotaryStalled` (the notary node of this cluster has been unreachable, catching up or without a new block for five minutes while the switch is on; new checkpoints are not recorded, the ledger keeps building; subject `cluster`; `warning`), `ledgerNotaryEquivocation` (the notary and the aggregate log of the database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster; subject `databaseName`; `critical`) and `ledgerNotaryRefused` (the notary has not taken the checkpoints of the aggregate log of the database for ten minutes: it is not registered there, or the submission was refused; subject `databaseName`; `warning`). Added in 0.80.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.40.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`) and `serverFactsUnreadable` (the facts of a server, its build options, packages, keytab file and LDAP TLS state, could not be read for ten minutes; the alerts that depend on them are neither raised nor cleared for it; `warning`; subject `serverId`; cleared when they can be read again). Added in 0.81.0 (phase 8, atomic visibility; not released; subject `cluster` with `database`, and `shardGroupId` and `serverId` where a group or node is named): `dtxMemberBacklog` (`dtx_member` holds half or all of `dtx_member_max_rows` on a node; `warning`, `critical`), `atomicVisibilityWaitHigh` (covered statements wait long for decided transactions; `warning`), `inDoubtDecidedTransaction` (a transaction that is committed on one group is still prepared on another after 10 s, `critical` after 60 s), `atomicVisibilityErrorsHigh` (statements fail with the protocol's errors; `warning`, `critical` from 10 percent), `atomicVisibilityGroupNotReady` (a group, the cluster, or the settings of a node block covered statements; the group and node are named; `critical` in `enforce`, `warning` in `observe`, `info` for a young group), `dtxWindowOverrun` (a prepare phase was longer than `dtx_window`; only counted in `record` and `observe`, the transaction was rolled back in `enforce`), `dtxIncident` (a distributed transaction lost its part after an asynchronous failover; `warning`) and `monotonicClockAnomaly` (a node's clock check diverges; `warning`, `critical` in `enforce`). Added in 0.80.0 (the notary): `ledgerNotaryStalled` (the notary node of this cluster has been unreachable, catching up or without a new block for five minutes while the switch is on; new checkpoints are not recorded, the ledger keeps building; subject `cluster`; `warning`), `ledgerNotaryEquivocation` (the notary and the aggregate log of the database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster; subject `databaseName`; `critical`) and `ledgerNotaryRefused` (the notary has not taken the checkpoints of the aggregate log of the database for ten minutes: it is not registered there, or the submission was refused; subject `databaseName`; `warning`). Added in 0.80.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -11293,7 +13787,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised";
         /** @description An alert. */
         Alert: {
             /**
@@ -11835,6 +14329,184 @@ export interface components {
             /** @description New limit of running transfers. */
             maxConcurrent?: number;
         };
+        /** @description The settings of the check for a newer release (added in 0.39.0, phase 19). */
+        UpgradeSettings: {
+            /** @description The manager leader asks GitHub for a newer release at the interval. Default false. */
+            checkEnabled: boolean;
+            /** @description Seconds between two checks. Default 86400. */
+            checkIntervalSeconds: number;
+            /** @description Fetch the files of a release that a check found. Nothing is installed by this. Default false. */
+            fetchEnabled: boolean;
+        };
+        /** @description One server as the Upgrade page shows it (added in 0.39.0). */
+        UpgradeServerState: {
+            serverId: components["schemas"]["ServerId"];
+            name?: string;
+            /** @description The version of the main package on the server. */
+            version: string;
+            /** @description Distribution family and architecture, for example `deb-amd64` or `el9-amd64` (the key of the upgrade manifest). */
+            platform: string;
+            /** @description The installed packages of the family (name and version), the optional ones included. */
+            packages: string[];
+            /** @description The version of the helper; empty when the helper is missing. */
+            helperVersion?: string;
+            helperPresent?: boolean;
+            /** @description The files of the release are in the store of this server and its helper verified them. */
+            storeVerified?: boolean;
+            /** @description The fingerprints of the keys the helper of this server trusts. */
+            keys?: string[];
+        };
+        /** @description A release that the cluster may be upgraded to (added in 0.39.0). */
+        UpgradeRelease: {
+            version: string;
+            /** @enum {string} */
+            source: "github" | "upload";
+            /** Format: date-time */
+            publishedAt?: string;
+            /** @description The release notes. Text from GitHub; show it escaped, never as markup. */
+            notes?: string;
+            /** @description The files are in the store of the manager leader. */
+            stored: boolean;
+            /** @description The sums are signed by a trusted key and every file of every platform matches. */
+            verified?: boolean;
+            /** @description The fingerprint of the key that signed the sums. */
+            signedBy?: string;
+        };
+        UpgradeReleaseList: {
+            items: components["schemas"]["UpgradeRelease"][];
+            /**
+             * Format: date-time
+             * @description When the last check ran. Absent if none ran.
+             */
+            checkedAt?: string;
+        };
+        /** @description The state of the upgrade of the cluster (added in 0.39.0, phase 19). */
+        UpgradeStatus: {
+            /**
+             * @description `mixed` from the first install of a run until the versions agree and the final check is clean.
+             * @enum {string}
+             */
+            state: "none" | "mixed";
+            /** @description The target of the run that is on or stopped. Absent when the state is `none`. */
+            targetVersion?: string;
+            servers: components["schemas"]["UpgradeServerState"][];
+            available?: components["schemas"]["UpgradeRelease"];
+            /**
+             * Format: int64
+             * @description The run (a task of kind `cluster.upgrade`) when there is one.
+             */
+            taskId?: number;
+            /** @description The run passed the first `ALTER EXTENSION ... UPDATE`. */
+            pointOfNoReturn?: boolean;
+        };
+        UpgradePreflightRequest: {
+            version: string;
+        };
+        /** @description One check of the preflight (P1 to P14 of the design). */
+        UpgradeCheck: {
+            /** @description P1 to P14. */
+            id: string;
+            name?: string;
+            /** @enum {string} */
+            status: "ok" | "warning" | "blocked";
+            reason: string;
+        };
+        /** @description The expected pause of the writes of a group when its primary's server restarts. */
+        UpgradeGroupPause: {
+            /** Format: int64 */
+            groupId: number;
+            /** @description Absent when nothing was measured. */
+            expectedPauseSeconds?: number;
+            synchronousStandby?: boolean;
+        };
+        UpgradePreflight: {
+            version: string;
+            checks: components["schemas"]["UpgradeCheck"][];
+            groups: components["schemas"]["UpgradeGroupPause"][];
+            /** @description The databases in an atomic visibility mode above `off`. */
+            visibilityDatabases: string[];
+            /** @description No check is `blocked`. */
+            startable?: boolean;
+        };
+        StartUpgradeRequest: {
+            version: string;
+            /** @description Must equal `version`. */
+            confirm: string;
+            /** @description Must be true. */
+            confirmBackup: boolean;
+            /** @description Groups whose outage is accepted. */
+            acceptOutageGroups?: number[];
+            acceptVisibilityGap?: boolean;
+        };
+        CancelUpgradeRequest: {
+            /** @description Must equal the target version of the run. */
+            confirm: string;
+        };
+        DeclareUpgradeConsistentRequest: {
+            force?: boolean;
+            /** @description The target version; required with `force`. */
+            confirm?: string;
+            /** @description The names of the servers left out; required with `force`. */
+            servers?: string[];
+        };
+        UpgradeKey: {
+            fingerprint: string;
+            /** @enum {string} */
+            state: "pending" | "trusted" | "retired";
+            endorsed?: boolean;
+            /** @description The state of the key on each server, from the helpers. */
+            servers?: {
+                serverId: components["schemas"]["ServerId"];
+                /** @enum {string} */
+                state: "absent" | "trusted" | "retired";
+            }[];
+        };
+        UpgradeKeyList: {
+            items: components["schemas"]["UpgradeKey"][];
+        };
+        AddUpgradeKeyRequest: {
+            /** @description The public key string of the release tool. */
+            key: string;
+            /** @description A statement of the project that endorses the key. Without it the key is pending. */
+            endorsement?: string;
+        };
+        RetireUpgradeKeyRequest: {
+            /** @description The retirement statement of the project */
+            statement: string;
+        };
+        CreateUpgradeUploadRequest: {
+            /** @description A plain name of a file of a release. */
+            fileName: string;
+            /**
+             * Format: int64
+             * @description The size of the file (at most 1 GiB
+             */
+            sizeBytes: number;
+            /** @description The SHA-256 of the file */
+            sha256?: string;
+        };
+        UpgradeUpload: {
+            /** @description A decimal string. */
+            uploadId: string;
+            /** @enum {string} */
+            state: "receiving" | "complete";
+            fileName: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            /**
+             * Format: int64
+             * @description The offset at which the next chunk must start.
+             */
+            offset: number;
+            /** Format: int64 */
+            chunkBytesMax: number;
+            /** Format: int64 */
+            chunkAlign: number;
+            /** @description Set once the upload is complete. */
+            sha256?: string | null;
+            /** Format: date-time */
+            expiresAt?: string;
+        };
     };
     responses: {
         /**
@@ -12130,6 +14802,8 @@ export interface components {
         LogLevel: components["schemas"]["LogLevel"];
         /** @description Return only entries of this component. */
         LogComponent: components["schemas"]["LogComponent"];
+        /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+        SecretId: string;
         /** @description Task identifier. */
         TaskId: number;
         /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
@@ -12158,6 +14832,10 @@ export interface components {
         PartitionRunId: number;
         /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
         UploadId: string;
+        /** @description A release version (added in 0.39.0), three numbers separated by dots, for example 0.3.0. */
+        UpgradeVersion: string;
+        /** @description Fingerprint of a release key (added in 0.39.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
+        UpgradeKeyFingerprint: string;
         /** @description Identifier of a staged export file (added in 0.19.0), a decimal string. A file of another role is 404. */
         ExportId: string;
         /** @description The offset of the first byte of the chunk; it must equal the offset the server holds (409 `upload_offset_mismatch` otherwise). */
@@ -12630,6 +15308,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -15183,6 +17862,947 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    getWarmup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The switches and the unfinished operations of the phase. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupOverview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings document. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateWarmupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmupSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    pauseAllWarming: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseAllWarmingRequest"];
+            };
+        };
+        responses: {
+            /** @description The overview with `pausedUntil` set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupOverview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setServerWarmupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerWarmupSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description The overrides after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerWarmupSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmupReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The last stored report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    refreshWarmupReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WarmupReportRequest"];
+            };
+        };
+        responses: {
+            /** @description The new report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupReport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWarmupDatabases: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of databases. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupDatabasePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setWarmupDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmupDatabaseRequest"];
+            };
+        };
+        responses: {
+            /** @description The database is switched off (nothing is removed). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupDatabase"];
+                };
+            };
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWarmTables: {
+        parameters: {
+            query?: {
+                /** @description Only the policies of this database. */
+                database?: string;
+                /** @description Only the policies whose worst instance state is this one. */
+                state?: components["schemas"]["WarmInstanceStateName"];
+                /** @description Only the policies whose binding is in this state. */
+                binding?: components["schemas"]["WarmBindingState"];
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of policies with their state per instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmTablePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicy"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    putWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. Nothing is evicted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    previewWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The sizes and the budget check. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicyPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adoptWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptWarmPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy, bound to the table now at the name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWarmupRuns: {
+        parameters: {
+            query?: {
+                /** @description Only the runs in this state. */
+                state?: "pending" | "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled";
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of runs, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRunPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmupRunRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run with its items and its first relations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    pauseWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run, paused. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resumeWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run, resumed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    computeMemoryAdvice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryAdviceRequest"];
+            };
+        };
+        responses: {
+            /** @description The advice per server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryAdvice"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    calculateMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryCalculationRequest"];
+            };
+        };
+        responses: {
+            /** @description The figures per server and instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryCalculation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    applyMemoryAdvice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyMemoryAdviceRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    revertStagedMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevertStagedMemoryRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getAutoPrewarm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state per server and instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoPrewarmState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    stopAutoPrewarm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopAutoPrewarmRequest"];
+            };
+        };
+        responses: {
+            /** @description One line per instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoPrewarmStopResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getHostReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored report with its time. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    refreshHostReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The new report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWalDirectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The WAL directory of each instance of the server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WalDirectoryState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    moveWalDirectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveWalDirectoryRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    checkSetupMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupMemoryCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description The checks of this machine. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupMemoryCheck"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     listClusterRoles: {
         parameters: {
             query?: never;
@@ -15621,6 +19241,169 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listLdapBindSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The references. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapBindSecretList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getLdapBindSecretStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reference. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapBindSecret"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setLdapBindSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LdapBindSecretWriteRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteLdapBindSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    activateLdapBindSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LdapBindSecretActivationRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    confirmLdapBindPasswordChanged: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The reference name of a stored LDAP bind password (letters, digits, - and _, 1 to 64 characters). */
+                secretId: components["parameters"]["SecretId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["LdapBindPasswordConfirmation"];
+            };
+        };
+        responses: {
+            /** @description The reminders that were cleared. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LdapBindPasswordConfirmationResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -16114,6 +19897,31 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    getServerPackages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The package state per server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerPackages"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     listDatabaseExtensions: {
         parameters: {
             query?: never;
@@ -16233,6 +20041,8 @@ export interface operations {
             query?: {
                 /** @description When true, answer 200 with the dependents and change nothing. */
                 dryRun?: boolean;
+                /** @description Added in 0.40.0. Why an untrusted language is switched off (1 to 500 characters); it goes into the audit record. Optional. */
+                reason?: string;
             };
             header?: never;
             path: {
@@ -18705,6 +22515,576 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             410: components["responses"]["Gone"];
             416: components["responses"]["RangeNotSatisfiable"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getUpgradeStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the upgrade. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getUpgradeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateUpgradeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpgradeSettings"];
+            };
+        };
+        responses: {
+            /** @description The settings after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    checkUpgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The releases that were found. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeReleaseList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listUpgradeReleases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The releases. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeReleaseList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    fetchUpgradeRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A release version (added in 0.39.0), three numbers separated by dots, for example 0.3.0. */
+                version: components["parameters"]["UpgradeVersion"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getUpgradePreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpgradePreflightRequest"];
+            };
+        };
+        responses: {
+            /** @description The result of the checks. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradePreflight"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startUpgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartUpgradeRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    pauseUpgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The task after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resumeUpgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The task after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelUpgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Task identifier. */
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelUpgradeRequest"];
+            };
+        };
+        responses: {
+            /** @description The task after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    declareUpgradeConsistent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DeclareUpgradeConsistentRequest"];
+            };
+        };
+        responses: {
+            /** @description The state of the upgrade after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    restoreUpgradePrimaries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listUpgradeKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The keys. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeKeyList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    addUpgradeKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddUpgradeKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The key. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    retireUpgradeKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Fingerprint of a release key (added in 0.39.0), 64 lowercase hexadecimal digits (SHA-256 of the public key). */
+                fingerprint: components["parameters"]["UpgradeKeyFingerprint"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetireUpgradeKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The key after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeKey"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createUpgradeUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUpgradeUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description The upload, at offset 0. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeUpload"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getUpgradeUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The upload. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpgradeUpload"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteUpgradeUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The upload was deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    uploadUpgradeChunk: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The offset of the first byte of the chunk; it must equal the offset the server holds (409 `upload_offset_mismatch` otherwise). */
+                "Upload-Offset": components["parameters"]["UploadOffset"];
+            };
+            path: {
+                /** @description Identifier of an upload (added in 0.19.0), a decimal string. An upload of another role is 404. */
+                uploadId: components["parameters"]["UploadId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description The chunk was stored. `Upload-Offset` is the next offset. */
+            204: {
+                headers: {
+                    /** @description The offset at which the next chunk must start. */
+                    "Upload-Offset"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["UploadOffsetMismatch"];
+            413: components["responses"]["ChunkTooLarge"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

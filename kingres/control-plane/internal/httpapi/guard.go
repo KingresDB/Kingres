@@ -78,7 +78,7 @@ func (s *Server) serveOp(op contract.Operation, h handlerFunc) http.Handler {
 			}
 		}
 		rec := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		c := &call{op: op, ip: clientIP(r)}
+		c := &call{op: op, ip: s.clientIP(r)}
 		defer func() {
 			if c.audit && !c.auditSelf {
 				s.recordAudit(c, r, rec.status)
@@ -205,7 +205,7 @@ func (s *Server) checkSetupToken(c *call, r *http.Request) *problem.Problem {
 		c.audit = false
 		return problem.New(problem.NodeStateInvalid, "This server is already initialized; setup is no longer possible.")
 	}
-	if s.deps.LoopbackOnly && !isLoopback(c.ip) {
+	if s.deps.LoopbackOnly && !isLoopback(peerIP(r)) {
 		c.audit = false
 		return problem.New(problem.Forbidden, "Setup is only possible from this machine until it is completed.")
 	}

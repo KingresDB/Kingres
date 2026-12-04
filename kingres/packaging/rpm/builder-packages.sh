@@ -59,6 +59,7 @@ common=(
     python3 pkgconf-pkg-config glibc-devel binutils findutils diffutils file git
     readline-devel zlib-devel libicu-devel openssl-devel lz4-devel libzstd-devel
     systemd-devel libxml2-devel liburing-devel numactl-devel libuuid-devel
+    openldap-devel krb5-devel pam-devel
     xz tar gzip curl-minimal ca-certificates which
     rpm-build systemd-rpm-macros
 )

@@ -9,7 +9,16 @@
 //	kingres-release-tool keygen --out FILE        make a key file (refuses to overwrite)
 //	kingres-release-tool pub    --key-file FILE   print the public key of a key file
 //	kingres-release-tool sums   --out FILE NAME...  write the sums of the named files
-//	kingres-release-tool sign   --key-file FILE --sums FILE --out FILE
+//	kingres-release-tool sign   --key-file FILE [--key-file FILE ...] --sums FILE --out FILE
+//	                                              one signature line for every key (a rotation signs with the old and the new key)
+//	kingres-release-tool endorse --key-file SIGNER --key-string K [--created DATE] [--days N] --out FILE
+//	kingres-release-tool retire  --key-file SIGNER --fingerprint FP [--created DATE] [--days N] --out FILE
+//	                                              the statements of the project about a key (ADR 0039), signed by a key that servers trust
+//	kingres-release-tool manifest --in FILE --out FILE --version V --sysdb-version N --internal-version S --preload-changes BOOL PACKAGE-FILE...
+//	kingres-release-tool manifest-verify --manifest FILE --sums FILE
+//	kingres-release-tool preload-check --manifest FILE --old GOFILE --new GOFILE
+//	kingres-release-tool keys-check --dir DIR [--key-file FILE ...]
+//	                                              the upgrade manifest and the shipped key directory (see extra.go)
 //
 // The key file holds the base64 of the 32 byte Ed25519 seed and a newline, mode
 // 0600; a key file that others can read is refused on Unix. The tool never
@@ -38,11 +47,25 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: kingres-release-tool keygen|pub|sums|sign [flags]")
+		fmt.Fprintln(stderr, "usage: kingres-release-tool keygen|pub|sums|sign|endorse|retire|manifest|manifest-verify|preload-diff|preload-check|keys-check [flags]")
 		return 2
 	}
 	var err error
 	switch args[0] {
+	case "endorse":
+		err = endorse(args[1:])
+	case "retire":
+		err = retire(args[1:])
+	case "manifest":
+		err = manifest(args[1:])
+	case "manifest-verify":
+		err = manifestVerify(args[1:], stdout)
+	case "preload-diff":
+		err = preloadDiff(args[1:], stdout)
+	case "preload-check":
+		err = preloadCheck(args[1:], stdout)
+	case "keys-check":
+		err = keysCheck(args[1:], stdout)
 	case "keygen":
 		err = keygen(args[1:], stdout)
 	case "pub":
@@ -171,24 +194,29 @@ func sums(args []string) error {
 
 func sign(args []string) error {
 	fs := flags("sign")
-	kf := fs.String("key-file", "", "key file")
+	var kfs multi
+	fs.Var(&kfs, "key-file", "key file (repeat it to sign with several keys)")
 	sumsPath := fs.String("sums", "", "the sums file to sign")
 	out := fs.String("out", "", "note file to write")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *sumsPath == "" || *out == "" || fs.NArg() != 0 {
-		return errors.New("sign needs --key-file, --sums and --out")
+	if *sumsPath == "" || *out == "" || fs.NArg() != 0 || len(kfs) == 0 {
+		return errors.New("sign needs --key-file (one or more), --sums and --out")
 	}
-	priv, err := readKey(*kf)
-	if err != nil {
-		return err
+	var privs []ed25519.PrivateKey
+	for _, kf := range kfs {
+		priv, err := readKey(kf)
+		if err != nil {
+			return err
+		}
+		privs = append(privs, priv)
 	}
 	text, err := os.ReadFile(*sumsPath)
 	if err != nil {
 		return err
 	}
-	note, err := release.Sign(priv, text)
+	note, err := release.SignAll(privs, text)
 	if err != nil {
 		return err
 	}
