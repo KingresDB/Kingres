@@ -7,6 +7,33 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+## 2026-12-04 (branch p23-impl): the second merge of kingres-18, the exclusion rules and the warm-up lists for the other phases' kinds, the closure fault points, and the cluster tests of the closure
+
+Not landed. No final number is taken: REST contract **0.43.0**, migration **0095**, exclusion codes **KX017 to KX019**, `kingres_shard` **0.11**, ADR **0054** (the list with the reasons is in the landing note of the integration plan).
+
+### What was done
+
+- **Merge of `kingres-18`** (phases 19, 16 in its minimal form, 21 and 20; contract 0.41.0, migrations to 0049, ADR 0061 and 0062). About 75 conflicts in 34 files, all resolved by keeping both sides: the contract (`openapi.yaml`: the audit actions, the problem codes, the task kinds, the alert kinds, the subject types, the description of `AlertKind`, both lists of schemas), `check-contract.mjs`, the generated files (`operations_gen.go`, `operations.generated.ts` and `schema.d.ts` were regenerated, not merged), the problem table and the status table of the exclusion code (`IsExclusionCode` keeps the class rule and rejects `KX000`), the memory store (both exclusion rules run), `kingresd` (the two audit hooks, the three job groups), the internal API tables, the CLI argument kinds (`negbool`, `nstring`, `gobackmethod` beside `file` and `duration`), the console mocks, the changelog of the contract (the sections of 0.43.0 and 0.41.0 each whole), the CHANGELOG, the operator guide (the chapter of this phase is now **18**, after 16 for phase 16 and 17 for phase 20) and this log. Two name clashes were fixed (`orNone`, and two problem codes declared twice). The operation count is 279 and the paths 220 (257 and 205 of `kingres-18`, plus the 22 operations of this phase and 15 paths).
+- **The task kinds of the other phases are placed for the rules of this phase** (`TestP23EveryTaskKindOfTheContractIsClassified` failed after the merge, as intended): `ldapSecret.*`, `upgrade.fetch`, `memory.run`, `memory.apply` and `warmup.install` act in no database and are refused by none of the rules (`memory.apply` only stages; migration 0049 already refuses it during an upgrade); `cluster.upgrade` and `wal.move` were already in the layout set. **Decision for the coordinator to confirm:** `warmup.install` installs `pg_prewarm` into databases; it is listed as acting in none, because an install into a closed database is refused by the closure itself.
+- **The eight kinds of this phase are in `giveWayKinds` of phase 20** (design section 24 promised it for the merge of phase 20; `TestEveryTaskKindIsPlaced` fails until it is done, and did).
+- **The closure has fault points for the tests** (`fault.Hook.ClosurePoint`; design choice 100): a hold and an exit at `closure:record:after`, `closure:door:after`, `closure:quiet:after`, `closure:copy:before`, `closure:copy:after` and `closure:open:before`, by the fault-file members `closureHoldPoint`, `closureHoldMaxSeconds`, `closureHoldSkip`, `closureExitPoint` and `closureExitSkip`. A nil hook (production) does nothing. This is the hook that T3, T4, T8, T13 and T14 of the design were waiting for.
+- **Two cluster tests, written and not run** (`internal/clustertest/clonesnap_closure_linux_test.go`): `TestClosureHeldAtEachPointRefusesClientsAndReleases` (T3: a role that is not the service role cannot connect while the closure is held at a point, the clone finishes when the hold ends, the source takes clients again) and `TestClosureCutByTheLeaderEndingAtEachPoint` (T13 for the closure: the leader's process ends at each point, and after the restart the source is open, no closure record and no private database stay). They compile (`go vet`, `GOOS=linux`).
+- The test of the connection strings that `kingres-18` added (`TestNoConnectionStringsAssembledElsewhere`) found two literals in `clonesnap_closure_pg_test.go`; they use `internal/pgconninfo` now.
+- The shared refactor (build step 4) is **not** done: the integration plan (6.3, item 4) makes it wait for the steps of phase 22 for the restore of a table and a database; phase 22 is on `p22-impl` and does not have them yet. The parts of step 4 that were made with the clone (choice 30) stay as they are.
+
+### How it was verified
+
+Windows host: `go build ./...`, `go vet ./...` (also `GOOS=linux` for `internal/clustertest`), `gofmt`; `go test ./...` of the control plane (every package, run once after the merge; its only failure, the connection-string test, is fixed and that package was run again, with `ops`, `fault` and `warmup`: all ok; the three new tests of `fault` pass, the exit test in a child process); `check-contract.mjs` ("All contract rules hold": 220 paths, 279 operations), `gen-api.mjs --check`, `vue-tsc --noEmit`, the whole Vitest suite once after the merge (144 files, 2398 tests; the one failure, the operation count in `contract-0-4.test.ts`, is fixed and that file passes), `eslint` and `prettier` on the files that the merge touched. The PostgreSQL-backed tests skip on the host. No Docker, WSL, cluster or PostgreSQL run.
+
+### Still open: the tests that wait for a slot
+
+All the cluster tests of the earlier entries (the six files `clonesnap_*_linux_test.go` of 2026-12-03) and the new `clonesnap_closure_linux_test.go`; the PostgreSQL-backed tests of `internal/ops` (`clonesnap_closure`, `clone`, `snapshot`, `goback`, `tablesnap`, `tablerevert`) on PostgreSQL 18 and 19, the TAP and regress tests of `kingres_shard` 0.11, and the check that the migration 0095 applies after 0049 on a real system database (the merge put its trigger beside the triggers of 0048 and 0049; they are three triggers with three functions, so none replaces another, but it was not applied on PostgreSQL here).
+
+### Core patches
+
+None.
+
+---
 ## 2026-12-04 (branch p16-security): SASLprep follows src/common/saslprep.c step for step (third review, L-1 to L-4)
 
 - **L-2 and L-3.** `saslprep` now has the order of `pg_saslprep`: the spaces (table C.1.2) are mapped before B.1 (so U+200B is a space), an empty result is prohibited, the mapped characters are normalised with NFKC, and the prohibited tables and the bidirectional rule are checked on the mapped characters, not on the normalised output. **Table A.1** (unassigned in Unicode 3.2) is checked too: the six tables are generated from `src/common/saslprep.c` of this repository into `internal/scram/saslprep_tables.go` (840 ranges), so they are PostgreSQL's own.
