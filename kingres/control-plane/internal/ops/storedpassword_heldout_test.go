@@ -49,3 +49,17 @@ func TestStoredBindPasswordIsHeldOut(t *testing.T) {
 		t.Fatalf("an anonymous search was refused: %v", err)
 	}
 }
+
+// While the feature is held out the reconcile and the alert check do nothing (no record exists, and the loops must not touch the store).
+func TestSecretLoopsDoNothingWhileHeldOut(t *testing.T) {
+	w := ruleWorld(t)
+	restore := secretstore.SetStoredPasswordAvailable(false)
+	defer restore()
+	o := w.leaderOps()
+	if changed, err := o.ReconcileSecrets(context.Background()); changed || err != nil {
+		t.Fatalf("%v %v", changed, err)
+	}
+	if err := o.CheckSecretAlerts(context.Background(), nil); err != nil {
+		t.Fatalf("%v", err)
+	}
+}

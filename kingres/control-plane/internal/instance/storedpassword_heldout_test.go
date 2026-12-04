@@ -36,3 +36,15 @@ func TestRendererNeverWritesTheBindPasswordWhileHeldOut(t *testing.T) {
 		t.Fatalf("written:\n%s", out)
 	}
 }
+
+// A file that still carries a bind password (left by a build that had the feature) is turned into reject lines at the start while the feature is held out.
+func TestRejectBindPasswordLines(t *testing.T) {
+	in := "# Generated\nhostssl all all 10.0.0.0/8 ldap ldapserver=h ldapbinddn=\"cn=a\" ldapbindpasswd=\"s3cr3t\" ldapbasedn=\"dc=x\"\nhostssl all all all scram-sha-256\nhostssl all bob 10.1.0.0/16 ldap ldapserver=h ldapprefix=\"uid=\"\n"
+	out, n := RejectBindPasswordLines(in)
+	if n != 1 || strings.Contains(out, "s3cr3t") || strings.Contains(strings.ToLower(out), "ldapbindpasswd") {
+		t.Fatalf("%d\n%s", n, out)
+	}
+	if !strings.Contains(out, "hostssl all all 10.0.0.0/8 reject # "+RejectSecretMarker) || !strings.Contains(out, "ldapprefix") || !strings.Contains(out, "scram-sha-256") {
+		t.Fatalf("the other lines must be kept:\n%s", out)
+	}
+}

@@ -8,7 +8,7 @@ import "regexp"
 // bindPasswordRE finds the value of the option ldapbindpasswd in a text that quotes a line of pg_hba.conf: PostgreSQL repeats the matching line in the DETAIL of
 // a failed login ("Connection matched file ... line N: ..."), and the rule of a search-and-bind LDAP login holds the stored bind password. The value is quoted
 // ("secret", a quote inside it doubled), quoted with the quotes escaped (\"secret\"), cut at the end of the line, or a bare word.
-var bindPasswordRE = regexp.MustCompile(`(?i)(ldapbindpasswd\s*=\s*)(?:\\"(?:[^\\]|\\[^"])*\\"|"(?:[^"]|"")*"|".*$|[^\s"\\]+)`)
+var bindPasswordRE = regexp.MustCompile(`(?i)(ldapbindpasswd\s*=\s*)(?:""(?:[^"]|"[^"])*""|\\"(?:[^\\]|\\[^"])*\\"|"(?:[^"]|"")*"|".*$|[^\s"\\]+)`)
 
 // RedactedValue replaces a redacted value.
 const RedactedValue = "[redacted]"

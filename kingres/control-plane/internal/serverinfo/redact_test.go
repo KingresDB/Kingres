@@ -24,6 +24,9 @@ func TestRedact(t *testing.T) {
 		{"cut line", `host all all all ldap ldapbindpasswd="hunter22 and the rest`, `host all all all ldap ldapbindpasswd=[redacted]`},
 		{"upper case and spaces", `LDAPBINDPASSWD = "x y"`, `LDAPBINDPASSWD = [redacted]`},
 		{"two rules", `a ldapbindpasswd="one" b ldapbindpasswd="two"`, `a ldapbindpasswd=[redacted] b ldapbindpasswd=[redacted]`},
+		{"csvlog field", `"Connection matched file ""/data/pg_hba.conf"" line 7: ""host all all all ldap ldapbindpasswd=""s3cr3t"" ldapport=389"""`, `"Connection matched file ""/data/pg_hba.conf"" line 7: ""host all all all ldap ldapbindpasswd=[redacted] ldapport=389"""`},
+		{"csvlog, password last in the line", `"x ldapbindpasswd=""hunter22"""`, `"x ldapbindpasswd=[redacted]"`},
+		{"an empty value", `ldap ldapbindpasswd="" ldapport=389`, `ldap ldapbindpasswd=[redacted] ldapport=389`},
 		{"nothing to hide", `connection received: host=127.0.0.1 port=5432`, `connection received: host=127.0.0.1 port=5432`},
 	}
 	for _, c := range cases {

@@ -1141,6 +1141,9 @@ func (o *Ops) ListLdapBindSecrets(ctx context.Context) (api.LdapBindSecretList, 
 // CheckSecretAlerts raises ldapBindSecretStale (critical) for every server whose file of a reference is missing, unreadable, behind the record, of another tuple or
 // only staged, and clears it when the server is current. A server that cannot be read leaves what is open as it is.
 func (o *Ops) CheckSecretAlerts(ctx context.Context, sink partsched.Alerts) error {
+	if !secretstore.StoredPasswordAvailable() {
+		return nil // held out of the release: no record, no alert (secretstore/gate.go)
+	}
 	recs, err := o.secretRecs().list(ctx)
 	if err != nil {
 		return err

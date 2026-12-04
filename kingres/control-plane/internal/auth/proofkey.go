@@ -37,10 +37,20 @@ func (p *Postgres) SetVerifierSource(f func(ctx context.Context, username string
 	p.mu.Unlock()
 }
 
-// verifier reads the stored password verifier of a role. A role that does not
-// exist, cannot log in or has no password yields scram.ErrNotSCRAM: for the
+// verifier reads the stored password verifier of a role and takes it apart. A role that does not
+// exist, cannot log in or has no SCRAM password yields scram.ErrNotSCRAM: for the
 // caller they are all "no proof possible".
 func (p *Postgres) verifier(ctx context.Context, username string) (scram.Parsed, error) {
+	stored, err := p.rawVerifier(ctx, username)
+	if err != nil {
+		return scram.Parsed{}, err
+	}
+	return scram.Parse(stored)
+}
+
+// rawVerifier reads the stored password of a role as it is (a SCRAM verifier, an MD5 hash, or scram.ErrNotSCRAM for no password at all, a role that does not
+// exist or one that cannot log in).
+func (p *Postgres) rawVerifier(ctx context.Context, username string) (string, error) {
 	p.mu.RLock()
 	source := p.verifierSource
 	p.mu.RUnlock()
@@ -48,11 +58,11 @@ func (p *Postgres) verifier(ctx context.Context, username string) (scram.Parsed,
 		stored, err := source(ctx, username)
 		if err != nil {
 			if errors.Is(err, scram.ErrNotSCRAM) {
-				return scram.Parsed{}, err
+				return "", err
 			}
-			return scram.Parsed{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+			return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
-		return scram.Parse(stored)
+		return stored, nil
 	}
 	cfg := p.config()
 	if cfg.RuntimeParams == nil {
@@ -63,19 +73,19 @@ func (p *Postgres) verifier(ctx context.Context, username string) (scram.Parsed,
 	defer cancel()
 	conn, err := pgx.ConnectConfig(cctx, cfg)
 	if err != nil {
-		return scram.Parsed{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var stored *string
 	switch err := conn.QueryRow(cctx, verifierSQL, username).Scan(&stored); {
 	case errors.Is(err, pgx.ErrNoRows):
-		return scram.Parsed{}, scram.ErrNotSCRAM
+		return "", scram.ErrNotSCRAM
 	case err != nil:
-		return scram.Parsed{}, fmt.Errorf("%w: reading the verifier: %w", ErrUnavailable, err)
+		return "", fmt.Errorf("%w: reading the verifier: %w", ErrUnavailable, err)
 	case stored == nil:
-		return scram.Parsed{}, scram.ErrNotSCRAM
+		return "", scram.ErrNotSCRAM
 	}
-	return scram.Parse(*stored)
+	return *stored, nil
 }
 
 // StoredKey implements fwdproof.KeySource.
