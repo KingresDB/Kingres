@@ -16145,7 +16145,7 @@ components:
         operation: `loginFailed` (a sign-in attempt that was rejected, also for an unknown user), `setupTokenRejected`
         (a wrong setup token), `autoFailover` (a failover started by the manager, actor `system`). From 0.5.0 also `certificateRenewed` and `certificateRenewalFailed` (a server renewed its certificates by itself, or failed to; actor `system`). From 0.7.0 also `leaseLost`, `leaseFenced` and `leaseAcquired` (the lease of a shard group, actor `system`, resource type `shardGroup`, resource id the group id) and the operation `cancelStatement`; and the standby events `standbyCreated`, `standbyRemoved`, `standbyRebuilt` (resource type `standby`, by the leader), `standbyInstanceStarted`, `standbyInstanceRemoved`, `standbyInstanceRebuilt` (by the server that runs the instance), `synchronousStandbyNamesChanged` and `replicationSlotDropped` (by the server that runs the primary), all with actor `system` unless an administrator started the task. A denied
         or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
-        `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event.
+        `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event. From 0.44.0 (phase 24) the keeper of the live transfer writes `liveTransfer.slotDropped` (a slot was dropped at the cap or after the idle time, with the transfer id, the server, the slot and the reason code), `liveTransfer.broken` (a transfer was broken, with its id and code) and `liveTransfer.cleanup` (a pass of the janitor, with the objects still left), actor `system`; none carries a secret or a text of another server.
         From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
       enum:
         - login
@@ -16254,6 +16254,9 @@ components:
         - distributeSchema
         - undistributeSchema
         - moveSchema
+        - liveTransfer.slotDropped
+        - liveTransfer.broken
+        - liveTransfer.cleanup
 
         - configureApproximateAggregates
         - setTableStorage

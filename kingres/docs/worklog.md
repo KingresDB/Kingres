@@ -6,6 +6,29 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-05: phase 24, increments 22 and 23: the driver over OutRun, and the live transfer wired into kingresd
+
+### What was done
+
+- **Increment 22, the real Driver, RecoverFor and Janitor** (`livetransfer/outdriver.go`): `RunDriver` maps each step of the tasks to one call of `OutRun` (or of a hook for what is not the engine's work: the preflight, the confirmations, the access rules, the cut positions). `OutRun.Prepare` was split into `PrepareRoles`, `PrepareSource` (publication, then the slot) and `PreparePush` (tables, then subscriptions), which the three steps run (`Prepare` still calls all three; the existing tests pass). The wait for the level polls until the target is level at the cut or the cutover wait is over. `RunRecover` runs `OutRun.Recover` (adopts what exists, refuses a table that is not this transfer's) and fails the task with `object_lost` when a created object is gone. `RunJanitor` runs the teardown as a sweep (`TeardownOptions.Sweep`: the same removals, no change of the state of an ended transfer) and counts what is left, not counting the tables of the target that a finish leaves. The step lists of the finish and the abandon were reduced to what the engine does (rules, then one teardown that keeps its own order), and their cancel guards follow.
+- **Increment 23, the wiring** (`cmd/kingresd/livetransfer_wiring.go`, `livetransfer_readers.go`): the keeper is a gated job of the leader's scheduler (`livetransfer.keeper`, 30 seconds; runs while the switch reads on or a record is active; a write of the settings reconciles it through `Ops.OnLiveTransferChange`; it ends with the term). The readers come from services that exist: slots, primaries and standbys from `ReplicationTopology` (cached for five seconds per pass) and the standby registry; `pgstore.Store.ConnectGroupPrimary` is the one new connection helper, for the free slots and senders, the lag of one slot and the drop of a slot. The standby slots are the required slots. Audit events `liveTransfer.slotDropped`, `liveTransfer.broken` and `liveTransfer.cleanup` are in the contract (0.44.0 placeholder), the console labels and the check of the contract; the series are written by `KeeperMetrics` through `Ops.LiveMetrics` into the page of metrics. `RecordsJournal` is the journal over the records; the table `live_transfer_object` got a `group_id` column (the same role and publication names are made on every group, so the group is part of the identity; the unique index follows; `node_id` stays the instance for the WAL allowance). A keeper pass counts a waiting push from the moment it began, so a new leader drops an idle slot on time. The cut positions are kept in the progress of the record.
+- **What is not wired, and why**: the factory that builds the run of a transfer from its record needs the replication password and the target connection, which need the shared credential store of phase 16, not in this tree; it answers `credential_seal_unavailable`, so a start still answers 503. The hooks for the preflight, the confirmations and the writing of the access rules answer `unsupported_operation`; removing rules succeeds (none can have been written). The reader of the structure digest and of the connection hint report nothing (neither is recorded at the start of a transfer). The slots of a running bucket move are not checked for existence (the extension of this tree has no catalog of moves).
+- **Cluster tests, written and not run** (`internal/clustertest/livetransfer_keeper_test.go`): a target that never connects (the record and its slot made by hand; the alert at half of the limit and the slot kept; then the limit shortened, the slot dropped, the transfer broken with `target_never_connected`, the audit events) and a slot over the cap (1 GiB, about 1.2 GiB of WAL; the slot dropped, `retention_cap`, the audit event, the alerts). PG tests written and not run: `TestRecordsJournalKeepsTheOrderPlanMakeMark`, `TestTheCutsAreKeptInTheProgressOfTheRecord`, and the earlier ones.
+
+### How it was verified
+
+- Host only: `go build`, `go vet`, `gofmt`, the tests of `livetransfer` (new: the driver over the fakes, the keeper's audit, metrics and idle rules), `cmd/kingresd` (the readers, the gate, the cache of the topology, the cuts, the answers without a store), the contract check and the label tests. The results of the full runs are in the report of the handback.
+
+### Still open
+
+- The credential store, then the factory (the mapping of the record to the run), the preflight and rules hooks, the Source adapter over the group primaries, and the incoming direction.
+- Running the two cluster tests and the PG tests on PostgreSQL 18 and 19.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-04: phase 24, increments 18 to 21: the other six alerts, the transfer tasks, the allowance everywhere, the keeper pass
 
 ### What was done
