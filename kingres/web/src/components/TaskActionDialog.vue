@@ -15,6 +15,7 @@ import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
 import type { Task } from '@/api/types'
 import { useTaskAction } from '@/composables/useTask'
+import { WAL_MOVE_WARNING_RESUME, isWalMoveWarningPause } from '@/lib/walmove'
 
 const props = withDefaults(
   defineProps<{
@@ -181,6 +182,14 @@ async function confirm(): Promise<void> {
       <slot v-if="action.state.value === 'done'" name="result" :task="action.task.value" />
       <!-- A task that waits for a person (a failover that needs a decision) says what to do. -->
       <slot v-if="action.state.value === 'paused'" name="paused" :task="action.task.value" />
+      <p
+        v-if="isWalMoveWarningPause(action.task.value)"
+        class="tone-warn notice"
+        role="status"
+        data-testid="walmove-resume-warning"
+      >
+        <span aria-hidden="true">&#9888;</span> {{ WAL_MOVE_WARNING_RESUME }}
+      </p>
     </template>
 
     <template #footer>
@@ -207,7 +216,7 @@ async function confirm(): Promise<void> {
         v-if="
           started &&
           action.task.value?.state === 'paused' &&
-          action.task.value?.kind === 'preload.update'
+          (action.task.value?.kind === 'preload.update' || action.task.value?.kind === 'wal.move')
         "
         op="resumeTask"
         data-testid="resume-task"

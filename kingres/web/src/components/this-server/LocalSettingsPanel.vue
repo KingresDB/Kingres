@@ -30,12 +30,19 @@ const local = useQuery({
   queryFn: endpoints.getThisServerSettings,
 })
 
-const form = reactive({ memory: 4096, logLevel: 'info' as LogLevel, logDirectory: '' })
+type Profile = 'balanced' | 'cache' | 'analytic'
+const form = reactive({
+  memory: 4096,
+  profile: 'balanced' as Profile,
+  logLevel: 'info' as LogLevel,
+  logDirectory: '',
+})
 watch(
   () => local.data.value,
   (d) => {
     if (d) {
       form.memory = d.memoryQuota.totalMegabytes
+      form.profile = (d.memoryQuota.profile ?? 'balanced') as Profile
       form.logLevel = d.logLevel
       form.logDirectory = d.dataPaths.logDirectory ?? ''
     }
@@ -56,8 +63,12 @@ const directoryError = computed(() =>
 function changes(): S['LocalSettingsUpdate'] {
   const d = local.data.value
   const body: S['LocalSettingsUpdate'] = {}
-  if (!d || form.memory !== d.memoryQuota.totalMegabytes)
-    body.memoryQuota = { totalMegabytes: form.memory }
+  const profileChanged = form.profile !== (d?.memoryQuota.profile ?? 'balanced')
+  if (!d || form.memory !== d.memoryQuota.totalMegabytes || profileChanged)
+    body.memoryQuota = {
+      totalMegabytes: form.memory,
+      ...(profileChanged ? { profile: form.profile } : {}),
+    }
   if (!d || form.logLevel !== d.logLevel) body.logLevel = form.logLevel
   if (form.logDirectory !== (d?.dataPaths.logDirectory ?? ''))
     body.logDirectory = form.logDirectory === '' ? null : form.logDirectory
@@ -161,6 +172,28 @@ const running = computed(() => props.instances.filter((i) => i.state === 'runnin
           /></span>
           <span class="hint muted">Applies after the instance is restarted.</span>
         </div>
+        <div class="field">
+          <label for="ls-profile">Memory profile</label
+          ><select id="ls-profile" v-model="form.profile" data-testid="ls-profile">
+            <option value="balanced">balanced</option>
+            <option value="cache">cache (provisional until measured)</option>
+            <option value="analytic">analytic (provisional until measured)</option>
+          </select>
+          <span class="hint muted"
+            >How the quota is divided. A profile other than balanced needs the switch "Memory
+            profiles" of Warm-up. The change is staged for every instance and checked against the
+            memory ceiling; nothing changes in a running instance until you restart it.</span
+          >
+        </div>
+        <p
+          v-if="local.data.value.memoryStaged"
+          class="notice tone-info"
+          role="status"
+          data-testid="ls-staged"
+        >
+          A memory change is staged and waits for a restart:
+          {{ local.data.value.memoryStaged.settings.length }} setting(s) change.
+        </p>
         <div class="field">
           <label for="ls-level">Log level</label
           ><select id="ls-level" v-model="form.logLevel">

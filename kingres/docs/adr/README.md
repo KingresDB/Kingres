@@ -45,6 +45,8 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0035](0035-a-cluster-upgrade-takes-its-package-from-github-releases-or-an-upload-and-starts-only-at-an-administrators-request.md) | A cluster upgrade takes its package from the GitHub releases of the project, or from an upload, and starts only at an administrator's request | Accepted | 2026-11-29 | - |
 | [0036](0036-a-root-owned-helper-installs-only-packages-signed-by-a-trusted-release-key.md) | A small root-owned helper installs packages, and only packages signed by a trusted release key | Accepted | 2026-11-29 | - |
 | [0037](0037-the-cluster-trusts-a-set-of-release-keys-rotated-in-the-standard-way-and-added-by-an-administrator.md) | The cluster trusts a set of release keys, rotated in the standard way and added by an administrator | Accepted | 2026-11-29 | - |
+| [0038](0038-the-upgrade-helper-takes-the-package-as-a-file-descriptor-on-a-unix-socket-and-installs-its-own-copy.md) | The upgrade helper is reached over a Unix socket, takes the packages of a set as file descriptors, and installs copies that it made and hashed itself | Proposed | 2026-11-29 | - |
+| [0039](0039-the-key-set-is-files-owned-by-root-and-a-key-is-endorsed-by-a-signed-statement.md) | The key set is files owned by root, and a key is endorsed or retired by a signed statement that names it and expires | Proposed | 2026-11-29 | - |
 | [0041](0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md) | The released packages switch on GSSAPI, LDAP, PAM, PL/Python, PL/Perl and JIT; PL/Tcl and NLS only on request | Accepted | 2026-11-29 | - |
 | [0042](0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md) | Authentication is in the main package; each language and JIT are optional packages of the same version; `kingres-dev` is separate | Accepted | 2026-11-29 | - |
 | [0043](0043-the-authentication-libraries-become-hard-dependencies-after-their-size-and-dependencies-are-measured.md) | The authentication libraries become hard dependencies of the main package after their size and dependencies are measured; an unusual figure goes back to the owner | Accepted | 2026-11-29 | - |
@@ -65,6 +67,8 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md) | Release 0.4.0 carries phases 22, 23, 24 and 17, in this order, phase 17 last and before the release | Accepted | 2026-11-30 | Supersedes the plan after 0.3.0 of 0057 |
 | [0059](0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) | The server checks its own anchors and audits its own publication, and says what that does not prove | Proposed | 2026-11-29 | - |
 | [0060](0060-a-vanished-server-is-failed-over-like-a-crashed-one-and-the-fix-ships-in-0-2-2.md) | A vanished server is failed over like a crashed one, and the fix ships in a patch release 0.2.2 | Accepted | 2026-12-02 | - |
+| [0061](0061-a-failover-that-paused-for-a-connection-is-repeated-by-the-leader.md) | A failover that paused only because a node could not be reached is repeated by the leader | Accepted | 2026-12-04 | - |
+| [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 | Accepted | 2026-12-04 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

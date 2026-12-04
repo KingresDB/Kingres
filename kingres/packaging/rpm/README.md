@@ -89,10 +89,10 @@ extensions (`-std=gnu17` in `extbuild/abi.go`: the debug information names `bool
 | Provides | `kingres`, `kingres-pg-major = 18` | `kingres`, `kingres-pg-major = 19` |
 | Conflicts with | `kingres-pg19` | `kingres-pg18` |
 
-`<version>` is `kingres_version` of `meson.build` (set in the commit that is tagged, for example `0.2.2`; a `-` in it becomes `~`, so `0.2.2-rc1` is
-`0.2.2~rc1` and sorts before `0.2.2`); `<revision>` is the RPM release number (1 for the first build of a
+`<version>` is `kingres_version` of `meson.build` (`0.2.3`; a `-` in it becomes `~`, so `0.2.3-rc1` is
+`0.2.3~rc1` and sorts before `0.2.3`); `<revision>` is the RPM release number (1 for the first build of a
 version, `--revision N`), followed by the dist tag of the target (`.el9`, `.el10`, `.fc44`, `.fc45`). The package of one target is
-not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.2.2-1.el9` and `kingres-pg18-0.2.2-1.fc45` are
+not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.2.3-1.el9` and `kingres-pg18-0.2.3-1.fc45` are
 the same version of the same name, and a machine takes the file made for its own system.
 
 **Why the major is in the name and not in the version.** The Debian package is one name with `+pg18` or
@@ -111,7 +111,7 @@ the packages).
 ## Building
 
 ```
-kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.2.2-1.el9.x86_64.rpm
+kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.2.3-1.el9.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --target el10 --out ~/out18-el10   # ...-1.el10.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-19 --target fc45 --out ~/out19-fc45 --revision 2
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --list-targets                     # el9 el10 fc44 fc45
@@ -197,6 +197,11 @@ no target-specific file context, port rule or module.
   on `unconfined_service_t` (`allow init_t unconfined_service_t:process2 { nnp_transition nosuid_transition }`), and `bin_t` is an entrypoint
   of that domain. The script also checks that the domain may execute `bin_t`, map `lib_t` and read, write, create and unlink `var_lib_t`.
   **No port rule (`semanage port`) and no policy module are needed**, and none is shipped.
+- **The WAL root (phase 20, T-W9).** `/var/lib/kingres/wal` is a mount point of a file system of the administrator, so its label is that of the root of that file
+  system: `var_lib_t` when it is on a file system whose root the policy labels so, `unlabeled_t`, `default_t` or `file_t` otherwise. The script checks that
+  `unconfined_service_t` may `setattr`, `add_name`, `remove_name` and `write` a `dir` and `create`, `write` and `unlink` a `file` of each of the four types,
+  so the write probe of the check of the root and the WAL of the instances need no relabelling and no policy module. The package does not label the root
+  (`restorecon` is never called). Not run on a system with SELinux enforcing: if the probe is denied there, the check says `selinux_context`.
 - **Ports.** 8091 (panel and REST API), 8092 (server-to-server API), 5432 (database), or what `kingresd.json`
   and `kingresd.env` say, are open for this domain. The firewall is separate: `README.rpm` shows the `firewall-cmd`
   lines; the package opens nothing.

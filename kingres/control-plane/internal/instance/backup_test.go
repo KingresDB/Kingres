@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func baseSettings() ManagedSettings { return ManagedSettings{Port: 5432} }
+func backupBaseSettings() ManagedSettings { return ManagedSettings{Port: 5432} }
 
 func block() *BackupBlock {
 	return &BackupBlock{Instance: 3, Helper: "/opt/kingres/bin/kingres-backup", DataDir: "/var/lib/kingres", TimeoutSeconds: 300, KeepDays: 14, Summarize: true}
@@ -16,7 +16,7 @@ func block() *BackupBlock {
 
 // R1: the block is rendered only while Backup is set; with none, no line of the archive reaches the managed file.
 func TestTheBlockIsRenderedOnlyWhenItIsSet(t *testing.T) {
-	off, err := RenderManaged(baseSettings())
+	off, err := RenderManaged(backupBaseSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestTheBlockIsRenderedOnlyWhenItIsSet(t *testing.T) {
 			t.Errorf("%s is in the managed file while the feature is off:\n%s", k, off)
 		}
 	}
-	s := baseSettings()
+	s := backupBaseSettings()
 	s.Backup = block()
 	on, err := RenderManaged(s)
 	if err != nil {
@@ -45,7 +45,7 @@ func TestTheBlockIsRenderedOnlyWhenItIsSet(t *testing.T) {
 
 // Design 9.1a: only the primary runs the summarizer.
 func TestTheSummarizerRunsOnlyWhereTheBlockSaysSo(t *testing.T) {
-	s := baseSettings()
+	s := backupBaseSettings()
 	b := *block()
 	b.Summarize = false
 	s.Backup = &b
@@ -59,7 +59,7 @@ func TestTheSummarizerRunsOnlyWhereTheBlockSaysSo(t *testing.T) {
 func TestExtraStillRefusesTheArchiveParameters(t *testing.T) {
 	for _, k := range []string{"archive_command", "archive_mode", "archive_timeout", "summarize_wal", "wal_summary_keep_time", "restore_command"} {
 		for _, withBlock := range []bool{false, true} {
-			s := baseSettings()
+			s := backupBaseSettings()
 			s.Extra = map[string]string{k: "x"}
 			if withBlock {
 				s.Backup = block()
@@ -83,7 +83,7 @@ func TestTheArchiveCommandNeverCarriesAStrangeString(t *testing.T) {
 			} else {
 				b.DataDir = p
 			}
-			s := baseSettings()
+			s := backupBaseSettings()
 			s.Backup = &b
 			_, err := RenderManaged(s)
 			if which == "datadir" && p == "" {
@@ -106,7 +106,7 @@ func TestTheArchiveCommandNeverCarriesAStrangeString(t *testing.T) {
 	} {
 		b := *block()
 		mut(&b)
-		s := baseSettings()
+		s := backupBaseSettings()
 		s.Backup = &b
 		if _, err := RenderManaged(s); err == nil {
 			t.Errorf("%s was accepted", name)
@@ -114,7 +114,7 @@ func TestTheArchiveCommandNeverCarriesAStrangeString(t *testing.T) {
 	}
 	b := *block()
 	b.TimeoutSeconds = 0 // off
-	s := baseSettings()
+	s := backupBaseSettings()
 	s.Backup = &b
 	if out, err := RenderManaged(s); err != nil || !strings.Contains(out, "archive_timeout = '0s'") {
 		t.Errorf("an archive_timeout of 0 is off: %v\n%s", err, out)

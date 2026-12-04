@@ -327,6 +327,10 @@ func (c *Client) doOnce(ctx context.Context, serverID string, checkRevoked bool,
 		return fmt.Errorf("%w: %s", ErrUnknownPeer, serverID)
 	}
 	hc, err := c.clientFor(serverID, checkRevoked)
+	if isLong(path) {
+		// a call that waits for a helper (upgrade.go): no time limit but the context
+		hc, err = c.streamClient(serverID)
+	}
 	if err != nil {
 		return err
 	}

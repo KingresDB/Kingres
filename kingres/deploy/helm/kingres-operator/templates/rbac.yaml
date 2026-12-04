@@ -1,0 +1,211 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The RBAC of the operator (design 16.7): a namespaced Role and RoleBinding in each
+namespace of a managed cluster, and nothing cluster-wide. Every verb that changes
+an object is limited to the names of the objects of the listed clusters
+(resourceNames); only get, list and watch of objects (which the cache of the
+controller needs) and create (which a name cannot limit) are not. What it does not
+grant: delete or change of volume claims, delete or create of pods, pods/exec, list
+or watch of Secrets, any verb on nodes or on other namespaces. What it grants and
+what that really allows (it can run any pod of its namespace through the
+StatefulSet verbs and read any log through pods/log) is said in README.md and in
+the design, Th10: the namespace is the operator's trust boundary. The render test
+checks this file against a table of exactly these verbs.
+*/ -}}
+{{- if not .Values.managedClusters -}}
+{{- fail "managedClusters is required: list the KingresClusters this operator may manage (name, and namespace, secretPrefix and tlsSecretName if they differ); RBAC gives it their objects and Secrets by name and nothing else" -}}
+{{- end -}}
+{{- /* the clusters of each namespace */ -}}
+{{- $byNs := dict -}}
+{{- $_ := set $byNs .Release.Namespace (list) -}}
+{{- range .Values.managedClusters -}}
+{{- if not .name -}}{{- fail "every entry of managedClusters needs a name" -}}{{- end -}}
+{{- $ns := default $.Release.Namespace .namespace -}}
+{{- $cur := get $byNs $ns | default (list) -}}
+{{- $_ := set $byNs $ns (append $cur .) -}}
+{{- end -}}
+{{- range $ns := (keys $byNs | sortAlpha) }}
+{{- $cs := get $byNs $ns }}
+{{- $names := list -}}
+{{- $svc := list -}}
+{{- $cm := list -}}
+{{- $get := list -}}
+{{- $upd := list -}}
+{{- $del := list -}}
+{{- $certs := list -}}
+{{- $cons := list -}}
+{{- $mws := list -}}
+{{- range $c := $cs -}}
+{{- $p := default $c.name $c.secretPrefix -}}
+{{- $names = append $names $c.name -}}
+{{- $svc = concat $svc (list "kingres-hl" (printf "%s-client" $c.name) (printf "%s-console" $c.name)) -}}
+{{- $cm = concat $cm (list (printf "%s-ca" $c.name) (printf "%s-formation-record" $c.name)) -}}
+{{- $get = concat $get (list (printf "%s-admin-bootstrap" $p) (printf "%s-operator" $p) (printf "%s-formation" $p) (printf "%s-metrics" $p) (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name) (printf "%s-ca-bundle" $c.name)) -}}
+{{- if $c.tlsSecretName -}}{{- $get = append $get $c.tlsSecretName -}}{{- end -}}
+{{- $upd = concat $upd (list (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name) (printf "%s-operator" $p) (printf "%s-ca-bundle" $c.name)) -}}
+{{- $del = append $del (printf "%s-admin-bootstrap" $p) -}}
+{{- $certs = append $certs (printf "%s-rest" $c.name) -}}
+{{- $cons = append $cons (printf "%s-console" $c.name) -}}
+{{- $mws = append $mws (printf "%s-console-allow" $c.name) -}}
+{{- end -}}
+{{- $names = $names | uniq | sortAlpha -}}
+{{- $svc = $svc | uniq | sortAlpha -}}
+{{- $cm = $cm | uniq | sortAlpha -}}
+{{- $certs = $certs | uniq | sortAlpha -}}
+{{- $cons = $cons | uniq | sortAlpha -}}
+{{- $mws = $mws | uniq | sortAlpha -}}
+{{- $get = $get | uniq | sortAlpha -}}
+{{- $upd = $upd | uniq | sortAlpha -}}
+{{- $del = $del | uniq | sortAlpha }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kingres-operator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres-operator.labels" $ | nindent 4 }}
+rules:
+  {{- if $names }}
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters"]
+    resourceNames: {{ $names | toJson }}
+    verbs: ["update", "patch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters/status"]
+    resourceNames: {{ $names | toJson }}
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["db.kingresdb.com"]
+    resources: ["kingresclusters/finalizers"]
+    resourceNames: {{ $names | toJson }}
+    verbs: ["update"]
+  # The finalizer deletes the StatefulSet by name (its pods go with it); it never deletes a claim (K4).
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: {{ $names | toJson }}
+    verbs: ["update", "patch", "delete"]
+  # Read only: the operator deletes no pod and creates none in this version (an update run
+  # of phase 19 will need pods delete, and the chart will grant it then).
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: {{ $svc | toJson }}
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: {{ $cm | toJson }}
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: {{ $names | toJson }}
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    resourceNames: {{ $names | toJson }}
+    verbs: ["update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    resourceNames: {{ $names | toJson }}
+    verbs: ["update", "patch", "delete"]
+  {{- if $.Values.certManager.enabled }}
+  # tls.mode certManager: the Certificate of each listed cluster, by name.
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    resourceNames: {{ $certs | toJson }}
+    verbs: ["update", "patch", "delete"]
+  {{- end }}
+  {{- if $.Values.ingress.enabled }}
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    resourceNames: {{ $cons | toJson }}
+    verbs: ["update", "patch", "delete"]
+  # The preset traefik restricts the source by a Middleware of the Traefik API (ipAllowList), by name.
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    resourceNames: {{ $mws | toJson }}
+    verbs: ["update", "patch", "delete"]
+  {{- end }}
+  # Secrets: by name only, no list and no watch. create cannot be limited by name.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ $get | toJson }}
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ $upd | toJson }}
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ $del | toJson }}
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  {{- end }}
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  {{- if eq $ns $.Release.Namespace }}
+  # Leader election.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["kingres-operator.db.kingresdb.com"]
+    verbs: ["get", "update"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kingres-operator
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kingres-operator.labels" $ | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: kingres-operator
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kingres-operator
+{{- end }}

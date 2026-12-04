@@ -191,9 +191,20 @@ check "the private libpq is not provided to the system, and not required from it
 check_eq "BUILD-INFO names the major" "${major}" "$(x sed -n 's/^PostgreSQL: .* (major \([0-9]*\))$/\1/p' /opt/kingres/share/BUILD-INFO)"
 pg_version="$(x sed -n 's/^PostgreSQL: \(.*\) (major .*$/\1/p' /opt/kingres/share/BUILD-INFO)"
 check "BUILD-INFO says what the package name says (PostgreSQL ${pg_version})" test "${pg_version}" != ""
+# the keys that the upgrade helper trusts as shipped (phase 19): the files of kingres/packaging/release-keys, byte for byte, owned by root, nobody else may write them
+for kf in "${here}"/../release-keys/*.key; do
+    kn="$(basename "${kf}")"
+    check_eq "the release key ${kn:0:12} is installed as it is in the tree" "$(cat "${kf}")" "$(x cat "/opt/kingres/share/release-keys/${kn}")"
+    check "the release key ${kn:0:12} and its directory belong to root and cannot be written by others" sh_ \
+        '[ "$(stat -c %U:%a /opt/kingres/share/release-keys/'"${kn}"')" = "root:644" ] && [ "$(stat -c %U /opt/kingres/share/release-keys)" = root ] && [ -z "$(find /opt/kingres/share/release-keys ! -user root -o -perm /022)" ]'
+done
+check "nothing but release key files is in the key directory" sh_ \
+    '! ls /opt/kingres/share/release-keys | grep -qvE "^[0-9a-f]{64}\.(key|retired)$"'
 check_eq "the server is that PostgreSQL" "postgres (PostgreSQL) ${pg_version}" "$(x /opt/kingres/bin/postgres --version)"
 check_eq "the build time of the package is the SOURCE_DATE_EPOCH of the build (the commit time)" "$(x sed -n 's/^SOURCE_DATE_EPOCH: //p' /opt/kingres/share/BUILD-INFO)" "$(x rpm -q --qf '%{BUILDTIME}' "${pkg}")"
 check_eq "the build host in the package is the fixed name" kingres-build "$(x rpm -q --qf '%{BUILDHOST}' "${pkg}")"
+check "the package requires the libraries of the three authentication methods (found by rpm from the programs)" \
+    bash -c 'r="$1"; grep -q "^libldap" <<<"$r" && grep -q "^libgssapi_krb5" <<<"$r" && grep -q "^libpam" <<<"$r"' _ "$(x rpm -q --requires "${pkg}")"
 check_eq "the server's major is the one in the package name" "${major}" \
     "$(x /opt/kingres/bin/postgres --version | sed -n 's/^postgres (PostgreSQL) \([0-9][0-9]*\).*/\1/p')"
 check_eq "system user (uid below 1000, nologin)" "yes ${nologin} /var/lib/kingres" \
@@ -269,6 +280,7 @@ check "rpm -V finds nothing changed in the package's files (the data directory a
 note "every KingresDB extension is installed, and a throw-away server of the package creates them"
 check_extension_files "package" docker exec "${name}"
 check_licence_files "package" docker exec "${name}"
+check_auth_build "package" docker exec "${name}"
 check "the licence files are marked as licence files by rpm" sh_ "rpm -qL ${pkg} | grep -qx /usr/share/doc/kingres/AGPL-3.0.txt && rpm -qL ${pkg} | grep -qx /usr/share/doc/kingres/copyright"
 check "the copyright file covers README.rpm" sh_ "grep -q 'usr/share/doc/kingres/README.rpm' /usr/share/doc/kingres/copyright"
 case "${target}" in el9) readme_title="RHEL 9 family" ;; el10) readme_title="RHEL 10 family" ;; fc*) readme_title="Fedora ${target#fc}" ;; *) readme_title="${target}" ;; esac

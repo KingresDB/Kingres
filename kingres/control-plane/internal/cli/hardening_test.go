@@ -688,6 +688,28 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 		e.run("database", "validate-archive", "--file", csv)
 		check(t, "database validate-archive", f)
 	})
+	t.Run("upgrade upload", func(t *testing.T) {
+		f := newFake(t, func(w http.ResponseWriter, r *http.Request, b []byte) {
+			switch r.Method {
+			case "POST":
+				writeJSONBody(w, 201, `{"uploadId":"5","state":"receiving","fileName":"x","sizeBytes":10,"offset":0,"chunkBytesMax":131072,"chunkAlign":65536,"sha256":null}`)
+			case "GET":
+				writeJSONBody(w, 200, `{"uploadId":"5","state":"receiving","fileName":"x","sizeBytes":10,"offset":4,"chunkBytesMax":131072,"chunkAlign":65536,"sha256":null}`)
+			default:
+				off, _ := strconv.ParseInt(r.Header.Get("Upload-Offset"), 10, 64)
+				w.Header().Set("Upload-Offset", strconv.FormatInt(off+int64(len(b)), 10))
+				w.WriteHeader(204)
+			}
+		})
+		e := newEnv(t, f)
+		p := filepath.Join(e.dir, "kingres-SHA256SUMS")
+		if err := os.WriteFile(p, []byte("0123456789"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e.run("upgrade", "upload", "add", p)
+		e.run("upgrade", "upload", "add", "--resume-upload", "5", p)
+		check(t, "upgrade upload add", f)
+	})
 	t.Run("config, proof, query", func(t *testing.T) {
 		f := newFake(t, func(w http.ResponseWriter, r *http.Request, b []byte) {
 			writeJSONBody(w, 200, `{"columns":[],"rows":[],"rowCount":0,"commandTag":"SELECT","durationMs":1,"truncated":false}`)
@@ -711,7 +733,8 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off, backup restore rollback-local)
 		"backup archive abandon": true, "backup summaries off": true, "backup restore rollback-local": true,
 		// the pair of keys of a public-key repository is made on this machine and calls no operation
-		"backup key generate": true}
+		"backup key generate": true,
+		"upgrade upload add":  true}
 	specNames := map[string]bool{}
 	for _, s := range specs {
 		specNames[s.Name] = true

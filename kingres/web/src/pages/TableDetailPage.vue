@@ -26,6 +26,7 @@ import StorageBadge from '@/components/tables/StorageBadge.vue'
 import TableOperationBadge from '@/components/tables/TableOperationBadge.vue'
 import SetStorageDialog from '@/components/tables/SetStorageDialog.vue'
 import PartitionPolicyPanel from '@/components/tables/PartitionPolicyPanel.vue'
+import WarmupTableCard from '@/components/warmup/WarmupTableCard.vue'
 import TableTransferActions from '@/components/transfers/TableTransferActions.vue'
 import { useDatabase, useTable, useTablePartitions, useTables, useTasks } from '@/api/queries'
 import { formatBytes, formatNumber } from '@/lib/format'
@@ -515,6 +516,7 @@ const title = computed(() => `Table ${props.schema}.${props.table}`)
         :table="t"
         :held-reason="heldReason || featureLocks.reason('putPartitionPolicy')"
       />
+      <WarmupTableCard v-if="t" :database="name" :schema="schema" :table="table" />
     </div>
   </QueryBoundary>
 

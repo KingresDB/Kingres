@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+postgresMajor: 18
+resources:
+  memory: 8Gi
+storage:
+  size: 100Gi
+auth:
+  existingSecret: kdb
+tls:
+  certManager:
+    enabled: true
+    issuerRef: {name: ca-issuer, kind: ClusterIssuer, group: cert-manager.io}
+  extraDnsNames: [db.example.com]
+metrics:
+  serviceMonitor:
+    enabled: true

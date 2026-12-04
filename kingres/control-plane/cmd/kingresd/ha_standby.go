@@ -15,6 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -45,6 +46,10 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 	if err != nil {
 		return nil, err
 	}
+	// The share of a standby made on a server the phase has touched is computed from the bounds of the system database (phase 20, design 13.3).
+	agent.MemoryBounds = func(ctx context.Context) (instance.CalcParams, error) {
+		return opsSvc.WarmupMemoryBounds(ctx, self, false)
+	}
 	sys := func(ctx context.Context, f func(c *pgx.Conn) error) error {
 		c, err := svc.ServiceConn(ctx, sysdb.Database)
 		if err != nil {
@@ -57,6 +62,7 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 		Self: self, Sys: sys, Agent: agent, Log: log, Audit: auditFn,
 		Call:         members.Client.Do,
 		StartTask:    opsSvc.StartTask,
+		Preflight:    opsSvc.PreflightServer,
 		ReplaceAfter: cfg.HA.StandbyReplaceAfter,
 		Dead:         func(h string) bool { return h != self && reg.Liveness().State(h) == ha.PeerDead },
 		ServiceConn:  svc.ServiceConn,
@@ -109,6 +115,7 @@ func startStandbys(d *haDeps) error {
 	}
 	p.agent.FailRewind = d.Fault.RewindFails
 	p.agent.CreateDelay = d.Fault.StandbyCreateDelay
+	p.agent.CopyPoint = d.Fault.StandbyCopyPoint
 	d.WG.Add(2)
 	go func() { defer d.WG.Done(); p.agent.Run(d.BG) }()
 	go func() { defer d.WG.Done(); p.leader.Run(d.BG) }()

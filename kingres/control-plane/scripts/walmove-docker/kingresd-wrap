@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The kingresd of a node of the cluster tests of the WAL move: it runs in a mount namespace of its own with a directory of the volume of the run
+# (KW_WALBASE/n<last number of the server host>) bind-mounted at /var/lib/kingres/wal, so that every server of one machine has a WAL root of its own and
+# the root is a real mount point. The mount exists in this container only; nothing is mounted on the machine that runs the container.
+host=""; prev=""
+for a in "$@"; do [ "$prev" = "-server-host" ] && host="$a"; prev="$a"; done
+src="${KW_WALBASE:?}/n${host##*.}"
+[ -d "$src" ] || { mkdir -p "$src"; chmod 0700 "$src"; }
+export KW_LD="$LD_LIBRARY_PATH"
+exec sudo --preserve-env unshare -m --propagation private bash -c 'if [ -z "${KW_NO_WALMOUNT:-}" ]; then mount --bind "$1" /var/lib/kingres/wal; fi && shift && exec setpriv --reuid=1000 --regid=1000 --clear-groups env LD_LIBRARY_PATH="$KW_LD" "$@"' _ "$src" /opt/kw/kingresd.real "$@"

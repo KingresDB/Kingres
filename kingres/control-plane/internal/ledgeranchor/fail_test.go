@@ -234,7 +234,7 @@ func TestTheWrongCertificateOfAStoreIsRefusedAndTheRightOneAccepted(t *testing.T
 	tls := httptest.NewTLSServer(http.HandlerFunc(e.s3.serve))
 	defer tls.Close()
 	bundle := func(name string, srv *httptest.Server) string {
-		p := filepath.Join(t.TempDir(), name)
+		p := filepath.Join(tempDir(t), name)
 		if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -260,7 +260,7 @@ func TestTheWrongCertificateOfAStoreIsRefusedAndTheRightOneAccepted(t *testing.T
 		t.Fatalf("the wrong certificate: %+v %v", res, err)
 	}
 	// a bundle that holds no certificate is refused when the target is made
-	empty := filepath.Join(t.TempDir(), "empty.pem")
+	empty := filepath.Join(tempDir(t), "empty.pem")
 	_ = os.WriteFile(empty, []byte("nothing"), 0o600)
 	if _, err := e.svc.CreateTarget(e.ctx(), "a", api.LedgerAnchorTargetCreate{Kind: "worm", Name: "none", Config: cfg(empty)}); err == nil {
 		t.Error("a bundle without a certificate was accepted")
@@ -283,7 +283,7 @@ func otherCA(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(t.TempDir(), "other.pem")
+	p := filepath.Join(tempDir(t), "other.pem")
 	if err := os.WriteFile(p, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -1019,6 +1019,36 @@ export const endpoints = {
   getExtensionCatalogEntry: (extensionName: string) =>
     j(api.GET('/extensions/{extensionName}', { params: { path: { extensionName } } })),
   getExtensionPackages: () => j(api.GET('/extensions/packages')),
+  getServerPackages: () => j(api.GET('/servers/packages')),
+  // --- the stored LDAP bind password (0.40.0). The password is in setLdapBindSecret only and is never returned.
+  listLdapBindSecrets: () => j(api.GET('/settings/ldap-bind-secrets')),
+  getLdapBindSecretStatus: (secretId: string) =>
+    j(api.GET('/settings/ldap-bind-secrets/{secretId}', { params: { path: { secretId } } })),
+  setLdapBindSecret: async (
+    secretId: string,
+    body: S['LdapBindSecretWriteRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.PUT('/settings/ldap-bind-secrets/{secretId}', { params: { path: { secretId } }, body }),
+    )) as Task,
+  activateLdapBindSecret: async (secretId: string, generation: number): Promise<Task> =>
+    (await j(
+      api.POST('/settings/ldap-bind-secrets/{secretId}/activation', {
+        params: { path: { secretId } },
+        body: { generation },
+      }),
+    )) as Task,
+  deleteLdapBindSecret: async (secretId: string): Promise<Task> =>
+    (await j(
+      api.DELETE('/settings/ldap-bind-secrets/{secretId}', { params: { path: { secretId } } }),
+    )) as Task,
+  confirmLdapBindPasswordChanged: (secretId: string, serverId?: string) =>
+    j(
+      api.POST('/settings/ldap-bind-secrets/{secretId}/directory-confirmation', {
+        params: { path: { secretId } },
+        body: serverId ? { serverId } : {},
+      }),
+    ),
   listDatabaseExtensions: (databaseName: string) =>
     j(api.GET('/databases/{databaseName}/extensions', { params: { path: { databaseName } } })),
   getDatabaseExtensionCatalogue: (databaseName: string) =>
@@ -1087,6 +1117,115 @@ export const endpoints = {
     j(api.POST('/cluster/preload/plan', { body })),
   checkPreloadLibraries: async (body: S['PreloadCheckRequest']): Promise<Task> =>
     (await j(api.POST('/cluster/preload/check', { body }))) as Task,
+
+  // --- Warm-up (0.41.0, phase 20): off until an administrator switches it on; a part that is off answers 409 warmup_disabled
+  getWarmup: () => j(api.GET('/warmup')),
+  getWarmupSettings: () => j(api.GET('/warmup/settings')),
+  updateWarmupSettings: (body: S['WarmupSettingsUpdate']) =>
+    j(api.PATCH('/warmup/settings', { body })),
+  pauseAllWarming: (body: S['PauseAllWarmingRequest']) =>
+    j(api.POST('/warmup/pause-all', { body })),
+  setServerWarmupSettings: (serverId: string, body: S['ServerWarmupSettingsRequest']) =>
+    j(api.PUT('/warmup/servers/{serverId}/settings', { params: { path: { serverId } }, body })),
+  getWarmupReport: () => j(api.GET('/warmup/report')),
+  refreshWarmupReport: (body: S['WarmupReportRequest'] = {}) =>
+    j(api.POST('/warmup/report', { body })),
+  listWarmupDatabases: (q: Page = {}) => j(api.GET('/warmup/databases', { params: { query: q } })),
+  /** 200 for `enabled: false`, 202 + task `warmup.install` for `true`. */
+  setWarmupDatabase: (databaseName: string, body: S['WarmupDatabaseRequest']) =>
+    j(api.PUT('/warmup/databases/{databaseName}', { params: { path: { databaseName } }, body })),
+  listWarmTables: (
+    q: Page & {
+      database?: string
+      state?: S['WarmInstanceStateName']
+      binding?: S['WarmBindingState']
+    } = {},
+  ) => j(api.GET('/warmup/tables', { params: { query: q } })),
+  getWarmPolicy: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  putWarmPolicy: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['WarmPolicyRequest'],
+  ) =>
+    j(
+      api.PUT('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy', {
+        params: { path: { databaseName, schemaName, tableName } },
+        body,
+      }),
+    ),
+  deleteWarmPolicy: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.DELETE('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  previewWarmPolicy: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['WarmPolicyRequest'],
+  ) =>
+    j(
+      api.POST(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/preview',
+        {
+          params: { path: { databaseName, schemaName, tableName } },
+          body,
+        },
+      ),
+    ),
+  adoptWarmPolicy: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['AdoptWarmPolicyRequest'],
+  ) =>
+    j(
+      api.POST(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/adopt',
+        {
+          params: { path: { databaseName, schemaName, tableName } },
+          body,
+        },
+      ),
+    ),
+  startWarmupRun: async (body: S['WarmupRunRequest']): Promise<Task> =>
+    (await j(api.POST('/warmup/runs', { body }))) as Task,
+  listWarmupRuns: (q: Page & { state?: S['WarmupRun']['state'] } = {}) =>
+    j(api.GET('/warmup/runs', { params: { query: q } })),
+  getWarmupRun: (runId: number) =>
+    j(api.GET('/warmup/runs/{runId}', { params: { path: { runId } } })),
+  pauseWarmupRun: (runId: number) =>
+    j(api.POST('/warmup/runs/{runId}/pause', { params: { path: { runId } } })),
+  resumeWarmupRun: (runId: number) =>
+    j(api.POST('/warmup/runs/{runId}/resume', { params: { path: { runId } } })),
+  computeMemoryAdvice: (body: S['MemoryAdviceRequest'] = {}) =>
+    j(api.POST('/warmup/advice', { body })),
+  calculateMemory: (body: S['MemoryCalculationRequest'] = {}) =>
+    j(api.POST('/warmup/memory/calculate', { body })),
+  applyMemoryAdvice: async (body: S['ApplyMemoryAdviceRequest']): Promise<Task> =>
+    (await j(api.POST('/warmup/advice/apply', { body }))) as Task,
+  revertStagedMemory: async (body: S['RevertStagedMemoryRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/warmup/memory/revert', { body }))) as Task,
+  getAutoPrewarm: () => j(api.GET('/warmup/autoprewarm')),
+  stopAutoPrewarm: (body: S['StopAutoPrewarmRequest']) =>
+    j(api.POST('/warmup/autoprewarm/stop', { body })),
+  getHostReport: () => j(api.GET('/warmup/hosts')),
+  refreshHostReport: () => j(api.POST('/warmup/hosts')),
+  getWalDirectory: (serverId: string) =>
+    j(api.GET('/servers/{serverId}/wal-directory', { params: { path: { serverId } } })),
+  moveWalDirectory: async (serverId: string, body: S['MoveWalDirectoryRequest']): Promise<Task> =>
+    (await j(
+      api.POST('/servers/{serverId}/wal-directory/move', { params: { path: { serverId } }, body }),
+    )) as Task,
+  checkSetupMemory: (body: S['SetupMemoryCheckRequest']) =>
+    j(api.POST('/setup/memory-check', { body })),
 
   // --- data transfer (0.19.0): table export and import, resumable uploads, downloads
   /** 202 + task `table.export`; when it is done its `detail` is `transfer <id>`, the id of the export file. */
@@ -1207,6 +1346,43 @@ export const endpoints = {
       etag: response.headers.get('ETag'),
     }
   },
+
+  // --- upgrade of the cluster from the console (0.39.0, phase 19)
+  getUpgradeStatus: () => j(api.GET('/upgrade')),
+  getUpgradeSettings: () => j(api.GET('/upgrade/settings')),
+  updateUpgradeSettings: (body: S['UpgradeSettings']) => j(api.PUT('/upgrade/settings', { body })),
+  checkUpgrade: () => j(api.POST('/upgrade/check')),
+  listUpgradeReleases: () => j(api.GET('/upgrade/releases')),
+  fetchUpgradeRelease: async (version: string): Promise<Task> =>
+    (await j(
+      api.POST('/upgrade/releases/{version}/fetch', { params: { path: { version } } }),
+    )) as Task,
+  getUpgradePreflight: (version: string) =>
+    j(api.POST('/upgrade/preflight', { body: { version } })),
+  startUpgrade: async (body: S['StartUpgradeRequest']): Promise<Task> =>
+    (await j(api.POST('/upgrade/runs', { body }))) as Task,
+  pauseUpgrade: (taskId: number) =>
+    j(api.POST('/upgrade/runs/{taskId}/pause', { params: { path: { taskId } } })),
+  resumeUpgrade: (taskId: number) =>
+    j(api.POST('/upgrade/runs/{taskId}/resume', { params: { path: { taskId } } })),
+  cancelUpgrade: (taskId: number, confirm: string) =>
+    j(
+      api.POST('/upgrade/runs/{taskId}/cancel', {
+        params: { path: { taskId } },
+        body: { confirm },
+      }),
+    ),
+  declareUpgradeConsistent: (body: S['DeclareUpgradeConsistentRequest'] = {}) =>
+    j(api.POST('/upgrade/state/clear', { body })),
+  listUpgradeKeys: () => j(api.GET('/upgrade/keys')),
+  addUpgradeKey: (body: S['AddUpgradeKeyRequest']) => j(api.POST('/upgrade/keys', { body })),
+  retireUpgradeKey: (fingerprint: string, statement: string) =>
+    j(
+      api.POST('/upgrade/keys/{fingerprint}/retire', {
+        params: { path: { fingerprint } },
+        body: { statement },
+      }),
+    ),
 
   // --- workbench, alerts, logs, metrics
   executeQuery: (body: S['QueryRequest'], signal?: AbortSignal) =>

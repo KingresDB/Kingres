@@ -210,14 +210,14 @@ func TestMemStoreEnforcesTheBackupRules(t *testing.T) {
 }
 
 func TestExclusionCodesOfTheBackupFeatureAreRecognised(t *testing.T) {
-	for _, c := range []string{"KX013", "KX014", "KX015", "KX016"} {
+	for _, c := range []string{"KX010", "KX011", "KX012", "KX013", "KX014", "KX015", "KX016", "KX017"} {
 		if !IsExclusionCode(c) {
 			t.Errorf("%s", c)
 		}
 	}
-	for _, c := range []string{"KX010", "KX011", "KX012", "KX017", "KX000", ""} {
+	for _, c := range []string{"KX000", "KX17", "KXabc", "XX013", ""} {
 		if IsExclusionCode(c) {
-			t.Errorf("%s belongs to another phase and is not claimed here", c)
+			t.Errorf("%s is not an exclusion code", c)
 		}
 	}
 }

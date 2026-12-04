@@ -66,3 +66,32 @@ func (m *Manager) Modify(id int, f func(*ManagedSettings) error) error {
 func (m *Manager) ModifyOrCreate(id int, base ManagedSettings, f func(*ManagedSettings) error) error {
 	return m.UpdateOrCreateManaged(context.Background(), id, base, f)
 }
+
+// changeSaved is the read-change-save of the recorded settings of an instance under the lock of its settings, for a writer that changes its own fields and
+// renders nothing (the staged record, the WAL placement). The settings are read under the lock, so a field that another writer set meanwhile stays.
+// afterRead is a test hook that runs between the read and the write.
+func (m *Manager) changeSaved(id int, f func(*ManagedSettings) (save bool, err error)) error {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	l := settingsLock(data)
+	l.Lock()
+	defer l.Unlock()
+	s, err := m.Settings(id)
+	if err != nil {
+		return err
+	}
+	save, err := f(&s)
+	if err != nil || !save {
+		return err
+	}
+	if h := afterSettingsRead; h != nil {
+		h(id)
+	}
+	return m.saveSettings(id, s)
+}
+
+// afterSettingsRead is set by tests only: another writer's change between the read and the write of changeSaved. Under the lock it must be a writer that does not
+// take the lock (a test that wants to prove the lock is needed removes the lock and sees the field lost).
+var afterSettingsRead func(id int)

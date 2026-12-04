@@ -4,7 +4,7 @@
 
 This page takes you from nothing to a running KingresDB, first one node and then three. It uses the Debian package on Ubuntu 24.04 (amd64). For a container, for the other PostgreSQL major, or for a build from source, see [install.md](install.md).
 
-Download the package from the release page of your major ([kingres-0.2.2-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.2-pg18) or [kingres-0.2.2-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.2-pg19)) and check it with `sha256sum -c --ignore-missing kingres-SHA256SUMS` first; [install.md](install.md#download-a-release) shows how.
+Download the package from the release page of your major ([kingres-0.2.3-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.3-pg18) or [kingres-0.2.3-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.3-pg19)) and check it with `sha256sum -c --ignore-missing kingres-SHA256SUMS` first; [install.md](install.md#download-a-release) shows how.
 
 Choose the major first: `kingres_<version>+pg18-<revision>_amd64.deb` (PostgreSQL 18) or `kingres_<version>+pg19-<revision>_amd64.deb` (PostgreSQL 19). Only one can be installed on a machine, and all servers of a cluster must use the same one.
 
@@ -13,7 +13,7 @@ Choose the major first: `kingres_<version>+pg18-<revision>_amd64.deb` (PostgreSQ
 1. Install the package. The service starts by itself.
 
    ```
-   sudo apt install ./kingres_0.2.2+pg18-1_amd64.deb
+   sudo apt install ./kingres_0.2.3+pg18-1_amd64.deb
    ```
 
 2. Read the one-time setup token. The node is uninitialized and its console listens on `127.0.0.1:8091` only.
@@ -68,6 +68,8 @@ A cluster is formed by joining servers to the first one. Install the same packag
    | `internal-listen` | `0.0.0.0:8092` | The server-to-server API. It must be **the port above `listen`** |
    | `pg-listen` | `127.0.0.1,db2.example.com` | Where the instance listens; the other servers connect here |
    | `pg-port` | `5432` | The database port |
+
+   Keep these ports, and the standby ports (6432 and up), outside the range of source ports of the kernel (`cat /proc/sys/net/ipv4/ip_local_port_range`, usually 32768-60999) or in `net.ipv4.ip_local_reserved_ports`; `kingresd` logs a warning at start for a port inside the range.
 
    Open the internal port (8092) and the database port (5432) between the three machines. The console port is for people and clients only. Restart the service after the change (`sudo systemctl restart kingres`).
 

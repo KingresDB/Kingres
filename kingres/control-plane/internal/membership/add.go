@@ -45,8 +45,12 @@ const (
 
 // Manager is the leader's membership logic.
 type Manager struct {
-	Svc     *cluster.Service
-	Ops     *ops.Ops
+	Svc *cluster.Service
+	Ops *ops.Ops
+	// Warmup answers the internal calls of Warm-up (phase 20); nil answers 501 not_available.
+	Warmup WarmupServer
+	// Wal answers the internal calls of the WAL root (phase 20); nil answers 501 not_available.
+	Wal     WalServer
 	Peers   *peers.Directory
 	Client  *peerclient.Client
 	Leaders *leader.Resolver
@@ -107,9 +111,14 @@ type addInput struct {
 	PGPort          int     `json:"pgPort"`
 	ServerGroup     *string `json:"serverGroup,omitempty"`
 	MemoryMB        int     `json:"memoryMegabytes"`
-	Fingerprint     string  `json:"seenFingerprint,omitempty"`
-	Pinned          bool    `json:"fingerprintPinned"`
-	Via             string  `json:"via"` // "addServer" or "joinCluster"
+	// MemoryProfile and MemoryCustom are the profile the new server chose at the join (phase 20).
+	MemoryProfile string                  `json:"memoryProfile,omitempty"`
+	MemoryCustom  *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
+	// WalDirectory is the WAL root the new server chose at the join (phase 20).
+	WalDirectory string `json:"walDirectory,omitempty"`
+	Fingerprint  string `json:"seenFingerprint,omitempty"`
+	Pinned       bool   `json:"fingerprintPinned"`
+	Via          string `json:"via"` // "addServer" or "joinCluster"
 }
 
 // introduction is what the first contact produced.
@@ -319,6 +328,14 @@ func (m *Manager) AddServer(ctx context.Context, actor string, req api.AddServer
 		m.discardPending(context.WithoutCancel(ctx), prep.ServerID)
 		return task.Task{}, m.bootstrapProblem(err, req.Address, "installing the certificate on the new server")
 	}
+	// The new server must have the packages and the authentication methods that the cluster uses (design 3.6 item 2); the check needs its certificate, so it
+	// comes after the install.
+	if m.Ops != nil {
+		if perr := m.Ops.PreflightServer(ctx, prep.ServerID); perr != nil {
+			m.discardPending(context.WithoutCancel(ctx), prep.ServerID)
+			return task.Task{}, perr
+		}
+	}
 	t, err := m.startAdd(ctx, actor, addInput{ServerID: prep.ServerID, InternalAddress: internal, PGPort: prep.PGPort,
 		Fingerprint: seen, Pinned: pin != "", Via: "addServer"})
 	if err != nil {
@@ -394,7 +411,7 @@ func (m *Manager) JoinFromPeer(ctx context.Context, req wire.AddServerRequest) (
 		return wire.JoinResponse{}, problem.New(problem.Unprocessable, "The certificate request was refused.")
 	}
 	t, err := m.startAdd(ctx, req.Actor, addInput{ServerID: req.ServerID, InternalAddress: req.InternalAddress, PGPort: req.PGPort,
-		MemoryMB: req.MemoryMegabytes, Fingerprint: req.Fingerprint, Pinned: req.PinnedByCaller, Via: "joinCluster"})
+		MemoryMB: req.MemoryMegabytes, MemoryProfile: req.MemoryProfile, MemoryCustom: req.MemoryCustom, WalDirectory: req.WalDirectory, Fingerprint: req.Fingerprint, Pinned: req.PinnedByCaller, Via: "joinCluster"})
 	if err != nil {
 		var p *problem.Problem
 		if !errors.As(err, &p) || p.Code != problem.OperationInProgress {
@@ -636,7 +653,7 @@ func (m *Manager) stepAddPrepare(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	_, name, _ := m.clusterIdentity(ctx)
+	clusterID, name, _ := m.clusterIdentity(ctx)
 	extra, err := m.Ops.PreloadRecord(ctx)
 	if err != nil {
 		return fmt.Errorf("reading the preload libraries of the cluster: %w", err)
@@ -646,8 +663,8 @@ func (m *Manager) stepAddPrepare(ctx context.Context, env *task.Env) error {
 			return err
 		}
 	}
-	if err := m.do(ctx, in.ServerID, "POST", "/instance/create", wire.CreateInstanceRequest{ClusterName: name, MemoryMegabytes: in.MemoryMB,
-		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra}, nil); err != nil {
+	if err := m.do(ctx, in.ServerID, "POST", "/instance/create", wire.CreateInstanceRequest{ClusterName: name, MemoryMegabytes: in.MemoryMB, MemoryProfile: in.MemoryProfile, MemoryCustom: in.MemoryCustom,
+		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra, WalDirectory: in.WalDirectory, ClusterID: clusterID}, nil); err != nil {
 		return fmt.Errorf("creating the instance on the new server: %w", err)
 	}
 	return m.do(ctx, in.ServerID, "POST", "/peers", wire.PeersRequest{Peers: infos}, nil)

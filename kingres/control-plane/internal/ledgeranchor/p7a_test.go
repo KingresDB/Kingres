@@ -182,13 +182,21 @@ func TestAHungTargetDoesNotHoldTheOtherTargetsOfAPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	took := time.Since(start)
+	// The pass returns after PassWait whatever its workers have done (that is the property under test), so under host load the healthy
+	// worker may still be on its last records when the pass returns: wait for it, bounded. The hung target must stay unanchored all the while.
 	anchored := 0
-	for _, r := range e.rows() {
-		if r.TargetID == healthy.ID && r.State == anchor.StateAnchored {
-			anchored++
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		anchored = 0
+		for _, r := range e.rows() {
+			if r.TargetID == healthy.ID && r.State == anchor.StateAnchored {
+				anchored++
+			}
+			if r.TargetID == hung.ID && r.State == anchor.StateAnchored {
+				t.Fatalf("a record of the hung target is anchored")
+			}
 		}
-		if r.TargetID == hung.ID && r.State == anchor.StateAnchored {
-			t.Fatalf("a record of the hung target is anchored")
+		if anchored == 5 || time.Now().After(deadline) {
+			break
 		}
 	}
 	if anchored != 5 {
@@ -439,7 +447,7 @@ func TestTheRedactorRemovesTheFormsOfASecretAndShortCredentialsAreRefused(t *tes
 
 func TestTheTextOfACredentialsPathThatFailsSaysWhy(t *testing.T) {
 	e := newEnv(t)
-	p := filepath.Join(t.TempDir(), "creds.json")
+	p := filepath.Join(tempDir(t), "creds.json")
 	if err := writeFileMode(p, mustString(map[string]string{"accessKeyId": testKeyID, "secretAccessKey": testSecret})); err != nil {
 		t.Fatal(err)
 	}

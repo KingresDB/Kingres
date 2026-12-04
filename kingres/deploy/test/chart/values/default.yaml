@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+# The smallest valid set: three servers, TLS from a Secret, your own Secrets.
+postgresMajor: 18
+resources:
+  memory: 8Gi
+storage:
+  size: 100Gi
+auth:
+  existingSecret: kdb
+tls:
+  existingSecret: kdb-rest-tls
+  caCert: |
+    -----BEGIN CERTIFICATE-----
+    MIIBtest
+    -----END CERTIFICATE-----

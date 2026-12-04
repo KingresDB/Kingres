@@ -69,15 +69,17 @@ func TestEmbeddedRegistry(t *testing.T) {
 	if e, _ := r.Lookup("pg_stat_statements"); !e.NeedsPreload || e.Placement != PlacementPerNode || e.PreloadRank != 10 {
 		t.Error("pg_stat_statements needs its library and is per node")
 	}
-	if libs := r.PreloadLibraries(); strings.Join(libs, ",") != "pg_stat_statements,pgaudit,pg_cron" {
-		t.Errorf("libraries %v: the contrib set needs no preload", libs)
+	if libs := r.PreloadLibraries(); strings.Join(libs, ",") != "pg_stat_statements,pgaudit,pg_cron,pg_prewarm" {
+		t.Errorf("libraries %v: only pg_prewarm of the contrib set may be preloaded (phase 20, the automatic prewarm)", libs)
 	}
 	// The contrib set: bundled, no files, every node for types and index methods, one node for the administration tools, never a preload.
 	perNode := map[string]bool{"lo": true, "amcheck": true, "pgstattuple": true, "pg_buffercache": true, "pg_visibility": true, "pg_prewarm": true}
 	for _, n := range contribSet {
 		e, _ := r.Lookup(n)
-		if !e.Bundled || !e.Contrib || len(e.Files) > 0 || e.NeedsPreload || len(e.Preload) > 0 || len(e.Locks) > 0 || len(e.NeedsFree) > 0 {
-			t.Errorf("%s: a contrib entry is bundled, has no files, no preload and no lock: %+v", n, e)
+		// pg_prewarm may be preloaded (phase 20, design 14, test 14.1) but never needs it: CREATE EXTENSION and the function work without the library.
+		preloadOK := n == "pg_prewarm" && len(e.Preload) == 1 && e.Preload[0] == "pg_prewarm" && e.PreloadRank == 40 && e.WorkerSlots == 2
+		if !e.Bundled || !e.Contrib || len(e.Files) > 0 || e.NeedsPreload || (len(e.Preload) > 0 && !preloadOK) || len(e.Locks) > 0 || len(e.NeedsFree) > 0 {
+			t.Errorf("%s: a contrib entry is bundled, has no files, no preload (pg_prewarm: its library, rank 40, 2 slots, never needed) and no lock: %+v", n, e)
 		}
 		if perNode[n] != (e.Placement == PlacementPerNode) {
 			t.Errorf("%s: placement %s", n, e.Placement)

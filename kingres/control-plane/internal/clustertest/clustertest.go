@@ -163,7 +163,7 @@ func (n *Node) args() []string {
 	}
 	if !hasWatchdog() {
 		// kingres-watchdog is not built next to the binary under test (a development machine): without it a server refuses to start
-		args = append(args, "-allow-no-watchdog")
+		args = append(args, "-allow-no-watchdog", "true")
 	}
 	return append(args, n.Extra...)
 }
@@ -210,6 +210,29 @@ func (n *Node) Start() {
 		}
 	}
 	n.t.Fatalf("kingresd of node %d did not start:\n%s", n.Index, n.LogTail(3000))
+}
+
+// StartForExit starts the process and does not wait for its API: for a test whose fault ends the process while it starts (the local recovery of a WAL
+// move). Follow it with WaitExit.
+func (n *Node) StartForExit() {
+	n.t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.cmd != nil {
+		n.t.Fatalf("node %d is running", n.Index)
+	}
+	lf, err := os.OpenFile(n.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	cmd := exec.CommandContext(context.Background(), os.Getenv("KINGRESD_BIN"), n.args()...) //nolint:gosec // the binary under test
+	cmd.Stdout, cmd.Stderr = lf, lf
+	setProc(cmd)
+	if err := cmd.Start(); err != nil {
+		n.t.Fatalf("starting kingresd: %v", err)
+	}
+	n.cmd, n.exited = cmd, make(chan struct{})
+	go func() { _ = cmd.Wait(); _ = lf.Close(); close(n.exited) }()
 }
 
 // Stop stops the process gracefully (the instance keeps running).
@@ -759,4 +782,28 @@ func (n *Node) Command(extra ...string) (string, error) {
 		_ = lf.Close()
 	}
 	return string(out), err
+}
+
+// DoBytes is Do with a body that is sent as it is (a chunk of an upload), not as JSON.
+func (n *Node) DoBytes(method, path string, body []byte, headers map[string]string) (int, map[string]any, http.Header) {
+	req, _ := http.NewRequestWithContext(context.Background(), method, n.Base()+path, bytes.NewReader(body))
+	if n.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+n.Token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := n.client.Do(req)
+	if err != nil {
+		return 0, map[string]any{"transportError": err.Error()}, nil
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	out := map[string]any{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			out["_raw"] = string(raw)
+		}
+	}
+	return resp.StatusCode, out, resp.Header
 }

@@ -88,7 +88,7 @@ func readFile(path string, serverID *string, instanceID int32) ([]api.LogEntry, 
 			continue
 		}
 		id := instanceID
-		out = append(out, api.LogEntry{Timestamp: ts, Level: level(m[3]), Component: "postgres", ServerID: serverID, InstanceID: &id, Message: strings.TrimSpace(m[4])})
+		out = append(out, api.LogEntry{Timestamp: ts, Level: level(m[3]), Component: "postgres", ServerID: serverID, InstanceID: &id, Message: Redact(strings.TrimSpace(m[4]))})
 	}
 	return out, nil
 }

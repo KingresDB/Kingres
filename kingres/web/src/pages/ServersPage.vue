@@ -17,6 +17,7 @@ import { endpoints } from '@/api/endpoints'
 import FailoverDialog from '@/components/FailoverDialog.vue'
 import FailoverProgress from '@/components/FailoverProgress.vue'
 import ServerGroupsPanel from '@/components/ServerGroupsPanel.vue'
+import ServerPackagesCard from '@/components/ServerPackagesCard.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import CertificateExpiry from '@/components/CertificateExpiry.vue'
 import { useServers, keys } from '@/api/queries'
@@ -221,6 +222,7 @@ const giveBack = useMutation({
   </QueryBoundary>
 
   <div style="margin-top: var(--s-5)"><ServerGroupsPanel /></div>
+  <div style="margin-top: var(--s-5)"><ServerPackagesCard /></div>
 
   <FailoverDialog
     v-if="dialog?.kind === 'failover' && dialog.server"

@@ -176,9 +176,12 @@ server at start. The DSN is never logged.
 | `version-check-interval` | `KINGRES_VERSION_CHECK_INTERVAL` | `1m` | how often the manager leader compares the versions of the servers (`versionMismatch`) |
 | `gather-timeout` | `KINGRES_GATHER_TIMEOUT` | `3s` | the time one server gets to answer its part of a cluster-wide read of logs, alerts or metrics |
 | `allow-remote-setup` | `KINGRES_ALLOW_REMOTE_SETUP` | `false` | `true` lets the setup operations come from non-loopback addresses while uninitialized (containers listening on `0.0.0.0`); the setup token is still required |
+| `orchestrator` | `KINGRES_ORCHESTRATOR` | `none` | `none` or `kubernetes`: whether a Kubernetes controller restarts and reschedules this server's pod. The Helm chart and the operator of phase 21 set it to `kubernetes` (not released; planned for 0.3.0); nothing else does. In this version it only names the deployment: the settings that depend on it are separate changes of the same phase |
+| `peer-address-refresh` | `KINGRES_PEER_ADDRESS_REFRESH` | `0` | how often the addresses of the trusted peers are looked up again and the node rules of the instances are rewritten (reloaded, never restarted) when they changed: 5s to 1h; `0` is the default of the deployment, 5s when `orchestrator` is `kubernetes` and off otherwise. A starting server also asks its peers to refresh at once (`POST /internal/v1/peers/refresh`). A peer whose name does not resolve keeps its recorded addresses (K21-C3) |
+| `trusted-proxies` | `KINGRES_TRUSTED_PROXIES` | empty | networks (CIDR, comma separated, at most 16) whose `X-Forwarded-For` is believed: the client address of a request is then the right-most entry that is not in a listed network. Refused at the start unless `orchestrator` is `kubernetes`, and never `0.0.0.0/0` or `::/0`. It changes the address used by the sign-in and setup limits, the audit log, the session and the lock-out check; a wrong list lets a sender in a listed network choose its address (K21-C10) |
 | `-version` | | | prints version, contract revision and build commit (`-ldflags "-X main.commit=..."`, else `unknown`) |
 | `-stop-instances` | | | stops the managed instances (fast shutdown) and exits |
-| `tls-cert-file`, `tls-key-file` | `KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE` | none | enable HTTPS (both or neither) |
+| `tls-cert-file`, `tls-key-file` | `KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE` | none | enable HTTPS (both or neither); the files are looked at once a minute and a renewed pair is served on new connections without a restart (a pair that does not load is not used and the old one stays; K21-C7) |
 
 The role in the DSN is the **service role**: it reads the catalogs. It needs
 `CONNECT` on the databases, `SELECT` on the `kingres` schema, and
@@ -466,10 +469,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.42.0** of the contract (240 operations, 190
+The server implements revision **0.42.0** of the contract (298 operations, 236
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **240 of 240 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **298 of 298 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -493,12 +496,14 @@ state. An operation that a server does not implement answers, after authenticati
 | Rebalance | `getRebalanceStatus`, `startRebalance`, `previewRebalancePlan`, `listRebalanceReports`, `getRebalanceReport`, `stopRebalance` |  |
 | Replication | `getReplicationTopology`, `getFailoverStatus`, `listFailoverReports`, `getFailoverReport`, `restorePreferredPrimaries`, `abandonMapGroupBootstrap` | |
 | Server groups | `listServerGroups`, `createServerGroup`, `deleteServerGroup` |  |
-| Servers | `listServers`, `getServer`, `addServer`, `removeServer`, `updateServer`, `renewServerCertificates`, `revokeServerCertificates`, `failoverServer`, `drainServer`, `previewServerDrain`, `getCaEscrow`, `setCaEscrow`, `rotateCaEscrow` |  |
+| Servers | `listServers`, `getServer`, `addServer`, `removeServer`, `updateServer`, `renewServerCertificates`, `revokeServerCertificates`, `failoverServer`, `drainServer`, `previewServerDrain`, `getCaEscrow`, `setCaEscrow`, `rotateCaEscrow`, `getServerPackages` |  |
 | Configuration | `listConfigParameters`, `getConfigParameter`, `previewConfigChange`, `applyConfigChange`, `listConfigChanges`, `revertConfigChange`, `listConfigServers`, `getConfigSummary`, `getClusterTime`, `listTimeZones`, `restartPendingInstances` |  |
 | Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter` |  |
-| Network access | `getNetworkAccess`, `replaceNetworkAccess` |  |
+| Network access | `getNetworkAccess`, `replaceNetworkAccess`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `deleteLdapBindSecret`, `activateLdapBindSecret`, `confirmLdapBindPasswordChanged` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
+| Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
+| Warm-up (0.41.0) | `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`, `checkSetupMemory`, `setWarmupDatabase`, `putWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `getWarmupReport`, `refreshWarmupReport`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `moveWalDirectory`, `getWalDirectory`, `getHostReport`, `refreshHostReport` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |
 
@@ -621,8 +626,10 @@ curl -s -X POST http://127.0.0.1:8091/api/v1/setup/init-cluster \
 curl -s http://127.0.0.1:8091/api/v1/setup/state      # follow setupTask until state is done
 ```
 
-`dataPaths.dataDirectory` must be the data directory kingresd was started with; `walDirectory` and
-`logDirectory` must be null (not supported yet; answered with 422 field errors).
+`dataPaths.dataDirectory` must be the data directory kingresd was started with. `walDirectory` is `null` (the WAL stays in
+the data directory of each instance) or `/var/lib/kingres/wal`, the one accepted path (phase 20; a device must be mounted there:
+the request is refused with 409 `wal_directory_unusable` and its reasons otherwise, and `checkSetupMemory` shows the same checks
+before the form is sent). `logDirectory` must be null (not supported yet; answered with 422 field errors).
 
 ### Recovering from an interrupted setup
 
@@ -1909,6 +1916,17 @@ also work on a standalone server and while the leader is down.
   and `restartRequired` is "the token of the running postmaster equals the saved one". Every way of restarting
   (`restartThisServerInstance`, stop and start, an operator, a reboot) ends it, kingresd's own restart does not, and no
   code path that restarts the instance needs a hook.
+* **The memory profile (phase 20, contract 0.41.0; `internal/localsettings/memory.go`).** `memoryQuota` also
+  takes `profile` (`balanced`, `cache`, `analytic`, `custom`) and, for `custom`, `custom` (the ratios; 400 with the field for a missing,
+  unknown or out-of-range ratio). A request with a profile needs the switch `profiles` of Warm-up (409 `warmup_disabled`), reads the
+  bounds of the memory calculator from the system database (503 when it cannot, never a default), is refused by the calculator (409
+  `memory_ceiling_exceeded`, `memory_overcommitted`), and is **staged whole**, its quota included, for every instance of the server
+  (`Manager.Stage`: a record beside the managed settings, no configuration file, no reload). The answer keeps the values in force in
+  `memoryQuota` and shows the waiting change and its settings now and after in `memoryStaged`; `restartRequired` is true while a record
+  waits, and the restart an administrator starts takes it up (a start that fails with the values is rolled back). A quota alone on a
+  server whose profile is not `balanced` is staged the same way and is not behind the switch; on a server the phase has not touched it is
+  written as above. 409 `memory_shares_present` while the instances have shares (the advice of the Warm-up page divided the memory) and 409
+  `memory_change_staged` while another change waits. `kingres-cli this-server memory-set` does it.
 
 ## Fix round for the second review (contract 0.6.0)
 

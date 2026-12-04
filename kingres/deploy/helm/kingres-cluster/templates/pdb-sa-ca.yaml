@@ -1,0 +1,44 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The service account of the pods (no token is mounted, K7), the
+PodDisruptionBudget (one pod down at a time, R6) and the ConfigMap with the
+public CA certificate for clients.
+*/ -}}
+{{- $name := include "kingres.name" . -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: IfHealthyBudget
+  selector:
+    matchLabels:
+      {{- include "kingres.selectorLabels" . | nindent 6 }}
+{{- if .Values.tls.caCert }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- .Values.tls.caCert | nindent 4 }}
+{{- end }}

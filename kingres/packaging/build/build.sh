@@ -50,7 +50,8 @@
 #
 # Requirements: the pinned Go and Node.js of versions.env on PATH (install them
 # with toolchain.sh), and the packages listed in kingres/dev/setup-ubuntu.sh
-# plus libsystemd-dev, libxml2-dev, liburing-dev, libnuma-dev, uuid-dev and
+# plus libsystemd-dev, libxml2-dev, liburing-dev, libnuma-dev, uuid-dev, libldap-dev,
+# libkrb5-dev, libpam0g-dev (phase 16: the three authentication methods) and
 # dpkg-dev.  Network access is needed for "npm ci" and "go mod download" only.
 #
 # Environment:
@@ -197,10 +198,20 @@ mkdir -p "${info}"
 #                         tzdata package, so time zone updates need no new
 #                         KingresDB build.  The package depends on tzdata.
 #   -Dllvm=disabled       no JIT: avoids a large LLVM runtime dependency.
-#   -Dgssapi/ldap/pam/selinux/libcurl/libxslt/nls/plperl/plpython/pltcl=disabled
-#                         not part of the first release; each adds a run-time
-#                         dependency and an attack surface that is not needed
-#                         yet (see packaging/README.md, "What is not included").
+#   -Dgssapi/ldap/pam=enabled
+#                         authentication of PostgreSQL logins by Kerberos (GSSAPI), a
+#                         directory (LDAP) and the operating system (PAM), from release
+#                         0.3.0 (phase 16, owner decision of 2026-12-03: the minimal scope,
+#                         in the main package). They add run-time dependencies on
+#                         libgssapi-krb5, libldap and libpam, which dpkg-shlibdeps and rpm
+#                         find by themselves; the control plane turns a rule of a method
+#                         that the build lacks into reject (share/BUILD-OPTIONS says what
+#                         the build has, see below).
+#   -Dselinux/libcurl/libxslt/nls/plperl/plpython/pltcl=disabled
+#                         not part of the product; each adds a run-time dependency and an
+#                         attack surface that is not needed (see packaging/README.md,
+#                         "What is not included"). PL/Python, PL/Perl and JIT (-Dllvm)
+#                         move to a later release with the split into packages.
 #   -Dbonjour/-Ddtrace/-Dbsd_auth=disabled  not on Linux / not wanted.
 #   --libdir lib          libraries in <prefix>/lib (not the multiarch directory),
 #                         so that the layout is the same in every container.
@@ -230,9 +241,9 @@ meson_opts=(
     -Dlibnuma=enabled
     -Dsystem_tzdata=/usr/share/zoneinfo
     -Dllvm=disabled
-    -Dgssapi=disabled
-    -Dldap=disabled
-    -Dpam=disabled
+    -Dgssapi=enabled
+    -Dldap=enabled
+    -Dpam=enabled
     -Dselinux=disabled
     -Dlibcurl=disabled
     -Dlibxslt=disabled
@@ -253,6 +264,15 @@ log "compiling with ${jobs} jobs"
 ninja -C "${build_dir}" -j "${jobs}"
 log "staging the server into ${stage}"
 DESTDIR="${stage}" meson install -C "${build_dir}" --no-rebuild --strip >"${info}/meson-install.log"
+
+# share/BUILD-OPTIONS tells kingresd what this build has (phase 16, design 1.1): the three methods are on, the languages and JIT are not built. The server must link the
+# libraries of the methods exactly when the file says so (the check that build-options.sh check-links makes once the split exists).
+bash "${here}/build-options.sh" write --stage "${stage}${prefix}" --pg-major "${pg_major}" \
+    --option gssapi=enabled --option ldap=enabled --option pam=enabled --option plpython=disabled --option plperl=disabled --option llvm=disabled
+pg_needed="$(readelf -d "${stage}${prefix}/bin/postgres" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')"
+for lib in libgssapi_krb5 libldap libpam; do
+    grep -q "^${lib}" <<<"${pg_needed}" || die "bin/postgres does not link ${lib}: the build did not enable its method"
+done
 
 # ----------------------------------------------- bundled third-party extensions
 # The extensions of kingres/extensions (pgvector, pg_cron, pgaudit; phase 15, docs/dev/building-extensions.md) are built from their pinned upstream
@@ -522,6 +542,35 @@ if grep -q "^#define USE_ASSERT_CHECKING" "${build_dir}/src/include/pg_config.h"
     die "assertions are enabled in this build"
 fi
 
+# ------------------------------------------------------------- the release keys
+# The keys that the upgrade helper trusts as shipped (ADR 0039): every <fingerprint>.key and <fingerprint>.retired of kingres/packaging/release-keys, put in
+# share/release-keys of the product tree. Both packages take the whole tree, so the Debian and the RPM package carry the same files. Nothing but those
+# names is copied, the directory must have a key, and each file is a key string and a newline or a retirement (kingres-release-tool keys-check reads the same
+# directory with the code of the helper at release time).
+keys_n=0
+keys_src="${src}/kingres/packaging/release-keys"
+if [ ! -d "${keys_src}" ]; then
+    # A package without the keys leaves a server that trusts no shipped key, and the next upgrade cannot be verified: this is an error, not a skip. Only a build of an older
+    # revision that has no such directory, and that is not a release, says so on purpose.
+    if [ "${KINGRES_ALLOW_NO_RELEASE_KEYS:-}" != 1 ]; then
+        die "${keys_src} does not exist: the package would ship no release keys (KINGRES_ALLOW_NO_RELEASE_KEYS=1 for a build of an older revision that is not a release)"
+    fi
+    echo "release keys: NONE (KINGRES_ALLOW_NO_RELEASE_KEYS=1; not a release)" >"${info}/release-keys-note"
+else
+    keys_dst="${stage}${prefix}/share/release-keys"
+    mkdir -p "${keys_dst}"
+    for f in "${keys_src}"/*; do
+        [ -e "${f}" ] || continue
+        case "$(basename "${f}")" in
+            [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].key|[0-9a-f]*.retired) ;;
+            *) die "kingres/packaging/release-keys has a file that is not <fingerprint>.key or <fingerprint>.retired: $(basename "${f}")" ;;
+        esac
+        install -m 0644 "${f}" "${keys_dst}/$(basename "${f}")"
+        keys_n=$((keys_n + 1))
+    done
+    ls "${keys_dst}"/*.key >/dev/null 2>&1 || die "kingres/packaging/release-keys has no key file: the helper would trust nothing"
+fi
+
 # ------------------------------------------------------------- build info
 bi="${stage}${prefix}/share/BUILD-INFO"
 mkdir -p "$(dirname "${bi}")"
@@ -542,6 +591,7 @@ mkdir -p "$(dirname "${bi}")"
     fi
     echo "source commit: ${commit}"
     echo "prefix: ${prefix}"
+    echo "release keys: ${keys_n} file(s) in share/release-keys"
     echo "kingres-verify: ${verify_status}"
     if [ "${verify_status}" = built ]; then
         echo "kingres-verify sha256: $(sha256sum "${bin}/kingres-verify" | cut -d" " -f1) (built by kingres/verifier/scripts/build-one.sh, flags of its own)"
