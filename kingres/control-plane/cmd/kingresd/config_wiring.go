@@ -54,6 +54,7 @@ func newConfigParts(svc *cluster.Service, self string, log *slog.Logger, members
 		free, n, st, ok := opsSvc.WalDeviceFacts(ctx, server)
 		return pgconfig.WalDeviceFacts{FreeBytes: free, Instances: n, Standbys: st}, ok
 	}
+	l.WalAllowance = opsSvc.WalAllowanceFunc
 	return &configParts{agent: agent, leader: pgconfig.NewLeader(l)}
 }
 

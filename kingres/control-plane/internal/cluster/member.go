@@ -394,7 +394,7 @@ func (s *Service) CreateInstance(ctx context.Context, req wire.CreateInstanceReq
 			if req.WalDirectory != walcheck.Root || req.ClusterID == "" {
 				return errors.New("the WAL directory of the join is not the WAL root or the cluster is not named")
 			}
-			if _, err := s.prepareWalRoot(req.ClusterID, 1); err != nil {
+			if _, err := s.prepareWalRootWith(req.ClusterID, 1, req.WalAllowanceBytes); err != nil {
 				return err
 			}
 		}

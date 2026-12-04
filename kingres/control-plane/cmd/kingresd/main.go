@@ -507,7 +507,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		}
 		if bkp != nil {
 			members.BackupJoin = bkp.joinHook(svc, cfg.DataDir)
-			opsSvc.WalAllowance = bkp.walAllowance
+			opsSvc.WalAllowance = ops.SumWalAllowances(bkp.walAllowance) // phase 24 adds its term here, beside backup's
+			members.WalAllowance = opsSvc.WalAllowanceFunc
 			bkp.wireStandbys(stby.leader, opsSvc.Engine)
 		}
 		deps.Members = members

@@ -207,7 +207,7 @@ func walDiskProbe(o *ops.Ops, host string) func(context.Context, time.Time) ([]m
 				in[i].Standbys = 1
 			}
 		}
-		need := walcheck.NeedBytes(in, config.DefaultHA().SlotLimitBytes, nil)
+		need := walcheck.NeedBytes(in, config.DefaultHA().SlotLimitBytes, o.WalAllowanceFunc(ctx))
 		kinds := map[string]bool{"diskSpaceLow": true}
 		if free >= need {
 			return nil, kinds
