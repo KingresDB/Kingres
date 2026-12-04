@@ -47,3 +47,64 @@ func TestCatalogRouteProbeFailsOnAnAddressNobodyListensOn(t *testing.T) {
 		t.Fatal("a server whose catalog route is refused is unavailable even if its socket answers")
 	}
 }
+
+func fakeAvailability(socket, tcp error, socketCalls, tcpCalls *int) *availability {
+	return &availability{
+		waiting: func() bool { return false },
+		running: func(context.Context) (bool, error) { return true, nil },
+		socket:  func(context.Context) error { *socketCalls++; return socket },
+		tcp:     func(context.Context) error { *tcpCalls++; return tcp },
+		cache:   probeCache{ttl: time.Hour},
+	}
+}
+
+// The real readiness check: the socket answers and the TCP route of the store is refused, which is a server that cannot read its catalog: unavailable
+// (503 for the leader's calls), not "ready" (which turned an unknown leader into a 403 for good).
+func TestAvailabilityIsFalseWhenTheTCPRouteFailsAndTheSocketWorks(t *testing.T) {
+	var s, c int
+	a := fakeAvailability(nil, errors.New("connection refused"), &s, &c)
+	if !a.unavailable() {
+		t.Fatal("a refused TCP route must make the server unavailable")
+	}
+	var s2, c2 int
+	if fakeAvailability(nil, nil, &s2, &c2).unavailable() {
+		t.Fatal("both routes answer: available")
+	}
+	// The lease wait and a stopped instance still decide first.
+	a = fakeAvailability(nil, nil, &s, &c)
+	a.waiting = func() bool { return true }
+	if !a.unavailable() {
+		t.Fatal("a held-back instance is unavailable")
+	}
+	a = fakeAvailability(nil, nil, &s, &c)
+	a.running = func(context.Context) (bool, error) { return false, nil }
+	if !a.unavailable() {
+		t.Fatal("a stopped instance is unavailable")
+	}
+}
+
+// TCP is probed only when the socket answered, and the answer is kept for the time to live (a peer asks every second).
+func TestAvailabilityProbesTCPOnlyAfterTheSocketAndCachesTheAnswer(t *testing.T) {
+	var s, c int
+	a := fakeAvailability(errors.New("no socket"), nil, &s, &c)
+	if !a.unavailable() || s != 1 || c != 0 {
+		t.Fatalf("socket failed: sockets %d, tcp %d", s, c)
+	}
+	var s2, c2 int
+	now := time.Unix(1000, 0)
+	b := fakeAvailability(nil, nil, &s2, &c2)
+	b.cache = probeCache{ttl: 1500 * time.Millisecond, now: func() time.Time { return now }}
+	for i := 0; i < 5; i++ {
+		if b.unavailable() {
+			t.Fatal("available")
+		}
+	}
+	if s2 != 1 || c2 != 1 {
+		t.Fatalf("five calls inside the time to live made %d socket and %d tcp probes", s2, c2)
+	}
+	now = now.Add(2 * time.Second)
+	b.unavailable()
+	if s2 != 2 || c2 != 2 {
+		t.Fatalf("after the time to live the probes run again: %d %d", s2, c2)
+	}
+}

@@ -156,27 +156,7 @@ func serveInternal(ctx context.Context, d internalDeps) {
 		// An instance held back until its group lease is won (the fence marker, or the wait marker
 		// of an instance that was not running when kingresd started) cannot read the catalog: its
 		// callers get 503 service_unavailable and wait, not 403 not_leader.
-		Unavailable: func() bool {
-			if lease.Waiting(filepath.Join(d.dataDir, leaseDirName), d.svc.SystemInstance().Role.Group) {
-				return true
-			}
-			// The instance is not (yet) running: right after the lease was won it is starting.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			running, err := d.svc.Manager().Running(ctx, d.svc.SystemInstance().ID)
-			if err == nil && !running {
-				return true
-			}
-			// Running but not accepting connections yet (starting, recovering): the catalog cannot be read.
-			// It must answer by every route the catalog is read by: the service connection (the unix socket) and the system DSN of the store (TCP).
-			return anyProbeFails(ctx, func(ctx context.Context) error {
-				c, err := d.svc.SystemConn(ctx)
-				if err != nil {
-					return err
-				}
-				return c.Close(context.WithoutCancel(ctx))
-			}, catalogRouteProbe(d.svc.SystemDSN))
-		},
+		Unavailable: newAvailability(d).unavailable,
 		Resources: func(context.Context) (any, error) {
 			return serverinfo.Resources(map[string]string{"data": filepath.Join(d.dataDir, "instances")}, nil), nil
 		},

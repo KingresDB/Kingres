@@ -80,8 +80,7 @@ Then create or join a cluster: [quickstart.md](quickstart.md).
 | The console reachable from other machines | `KINGRES_LISTEN=0.0.0.0:8091` in `kingresd.env`, and TLS with `KINGRES_TLS_CERT_FILE` and `KINGRES_TLS_KEY_FILE` (readable by the `kingres` user) |
 | Setup from another machine while the node is uninitialized | `KINGRES_ALLOW_REMOTE_SETUP=true` (the setup token is still required) |
 | Another database port (the distribution's PostgreSQL uses 5432) | `pg-port` in `kingresd.json` |
-| Another port for the instance, the standby instances (standby-port-base, standby-port-end), the console or the internal API | Keep every such port outside the range of source ports of the kernel (cat /proc/sys/net/ipv4/ip_local_port_range, usually 32768-60999), or add it to 
-et.ipv4.ip_local_reserved_ports: an outgoing connection can hold a port of that range when the instance binds it, and the instance then starts without that address. The defaults (5432, 6432-6930, 8091, 8092) are outside the range, and kingresd logs a warning at start for a port that is inside it |
+| Another port for the instance, the standby instances (`standby-port-base`, `standby-port-end`), the console or the internal API | Keep every such port outside the range of source ports of the kernel (`cat /proc/sys/net/ipv4/ip_local_port_range`, usually 32768-60999), or add it to `net.ipv4.ip_local_reserved_ports`: an outgoing connection can hold a port of that range when the instance binds it, and the instance then starts without that address. The defaults (5432, 6432-6930, 8091, 8092) are outside the range, and `kingresd` logs a warning at start for a port that is inside it |
 | Several servers | `server-host`, `internal-listen` (the console port plus one), `pg-listen`: see [quickstart.md](quickstart.md) |
 | Prometheus scraping | `KINGRES_METRICS_TOKEN` in `kingresd.env`; metrics are at `/metrics` |
 

@@ -494,7 +494,7 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			var err error
 			out, err = m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
 			cancel()
-			if err != nil || !cameUpWithoutAnAddress(logPath, logFrom, logDir, logDirBefore) {
+			if err != nil || !m.lostListenAddress(id, logPath, logFrom, logDir, logDirBefore) {
 				return out, err
 			}
 			// PostgreSQL goes on when it can bind some of its listen addresses (only a warning, "could not create listen socket"): the instance
@@ -509,17 +509,26 @@ func (m *Manager) start(ctx context.Context, id int) error {
 				return out, fmt.Errorf("instance: stopping the instance that started without a listen address: %w: %s", serr, sout)
 			}
 			if try >= listenTries {
-				return out, errors.New("instance: the instance started without one of its listen addresses (address already in use) on every try; it is stopped")
+				// A port clash by name, not by the luck of a log line: the caller does not try the last good configuration for it.
+				return out, &startError{err: errors.New("instance: the instance started without one of its listen addresses (address already in use) on every try; it is stopped"), portInUse: true, listenLost: true}
 			}
 			select {
 			case <-ctx.Done():
 				return out, ctx.Err()
 			case <-time.After(listenRetryPause):
 			}
+			// The orderly stop of the service may have begun during the pause: nothing starts an instance then.
+			if m.serviceAskedStop() {
+				return out, ErrServiceStopping
+			}
 		}
 	}
 	out, err := pgStart()
 	if err != nil {
+		var lost *startError
+		if errors.As(err, &lost) && lost.listenLost || errors.Is(err, ErrServiceStopping) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return err
+		}
 		// A start that fails on an override file of the console (a value the host cannot honour) is tried once more with the
 		// last file the instance ran with, whoever starts it: a restart of the configuration task, the start after a
 		// reboot or a crash, the start of an operator. The fact is left in a mark for the task that asked (P13S-01).
@@ -558,24 +567,6 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		}
 	}
 	return nil
-}
-
-// listenTries is how many times a start is made when the instance comes up without one of its listen addresses; listenRetryPause is the wait
-// between them (a variable for the tests).
-const listenTries = 3
-
-var listenRetryPause = 2 * time.Second
-
-// cameUpWithoutAnAddress says whether the start that just succeeded left a listen address unbound because it was in use: the lines of this start in
-// the startup log and in the log directory (the logging collector) say so.
-func cameUpWithoutAnAddress(logPath string, logFrom int64, logDir string, logDirBefore map[string]int64) bool {
-	if _, bind := startupLogSince(logPath, logFrom); bind {
-		return true
-	}
-	if collected := logDirSince(logDir, logDirBefore); collected != "" {
-		return bindFailure(collected)
-	}
-	return false
 }
 
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped
@@ -859,6 +850,8 @@ const startBackstop = 30 * time.Second
 type startError struct {
 	err       error
 	portInUse bool
+	// listenLost: the instance came up without one of its listen addresses on every try and was stopped (not a failure of pg_ctl).
+	listenLost bool
 }
 
 func (e *startError) Error() string { return e.err.Error() }

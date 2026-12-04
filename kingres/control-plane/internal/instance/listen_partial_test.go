@@ -5,13 +5,23 @@ package instance
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
 )
 
-// partialBindLog is what PostgreSQL writes when it binds one of two listen addresses and not the other: it goes on, with a warning.
-const partialBindLog = "LOG:  starting PostgreSQL\nLOG:  could not bind IPv4 address \"127.0.0.1\": Address already in use\nHINT:  Is another postmaster already running on port 57002? If not, wait a few seconds and retry.\nWARNING:  could not create listen socket for \"127.0.0.1\"\nLOG:  listening on IPv4 address \"127.0.0.3\", port 57002\nLOG:  database system is ready to accept connections\n"
+// partialBindLogFor is what PostgreSQL writes when it binds one of two listen addresses of the port and not the other: it goes on, with a warning.
+func partialBindLogFor(port int) string {
+	return fmt.Sprintf("LOG:  starting PostgreSQL\nLOG:  could not bind IPv4 address \"127.0.0.1\": Address already in use\n"+
+		"HINT:  Is another postmaster already running on port %d? If not, wait a few seconds and retry.\n"+
+		"WARNING:  could not create listen socket for \"127.0.0.1\"\nLOG:  listening on IPv4 address \"127.0.0.3\", port %d\n"+
+		"LOG:  database system is ready to accept connections\n", port, port)
+}
+
+var partialBindLog = partialBindLogFor(57002)
 
 func fastRetries(t *testing.T) {
 	t.Helper()
@@ -85,5 +95,57 @@ func TestACleanStartIsNotRepeated(t *testing.T) {
 		if got := strings.Join(fs.events, ","); got != "start" {
 			t.Fatalf("%s: got %s", name, got)
 		}
+	}
+}
+
+// A bind failure that names another port (the log directory can be shared with other instances) does not stop an instance that is running.
+func TestAForeignBindLineDoesNotRestartTheInstance(t *testing.T) {
+	fastRetries(t)
+	fs := &fakeServer{starts: []fakeStart{{collector: partialBindLogFor(57999), ok: true}}}
+	m := newFakeManager(t, fs)
+	id := newStandbyDir(t, m, 57002, false)
+	if err := m.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fs.events, ","); got != "start" {
+		t.Fatalf("a line about port 57999 must not stop the instance on 57002: %s", got)
+	}
+}
+
+// An instance that does listen on its address is not stopped even if the log of its start names its port as in use.
+func TestAListeningInstanceIsNotRestarted(t *testing.T) {
+	fastRetries(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer func() { _ = l.Close() }()
+	port := l.Addr().(*net.TCPAddr).Port
+	fs := &fakeServer{starts: []fakeStart{{collector: partialBindLogFor(port), ok: true}}}
+	m := newFakeManager(t, fs)
+	id := newStandbyDir(t, m, port, false)
+	if err := m.Start(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(fs.events, ","); got != "start" {
+		t.Fatalf("an instance that accepts connections on its address stays: %s", got)
+	}
+}
+
+// The failure of the last try is a port clash by name and does not go through the fallback to the last good configuration (a further start).
+func TestTheLastTryIsAPortClashWithoutAFallback(t *testing.T) {
+	fastRetries(t)
+	fs := &fakeServer{starts: []fakeStart{{log: partialBindLog, ok: true}}}
+	m := newFakeManager(t, fs)
+	id := newStandbyDir(t, m, 57002, false)
+	// a last good file exists, so that the fallback would have something to try
+	_ = m.MarkConfigGood(id)
+	err := m.Start(context.Background(), id)
+	var se *startError
+	if err == nil || !errors.As(err, &se) || !se.portInUse || !se.listenLost {
+		t.Fatalf("want a listenLost port clash, got %v", err)
+	}
+	if n := strings.Count(strings.Join(fs.events, ","), "start"); n != listenTries {
+		t.Fatalf("%d starts, want %d: %v", n, listenTries, fs.events)
 	}
 }

@@ -22,6 +22,7 @@
 #                 when the test fails inside.sh also copies out of the test root (the container is removed): for every server the log of kingresd, the
 #                 log and startup log of every instance, the lease directory with its fence and wait markers, the fault directory, the settings, and
 #                 the memory counters of the container (DIR/cgroup-memory.txt). Everything copied there is readable and removable by every user, so that the user of the machine (whatever its uid) can use and delete it. Without it nothing is kept. The test root is then kept (KINGRES_TEST_KEEP=1).
+#                 The evidence can hold settings, service passwords, certificates and private keys of the test cluster (the data directories of the servers):#                 keep it private and do not share it, in an issue or elsewhere, without going through it.
 # The container has --memory 2g and the capability SYS_ADMIN (for the mount namespaces of the servers). It is removed when the run ends.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
