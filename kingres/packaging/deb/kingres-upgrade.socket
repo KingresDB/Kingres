@@ -24,6 +24,8 @@ SocketUser=root
 SocketGroup=kingres
 SocketMode=0660
 DirectoryMode=0755
+# the socket file goes when the socket is stopped (the package stops it on removal); with Accept=yes no service binds it again
+RemoveOnStop=yes
 Accept=yes
 # A connection is one process. A peer that connects and sends nothing is dropped by the helper
 # after 3 seconds, and a refused connection (the limit is reached) is an error at connect that
