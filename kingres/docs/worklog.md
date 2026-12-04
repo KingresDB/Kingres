@@ -8,6 +8,25 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch gate030): the release gate of 0.3.0
+
+The record is [dev/gate-0.3.0.md](dev/gate-0.3.0.md). Run on `kingres-18` at `2f97091dfc`, PostgreSQL 18 and 19, loopback clusters in WSL (private copies of both majors with the five extensions built from this tree, private Go cache, ports 17000 to 17999) and Docker (`kw-gate-*`, one container at a time, `--memory 2g`).
+
+### New in the tests
+- `internal/clustertest/gate030_combined_test.go`: `cluster.upgrade` against a pending `wal.move`, warm-up pass and `config.restart` (rows 3, 6, 7), on a real cluster; the pending tasks are held from the poll loop by the shared advisory lock of their guard key.
+- `internal/clustertest/gate030_upgrade023_test.go`: the manual upgrade from the binary of the tag `kingres-0.2.3-pg18` to this tree, followers first and the leader last, with the old binary restarted on a migrated and on an unmigrated server (skips without `KW_OLD_BIN`).
+- Harness: `scripts/walmove-docker/kingresd-wrap` skips the bind mount when `KW_NO_WALMOUNT` is set (the committed wrapper did not, so W-R1 could not pass); `scripts/run-walmove-docker.sh` makes the stage directory 0755.
+
+### Results
+`giveWayKinds` 5 of 5 on both majors; the combined test passes on both; the packaging tests of the unit lines pass (`test-wal-root.sh` 12 of 12, `test-wal-mount.sh` 11 of 11); the 24 `TestUpgrade*` cluster tests pass on PG18 (1686 s) and on PG19 after one rerun of `TestUpgradeUnderAWriteLoad`; the six `wal.move` tests in Docker (W-G1, W-S1, W-R1, happy path, crash before and after the point of no return) pass on both majors; the manual upgrade from 0.2.3 passes on both and shows that the draft of "From 0.2.x to 0.3.0" is wrong on who runs the migrations and on what an old kingresd does after them. T7 was not run (the Kubernetes upgrade moved to the next release, R-P21-4).
+
+### Findings
+1. Intermittent on PG19: `standby.reconcile` loops on `instance already exists: .../instances/100` after a standby creation was interrupted by the restart of an upgraded server, and the upgrade run waited 12 minutes (`TestUpgradeUnderAWriteLoad`, one of two runs). A retry should remove or resume the leftover directory of its own earlier attempt. Evidence from the failing run: `{"level":"ERROR","msg":"internal call failed","call":"POST /standby/create","error":"standby: creating the standby of group 0: instance already exists: <root>/n2/data/instances/100"}` every 30 s from 07:14:20 to 07:24:39 and `standby.reconcile` tasks 7, 8, 14 to 32 failing at "Create the standby of shard group 0 on server 127.0.0.3". Not fixed here.
+2. Each server migrates the system database of its own writable instance at its own start; the map primary's copy is migrated when the server that hosts it restarts (migration version of leader, first follower, second follower: 47 47 47, then 47 49 47, then 47 49 49, then 49 49 49 after the leader). A 0.2.3 kingresd restarted after its database was migrated does not refuse to start; it logs `the system database schema is newer than this kingresd` at ERROR and runs.
+3. A pending `config.restart` blocks the start of the upgrade (preflight P5) and, made while a run is paused, stops the run at "Switch the routing settings off" with a retryable `operation_in_progress`.
+
+---
+
 ## 2026-12-04 (branch p20-impl): phase 20, what the resume of a `startedWithWarning` pause does, said before the click
 
 Read in the code (`walmove.Run`, `walmove.Recover`, `walserver.Sweep`): at `startedWithWarning` the move is past its point of no return (phase `cleanup`); the instance runs on the new directory and only the removal of the old directory is left. **Resume** (`Run` again) removes it at once. **Cancel** does not keep it either: nothing is rolled back past the point of no return, and the server's own sweep (`Sweep`: a move with no call of the leader for `walMove.orphanMinutes`, the value copied into its state file when it started, 10 by default, at most 120; it does not look at the pause) or the next start of `kingresd` (`RecoverAll`) finishes the cleanup. So the old directory is kept for at most `orphanMinutes` of silence, not "until you resume or cancel" as the guide said. Fixed: the operator guide states this; the task dialog shows the sentence (`WAL_MOVE_WARNING_RESUME`, `src/lib/walmove.ts`) before Resume for a paused `wal.move` whose detail starts with `startedWithWarning` and not for `stopWaitExceeded`; the task list shows it beside that pause (its Resume has no dialog); `kingres-cli task resume -h` has the same sentence. Tests: `walmove-resume-warning-0-41.test.ts` (3), `TestTaskResumeHelpSaysWhatAResumedWarningDoes`; web suite 2330 tests, typecheck, lint, `check-contract.mjs`, the cli tests pass. Not changed: the sweep does finish the cleanup while the task is paused with the warning (a design choice of the sweep, not of this change); a longer look at the old directory needs a larger `walMove.orphanMinutes` before the move starts.
