@@ -36,6 +36,7 @@ re="${1:?a test regular expression is required}"
 image="${prefix}-base:1"
 docker image inspect "${image}" >/dev/null 2>&1 || docker build -q -t "${image}" "${here}/walmove-docker" >/dev/null
 stage="$(mktemp -d)"
+chmod 0755 "${stage}"
 trap 'rm -rf "${stage}"' EXIT
 cp "${bin}/cluster.test" "${stage}/cluster.test"
 cp "${bin}/kingresd" "${stage}/kingresd.real"
