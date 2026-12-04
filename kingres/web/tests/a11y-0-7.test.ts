@@ -12,6 +12,16 @@ import { loseLease, mockConfig, silenceServer, stallStandby } from '@/mocks/stat
 import { seedHostile } from '@/mocks/hostile'
 import { renderApp, settled } from './helpers'
 
+// The suspect window is only failureMs - suspectMs wide (5 s). A slow machine that spends longer than that loading a
+// lazy page would see DEAD instead of SUSPECT, so these tests widen it; every age below is relative to the config.
+const realFailureMs = mockConfig.failureMs
+beforeEach(() => {
+  mockConfig.failureMs = mockConfig.suspectMs + 30_000
+})
+afterEach(() => {
+  mockConfig.failureMs = realFailureMs
+})
+
 const axe = configureAxe({ rules: { 'color-contrast': { enabled: false } } })
 
 describe('0.7.0 states', () => {
