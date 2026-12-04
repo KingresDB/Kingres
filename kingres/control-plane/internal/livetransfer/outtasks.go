@@ -61,17 +61,11 @@ const (
 	StepCutVerify    StepID = "cutover.verify"
 
 	StepFinishDigests  StepID = "finish.digests"
-	StepFinishTeardown StepID = "finish.teardown"
 	StepFinishRules    StepID = "finish.rules"
-	StepFinishRole     StepID = "finish.role"
-	StepFinishState    StepID = "finish.state"
+	StepFinishTeardown StepID = "finish.teardown"
 
-	StepAbandonState  StepID = "abandon.state"
-	StepAbandonAccess StepID = "abandon.access"
-	StepAbandonSlots  StepID = "abandon.slots"
-	StepAbandonTarget StepID = "abandon.target"
-	StepAbandonSource StepID = "abandon.source"
-	StepAbandonEnd    StepID = "abandon.end"
+	StepAbandonAccess   StepID = "abandon.access"
+	StepAbandonTeardown StepID = "abandon.teardown"
 
 	StepFailoverSlotsApply StepID = "failoverslots.apply"
 )
@@ -121,19 +115,13 @@ var taskSteps = map[string][]stepSpec{
 		{id: StepCutVerify, name: "Verify the target"},
 	},
 	KindOutFinish: {
-		{id: StepFinishDigests, name: "Check that the digests agree"},
-		{id: StepFinishTeardown, name: "Remove the subscriptions, the slots and the publications", irreversible: true},
+		{id: StepFinishDigests, name: "Check that the counts agree"},
 		{id: StepFinishRules, name: "Remove the access rules"},
-		{id: StepFinishRole, name: "End the sessions and drop the transfer role"},
-		{id: StepFinishState, name: "Record that the transfer is finished"},
+		{id: StepFinishTeardown, name: "Remove the subscriptions, the slots, the publications and the role", irreversible: true},
 	},
 	KindAbandon: {
-		{id: StepAbandonState, name: "Record that the transfer is being abandoned"},
 		{id: StepAbandonAccess, name: "Stop the target from reconnecting"},
-		{id: StepAbandonSlots, name: "Drop the slots of the transfer", irreversible: true},
-		{id: StepAbandonTarget, name: "Drop the subscriptions of the target"},
-		{id: StepAbandonSource, name: "Drop the publications and the role"},
-		{id: StepAbandonEnd, name: "Record the end of the transfer"},
+		{id: StepAbandonTeardown, name: "Drop the slots, the subscriptions, the publications and the role", irreversible: true},
 	},
 	KindFailoverSlots: {
 		{id: StepFailoverSlotsApply, name: "Apply the settings of the slots that follow a failover"},
@@ -154,7 +142,7 @@ func StepsOf(kind string) []StepID {
 type RecoverFor func(ctx context.Context, step StepID, in TaskInput) (bool, error)
 
 // cancellable is the cancel guard of each kind (design section 9): a preflight, a cutover and a prepare before its last step can be canceled; a finish
-// only before it has removed anything; an abandon and the failover-slot task never.
+// only before it has removed the access rules; an abandon and the failover-slot task never.
 func cancellable(kind string) func(t task.Task) bool {
 	switch kind {
 	case KindPreflight, KindOutCutover:
@@ -162,7 +150,7 @@ func cancellable(kind string) func(t task.Task) bool {
 	case KindOutPrepare:
 		return func(t task.Task) bool { return t.DoneSteps() < 4 }
 	case KindOutFinish:
-		return func(t task.Task) bool { return t.DoneSteps() < 1 }
+		return func(t task.Task) bool { return t.DoneSteps() < 2 }
 	}
 	return func(task.Task) bool { return false }
 }

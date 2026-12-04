@@ -155,8 +155,29 @@ func (r *OutRun) make(ctx context.Context, have map[string]Object, o Object, f f
 }
 
 // Prepare makes the role, the publication and the slot on every group that publishes something, then the subscriptions on the target.
-// The state goes to copying when all of it exists.
+// The state goes to copying when all of it exists. The three parts are also steps of the task transfer.out.prepare, run one by one.
 func (r *OutRun) Prepare(ctx context.Context) error {
+	if err := r.PrepareRoles(ctx); err != nil {
+		return err
+	}
+	if err := r.PrepareSource(ctx); err != nil {
+		return err
+	}
+	return r.PreparePush(ctx)
+}
+
+// placedFor is the placement of the publications and the connection limit of the role, the two things that the parts of the preparation share.
+func (r *OutRun) placedFor() (map[int][]Table, int, error) {
+	placed, err := PlacePublications(r.Tables, r.groupIDs(), r.MapGroup)
+	if err != nil {
+		return nil, 0, err
+	}
+	limit, err := ConnectionLimit(len(r.Groups), r.SyncWorkers)
+	return placed, limit, err
+}
+
+// PrepareRoles makes the replication role on every group that publishes something and moves the state to preparing.
+func (r *OutRun) PrepareRoles(ctx context.Context) error {
 	if err := r.Journal.Transition(ctx, StatePreparing, ""); err != nil {
 		return err
 	}
@@ -164,15 +185,38 @@ func (r *OutRun) Prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	placed, err := PlacePublications(r.Tables, r.groupIDs(), r.MapGroup)
-	if err != nil {
-		return err
-	}
-	limit, err := ConnectionLimit(len(r.Groups), r.SyncWorkers)
+	placed, limit, err := r.placedFor()
 	if err != nil {
 		return err
 	}
 	role, _ := RoleName(r.Identity.ID)
+	for _, g := range r.Groups {
+		ts := placed[g.Group]
+		if len(ts) == 0 {
+			continue
+		}
+		roleStmts, err := CreateRole(RoleSpec{ID: r.Identity.ID, Database: r.Database, SCRAMVerifier: r.Verifier, ConnLimit: limit, ValidUntil: r.ValidUntil, Tables: ts})
+		if err != nil {
+			return err
+		}
+		if err := r.makeOnSource(ctx, have, Object{Side: SideSource, Kind: KindRole, Name: role, Group: g.Group}, g.Group, roleStmts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PrepareSource makes the publication and then the slot on every group that publishes something. The slot is the object that holds WAL, so it is made
+// last on each group and only after its role and publication exist.
+func (r *OutRun) PrepareSource(ctx context.Context) error {
+	have, err := r.done(ctx)
+	if err != nil {
+		return err
+	}
+	placed, _, err := r.placedFor()
+	if err != nil {
+		return err
+	}
 	pub, _ := PublicationName(r.Identity.ID)
 	for _, g := range r.Groups {
 		ts := placed[g.Group]
@@ -180,10 +224,6 @@ func (r *OutRun) Prepare(ctx context.Context) error {
 			continue
 		}
 		slot, err := SlotName(r.Identity.ID, g.Group)
-		if err != nil {
-			return err
-		}
-		roleStmts, err := CreateRole(RoleSpec{ID: r.Identity.ID, Database: r.Database, SCRAMVerifier: r.Verifier, ConnLimit: limit, ValidUntil: r.ValidUntil, Tables: ts})
 		if err != nil {
 			return err
 		}
@@ -195,27 +235,25 @@ func (r *OutRun) Prepare(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		steps := []struct {
-			o     Object
-			stmts []Stmt
-		}{
-			{Object{Side: SideSource, Kind: KindRole, Name: role, Group: g.Group}, roleStmts},
-			{Object{Side: SideSource, Kind: KindPublication, Name: pub, Group: g.Group}, []Stmt{pubStmt}},
-			{Object{Side: SideSource, Kind: KindSlot, Name: slot, Group: g.Group}, []Stmt{slotStmt}},
+		if err := r.makeOnSource(ctx, have, Object{Side: SideSource, Kind: KindPublication, Name: pub, Group: g.Group}, g.Group, []Stmt{pubStmt}); err != nil {
+			return err
 		}
-		for _, s := range steps {
-			s := s
-			if err := r.make(ctx, have, s.o, func() error {
-				for _, st := range s.stmts {
-					if err := r.Source.Exec(ctx, g.Group, st); err != nil {
-						return err
-					}
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
+		if err := r.makeOnSource(ctx, have, Object{Side: SideSource, Kind: KindSlot, Name: slot, Group: g.Group}, g.Group, []Stmt{slotStmt}); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// PreparePush makes the tables and then the subscriptions on the target, and moves the state to copying.
+func (r *OutRun) PreparePush(ctx context.Context) error {
+	have, err := r.done(ctx)
+	if err != nil {
+		return err
+	}
+	placed, _, err := r.placedFor()
+	if err != nil {
+		return err
 	}
 	if err := r.makeTargetTables(ctx, have); err != nil {
 		return err
@@ -229,6 +267,18 @@ func (r *OutRun) Prepare(ctx context.Context) error {
 		}
 	}
 	return r.Journal.Transition(ctx, StateCopying, "")
+}
+
+// makeOnSource records one object, runs its statements on the primary of a group and marks it created.
+func (r *OutRun) makeOnSource(ctx context.Context, have map[string]Object, o Object, group int, stmts []Stmt) error {
+	return r.make(ctx, have, o, func() error {
+		for _, st := range stmts {
+			if err := r.Source.Exec(ctx, group, st); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *OutRun) subscribe(ctx context.Context, have map[string]Object, g GroupPlan) error {
@@ -386,6 +436,9 @@ type TeardownOptions struct {
 	RemoveTargetTables bool
 	DropUntracked      []string
 	Finished           bool
+	// Sweep is the janitor's pass over an ended transfer: the same removals, and no change of the state (an ended transfer stays finished, failed or
+	// abandoned, whatever it still had to remove).
+	Sweep bool
 }
 
 // Remaining is what a teardown could not remove; it is retried at the next pass and raised as an alert.
@@ -415,8 +468,10 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 	end := StateAbandoned
 	if opt.Finished {
 		end = StateFinished
-	} else if err := r.Journal.Transition(ctx, StateAbandoning, ""); err != nil {
-		return rem, err
+	} else if !opt.Sweep {
+		if err := r.Journal.Transition(ctx, StateAbandoning, ""); err != nil {
+			return rem, err
+		}
 	}
 	objs, err := r.Journal.Objects(ctx)
 	if err != nil {
@@ -562,7 +617,7 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 			_ = r.Journal.Mark(ctx, o, ObjDropped)
 		}
 	}
-	if rem.Empty() {
+	if rem.Empty() && !opt.Sweep {
 		return rem, r.Journal.Transition(ctx, end, "")
 	}
 	return rem, nil
