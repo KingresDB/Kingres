@@ -46,6 +46,16 @@ func (s *Server) initCluster(c *call, w http.ResponseWriter, r *http.Request) er
 		}
 		return problem.Validation("The initialization request is invalid.", fe...)
 	}
+	if p := cluster.SetupMemoryProblem(req.MemoryQuota); p != nil {
+		return p
+	}
+	replicas := 1
+	if req.DefaultReplicaCount != nil {
+		replicas = *req.DefaultReplicaCount
+	}
+	if _, err := s.checkWalDirectory(req.DataPaths.WalDirectory, replicas); err != nil {
+		return err
+	}
 	t, err := s.deps.SetupService.Init(req, "setup")
 	switch {
 	case errors.Is(err, task.ErrSubjectBusy):
@@ -83,7 +93,7 @@ func (s *Server) internalFingerprint() *string {
 // read through another channel than the one it protects, so the answer is not
 // given to everybody who can reach the port.
 func (s *Server) setupAudience(c *call, r *http.Request) bool {
-	if s.deps.LoopbackOnly && isLoopback(c.ip) {
+	if s.deps.LoopbackOnly && isLoopback(peerIP(r)) {
 		return true
 	}
 	tok := r.Header.Get(headerSetupToken)

@@ -5,15 +5,17 @@ package api
 
 // NetworkAccessRule is one pg_hba-style rule.
 type NetworkAccessRule struct {
-	// Type is host, hostssl or hostnossl.
+	// Type is host, hostssl, hostnossl or hostgssenc.
 	Type string `json:"type"`
 	// Databases and Users are names or "all".
 	Databases []string `json:"databases"`
 	Users     []string `json:"users"`
 	// Address is a CIDR or "all".
 	Address string `json:"address"`
-	// Method is scram-sha-256, cert or reject.
+	// Method is scram-sha-256, cert, reject, gss, ldap or pam.
 	Method string `json:"method"`
+	// Options are the options of a gss or ldap rule (contract 0.40.0).
+	Options *NetworkRuleOptions `json:"options,omitempty"`
 	// Comment is free text.
 	Comment *string `json:"comment,omitempty"`
 }
@@ -26,6 +28,29 @@ type NetworkApplyStatus struct {
 	AppliedRevision int64 `json:"appliedRevision"`
 	// Error is the error of the last attempt.
 	Error *string `json:"error"`
+	// RejectedRules are the positions (from 0) of the rules that this server writes as reject because its build lacks the method (contract 0.40.0).
+	RejectedRules []int `json:"rejectedRules,omitempty"`
+}
+
+// NetworkRuleOptions are the options of a rule whose method needs them (contract 0.40.0).
+type NetworkRuleOptions struct {
+	IncludeRealm    *bool    `json:"includeRealm,omitempty"`
+	KrbRealm        string   `json:"krbRealm,omitempty"`
+	Map             string   `json:"map,omitempty"`
+	Scheme          string   `json:"scheme,omitempty"`
+	Servers         []string `json:"servers,omitempty"`
+	Port            int      `json:"port,omitempty"`
+	StartTLS        bool     `json:"startTls,omitempty"`
+	Prefix          string   `json:"prefix,omitempty"`
+	Suffix          string   `json:"suffix,omitempty"`
+	BaseDN          string   `json:"baseDn,omitempty"`
+	SearchAttribute string   `json:"searchAttribute,omitempty"`
+	SearchFilter    string   `json:"searchFilter,omitempty"`
+	// BindDN and BindPasswordRef are the service account of a search and bind and the reference of its stored password; AcknowledgeClearPassword confirms that the
+	// password stands in clear text in pg_hba.conf (contract 0.40.0, phase 16).
+	BindDN                   string `json:"bindDn,omitempty"`
+	BindPasswordRef          string `json:"bindPasswordRef,omitempty"`
+	AcknowledgeClearPassword bool   `json:"acknowledgeClearPassword,omitempty"`
 }
 
 // NetworkAccess is the response of GET /settings/network-access.

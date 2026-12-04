@@ -1,0 +1,735 @@
+---
+# Source: kingres-cluster/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rel
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kingres
+      app.kubernetes.io/instance: "rel"
+      app.kubernetes.io/component: server
+  policyTypes:
+    - Ingress
+  ingress:
+    # The servers among themselves.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kingres
+              app.kubernetes.io/instance: "rel"
+              app.kubernetes.io/component: server
+      ports:
+        - {protocol: TCP, port: 8091}
+        - {protocol: TCP, port: 8092}
+        - {protocol: TCP, port: 5432}
+        - {protocol: TCP, port: 6432, endPort: 6531}
+    # The console and REST: the formation Job, the operator and the selectors.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: "rel"
+              app.kubernetes.io/component: formation
+        -
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kingres-operator
+      ports:
+        - {protocol: TCP, port: 8091}
+---
+# Source: kingres-cluster/templates/pdb-sa-ca.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rel
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: IfHealthyBudget
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kingres
+      app.kubernetes.io/instance: "rel"
+      app.kubernetes.io/component: server
+---
+# Source: kingres-cluster/templates/pdb-sa-ca.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rel
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+automountServiceAccountToken: false
+---
+# Source: kingres-cluster/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: kingres-hl
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+  ports:
+    - {name: rest, port: 8091, targetPort: rest, protocol: TCP}
+    - {name: internal, port: 8092, targetPort: internal, protocol: TCP}
+    - {name: pg, port: 5432, targetPort: pg, protocol: TCP}
+---
+# Source: kingres-cluster/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: rel-client
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+  ports:
+    - {name: pg, port: 5432, targetPort: pg, protocol: TCP}
+---
+# Source: kingres-cluster/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: rel-console
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+    kingres.db/service: console
+spec:
+  type: ClusterIP
+  # A session lives in the memory of the server that issued it (F23).
+  sessionAffinity: ClientIP
+  selector:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+  ports:
+    - {name: rest, port: 8091, targetPort: rest, protocol: TCP}
+---
+# Source: kingres-cluster/templates/statefulset.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rel
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+spec:
+  replicas: 3
+  serviceName: kingres-hl
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: OnDelete
+  revisionHistoryLimit: 3
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kingres
+      app.kubernetes.io/instance: "rel"
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kingres
+        app.kubernetes.io/instance: "rel"
+        app.kubernetes.io/component: server
+        app.kubernetes.io/part-of: kingresdb
+        app.kubernetes.io/managed-by: "Helm"
+        helm.sh/chart: "kingres-cluster-0.3.0"
+        kingres.db/postgres-major: "18"
+        kingres.db/image-variant: "plain"
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+    spec:
+      serviceAccountName: rel
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: 180
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: kingres
+                    app.kubernetes.io/instance: "rel"
+                    app.kubernetes.io/component: server
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: kingres
+              app.kubernetes.io/instance: "rel"
+              app.kubernetes.io/component: server
+      initContainers:
+        # Seeds the setup token of this server (design 13.2): a function of the
+        # formation key and the server id, written only while the server is
+        # uninitialized. The key is mounted here and not in the main container.
+        - name: seed-setup-token
+          image: "kingres/kingres:0.3.0-pg18"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              umask 077
+              dir=/var/lib/kingres
+              state="$dir/node-state.json"
+              if [ -f "$state" ] && ! grep -Eq '"state"[[:space:]]*:[[:space:]]*"uninitialized"' "$state"; then
+                exit 0
+              fi
+              key="$(cat /run/formation/key)"
+              [ "${#key}" -ge 43 ] || { echo "formation key is too short" >&2; exit 1; }
+              token="$(printf 'kingres-setup-token/1\0%s\0%s' "$key" "$KINGRES_SERVER_HOST" | sha256sum | cut -d' ' -f1)"
+              printf '%s\n' "$token" > "$dir/setup-token.new"
+              mv -f "$dir/setup-token.new" "$dir/setup-token"
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: KINGRES_SERVER_HOST
+              value: "$(POD_NAME).kingres-hl.$(POD_NAMESPACE).svc"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kingres
+            - name: formation
+              mountPath: /run/formation
+              readOnly: true
+      containers:
+        - name: kingresd
+          image: "kingres/kingres:0.3.0-pg18"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: rest, containerPort: 8091, protocol: TCP}
+            - {name: internal, containerPort: 8092, protocol: TCP}
+            - {name: pg, containerPort: 5432, protocol: TCP}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: KINGRES_SERVER_HOST
+              value: "$(POD_NAME).kingres-hl.$(POD_NAMESPACE).svc"
+            - name: KINGRES_LISTEN
+              value: "0.0.0.0:8091"
+            - name: KINGRES_INTERNAL_LISTEN
+              value: "0.0.0.0:8092"
+            - name: KINGRES_ORCHESTRATOR
+              value: kubernetes
+            # The image sets this to true so that a published port reaches the
+            # wizard; here the formation calls come from another pod while the
+            # server is uninitialized. The network policy and the setup token
+            # guard it (design 8.1, 13.6).
+            - name: KINGRES_ALLOW_REMOTE_SETUP
+              value: "true"
+            - name: KINGRES_STANDBY_PORT_BASE
+              value: "6432"
+            - name: KINGRES_STANDBY_PORT_END
+              value: "6531"
+            - name: KINGRES_TLS_CERT_FILE
+              value: /etc/kingres/rest-tls/tls.crt
+            - name: KINGRES_TLS_KEY_FILE
+              value: /etc/kingres/rest-tls/tls.key
+            - name: KINGRES_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: kdb-metrics
+                  key: token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: "1"
+              memory: "8Gi"
+            limits:
+              memory: "8Gi"
+          # /healthz is served only after the instance has been resumed (up to
+          # 2 minutes), so the startup probe carries that window; liveness never
+          # looks at PostgreSQL (K9, design 8.2).
+          startupProbe:
+            httpGet: {path: /api/v1/healthz, port: rest, scheme: HTTPS}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /api/v1/healthz, port: rest, scheme: HTTPS}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+            terminationGracePeriodSeconds: 180
+          readinessProbe:
+            httpGet: {path: /api/v1/readyz, port: rest, scheme: HTTPS}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sleep", "5"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kingres
+            - name: tmp
+              mountPath: /tmp
+            - name: dshm
+              mountPath: /dev/shm
+            - name: rest-tls
+              mountPath: /etc/kingres/rest-tls
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: "1Gi"
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: "1024Mi"
+        - name: rest-tls
+          secret:
+            secretName: rel-rest-tls
+            defaultMode: 288   # octal 0440, written in decimal so that no YAML reader gets it wrong
+        - name: formation
+          secret:
+            secretName: kdb-formation
+            defaultMode: 288   # octal 0440, written in decimal so that no YAML reader gets it wrong
+            items:
+              - key: key
+                path: key
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: kingres
+          app.kubernetes.io/instance: "rel"
+          app.kubernetes.io/component: server
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: "100Gi"
+---
+# Source: kingres-cluster/templates/secrets-tls.yaml
+# One certificate for the cluster, not one per pod (design 8.3): the pod
+# template of a StatefulSet cannot name a different Secret for each ordinal.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: rel-rest
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+spec:
+  secretName: rel-rest-tls
+  duration: 17520h
+  renewBefore: 5840h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - server auth
+  dnsNames:
+    - localhost
+    - "*.kingres-hl.db.svc"
+    - "kingres-hl.db.svc"
+    - rel-console
+    - rel-console.db
+    - rel-console.db.svc
+    - "db.example.com"
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: ca-issuer
+---
+# Source: kingres-cluster/templates/ingress-monitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rel
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: server
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+    helm.sh/chart: "kingres-cluster-0.3.0"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kingres
+      app.kubernetes.io/instance: "rel"
+      app.kubernetes.io/component: server
+      kingres.db/service: console
+  namespaceSelector:
+    matchNames:
+      - db
+  endpoints:
+    - port: rest
+      path: /metrics
+      scheme: https
+      tlsConfig:
+        serverName: "rel-console.db.svc"
+        ca:
+          secret:
+            name: rel-rest-tls
+            key: ca.crt
+      authorization:
+        credentials:
+          name: kdb-metrics
+          key: token
+---
+# Source: kingres-cluster/templates/formation.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rel-formation
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: formation
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+# Source: kingres-cluster/templates/formation.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rel-formation-config
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: formation
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  formation.json: |
+    {
+      "adminUsername": "root_admin",
+      "clusterName": "rel",
+      "formationRecord": "rel-formation-record",
+      "headlessService": "kingres-hl",
+      "initial": {
+        "autoFailover": false,
+        "caKeyEscrow": true,
+        "durability": "sync",
+        "ledger": true,
+        "networkRules": [],
+        "sharding": true
+      },
+      "memoryQuotaMiB": 2048,
+      "namespace": "db",
+      "postgresMajor": 18,
+      "removeConsoleIngress": {
+        "ingress": "rel-console",
+        "middleware": "rel-console-allow",
+        "release": "rel"
+      },
+      "restPort": 8091,
+      "secrets": {
+        "adminBootstrap": "kdb-admin-bootstrap",
+        "formationKey": "kdb-formation",
+        "operator": "kdb-operator",
+        "restTls": "rel-rest-tls"
+      },
+      "servers": 3,
+      "standbysPerGroup": 1,
+      "statefulSet": "rel"
+    }
+---
+# Source: kingres-cluster/templates/formation.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rel-formation
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: formation
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  # The log of a pod carries the pin of a joining server (13.1 step 5).
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["rel"]
+    verbs: ["get"]
+  # Only while the console Ingress is off: the Job removes the Ingress (and the Middleware of the preset
+  # traefik) that an earlier upgrade of this release made as hooks, which Helm does not track. get and
+  # delete of exactly these two names, nothing more.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    resourceNames: ["rel-console"]
+    verbs: ["get", "delete"]
+  # While the Ingress is off or the preset is not traefik: a Middleware that an earlier release with the
+  # preset traefik left (get and delete of that one name).
+  - apiGroups: ["traefik.io"]
+    resources: ["middlewares"]
+    resourceNames: ["rel-console-allow"]
+    verbs: ["get", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames:
+      - "kdb-admin-bootstrap"
+      - "kdb-operator"
+      - "kdb-formation"
+      - "rel-rest-tls"
+    verbs: ["get"]
+  # The formation record (13.4). create cannot be limited by name.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["rel-formation-record"]
+    verbs: ["get", "update"]
+---
+# Source: kingres-cluster/templates/formation.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rel-formation
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: formation
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+subjects:
+  - kind: ServiceAccount
+    name: rel-formation
+    namespace: db
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rel-formation
+---
+# Source: kingres-cluster/templates/formation.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rel-formation
+  namespace: db
+  labels:
+    app.kubernetes.io/name: kingres
+    app.kubernetes.io/instance: "rel"
+    app.kubernetes.io/component: formation
+    app.kubernetes.io/part-of: kingresdb
+    app.kubernetes.io/managed-by: "Helm"
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kingres
+        app.kubernetes.io/instance: "rel"
+        app.kubernetes.io/component: formation
+        app.kubernetes.io/part-of: kingresdb
+        app.kubernetes.io/managed-by: "Helm"
+      annotations:
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+    spec:
+      serviceAccountName: rel-formation
+      # The Job calls the Kubernetes API, so it keeps the token that the server
+      # pods do not have (K7).
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/os: linux
+      containers:
+        - name: form
+          image: "kingres/operator:0.3.0"
+          imagePullPolicy: IfNotPresent
+          args:
+            - form
+            - --config=/etc/kingres/formation/formation.json
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kingres/formation
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: rel-formation-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

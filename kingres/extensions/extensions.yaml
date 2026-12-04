@@ -63,6 +63,13 @@
 #   files        for a bundled entry that is not contrib: per major, path ($extdir/<file>, below the extensions directory of the installed layout) and
 #                sha256 of the file. kingresd checks them before an extension is switched on.
 #
+#   package      (phase 16) the optional package that carries the files of the entry (plpython, plperl); absent is the main package. A bundled entry of
+#                an optional package is contrib: true with no list of files (the bytes differ by platform); a server without the package finds the extension
+#                unavailable and the install is refused with KE004 before any SQL.
+#   untrustedLanguage  (phase 16) an untrusted procedural language: only kingres_admin switches it on, with a confirmation text and a reason that are audited; it is
+#                not trustedOk and names its package. revokePublicUsage: the install revokes USAGE of the language from PUBLIC on every server.
+#                No such entry is listed until the project owner approves the list (phase 16, ADR 0044).
+
 # Features: sharding moves timepart columnar ledger sketch pushdown.
 # The three libraries of KingresDB itself (kingres_shard, kingres_ledger, kingres_columnar) are not entries: they are the fixed head of the preload list.
 
@@ -681,6 +688,7 @@ entries:
     versions: [{major: 18, versions: ["1.6"], default: "1.6"}, {major: 19, versions: ["1.7"], default: "1.7"}]
     limits:
       - "Reads the node it runs on: run it on each node that is to be examined."
+      - "A role that may read the view sees which relations of every database of the instance are in the buffers, and every reading takes the header lock of every buffer and writes a temporary file; the console installs it in one database of each instance that tenants are not given."
   - name: pg_visibility
     summary: Visibility map and page-level visibility of a node.
     description: "Functions that examine the visibility map and the page-level visibility information of a table (pg_visibility_map, pg_check_visible, pg_check_frozen) and can reset the map. The typical use is to diagnose the behaviour of vacuum and of index-only scans and to find visibility corruption. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy reads or acts on the node it runs on, so run it on each node that is to be examined. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database."
@@ -694,17 +702,25 @@ entries:
     limits:
       - "Reads the node it runs on: run it on each node that is to be examined."
   - name: pg_prewarm
-    summary: Loads relation data into the buffers of a node.
-    description: "Loads the data of a table or an index into the operating-system cache or the shared buffers with pg_prewarm(), for example after a restart, so that the first queries are not slow. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy acts on the node it runs on. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database. The automatic prewarm of its library (autoprewarm) is not part of this entry, because the library is not preloaded."
+    summary: Loads relation data into the buffers of a node, and restores the buffers after a restart.
+    description: "Loads the data of a table or an index into the operating-system cache or the shared buffers with pg_prewarm(), for example after a restart, so that the first queries are not slow. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy acts on the node it runs on. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database. Its library can be put in the preload list so that the buffers are loaded again after a restart (the automatic prewarm); that is a separate change of the preload list."
     status: supported
     bundled: true
     contrib: true
     testedVersion: "1.2"
-    classes: [pureTypes]
+    classes: [pureTypes, preload, workers]
     placement: perNode
+    preload: [pg_prewarm]
+    preloadRank: 40
+    needsPreload: false
+    workerSlots: 2
     versions: [{major: 18, versions: ["1.2"], default: "1.2"}, {major: 19, versions: ["1.2"], default: "1.2"}]
     limits:
-      - "Acts on the node it runs on; the automatic prewarm of the library is not part of this entry (the library is not preloaded)."
+      - "The function acts on the node it runs on. With the library in the preload list each instance writes the list of its buffers (autoprewarm.blocks in its data directory) and loads it again after a start, on a standby too; it uses two slots of max_worker_processes."
+      - "The automatic prewarm has no budget, no priority and no rate limit: after a start it reads the blocks of the list in the order of the relation files. On PostgreSQL 18 it stops when the buffer pool has no free buffer; on 19 it reads the whole list (at most as many blocks as the pool has buffers) and displaces pages that were read since the start."
+      - "While it loads a relation it holds a lock on that relation until every listed block of it is read: a DDL statement on that relation waits for it, and on a standby the replay of such a statement waits for it up to max_standby_streaming_delay."
+      - "Every pg_prewarm.autoprewarm_interval seconds it takes the header lock of every buffer and writes the list (about 25 bytes per used buffer). It is switched off only by taking the library out of the preload list or by pg_prewarm.autoprewarm = off, and both need a restart."
+      - "Once the extension is in a database, PostgreSQL lets every role call pg_prewarm() on a table it may read (one call, one lock, no limit) and call autoprewarm_start_worker() and autoprewarm_dump_now(); the install of the console revokes these from PUBLIC."
 
   # ---- refused by the owner on 2026-11-28: they reach other servers around the router, or rewrite tables that the ledger and the moves track
   - name: postgres_fdw

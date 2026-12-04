@@ -492,6 +492,180 @@ const entries: Record<ProblemCode, Entry> = {
       'This database uses a feature that the extension cannot live next to, or the feature is locked by an extension that is on.',
     withDetail: true,
   },
+  warmup_disabled: {
+    tone: 'warning',
+    heading: 'Warm-up is switched off',
+    message:
+      'Warm-up, or the part that this needs, is switched off. An administrator switches it on in the Warm-up settings.',
+    withDetail: true,
+  },
+  warmup_setting_conflict: {
+    tone: 'warning',
+    heading: 'The settings disagree',
+    message: 'Two of the settings cannot hold together. Change one of them.',
+    withDetail: true,
+  },
+  warm_budget_exceeded: {
+    tone: 'warning',
+    heading: 'The warm tables do not fit',
+    message:
+      'The tables would take more of the shared buffers than the budget allows. Mark fewer tables, or raise the memory or the budget.',
+    withDetail: true,
+  },
+  table_not_warmable: {
+    tone: 'warning',
+    heading: 'This table cannot be warmed',
+    message:
+      'Views, foreign, temporary and unlogged tables, system tables and single partitions are not warmed.',
+    withDetail: true,
+  },
+  newest_not_supported: {
+    tone: 'warning',
+    heading: 'The newest partitions cannot be chosen',
+    message:
+      'Only a table that is range-partitioned on one column can be limited to its newest partitions.',
+    withDetail: true,
+  },
+  policy_binding_ok: {
+    tone: 'info',
+    heading: 'Nothing to adopt',
+    message: 'The policy still belongs to the table at its name.',
+  },
+  adopt_stale: {
+    tone: 'warning',
+    heading: 'The table changed again',
+    message: 'The table at the name is not the one that was shown. Look at it again and confirm.',
+  },
+  table_not_found: {
+    tone: 'warning',
+    heading: 'The table is missing',
+    message: 'There is no table at that name now, so there is nothing to adopt.',
+  },
+  revision_conflict: {
+    tone: 'warning',
+    heading: 'Changed by someone else',
+    message: 'It was changed after you read it. Read it again and repeat the change.',
+  },
+  warmup_run_in_progress: {
+    tone: 'warning',
+    heading: 'A warm-up run is going',
+    message: 'Only one manual run goes at a time. Wait for it, or cancel it.',
+    withDetail: true,
+  },
+  warmup_run_finished: {
+    tone: 'info',
+    heading: 'The run is finished',
+    message: 'A finished run cannot be paused or resumed.',
+  },
+  warmup_no_target: {
+    tone: 'warning',
+    heading: 'Nothing to warm',
+    message: 'No policy is enabled and no table was named.',
+  },
+  extension_untrusted: {
+    tone: 'danger',
+    heading: 'The extension is not trusted',
+    message:
+      'An extension or its schema fails the trust check, so it is not used. Look at the reasons.',
+    withDetail: true,
+  },
+  warmup_busy: {
+    tone: 'warning',
+    heading: 'Warm-up is busy',
+    message:
+      'Another reading is going, or the sessions of an instance are all taken. Try again in a moment.',
+  },
+  advice_stale: {
+    tone: 'warning',
+    heading: 'The advice is out of date',
+    message: 'Something changed after the advice was made. Make it again.',
+  },
+  advice_cannot_fit: {
+    tone: 'warning',
+    heading: 'The advice cannot fit a server',
+    message: 'The advice marked a server that cannot take it. Leave that server out.',
+    withDetail: true,
+  },
+  memory_lowering_not_acknowledged: {
+    tone: 'warning',
+    heading: 'Confirm the smaller buffers',
+    message:
+      'The advice makes the shared buffers of an instance smaller. Confirm that you want this.',
+  },
+  memory_override_present: {
+    tone: 'warning',
+    heading: 'A memory setting is overridden',
+    message: 'The Configuration page holds an override of a memory setting. Remove it first.',
+    withDetail: true,
+  },
+  memory_shares_present: {
+    tone: 'warning',
+    heading: 'The instances have memory shares',
+    message: 'Remove the shares of the instances before you change the quota of the server.',
+  },
+  memory_change_staged: {
+    tone: 'warning',
+    heading: 'A memory change is waiting',
+    message: 'A staged memory change has not been taken up. Restart, or take it back, first.',
+  },
+  nothing_staged: {
+    tone: 'info',
+    heading: 'Nothing is staged',
+    message: 'There is no staged memory change to take back.',
+  },
+  preload_worker_slots: {
+    tone: 'warning',
+    heading: 'Not enough worker slots',
+    message:
+      'The library needs background worker slots that the server does not have. Raise the slots with the same restart.',
+    withDetail: true,
+  },
+  wal_directory_unusable: {
+    tone: 'danger',
+    heading: 'The WAL directory cannot be used',
+    message: 'The directory fails a check. Look at the reasons.',
+    withDetail: true,
+  },
+  wal_move_system_database: {
+    tone: 'warning',
+    heading: 'The system database is here',
+    message:
+      'An instance of this server holds the system database of the control plane, so its WAL is not moved in place.',
+  },
+  wal_move_switchover_required: {
+    tone: 'warning',
+    heading: 'Switch over first',
+    message:
+      'An instance of this server is the primary of a group that has a ready standby. Switch over, then move.',
+  },
+  wal_move_in_progress: {
+    tone: 'warning',
+    heading: 'The WAL is being moved',
+    message: 'The WAL of an instance of this server is being moved. Wait until it ends.',
+  },
+  warmup_database_off: {
+    tone: 'warning',
+    heading: 'Warm-up is off for this database',
+    message: 'Switch Warm-up on for the database first.',
+  },
+  memory_ceiling_exceeded: {
+    tone: 'warning',
+    heading: 'Over the memory ceiling',
+    message: 'The change would take more shared buffers than the ceiling of this server allows.',
+    withDetail: true,
+  },
+  memory_overcommitted: {
+    tone: 'warning',
+    heading: 'The memory would be overcommitted',
+    message:
+      'After the change the shared buffers, the connections and the reserve would be more than the memory of the server.',
+    withDetail: true,
+  },
+  autoprewarm_not_available: {
+    tone: 'warning',
+    heading: 'The automatic prewarm is not available',
+    message: 'The library is not in the preload list of any instance.',
+  },
   preload_rolled_back: {
     tone: 'danger',
     heading: 'The preload change was rolled back',
@@ -693,6 +867,89 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'The restored count does not match',
     message: 'The reload was stopped before it was kept.',
     withDetail: true,
+  },
+  secret_generation_mismatch: {
+    tone: 'warning',
+    heading: 'The staged generation is another one',
+    message:
+      'The generation that was named is not the one that every server holds as staged. Read the reference again and name the staged generation.',
+    withDetail: true,
+  },
+  secret_in_use: {
+    tone: 'warning',
+    heading: 'A rule still uses this password',
+    message: 'Change the rules of the network access that name this reference first.',
+    withDetail: true,
+  },
+  secret_servers_unavailable: {
+    tone: 'warning',
+    heading: 'A server cannot take part',
+    message:
+      'A server is down, lacks the staged generation or joined meanwhile. The servers are named below.',
+    withDetail: true,
+  },
+  cluster_upgrade_in_progress: {
+    tone: 'warning',
+    heading: 'The cluster is being upgraded',
+    message:
+      'The servers run different versions until the upgrade ends. This operation waits until it has.',
+    withDetail: true,
+  },
+  upgrade_in_progress: {
+    tone: 'warning',
+    heading: 'An upgrade is unfinished',
+    message: 'Finish or cancel the run that is on before you start another.',
+    withDetail: true,
+  },
+  upgrade_blocked: {
+    tone: 'danger',
+    heading: 'The preflight blocks the upgrade',
+    message: 'At least one check of the preflight is blocked. The detail lists them.',
+    withDetail: true,
+  },
+  upgrade_check_unavailable: {
+    tone: 'warning',
+    heading: 'The check for a release is unavailable',
+    message: 'The manager leader cannot reach GitHub. Upload the files of the release instead.',
+    withDetail: true,
+  },
+  upgrade_fetch_unavailable: {
+    tone: 'warning',
+    heading: 'The release cannot be fetched',
+    message: 'The manager leader cannot reach GitHub. Upload the files of the release instead.',
+    withDetail: true,
+  },
+  upgrade_not_consistent: {
+    tone: 'warning',
+    heading: 'The servers do not run one version',
+    message: 'The state cannot be cleared while a server differs. The detail names the servers.',
+    withDetail: true,
+  },
+  key_withdrawn: {
+    tone: 'danger',
+    heading: 'The release key was withdrawn',
+    message: 'This key was retired or shipped once and cannot be added again.',
+    withDetail: true,
+  },
+  statement_invalid: {
+    tone: 'danger',
+    heading: 'The statement is not valid',
+    message: 'The statement is not signed by a trusted key, is out of date, or names another key.',
+    withDetail: true,
+  },
+  use_cancel_upgrade: {
+    tone: 'warning',
+    heading: 'Use the Upgrade page to cancel',
+    message:
+      'An upgrade is ended with the cancel of the upgrade, which asks for the version to be typed.',
+    withDetail: false,
+  },
+  upgrade_upload_order: {
+    tone: 'warning',
+    heading: 'Upload the sums and the note first',
+    message:
+      'The sums file and its signed note come first, so that the server can tell which files belong to the release.',
+    withDetail: false,
   },
   transfer_quota_exceeded: {
     tone: 'warning',

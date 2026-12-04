@@ -109,6 +109,15 @@ func (o *Ops) createRole(ctx context.Context, actor string, req api.RoleCreateRe
 		errs = append(errs, field("/name", "names starting with pg_ are reserved", "reserved"))
 	}
 	var vfy string
+	// A role that logs in with an external method (gss, ldap, pam) has no verifier: it takes no password and cannot be made without LOGIN (phase 16, 4.1 item 7).
+	if req.ExternalAuth != nil && *req.ExternalAuth {
+		if req.Password != nil {
+			errs = append(errs, field("/password", "must be absent for a role with externalAuth: it is authenticated outside", "invalid"))
+		}
+		if req.CanLogin != nil && !*req.CanLogin {
+			errs = append(errs, field("/canLogin", "must be true for a role with externalAuth", "invalid"))
+		}
+	}
 	if req.Password != nil {
 		v, err := verifier(req.Password, "/password")
 		if err != nil {

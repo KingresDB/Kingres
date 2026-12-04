@@ -5,6 +5,7 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -22,6 +23,15 @@ type MemStore struct {
 	clock func() time.Time
 	// closures says which tasks have a database closure row (SetClosure): a paused closing task refuses a task of the layout set only while it has one.
 	closures map[int64]bool
+	// upgradeState and upgradeTarget stand for the row kingres_cp.cluster_upgrade_state (migration 0048): "none" or "mixed" with the target version.
+	upgradeState, upgradeTarget string
+}
+
+// SetUpgradeState sets the state of the cluster that the exclusion of phase 19 reads (KX010 and KX011 of migration 0048): "none", or "mixed" with the target version.
+func (m *MemStore) SetUpgradeState(state, target string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.upgradeState, m.upgradeTarget = state, target
 }
 
 // NewMemStore returns an empty store.
@@ -84,6 +94,9 @@ func (m *MemStore) Create(_ context.Context, t Task) (Task, error) {
 	if x := m.excludedP23Locked(t); x != nil {
 		return Task{}, x
 	}
+	if x := m.upgradeExcludedLocked(t); x != nil {
+		return Task{}, x
+	}
 	m.next++
 	t.ID = m.next
 	m.tasks[t.ID] = &t
@@ -127,6 +140,27 @@ func (m *MemStore) Claim(_ context.Context, holder string, lease time.Duration) 
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	for _, id := range ids {
 		if t := m.tasks[id]; claimable(t, now) {
+			return m.take(t, holder, now, lease), nil
+		}
+	}
+	return nil, nil
+}
+
+// ClaimKinds implements KindClaimStore.
+func (m *MemStore) ClaimKinds(_ context.Context, holder string, lease time.Duration, f KindFilter) (*Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.clock()
+	if err := m.hook("claim"); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(m.tasks))
+	for id := range m.tasks {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if t := m.tasks[id]; claimable(t, now) && f.Matches(t.Kind) {
 			return m.take(t, holder, now, lease), nil
 		}
 	}
@@ -343,6 +377,9 @@ func (m *MemStore) Resume(_ context.Context, id int64) error {
 	if t.State != Paused {
 		return ErrNotPaused
 	}
+	if x := m.upgradeExcludedLocked(*t); x != nil {
+		return x
+	}
 	t.State, t.CancelRequested, t.UpdatedAt = Pending, false, m.clock()
 	return nil
 }
@@ -411,5 +448,66 @@ func (m *MemStore) excludedLocked(kind string) error {
 			return &ExcludedError{Kind: kind, Other: o.Kind}
 		}
 	}
+	return nil
+}
+
+// upgradeRefused are the kinds that migration 0048 refuses while the state of the cluster is mixed.
+var upgradeRefused = map[string]bool{"rebalance": true, "bucket.split": true, "schema.distribute": true, "schema.move": true, "schema.undistribute": true, "table.distribute": true,
+	"table.undistribute": true, "table.alter": true, "table.partition": true, "table.setStorage": true, "partition.maintain": true, "database.approximateAggregates": true,
+	"table.export": true, "table.import": true, "database.export": true, "database.import": true, "database.create": true, "server.add": true, "config.restart": true, "preload.update": true,
+	"preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true, "ledger.upgrade": true}
+
+// upgradeExcludedLocked is the rule of the trigger of migration 0048 for a task that is created or resumed: while the state is mixed, a task of a kind of upgradeRefused is
+// refused (KX010), and a cluster.upgrade whose input names another version than the target is refused (KX011). The detail is the target version, as in the database.
+func (m *MemStore) upgradeExcludedLocked(t Task) error {
+	if m.upgradeState != "mixed" {
+		return nil
+	}
+	if t.Kind == "cluster.upgrade" {
+		var in struct {
+			Version string `json:"version"`
+		}
+		_ = json.Unmarshal(t.Input, &in)
+		if in.Version != m.upgradeTarget {
+			return &ExcludedError{Kind: t.Kind, Other: m.upgradeTarget}
+		}
+		return nil
+	}
+	if upgradeRefused[t.Kind] {
+		return &ExcludedError{Kind: t.Kind, Other: m.upgradeTarget}
+	}
+	return nil
+}
+
+// ResumeIf implements CondResumeStore.
+func (m *MemStore) ResumeIf(_ context.Context, id int64, pausedAt time.Time, detail string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if t.State != Paused || !t.UpdatedAt.Equal(pausedAt) || t.Detail != detail {
+		return ErrNotPaused
+	}
+	if x := m.upgradeExcludedLocked(*t); x != nil {
+		return x
+	}
+	t.State, t.CancelRequested, t.UpdatedAt = Pending, false, m.clock()
+	return nil
+}
+
+// SetPausedDetailIf implements CondResumeStore.
+func (m *MemStore) SetPausedDetailIf(_ context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if t.State != Paused || !t.UpdatedAt.Equal(pausedAt) || t.Detail != detail {
+		return ErrNotPaused
+	}
+	t.Detail = newDetail
 	return nil
 }

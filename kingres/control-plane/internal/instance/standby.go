@@ -51,6 +51,10 @@ type StandbySpec struct {
 	// Edit, when set, is used by RebaseStandby: it is applied after the copy to the settings as they are then (under the lock of the managed settings), instead
 	// of writing Settings, so that a change another writer made during the copy stays. Settings is then only what the request is checked against.
 	Edit func(*ManagedSettings)
+	// Point, when set, is called at the named points of the creation ("dir-made": the directory exists and nothing is written in it; "marked": the marker, the
+	// mark of an unfinished copy and the role are written; "copying": right before pg_basebackup). Tests only (the fault hook of kingresd): it lets a test end the
+	// process in the middle of a creation. Nil in production.
+	Point func(point string)
 }
 
 // IDs lists the ids of the instance directories that carry our marker, ascending.
@@ -108,6 +112,23 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 	if _, err := RenderManaged(chk); err != nil {
 		return err
 	}
+	// The WAL below the root (phase 20): the standby inherited WalRoot from the own instance of the server and makes its own directory and token; the
+	// root marker is verified first. A failure removes the directory it made, so that a second try is not refused by a non-empty --waldir.
+	var waldir string
+	if s.Settings.WantsWal() {
+		s.Settings.WalToken = ""
+		if waldir, err = m.prepareWal(s.ID, &s.Settings); err != nil {
+			return err
+		}
+		walSettings := s.Settings
+		defer func() {
+			if err != nil {
+				if rmErr := m.removeWalDirectory(s.ID, walSettings); rmErr != nil {
+					m.log.Error("removing the WAL directory of a failed standby", "instance", s.ID, "error", rmErr)
+				}
+			}
+		}()
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("instance: creating %s: %w", dir, err)
 	}
@@ -119,11 +140,14 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 			_ = os.RemoveAll(sock)
 		}
 	}()
+	if s.Point != nil {
+		s.Point("dir-made")
+	}
 	if err := os.MkdirAll(sock, 0o700); err != nil {
 		return err
 	}
-	mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: s.Settings.Port, CreatedAt: time.Now().UTC(), Magic: markerMagic})
-	if err := os.WriteFile(filepath.Join(dir, MarkerName), mk, 0o600); err != nil {
+	mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: s.Settings.Port, CreatedAt: time.Now().UTC(), Magic: markerMagic, WalPath: waldir})
+	if err := writeAtomic(filepath.Join(dir, MarkerName), mk); err != nil {
 		return err
 	}
 	// The mark comes before anything of the copy; the agent removes it when the standby is complete (F2-08).
@@ -139,13 +163,25 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 	if err := m.SetTrust(s.ID, s.Trust); err != nil {
 		return err
 	}
+	if s.Point != nil {
+		s.Point("marked")
+	}
 	data := filepath.Join(dir, "pgdata")
 	// -X stream: the WAL needed to make the copy consistent travels on a second
 	// connection; -w: never ask for a password (the certificate authenticates).
-	out, runErr := m.run(ctx, "pg_basebackup", "-D", data, "-d", s.Conninfo, "-X", "stream", "-S", s.Slot,
-		"--checkpoint=fast", "-w", "--no-password")
+	bbArgs := []string{"-D", data, "-d", s.Conninfo, "-X", "stream", "-S", s.Slot, "--checkpoint=fast", "-w", "--no-password"}
+	if waldir != "" {
+		bbArgs = append(bbArgs, "--waldir="+waldir)
+	}
+	if s.Point != nil {
+		s.Point("copying")
+	}
+	out, runErr := m.run(ctx, "pg_basebackup", bbArgs...)
 	if runErr != nil {
 		return fmt.Errorf("instance: pg_basebackup: %w: %s", runErr, out)
+	}
+	if err := removeMovedWalDirs(data); err != nil {
+		return err
 	}
 	if s.PickPort != nil {
 		// The port is chosen now, after the copy that took the time, so that the time between the choice and the first start
@@ -155,7 +191,7 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 			return perr
 		}
 		s.Settings.Port = p
-		mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: p, CreatedAt: time.Now().UTC(), Magic: markerMagic})
+		mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: p, CreatedAt: time.Now().UTC(), Magic: markerMagic, WalPath: waldir})
 		if err := writeAtomic(filepath.Join(dir, MarkerName), mk); err != nil {
 			return err
 		}
@@ -238,6 +274,11 @@ func (m *Manager) SyncAccess(ctx context.Context, from, to int, osUser string) (
 		var want string
 		want = string(b)
 		if f == "pg_hba.conf" {
+			// The copy is for this host: a rule of a method that its build lacks is a reject rule here.
+			want, _ = FilterHBAForBuild(want, m.BuildOptions())
+			if m.policy().LdapUnverified {
+				want, _ = RejectLdapLines(want) // the TLS of the directory is checked on this host too
+			}
 			// A source that is itself a standby (or a rewound former primary) has the rule already.
 			if !strings.Contains(want, "peer map="+StandbyIdentMap) {
 				want = "local   all  " + ServiceRole + "  peer map=" + StandbyIdentMap + "\n" + want
@@ -274,6 +315,9 @@ func (m *Manager) SyncAccess(ctx context.Context, from, to int, osUser string) (
 // it runs with). A failure of that, or of the rewind itself, is the caller's reason to take a base backup (design
 // 6.2 step 3 and 4, open point 11).
 func (m *Manager) Rewind(ctx context.Context, id int, conninfo string) (string, error) {
+	if err := m.moveGuard(ctx, id, opRebuild); err != nil {
+		return "", err
+	}
 	if err := m.rewindable(ctx, id); err != nil {
 		return "", err
 	}
@@ -346,6 +390,9 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 	if s.Conninfo == "" || s.Slot == "" {
 		return invalid("a standby needs a connection string and a slot")
 	}
+	if err := m.moveGuard(ctx, id, opRebuild); err != nil {
+		return err
+	}
 	if up, err := m.Running(ctx, id); err != nil || up {
 		if err != nil {
 			return err
@@ -367,13 +414,31 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 	if err != nil {
 		return err
 	}
+	// An instance whose WAL is below the root keeps its placement; before the copy the pg_wal directory below the root is emptied (that directory only, after
+	// the marker of the instance matched), because pg_basebackup --waldir refuses a directory that is not empty. Without this the automatic repair of
+	// a standby would fail every time.
+	bbArgs := []string{"-D", data, "-d", s.Conninfo, "-X", "stream", "-S", s.Slot, "--checkpoint=fast", "-w", "--no-password"}
+	if cur, cerr := m.Settings(id); cerr == nil && cur.WantsWal() {
+		s.Settings.WalRoot, s.Settings.WalCluster, s.Settings.WalServer, s.Settings.WalToken, s.Settings.WalDevice =
+			cur.WalRoot, cur.WalCluster, cur.WalServer, cur.WalToken, cur.WalDevice
+		if err := m.checkRootMarker(cur.WalCluster, cur.WalServer); err != nil {
+			return err
+		}
+		waldir, err := m.emptyWalOf(id, cur)
+		if err != nil {
+			return err
+		}
+		bbArgs = append(bbArgs, "--waldir="+waldir)
+	}
 	if err := os.RemoveAll(data); err != nil {
 		return fmt.Errorf("instance: removing the old data directory: %w", err)
 	}
-	out, runErr := m.run(ctx, "pg_basebackup", "-D", data, "-d", s.Conninfo, "-X", "stream", "-S", s.Slot,
-		"--checkpoint=fast", "-w", "--no-password")
+	out, runErr := m.run(ctx, "pg_basebackup", bbArgs...)
 	if runErr != nil {
 		return fmt.Errorf("instance: pg_basebackup: %w: %s", runErr, out)
+	}
+	if err := removeMovedWalDirs(data); err != nil {
+		return err
 	}
 	// The list is read after the copy (see InitStandby): a change during the copy must reach the standby.
 	s.Settings.Preload = m.preloadListFor(id)

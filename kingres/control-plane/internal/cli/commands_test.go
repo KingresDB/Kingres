@@ -52,6 +52,10 @@ func requiredFlags(s Spec) []string {
 			v = "a,b"
 		case "bool":
 			v = "true"
+		case "duration":
+			v = "2h"
+		case "file":
+			v = "-"
 		case "json":
 			v = `{"a":1}`
 		case "gobackmethod":
@@ -75,6 +79,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			f := newFake(t, nil)
 			e := newEnv(t, f)
 			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
+			e.vars["KINGRES_LDAP_BIND_PASSWORD"] = "bind-secret-value"
 			words := strings.Fields(s.Name)
 			args := append(append(append([]string{}, words...), dummyArgs(s)...), requiredFlags(s)...)
 			args = append(args, "--yes")
@@ -93,7 +98,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			if !op.Public() && r.Header.Get("Authorization") != "Bearer tok-123" {
 				t.Errorf("authorization %q", r.Header.Get("Authorization"))
 			}
-			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") {
+			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") || strings.Contains(out+errs, "bind-secret-value") {
 				t.Errorf("a secret is in the output:\n%s\n%s", out, errs)
 			}
 		})
@@ -192,9 +197,57 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"database extension plan-switch", []string{"database", "extension", "plan-switch", "sales", "pg_trgm", "--state", "on", "--schema", "ext"}, "/api/v1/databases/sales/extensions/pg_trgm/switch-plan", `{"state":"on","schema":"ext"}`, ""},
 		{"database extension-catalogue", []string{"database", "extension-catalogue", "sales"}, "/api/v1/databases/sales/extensions/catalogue", "", ""},
 		{"database feature-set", []string{"database", "feature-set", "sales"}, "/api/v1/databases/sales/features", "", ""},
+		{"upgrade status", []string{"upgrade", "status"}, "/api/v1/upgrade", "", ""},
+		{"upgrade check", []string{"upgrade", "check"}, "/api/v1/upgrade/check", "", ""},
+		{"upgrade settings show", []string{"upgrade", "settings", "show"}, "/api/v1/upgrade/settings", "", ""},
+		{"upgrade release list", []string{"upgrade", "release", "list"}, "/api/v1/upgrade/releases", "", ""},
+		{"upgrade show", []string{"upgrade", "show", "7"}, "/api/v1/tasks/7", "", ""},
+		{"upgrade settings set", []string{"upgrade", "settings", "set", "--check-enabled", "--check-interval", "36h", "--fetch-enabled=false"}, "/api/v1/upgrade/settings", `{"checkEnabled":true,"checkIntervalSeconds":129600,"fetchEnabled":false}`, ""},
+		{"upgrade settings set seconds", []string{"upgrade", "settings", "set", "--check-enabled", "--check-interval", "7200", "--fetch-enabled"}, "/api/v1/upgrade/settings", `{"checkEnabled":true,"checkIntervalSeconds":7200,"fetchEnabled":true}`, ""},
+		{"upgrade settings set needs all three", []string{"upgrade", "settings", "set", "--check-enabled"}, "", "", ""},
+		{"upgrade settings set bad interval", []string{"upgrade", "settings", "set", "--check-enabled", "--check-interval", "often", "--fetch-enabled"}, "", "", ""},
+		{"upgrade release fetch", []string{"upgrade", "release", "fetch", "0.3.0"}, "/api/v1/upgrade/releases/0.3.0/fetch", "", ""},
+		{"upgrade preflight", []string{"upgrade", "preflight", "0.3.0"}, "/api/v1/upgrade/preflight", `{"version":"0.3.0"}`, ""},
+		{"upgrade start", []string{"upgrade", "start", "0.3.0", "--confirm", "0.3.0", "--confirm-backup", "--accept-outage", "2,3", "--accept-visibility-gap"}, "/api/v1/upgrade/runs", `{"version":"0.3.0","confirm":"0.3.0","confirmBackup":true,"acceptOutageGroups":[2,3],"acceptVisibilityGap":true}`, ""},
+		{"upgrade start needs the backup confirmation", []string{"upgrade", "start", "0.3.0", "--confirm", "0.3.0"}, "", "", ""},
+		{"upgrade start needs the typed version", []string{"upgrade", "start", "0.3.0", "--confirm-backup"}, "", "", ""},
+		{"upgrade pause", []string{"upgrade", "pause", "41"}, "/api/v1/upgrade/runs/41/pause", "", ""},
+		{"upgrade resume", []string{"upgrade", "resume", "41"}, "/api/v1/upgrade/runs/41/resume", "", ""},
+		{"upgrade cancel", []string{"upgrade", "cancel", "41", "--confirm", "0.3.0"}, "/api/v1/upgrade/runs/41/cancel", `{"confirm":"0.3.0"}`, ""},
+		{"upgrade cancel needs the typed version", []string{"upgrade", "cancel", "41"}, "", "", ""},
+		{"upgrade state clear", []string{"upgrade", "state", "clear"}, "/api/v1/upgrade/state/clear", `{}`, ""},
+		{"upgrade state clear forced", []string{"upgrade", "state", "clear", "--force", "--confirm", "0.3.0", "--server", "s3,s4"}, "/api/v1/upgrade/state/clear", `{"force":true,"confirm":"0.3.0","servers":["s3","s4"]}`, ""},
+		{"upgrade state restore-primaries", []string{"upgrade", "state", "restore-primaries"}, "/api/v1/upgrade/state/restore-primaries", "", ""},
+		{"upgrade key list", []string{"upgrade", "key", "list"}, "/api/v1/upgrade/keys", "", ""},
+		{"upgrade key add without endorsement", []string{"upgrade", "key", "add", "--key-string", "kingres-release-key:AAAA"}, "/api/v1/upgrade/keys", `{"key":"kingres-release-key:AAAA"}`, ""},
+		{"upgrade key add with endorsement", []string{"upgrade", "key", "add", "--key-string", "kingres-release-key:AAAA", "--endorsement-file", "-"}, "/api/v1/upgrade/keys", `{"key":"kingres-release-key:AAAA","endorsement":"statement text\n"}`, "statement text\n"},
+		{"upgrade key retire", []string{"upgrade", "key", "retire", strings.Repeat("ab", 32), "--statement-file", "-"}, "/api/v1/upgrade/keys/" + strings.Repeat("ab", 32) + "/retire", `{"statement":"retire text\n"}`, "retire text\n"},
+		{"upgrade key retire needs the statement", []string{"upgrade", "key", "retire", strings.Repeat("ab", 32)}, "", "", ""},
 		{"preload show", []string{"preload", "show"}, "/api/v1/cluster/preload", "", ""},
 		{"preload servers", []string{"preload", "servers"}, "/api/v1/cluster/preload", "", ""},
 		{"task resume", []string{"task", "resume", "7"}, "/api/v1/tasks/7/resume", "", ""},
+		{"warmup show", []string{"warmup", "show"}, "/api/v1/warmup", "", ""},
+		{"warmup settings", []string{"warmup", "settings"}, "/api/v1/warmup/settings", "", ""},
+		{"warmup settings-set switches", []string{"warmup", "settings-set", "--enabled=true", "--manual=true", "--wal-move=false"}, "/api/v1/warmup/settings", `{"enabled":true,"manual":{"enabled":true},"walMove":{"enabled":false}}`, ""},
+		{"warmup settings-set limits", []string{"warmup", "settings-set", "--limits", "{\"chunkBlocks\":512}", "--generation", "3"}, "/api/v1/warmup/settings", `{"generation":3,"limits":{"chunkBlocks":512}}`, ""},
+		{"warmup pause-all", []string{"warmup", "pause-all", "--minutes", "30"}, "/api/v1/warmup/pause-all", `{"minutes":30}`, ""},
+		{"warmup server-set", []string{"warmup", "server-set", "10.0.0.11", "--budget-percent", "40", "--memory-ceiling-percent", "45"}, "/api/v1/warmup/servers/10.0.0.11/settings", `{"budgetPercent":40,"memoryCeilingPercent":45}`, ""},
+		{"warmup databases", []string{"warmup", "databases"}, "/api/v1/warmup/databases", "", ""},
+		{"warmup database-set", []string{"warmup", "database-set", "sales", "--enabled=true"}, "/api/v1/warmup/databases/sales", `{"enabled":true}`, ""},
+		{"warmup database-set revoke", []string{"warmup", "database-set", "sales", "--enabled=true", "--revoke-public=true"}, "/api/v1/warmup/databases/sales", `{"enabled":true,"revokePublic":true}`, ""},
+		{"warmup tables", []string{"warmup", "tables", "--state", "belowTarget"}, "/api/v1/warmup/tables?state=belowTarget", "", ""},
+		{"warmup policy show", []string{"warmup", "policy", "show", "sales/public.orders"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", "", ""},
+		{"warmup policy set", []string{"warmup", "policy", "set", "sales/public.orders", "--priority", "200", "--toast=true"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", `{"options":{"priority":200,"toast":true}}`, ""},
+		{"warmup policy delete", []string{"warmup", "policy", "delete", "sales/public.orders", "--yes"}, "/api/v1/databases/sales/schemas/public/tables/orders/warm-policy", "", ""},
+		{"warmup run", []string{"warmup", "run", "--policy", "1,2", "--force=true"}, "/api/v1/warmup/runs", `{"policyIds":[1,2],"force":true}`, ""},
+		{"warmup runs", []string{"warmup", "runs", "--state", "paused"}, "/api/v1/warmup/runs?state=paused", "", ""},
+		{"warmup run-pause", []string{"warmup", "run-pause", "9"}, "/api/v1/warmup/runs/9/pause", "", ""},
+		{"this-server settings", []string{"this-server", "settings"}, "/api/v1/this-server/settings", "", ""},
+		{"this-server memory-set", []string{"this-server", "memory-set", "--quota-megabytes", "4096", "--memory-profile", "cache"}, "/api/v1/this-server/settings", `{"memoryQuota":{"profile":"cache","totalMegabytes":4096}}`, ""},
+		{"this-server memory-set custom", []string{"this-server", "memory-set", "--quota-megabytes", "4096", "--memory-profile", "custom", "--custom", `{"sharedBuffers":0.3,"effectiveCacheSize":0.5,"maintenanceWorkMem":0.05,"maintenanceWorkMemMaxMB":512}`}, "/api/v1/this-server/settings", `{"memoryQuota":{"custom":{"effectiveCacheSize":0.5,"maintenanceWorkMem":0.05,"maintenanceWorkMemMaxMB":512,"sharedBuffers":0.3},"profile":"custom","totalMegabytes":4096}}`, ""},
+		{"this-server memory-set needs the quota", []string{"this-server", "memory-set", "--memory-profile", "cache"}, "", "", ""},
+		{"server wal-directory", []string{"server", "wal-directory", "10.0.0.11"}, "/api/v1/servers/10.0.0.11/wal-directory", "", ""},
+		{"server wal-move", []string{"server", "wal-move", "10.0.0.11", "--directory", "/var/lib/kingres/wal", "--acknowledge-downtime=true", "--yes"}, "/api/v1/servers/10.0.0.11/wal-directory/move", `{"acknowledgeDowntime":true,"directory":"/var/lib/kingres/wal"}`, ""},
 		{"preload plan", []string{"preload", "plan", "--libraries", "auto_explain,pg_prewarm"}, "/api/v1/cluster/preload/plan", `{"libraries":["auto_explain","pg_prewarm"]}`, ""},
 		{"preload plan empty list", []string{"preload", "plan", "--libraries", ""}, "/api/v1/cluster/preload/plan", `{"libraries":[]}`, ""},
 		{"preload check", []string{"preload", "check", "--libraries", "auto_explain"}, "/api/v1/cluster/preload/check", `{"libraries":["auto_explain"]}`, ""},
@@ -518,5 +571,16 @@ func TestTableGoBackSaysWhatIsLostBeforeItAsks(t *testing.T) {
 	}
 	if f.count() != 1 || !strings.Contains(f.last().Path, "/go-back-plan") || !strings.Contains(f.last().Path, "keepBefore=false") {
 		t.Fatalf("only the plan, for the going back that was asked, may be requested before the answer: %d requests, last %+v", f.count(), f.last())
+	}
+}
+
+// The help of `task resume` says what the resume of a move that paused with a warning does (it removes the old WAL directory, and the cancel does not keep
+// it): the console says the same before its Resume button.
+func TestTaskResumeHelpSaysWhatAResumedWarningDoes(t *testing.T) {
+	e := newEnv(t, newFake(t, nil))
+	code, out, _ := e.run("task", "resume", "-h")
+	if code != 0 || !strings.Contains(out, "removes the old WAL directory") || !strings.Contains(out, "Cancelling does not keep it either") ||
+		!strings.Contains(out, "walMove.orphanMinutes") {
+		t.Fatalf("help of task resume: %d\n%s", code, out)
 	}
 }

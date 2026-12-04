@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+postgresMajor: 18
+servers: 1
+resources:
+  memory: 2Gi
+storage:
+  size: 10Gi
+replication:
+  standbysPerGroup: 0
+auth:
+  existingSecret: kdb
+tls:
+  existingSecret: kdb-rest-tls

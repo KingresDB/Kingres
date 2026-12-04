@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres/packaging/build/packages.manifest   (phase 16, section 1.1: one build, several packages)
+#
+# Which files of the staged installation tree (STAGE/<prefix>) belong to which package. Read by split-packages.sh.
+#
+# Format: one line for each pattern: <package> <glob>. The glob is relative to the prefix and is matched against the whole path (a * matches
+# also the separators, so lib/postgresql/bitcode/* covers the whole directory). Blank lines and lines that begin with # are ignored.
+#
+# Every file of the stage belongs to exactly one package:
+#   - a file that matches the patterns of ONE package belongs to it;
+#   - a file that matches the patterns of two packages is an error (the manifest is wrong or a new file is ambiguous);
+#   - a file that matches none belongs to the main package ("main"), which has no patterns of its own, so it can never claim a file
+#     that an optional package owns.
+# An optional package that is required must own at least one file (split-packages.sh --require).
+#
+# The packages: plpython, plperl and jit are the optional packages of the release (the registry names the first two in its field
+# "package"); dev is kingres-dev (the headers, the PGXS kit, the link libpq.so): it is made from the files that build.sh moves to a second
+# staging tree instead of deleting them.
+
+# PL/Python: the language and the transforms that the build makes for it (the extension names are verified by the first all-on build).
+plpython lib/postgresql/plpython3.so
+plpython lib/postgresql/*_plpython3.so
+plpython share/extension/plpython3u*
+plpython share/extension/*_plpython3u*
+
+# PL/Perl: the trusted and the untrusted language and their transforms.
+plperl lib/postgresql/plperl.so
+plperl lib/postgresql/*_plperl.so
+plperl lib/postgresql/*_plperlu.so
+plperl share/extension/plperl*
+plperl share/extension/*_plperl*
+
+# JIT: the provider, the types file and the bitcode of the server and of every module that meson builds.
+jit lib/postgresql/llvmjit.so
+jit lib/postgresql/llvmjit_types.bc
+jit lib/postgresql/bitcode/*
+
+# kingres-dev: headers, the PGXS kit, pkgconfig, the development link of libpq and pg_config.
+dev include/*
+dev lib/pkgconfig/*
+dev lib/postgresql/pgxs/*
+dev lib/libpq.so
+dev bin/pg_config

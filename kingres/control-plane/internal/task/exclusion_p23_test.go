@@ -386,6 +386,9 @@ func TestP23EveryTaskKindOfTheContractIsClassified(t *testing.T) {
 		"config.apply": "never refused (a configuration restart)", "config.restart": "never refused",
 		"ledger.key.create": "cluster keys, not a database", "ledger.key.rotate": "cluster keys", "ledger.key.retire": "cluster keys", "ledger.key.revoke": "cluster keys",
 		"ledger.key.distribute": "cluster keys", "archive.validate": "an upload, no database", "preload.update": "the preload list, no database", "preload.check": "the preload list, no database",
+		"ldapSecret.stage": "the sealed password store, no database", "ldapSecret.activate": "the sealed password store, no database", "ldapSecret.delete": "the sealed password store, no database",
+		"upgrade.fetch": "a download of release files, no database", "memory.run": "a calculation, nothing changes",
+		"memory.apply": "never refused (a configuration restart, as config.apply)", "warmup.install": "the pg_prewarm extension: an install into a closed database is refused by the closure itself",
 		task.KindDatabaseSnapshotDelete: "choice 9: a delete is related only to the going back and the clone that use the snapshot",
 		task.KindTableSnapshotDelete:    "choice 9: a delete is related only to the table going back that uses the snapshot",
 	}

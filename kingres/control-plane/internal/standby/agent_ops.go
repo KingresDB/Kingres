@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/serverinfo"
 )
 
 // ErrConflict means the directory of the standby's group on this server holds
@@ -42,6 +43,7 @@ func (a *Agent) Create(ctx context.Context, e Entry) (CreateResponse, error) {
 }
 
 func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, error) {
+	var replaced *instance.ManagedSettings
 	if !a.Svc.Enabled() || !a.mgr().Exists(cluster.NodeID) {
 		return CreateResponse{}, errors.New("standby: this server has no instance")
 	}
@@ -58,9 +60,15 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 		if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
 			return CreateResponse{}, err
 		}
+		// The instance that is made again keeps its own memory fields (phase 20, design 13.3): its share, profile and staged record.
+		if o, err := a.mgr().Settings(id); err == nil {
+			replaced = &o
+		}
 		if err := a.mgr().Remove(ctx, id); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
 		}
+	} else if err := a.removeHalfMade(id); err != nil {
+		return CreateResponse{}, err
 	}
 	if a.CreateDelay != nil {
 		if d := a.CreateDelay(); d > 0 { // tests only (fault-dir): the copy begins late, so that the standby stays "creating" for a known time
@@ -72,10 +80,14 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 		}
 	}
 	slot := SlotName(e.ID)
+	if err := a.refuseMovingSource(ctx, e); err != nil {
+		return CreateResponse{}, err
+	}
 	if err := a.ensureSlot(ctx, e, slot); err != nil {
 		return CreateResponse{}, err
 	}
 	conninfo, err := a.Svc.ReplicationConninfo(e.PrimaryServer, e.PrimaryPort, AppName(e.ID), "")
+
 	if err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: building the replication connection: %w", err)
 	}
@@ -87,9 +99,11 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 	if err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: reading the trust of the primary instance: %w", err)
 	}
-	s := base
+	// The memory of the new instance (phase 20): the copy of the own instance's settings would copy its whole quota, and its staged record, which
+	// nobody applied to this instance; on a server the phase has touched the new instance gets a share the calculator accepts.
+	s := base.ForNewInstance(replaced, a.newInstanceShare(ctx, id, replaced))
 	s.Port = 0 // chosen after the copy (StandbySpec.PickPort)
-	s.Extra = maps.Clone(base.Extra)
+	s.Extra = maps.Clone(s.Extra)
 	if s.Extra == nil {
 		s.Extra = map[string]string{}
 	}
@@ -99,7 +113,7 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 	s.Extra["hot_standby"] = "on"
 	s.Extra["primary_conninfo"] = conninfo
 	s.Extra["primary_slot_name"] = slot
-	if err := a.mgr().InitStandby(ctx, instance.StandbySpec{ID: id, Settings: s, Trust: trust, Conninfo: conninfo, Slot: slot, PickPort: a.freePort}); err != nil {
+	if err := a.mgr().InitStandby(ctx, instance.StandbySpec{ID: id, Settings: s, Trust: trust, Conninfo: conninfo, Slot: slot, PickPort: a.freePort, Point: a.CopyPoint}); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: creating the standby of group %d: %w", e.Group, err)
 	}
 	if _, err := a.syncAccess(ctx, id); err != nil {
@@ -140,6 +154,28 @@ func (a *Agent) startExisting(ctx context.Context, id int, e Entry) (CreateRespo
 
 // ensureSlot creates the physical slot of the standby on its primary unless it
 // exists; it reserves WAL at once so that the base backup can never miss any.
+// MovingSourceSQL counts, on a primary, the old pg_wal directories that a move of its WAL keeps in its data directory until its cleanup.
+const MovingSourceSQL = `SELECT count(*)::int FROM pg_catalog.pg_ls_dir('.') AS d(name) WHERE d.name LIKE 'pg\_wal.kingres-moved-%'`
+
+// refuseMovingSource refuses a base backup from a primary whose WAL is being moved (phase 20, design section 17): until its move has cleaned up, its data
+// directory holds the old pg_wal as pg_wal.kingres-moved-<task>, which pg_basebackup would copy whole. The creation is repeated by the reconcile loop when the
+// move has ended. A primary that cannot be asked is not refused here: the copy itself fails if it cannot be reached.
+func (a *Agent) refuseMovingSource(ctx context.Context, e Entry) error {
+	if a.MovingSource != nil {
+		return a.MovingSource(ctx, e)
+	}
+	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var n int
+	if err := c.QueryRow(ctx, MovingSourceSQL).Scan(&n); err != nil || n == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: the primary of group %d is moving its WAL, so no base backup is taken from it until the move has ended", instance.ErrWalMoveInProgress, e.Group)
+}
+
 func (a *Agent) ensureSlot(ctx context.Context, e Entry, slot string) error {
 	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
 	if err != nil {
@@ -287,6 +323,12 @@ func (a *Agent) superviseStandbys(ctx context.Context) {
 	}
 	for _, lsb := range a.localStandbys() {
 		e, id := lsb.Entry, lsb.Dir
+		// A standby whose WAL is being moved is the move's: it is not started, reloaded or removed here (the guard would refuse it, and the move starts
+		// it itself). It is looked at again at the next round.
+		if a.mgr().UnderMove(id) {
+			a.Log.Debug("standby: a standby instance is under a move of its WAL and is left to it", "standby", e.ID, "group", e.Group)
+			continue
+		}
 		// A standby the list does not name was removed while this server could not be
 		// reached (or by an administrator's task that this server missed): it goes.
 		if plan.Version > 0 && !in[e.ID] {
@@ -518,4 +560,101 @@ func syncMetaPort(portOf func() (int, bool), id int, e Entry, write func(int, En
 		return e, fmt.Errorf("standby: recording the port %d of a standby: %w", port, err)
 	}
 	return e, nil
+}
+
+// memSource is what the share of a new instance reads of the instances of this server.
+type memSource interface {
+	IDs() []int
+	CopyUnfinished(id int) bool
+	Settings(id int) (instance.ManagedSettings, error)
+}
+
+// newInstanceShare is the share of an instance that is made on this server: 0 when the instance replaces one in place (it keeps its own) or when the
+// phase has not touched the memory of the server (the instance is made as in 0.2.0), else the share of the calculator. The bounds come from the system
+// database; when they cannot be read the provisional defaults are used, because the creation of an instance is never refused for memory.
+func (a *Agent) newInstanceShare(ctx context.Context, id int, replaced *instance.ManagedSettings) int {
+	return a.shareOfNew(ctx, id, replaced, a.mgr(), a.Svc.AccessSourceID())
+}
+
+func (a *Agent) shareOfNew(ctx context.Context, id int, replaced *instance.ManagedSettings, src memSource, baseID int) int {
+	if replaced != nil {
+		return 0
+	}
+	var all []instance.ManagedSettings
+	var existing []instance.ExistingMem
+	for _, other := range src.IDs() {
+		if other == id || src.CopyUnfinished(other) {
+			continue
+		}
+		s, err := src.Settings(other)
+		if err != nil {
+			continue
+		}
+		all = append(all, s)
+		mem, err := instance.MemOfSettings(other, s)
+		if err != nil {
+			continue
+		}
+		existing = append(existing, instance.ExistingMem{ShareMB: s.MemoryShareMB, QuotaMB: s.MemoryMegabytes, Mem: mem})
+	}
+	if !instance.ServerTouched(all) {
+		return 0
+	}
+	base, err := src.Settings(baseID)
+	if err != nil {
+		return 0
+	}
+	params := instance.DefaultCalcParams()
+	if a.MemoryBounds != nil {
+		if p, err := a.MemoryBounds(ctx); err == nil {
+			params = p
+		} else {
+			a.Log.Warn("standby: the bounds of the memory calculator could not be read, the provisional defaults decide the share of the new instance", "error", err)
+		}
+	}
+	phys := a.PhysicalMB
+	if phys == nil {
+		phys = physicalMB
+	}
+	mb, _ := phys()
+	share, constrained := instance.NewInstanceShare(instance.ShareInput{PhysicalMB: mb, Existing: existing, Params: params, Profile: base.Profile,
+		Custom: base.Custom, MaxConnections: base.MaxConnections})
+	if constrained {
+		a.Log.Warn("standby: the new instance has the smallest share and the server is above a bound of the memory calculator", "instance", id, "shareMB", share)
+	}
+	return share
+}
+
+func physicalMB() (int64, bool) {
+	r := serverinfo.Resources(nil, nil)
+	if r.Memory.TotalBytes == nil || *r.Memory.TotalBytes <= 0 {
+		return 0, false
+	}
+	return *r.Memory.TotalBytes >> 20, true
+}
+
+// removeHalfMade removes the directory of standby id when a creation was cut off before the instance had a valid marker (the kill of kingresd right after the
+// directory was made, or in the middle of the write of the marker, or in the middle of the removal of an unfinished copy): a directory that instance.Manager.Exists
+// does not see, which InitStandby refuses with ErrExists on every try. The directory has to have no complete record of the standby of its own (the meta file), and
+// instance.Manager.RemoveHalfMadeStandby proves the rest (no marker, no postmaster.pid, a standby or no role, and the mark of an unfinished copy or no data). An
+// unproved directory stays, and the error says so (fail closed).
+func (a *Agent) removeHalfMade(id int) error {
+	dir, err := a.mgr().Dir(id)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(dir, metaFile)); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: the directory %s of the standby has a record file but no valid marker", ErrNotProvedStandby, dir)
+	}
+	removed, err := a.mgr().RemoveHalfMadeStandby(id, a.Svc.AccessSourceID())
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotProvedStandby, err)
+	}
+	if removed {
+		a.Log.Warn("removed the leftover of a standby creation that was cut off", "instance", id)
+	}
+	return nil
 }

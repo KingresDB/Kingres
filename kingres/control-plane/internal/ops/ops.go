@@ -22,6 +22,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"io"
 	"log/slog"
 	"sync"
@@ -32,17 +33,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/storageprobe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
 
 // ServiceConnector opens connections as the service role.
@@ -58,6 +63,10 @@ type RoleConnector interface {
 
 // Ops carries the dependencies of the operations.
 type Ops struct {
+	// UpgradeCluster and UpgradeFetch are the backend of the upgrade of the cluster from the console (phase 19): the helpers, the instances, the store and the GitHub client. nil is a
+	// build without the backend: the kinds cluster.upgrade and upgrade.fetch are registered all the same, the preflight is blocked with a reason, and no step can run.
+	UpgradeCluster clusterupgrade.Cluster
+	UpgradeFetch   clusterupgrade.Fetcher
 	// ImportServerWait is how long a step of a database import that can still be undone waits for one server (one that cannot be reached, or one that keeps
 	// refusing a change that a moment fixes) before the step fails and the import is undone. Zero is otherErrorBudget; tests set a short time.
 	ImportServerWait time.Duration
@@ -141,8 +150,53 @@ type Ops struct {
 	// The seams of extension management (tests supply their own).
 	extReaderOverride extReader
 	// extQueryOverride replaces the one statement that the reader sends to a server (tests); digestCache keeps the digests of the files of the servers for a short time.
-	extQueryOverride          func(ctx context.Context, server, db, sql string) (string, error)
-	digestCache               sync.Map
+	extQueryOverride func(ctx context.Context, server, db, sql string) (string, error)
+	digestCache      sync.Map
+	// OnWarmupChange is called after the settings of Warm-up were stored (the scheduler reconciles its gated jobs); nil does nothing. warmupOnce and
+	// warmupCore hold the part of Warm-up that lives in the system database (see Warmup).
+	OnWarmupChange func(ctx context.Context, before, after warmup.Settings)
+	warmupOnce     sync.Once
+	warmupCore     *warmup.Core
+	// maxWorkerProcessesOverride replaces the read of max_worker_processes of the local instance (tests of the worker-slot rule).
+	maxWorkerProcessesOverride func(context.Context) (int, error)
+	// WarmInstaller reaches the install of the extensions of Warm-up on a server (phase 20); nil: the task fails at its first step.
+	WarmInstaller WarmupInstaller
+	// WarmMemory stages and reverts the memory of the instances of a server (phase 20, the memory advice); nil: the task fails at its first step.
+	WarmMemory WarmupMemoryRemote
+	// WarmAutoPrewarm ends the load of the automatic prewarm on a server (phase 20, the stop of M25); nil: the stop answers 503.
+	WarmAutoPrewarm WarmupAutoPrewarmRemote
+	// Wal reaches the WAL root of a server (phase 20, the task wal.move and the reads of the WAL directory); nil: those answer 503 or 422.
+	Wal WalRemote
+	// WalPollInterval is the time between two polls of a server during a move (default 2 s; tests).
+	WalPollInterval time.Duration
+	// walOrphanUnit is the unit of walMove.orphanMinutes (a minute; tests make it a millisecond).
+	walOrphanUnit time.Duration
+	// WalSync reaches the primary of the group of a standby under a move (the synchronous set and the slot, T-W5 and M29); nil: not looked at.
+	WalSync WalSync
+	// Host reads the huge pages and the memory settings of a server (phase 20, the host report); nil: the servers show as not reachable.
+	Host HostRemote
+	// walSyncWaitFor, walBackWaitFor and walRateWindowFor are the waits of the synchronous set and the window of the WAL rate (a minute, three minutes and a minute; tests shorten them).
+	walSyncWaitFor, walBackWaitFor, walRateWindowFor time.Duration
+	// WarmInspector reaches the inspect of the instances of a server (phase 20); nil: the writes of a policy answer 503.
+	WarmInspector WarmupInspectRemote
+	// WarmSlicer reaches the slice and the stop calls of a server (phase 20, the runs and the keeper); nil: a run waits for a server that cannot be reached.
+	WarmSlicer warmup.Slicer
+	// WarmTopology reads the replication topology for the give-way function (the lag of the standbys, a group without a primary); nil leaves those two
+	// reasons out.
+	WarmTopology warmup.Topology
+	// WarmKeeperPreempt ends the passes of the keeper on the instances where a run starts or resumes (O6); nil does nothing.
+	WarmKeeperPreempt func(ctx context.Context, keys []warmup.Key)
+	// WarmMetrics writes the series of the keeper into the page of metrics; nil writes none.
+	WarmMetrics func(w io.Writer)
+	// OnWarmupRunChange is called when a run was paused or ended in a way that the scheduler must see (a gated job that ends a pause that lasted too long);
+	// nil does nothing.
+	OnWarmupRunChange func(ctx context.Context)
+	// rebindOverride and dropDBOverride replace the hooks of Warm-up at the end of the table and database tasks (tests).
+	rebindOverride func(ctx context.Context, db, schema, table string)
+	dropDBOverride func(ctx context.Context, db string)
+	// Audit records an audit event of a task that is not an operation of the REST API (warmupExtensionInstalled and warmupExtensionRemoved); nil records none.
+	// The leader wires the sink of the audit log here, as the membership and the standbys have it.
+	Audit                     func(ctx context.Context, ev audit.Event)
 	extSemOnce                sync.Once
 	extSem                    chan struct{}
 	extDatabaseExistsOverride func(context.Context, string) error
@@ -151,6 +205,34 @@ type Ops struct {
 	// preloadFailoverOverride answers "is a failover or an instance restart unfinished?" for the tests of the preload restarts: the kind of the task, or "".
 	preloadFailoverOverride func(context.Context) (string, error)
 	preloadBackendOverride  preloadBackend
+	// HostFacts reads the package state of this server: the build options, the optional packages, the keytab, the PAM service file and the LDAP TLS setting
+	// (phase 16; nil: an empty state, as for an installation without the files). SystemAudit writes an event of the system actor (nil: none).
+	HostFacts   func() api.ServerPackageState
+	SystemAudit func(ctx context.Context, action string, details map[string]any)
+	// ActorAudit writes an audit event for the role that made a request (the events of an untrusted language, phase 16; nil: none); revokeOverride replaces the
+	// revoke of USAGE from PUBLIC (tests).
+	ActorAudit     func(ctx context.Context, actor, action string, details map[string]any)
+	revokeOverride func(ctx context.Context, db, lang string) error
+	// SecretStore is the sealed store of this server (the stored LDAP bind password, phase 16; nil: this server holds none). Alerts raises and clears alerts for the
+	// jobs and the tasks of the leader (nil: none). The rest are the leader lock of the generation numbers and the seams of the tests.
+	SecretStore           *secretstore.Store
+	Alerts                partsched.Alerts
+	secretMu              sync.Mutex
+	ldap                  ldapTLS
+	ldapGuardOverride     LdapGuard
+	refUsedOverride       func(ref string) bool
+	loginRolesOverride    func(ctx context.Context) ([]string, error)
+	secretRecordsOverride secretRecords
+	secretNodeOverride    func(server string) secretNode
+	secretMembersOverride func(ctx context.Context) []string
+	// hostFactsOverride replaces the read of one server (tests); pkgSeen is the optional packages of each server at the last check.
+	hostFactsOverride func(ctx context.Context, server string) (api.ServerPackageState, error)
+	rulesOverride     func(ctx context.Context) ([]api.NetworkAccessRule, error)
+	pkgMu             sync.Mutex
+	pkgSeen           map[string]string
+	// factsUnread is, per server, since when its facts could not be read; pkgNow replaces the clock (tests). Both are guarded by pkgMu.
+	factsUnread map[string]factsUnread
+	pkgNow      func() time.Time
 	// preloadInstancesOverride answers "which instances does this server have?" and preloadStandbysOverride "which standby records are there?" (tests).
 	preloadInstancesOverride func(ctx context.Context, server string) ([]PreloadInstance, error)
 	preloadStandbysOverride  func(ctx context.Context) ([]preloadStandbyRec, error)
@@ -162,6 +244,8 @@ type Ops struct {
 	clusterExtOverride   clusterExt
 	// extBackendOverride replaces the local PostgreSQL side of the extension steps (tests).
 	extBackendOverride extBackend
+	// ledgerUpgradeOverride replaces the ledger upgrade of a database on this server (tests).
+	ledgerUpgradeOverride func(ctx context.Context, db string) error
 	// metrics counts the runs of time-partitioning policies (maintain.go).
 	metrics partitionMetrics
 	// approxRecordOverride replaces the write of the setting into the system database (tests).
@@ -363,3 +447,6 @@ func (o *Ops) logConnect(role string, err error) {
 		o.Log.Warn("connecting as the signed-in role failed", "role", role, "error", err)
 	}
 }
+
+// factsUnread is the first and the last check at which the facts of a server could not be read.
+type factsUnread struct{ first, last time.Time }

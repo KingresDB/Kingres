@@ -149,6 +149,15 @@ func GoSource(f extregistry.File) []byte {
 		if e.TrustedOK {
 			field("TrustedOK", "true")
 		}
+		if e.Package != "" {
+			field("Package", q(e.Package))
+		}
+		if e.UntrustedLanguage {
+			field("UntrustedLanguage", "true")
+		}
+		if e.RevokePublicUsage {
+			field("RevokePublicUsage", "true")
+		}
 		if len(e.Preload) > 0 {
 			field("Preload", strs(e.Preload))
 			field("PreloadRank", fmt.Sprint(e.PreloadRank))

@@ -31,6 +31,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
 
 // NodeID is the node id of the first instance of a server.
@@ -89,10 +90,17 @@ type Service struct {
 
 	pki      pkiState
 	memberMu sync.Mutex
+	// trustMu serialises the writers of the node rules: ApplyTrust and the refresh of
+	// the addresses of peers (K21-C3).
+	trustMu sync.Mutex
+	// resolve resolves a server name; nil is the system resolver (a test replaces it).
+	resolve resolver
 	// resetting is set while ResetMember deletes the certificates (see Resetting).
 	resetting atomic.Bool
 	proxyMu   sync.Mutex
 	identRef  func() error
+	// wal replaces the check of the WAL root of this machine (tests; nil: the machine's own).
+	wal *walcheck.Local
 
 	mu       sync.Mutex
 	dsnSinks []func(dsn string) error

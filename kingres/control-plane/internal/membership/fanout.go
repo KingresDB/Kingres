@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -79,6 +80,16 @@ func (m *Manager) CloneStep(ctx context.Context, server string, req clonesnap.St
 }
 
 var _ ops.CloneStepper = (*Manager)(nil)
+
+// Manager reads the package state of another server (the internal call POST /host/facts).
+var _ ops.HostFactsReader = (*Manager)(nil)
+
+// HostFacts asks a server for its package state.
+func (m *Manager) HostFacts(ctx context.Context, server string) (api.ServerPackageState, error) {
+	var res api.ServerPackageState
+	err := m.do(ctx, server, "POST", "/host/facts", wire.Empty{}, &res)
+	return res, err
+}
 
 // Manager reads the instances of another server for the preload list (the internal call POST /preload/instances).
 var _ ops.PreloadInstanceReader = (*Manager)(nil)

@@ -368,6 +368,15 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	if err := addExtensionAlertJob(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}
+	if err := addPackageAlertJob(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
+		return nil, err
+	}
+	if err := addSecretAlertJobs(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
+		return nil, err
+	}
+	if err := wireWarmup(sched, opsSvc, sys, log); err != nil {
+		return nil, err
+	}
 	if err := addClosureScanJob(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}

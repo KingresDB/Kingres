@@ -117,6 +117,10 @@ func (f *fakeServer) run(ctx context.Context, prog string, args ...string) (stri
 			return "waiting for server to start.... done", nil
 		}
 		return "waiting for server to start.... stopped waiting\npg_ctl: could not start server", exitError(f.t, 1)
+	case prog == "pg_ctl" && args[0] == "stop":
+		f.events = append(f.events, "stop")
+		f.running = false
+		return "waiting for server to shut down.... done", nil
 	case prog == "pg_basebackup":
 		f.events = append(f.events, "basebackup")
 		for i, a := range args {
@@ -139,7 +143,17 @@ func newFakeManager(t *testing.T, fs *fakeServer) *Manager {
 			t.Fatal(err)
 		}
 	}
-	m, err := New(Options{Root: t.TempDir(), BinDir: bin, AllowRoot: true, SocketDir: shortDir(t), StartTimeout: 90 * time.Second})
+	root := t.TempDir()
+	// Windows can still hold a directory of a file that was just closed: the removal is retried before the temporary directory is removed (last in, first out).
+	t.Cleanup(func() {
+		for try := 0; try < 20; try++ {
+			if os.RemoveAll(root) == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	m, err := New(Options{Root: root, BinDir: bin, AllowRoot: true, SocketDir: shortDir(t), StartTimeout: 90 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -382,3 +382,35 @@ func (s *Service) GateInfo(id int) (group int32, primary bool) {
 	}
 	return r.Group, !r.IsStandby()
 }
+
+// RejectLdapRules turns the ldap rules of every instance that holds rules into reject rules in the file in force (and in the copy that a held instance keeps), without
+// a database, and reloads the instances that changed (phase 16, design 4.3a A.9 (a)). It reports how many rules it changed.
+func (s *Service) RejectLdapRules(ctx context.Context) (int, error) {
+	total := 0
+	var first error
+	for _, id := range s.ruleIDs() {
+		n, err := s.mgr.RejectLdap(id)
+		if err != nil && first == nil {
+			first = err
+		}
+		if n > 0 {
+			total += n
+			if up, _ := s.mgr.Running(ctx, id); up {
+				if err := s.mgr.Reload(ctx, id); err != nil && first == nil {
+					first = err
+				}
+			}
+		}
+	}
+	return total, first
+}
+
+// HasLdapReject reports whether an ldap rule of this server is a reject rule that the check of the TLS made.
+func (s *Service) HasLdapReject() bool {
+	for _, id := range s.ruleIDs() {
+		if s.mgr.HasLdapReject(id) {
+			return true
+		}
+	}
+	return false
+}

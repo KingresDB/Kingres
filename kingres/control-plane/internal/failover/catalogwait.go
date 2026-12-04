@@ -105,7 +105,7 @@ func (sc *stepCtx) readPause(ctx context.Context, what string, err error) error 
 	}
 	sc.r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(sc.group, sc.old()), fmt.Sprintf("Step %q of shard group %d cannot read %s: %v", sc.key, sc.group, what, err), true)
 	return &PauseError{Reason: fmt.Sprintf("The step %q of shard group %d cannot read %s (%v). The group was promoted and holds the lease; repair what the message names, then repeat the request.",
-		sc.key, sc.group, what, err)}
+		sc.key, sc.group, what, err), Transient: catalogUnavailable(err)}
 }
 
 // clearBlockedWhenDone ends the alert failoverBlocked of the group when a step after the promotion ends well: the step may have paused before for a catalog that
@@ -116,4 +116,19 @@ func (sc *stepCtx) clearBlockedWhenDone(ctx context.Context, err error) error {
 		sc.r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(sc.group, sc.old()), "", false)
 	}
 	return err
+}
+
+// transientCause says whether a pause after the promotion is only a connection that does not work right now: a node that did not become ready for the whole wait of
+// kingres.promote_node (promote_incomplete), a server that did not answer, or an instance that is not up (catalogUnavailable). Repeating the step for such a
+// cause cannot do harm: the group was promoted and holds the lease, and the step is idempotent (kingres.promote_node answers "already"). It is false for every
+// answer that needs a decision: a refusal, a foreign prepared transaction, a catalog that does not show the promotion, a lease that is held elsewhere (ADR 0061).
+func transientCause(err error) bool {
+	if err == nil {
+		return false
+	}
+	var fe *Error
+	if errors.As(err, &fe) {
+		return fe.Code == CodePromoteIncomplete
+	}
+	return errors.Is(err, ErrUnreachable) || catalogUnavailable(err)
 }

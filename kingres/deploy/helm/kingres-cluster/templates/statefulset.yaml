@@ -1,0 +1,291 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The StatefulSet: one pod is one KingresDB server (K-c). OnDelete and Parallel
+and Retain are not values (design section 14, R1 to R3): the chart never lets
+Kubernetes replace a pod by itself or delete a claim.
+*/ -}}
+{{- $name := include "kingres.name" . -}}
+{{- $hl := include "kingres.hl" . -}}
+{{- $major := include "kingres.major" . -}}
+{{- $prefix := include "kingres.secretPrefix" . -}}
+{{- $grace := int .Values.terminationGracePeriodSeconds -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+spec:
+  replicas: {{ int .Values.servers }}
+  serviceName: {{ $hl }}
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: OnDelete
+  revisionHistoryLimit: 3
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      {{- include "kingres.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kingres.labels" . | nindent 8 }}
+        kingres.db/postgres-major: {{ $major | quote }}
+        kingres.db/image-variant: {{ .Values.image.variant | quote }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        sidecar.istio.io/inject: "false"
+        linkerd.io/inject: disabled
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: {{ $grace }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: {{ .Values.podSecurity.seccompProfile | default "RuntimeDefault" }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        {{- with .Values.nodeSelector }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          {{- if eq .Values.scheduling.antiAffinity "required" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "kingres.selectorLabels" . | nindent 18 }}
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "kingres.selectorLabels" . | nindent 20 }}
+          {{- end }}
+      {{- if .Values.scheduling.topologySpread }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "kingres.selectorLabels" . | nindent 14 }}
+      {{- end }}
+      initContainers:
+        # Seeds the setup token of this server (design 13.2): a function of the
+        # formation key and the server id, written only while the server is
+        # uninitialized. The key is mounted here and not in the main container.
+        - name: seed-setup-token
+          image: {{ include "kingres.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              umask 077
+              dir=/var/lib/kingres
+              state="$dir/node-state.json"
+              if [ -f "$state" ] && ! grep -Eq '"state"[[:space:]]*:[[:space:]]*"uninitialized"' "$state"; then
+                exit 0
+              fi
+              key="$(cat /run/formation/key)"
+              [ "${#key}" -ge 43 ] || { echo "formation key is too short" >&2; exit 1; }
+              token="$(printf 'kingres-setup-token/1\0%s\0%s' "$key" "$KINGRES_SERVER_HOST" | sha256sum | cut -d' ' -f1)"
+              printf '%s\n' "$token" > "$dir/setup-token.new"
+              mv -f "$dir/setup-token.new" "$dir/setup-token"
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: KINGRES_SERVER_HOST
+              value: "$(POD_NAME).{{ $hl }}.$(POD_NAMESPACE).svc"
+          securityContext:
+            {{- include "kingres.containerSecurityContext" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kingres
+            - name: formation
+              mountPath: /run/formation
+              readOnly: true
+      containers:
+        - name: kingresd
+          image: {{ include "kingres.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - {name: rest, containerPort: 8091, protocol: TCP}
+            - {name: internal, containerPort: 8092, protocol: TCP}
+            - {name: pg, containerPort: 5432, protocol: TCP}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: KINGRES_SERVER_HOST
+              value: "$(POD_NAME).{{ $hl }}.$(POD_NAMESPACE).svc"
+            - name: KINGRES_LISTEN
+              value: "0.0.0.0:8091"
+            - name: KINGRES_INTERNAL_LISTEN
+              value: "0.0.0.0:8092"
+            - name: KINGRES_ORCHESTRATOR
+              value: kubernetes
+            # The image sets this to true so that a published port reaches the
+            # wizard; here the formation calls come from another pod while the
+            # server is uninitialized. The network policy and the setup token
+            # guard it (design 8.1, 13.6).
+            - name: KINGRES_ALLOW_REMOTE_SETUP
+              value: "true"
+            - name: KINGRES_STANDBY_PORT_BASE
+              value: "6432"
+            - name: KINGRES_STANDBY_PORT_END
+              value: "6531"
+            - name: KINGRES_TLS_CERT_FILE
+              value: /etc/kingres/rest-tls/tls.crt
+            - name: KINGRES_TLS_KEY_FILE
+              value: /etc/kingres/rest-tls/tls.key
+            {{- if .Values.metrics.serviceMonitor.enabled }}
+            - name: KINGRES_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $prefix }}-metrics
+                  key: token
+            {{- end }}
+            {{- if .Values.clientEntryPoint.enabled }}
+            - name: KINGRES_CLIENT_LISTEN
+              value: "0.0.0.0:6431"
+            {{- end }}
+            {{- if .Values.ingress.console.enabled }}
+            - name: KINGRES_TRUSTED_PROXIES
+              value: {{ join "," .Values.ingress.console.trustedProxyRanges | quote }}
+            {{- end }}
+            {{- range .Values.extraEnv }}
+            - name: {{ .name }}
+              value: {{ .value | quote }}
+            {{- end }}
+          securityContext:
+            {{- include "kingres.containerSecurityContext" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: {{ .Values.resources.cpu | quote }}
+              memory: {{ .Values.resources.memory | quote }}
+            limits:
+              memory: {{ .Values.resources.memory | quote }}
+              {{- if .Values.resources.cpuLimit }}
+              cpu: {{ .Values.resources.cpuLimit | quote }}
+              {{- end }}
+          # /healthz is served only after the instance has been resumed (up to
+          # 2 minutes), so the startup probe carries that window; liveness never
+          # looks at PostgreSQL (K9, design 8.2).
+          startupProbe:
+            httpGet: {path: /api/v1/healthz, port: rest, scheme: HTTPS}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /api/v1/healthz, port: rest, scheme: HTTPS}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+            terminationGracePeriodSeconds: {{ $grace }}
+          readinessProbe:
+            httpGet: {path: /api/v1/readyz, port: rest, scheme: HTTPS}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sleep", "5"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kingres
+            - name: tmp
+              mountPath: /tmp
+            - name: dshm
+              mountPath: /dev/shm
+            - name: rest-tls
+              mountPath: /etc/kingres/rest-tls
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.tmp.sizeLimit | quote }}
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ printf "%sMi" (include "kingres.shmMiB" .) | quote }}
+        - name: rest-tls
+          secret:
+            secretName: {{ include "kingres.tlsSecret" . }}
+            defaultMode: 288   # octal 0440, written in decimal so that no YAML reader gets it wrong
+        - name: formation
+          secret:
+            secretName: {{ $prefix }}-formation
+            defaultMode: 288   # octal 0440, written in decimal so that no YAML reader gets it wrong
+            items:
+              - key: key
+                path: key
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+        labels:
+          {{- include "kingres.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.storage.accessModes | nindent 10 }}
+        {{- with .Values.storage.className }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size | quote }}

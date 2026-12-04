@@ -28,6 +28,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
 
 // KindInit is the task kind of the cluster initialization.
@@ -66,6 +67,7 @@ func ValidateInit(req api.InitClusterRequest, dataDir string) []FieldError {
 	if req.MemoryQuota.TotalMegabytes < 512 || req.MemoryQuota.TotalMegabytes > 1<<24 {
 		bad("/memoryQuota/totalMegabytes", "must be at least 512", "out_of_range")
 	}
+	errs = append(errs, validateMemoryProfile(req.MemoryQuota, "/memoryQuota")...)
 	if req.DefaultReplicaCount != nil && (*req.DefaultReplicaCount < 0 || *req.DefaultReplicaCount > 3) {
 		bad("/defaultReplicaCount", "must be 0 to 3", "out_of_range")
 	}
@@ -79,8 +81,8 @@ func ValidateInit(req api.InitClusterRequest, dataDir string) []FieldError {
 	if got := req.DataPaths.DataDirectory; !filepath.IsAbs(got) || filepath.Clean(got) != filepath.Clean(want) {
 		bad("/dataPaths/dataDirectory", "must be the data directory of this server ("+want+")", "mismatch")
 	}
-	if req.DataPaths.WalDirectory != nil {
-		bad("/dataPaths/walDirectory", "a separate WAL directory is not supported yet; use null", "unsupported")
+	if d := req.DataPaths.WalDirectory; d != nil && *d != walcheck.Root {
+		bad("/dataPaths/walDirectory", "only "+walcheck.Root+" is accepted: mount the device there; the WAL of every instance of this server lives below it", "outside_wal_root")
 	}
 	if req.DataPaths.LogDirectory != nil {
 		bad("/dataPaths/logDirectory", "a separate log directory is not supported yet; use null", "unsupported")
@@ -97,6 +99,11 @@ type initParams struct {
 	Replicas    int    `json:"defaultReplicaCount"`
 	Durability  string `json:"defaultDurability"`
 	MemoryMB    int    `json:"memoryMegabytes"`
+	// Profile and Custom are the memory profile of this server (phase 20; balanced when empty).
+	Profile string                  `json:"memoryProfile,omitempty"`
+	Custom  *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
+	// Wal says that the WAL of the instance lives below the WAL root (the setup chose the directory).
+	Wal bool `json:"walDirectory,omitempty"`
 }
 
 // Init validates nothing (call ValidateInit first), creates the setup task
@@ -111,13 +118,15 @@ func (s *Service) Init(req api.InitClusterRequest, actor string) (task.Task, err
 		return task.Task{}, err
 	}
 	p := initParams{ClusterID: id, ClusterName: req.ClusterName, AdminUser: req.Admin.Username,
-		Sharding: true, Ledger: true, Replicas: 1, Durability: "sync", MemoryMB: req.MemoryQuota.TotalMegabytes}
+		Sharding: true, Ledger: true, Replicas: 1, Durability: "sync", MemoryMB: req.MemoryQuota.TotalMegabytes,
+		Profile: req.MemoryQuota.Profile, Custom: req.MemoryQuota.Custom}
 	if f := req.Features; f != nil {
 		p.Sharding, p.Ledger = f.Sharding, f.Ledger
 	}
 	if req.DefaultReplicaCount != nil {
 		p.Replicas = *req.DefaultReplicaCount
 	}
+	p.Wal = req.DataPaths.WalDirectory != nil
 	if req.DefaultDurability != nil {
 		p.Durability = *req.DefaultDurability
 	}
@@ -156,6 +165,7 @@ func paramsOf(t task.Task) (initParams, error) {
 func (s *Service) initDefinition() task.Definition {
 	return task.Definition{Kind: KindInit, Steps: []task.Step{
 		{Name: "Create the cluster certificate authority", Run: s.stepPKI},
+		{Name: "Prepare the WAL directory", Run: s.stepWalRoot},
 		{Name: "Create the PostgreSQL instance", Run: s.stepInstance},
 		{Name: "Create cluster roles and the administrator", NeedsSecret: "adminPassword", Run: s.stepRoles},
 		{Name: "Create the system database", Run: s.stepSystemDB},
@@ -177,9 +187,18 @@ func defaultRules() []api.NetworkAccessRule {
 func HBARules(rules []api.NetworkAccessRule) []instance.HBARule {
 	out := make([]instance.HBARule, len(rules))
 	for i, r := range rules {
-		out[i] = instance.HBARule{Type: r.Type, Databases: r.Databases, Users: r.Users, Address: r.Address, Method: r.Method}
+		out[i] = instance.HBARule{Type: r.Type, Databases: r.Databases, Users: r.Users, Address: r.Address, Method: r.Method, Options: hbaOptions(r.Options)}
 	}
 	return out
+}
+
+// hbaOptions converts the options of a rule of the contract (nil: none).
+func hbaOptions(o *api.NetworkRuleOptions) *instance.HBAOptions {
+	if o == nil {
+		return nil
+	}
+	return &instance.HBAOptions{IncludeRealm: o.IncludeRealm, KrbRealm: o.KrbRealm, Map: o.Map, Scheme: o.Scheme, Servers: o.Servers, Port: o.Port, StartTLS: o.StartTLS,
+		Prefix: o.Prefix, Suffix: o.Suffix, BaseDN: o.BaseDN, SearchAttribute: o.SearchAttribute, SearchFilter: o.SearchFilter, BindDN: o.BindDN, BindPasswordRef: o.BindPasswordRef}
 }
 
 // PKIDir is the directory of the certificate authority and the server key.
@@ -241,17 +260,14 @@ func (s *Service) stepInstance(ctx context.Context, env *task.Env) error {
 	}
 	if !s.mgr.Exists(NodeID) {
 		mb := p.MemoryMB
+		prof, custom := MemoryProfileOf(api.MemoryQuota{Profile: p.Profile, Custom: p.Custom})
 		err := s.mgr.Init(ctx, instance.Spec{
 			ID: NodeID, SuperuserPassword: pw, HBA: HBARules(defaultRules()),
-			Settings: instance.ManagedSettings{
+			Settings: s.maybeWal(instance.ManagedSettings{
 				Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: p.ClusterName, MemoryMegabytes: mb,
 				TLSCertFile: s.cfg.TLSCertFile, TLSKeyFile: s.cfg.TLSKeyFile,
-				Extra: map[string]string{
-					"shared_buffers":       itoa(mb/4) + "MB",
-					"effective_cache_size": itoa(mb/2) + "MB",
-					"maintenance_work_mem": itoa(min(mb/16, 2048)) + "MB",
-				},
-			},
+				Profile: prof, Custom: custom, Extra: instance.MemoryExtra(mb, prof, custom),
+			}, p.Wal, p.ClusterID),
 		})
 		if err != nil {
 			return fmt.Errorf("initializing the instance: %w", err)
@@ -562,4 +578,21 @@ func (s *Service) installStatStatements(ctx context.Context, db string) error {
 		return fmt.Errorf("installing pg_stat_statements in %s: %w", db, err)
 	}
 	return nil
+}
+
+// stepWalRoot prepares the WAL root when the setup chose it: the checks again on this machine's own handle and the root marker of this cluster and
+// server. A device that went away since the form was checked fails the setup here, before anything is created.
+func (s *Service) stepWalRoot(_ context.Context, env *task.Env) error {
+	p, err := paramsOf(env.Task)
+	if err != nil {
+		return err
+	}
+	if !p.Wal {
+		return task.Skip("the WAL stays in the data directory")
+	}
+	if s.mgr.Exists(NodeID) {
+		return nil
+	}
+	_, err = s.prepareWalRoot(p.ClusterID, p.Replicas)
+	return err
 }

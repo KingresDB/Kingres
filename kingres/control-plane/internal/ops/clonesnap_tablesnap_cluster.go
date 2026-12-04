@@ -72,7 +72,7 @@ func (o *Ops) shardVersionFinding(ctx context.Context, db string, need shardNeed
 				return err
 			}
 			note = &api.GoBackNote{Code: string(problem.ExtensionVersionRequired),
-				Detail: fmt.Sprintf("database %s runs kingres_shard %s: %s needs %s on every group (ALTER EXTENSION kingres_shard UPDATE).", db, orNone(v), need.what, shardCutVersion)}
+				Detail: fmt.Sprintf("database %s runs kingres_shard %s: %s needs %s on every group (ALTER EXTENSION kingres_shard UPDATE).", db, versionOrNotInstalled(v), need.what, shardCutVersion)}
 			return nil
 		}
 		rows, err := tx.Query(ctx, `SELECT node_id, group_id, version FROM kingres.node_extension_versions() ORDER BY node_id`)
@@ -91,7 +91,7 @@ func (o *Ops) shardVersionFinding(ctx context.Context, db string, need shardNeed
 			case v == nil:
 				old = append(old, fmt.Sprintf("group %d (node %d) could not be asked", group, node))
 			case compareVersions(*v, shardCutVersion) < 0:
-				old = append(old, fmt.Sprintf("group %d (node %d) runs kingres_shard %s", group, node, orNone(*v)))
+				old = append(old, fmt.Sprintf("group %d (node %d) runs kingres_shard %s", group, node, versionOrNotInstalled(*v)))
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -106,7 +106,7 @@ func (o *Ops) shardVersionFinding(ctx context.Context, db string, need shardNeed
 	return note, err
 }
 
-func orNone(v string) string {
+func versionOrNotInstalled(v string) string {
 	if v == "" {
 		return "(not installed)"
 	}
