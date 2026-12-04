@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -38,11 +40,33 @@ func exec1(t *testing.T, c *pgx.Conn, sql string, args ...any) {
 
 // appConn connects as the ordinary role "app" (not a superuser) to a database of an instance.
 func appConn(ctx context.Context, in *pgtest.Instance, db string) (*pgx.Conn, error) {
-	return pgx.Connect(ctx, fmt.Sprintf("host=127.0.0.1 port=%d dbname=%s user=app password=pw sslmode=disable", in.Port, db))
+	dsn, err := pgconninfo.Format(
+		pgconninfo.Pair{Key: "host", Value: "127.0.0.1"},
+		pgconninfo.Pair{Key: "port", Value: strconv.Itoa(in.Port)},
+		pgconninfo.Pair{Key: "dbname", Value: db},
+		pgconninfo.Pair{Key: "user", Value: "app"},
+		pgconninfo.Pair{Key: "password", Value: "pw"},
+		pgconninfo.Pair{Key: "sslmode", Value: "disable"},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.Connect(ctx, dsn)
 }
 
 func superConn(ctx context.Context, in *pgtest.Instance, db string) (*pgx.Conn, error) {
-	return pgx.Connect(ctx, fmt.Sprintf("host=127.0.0.1 port=%d dbname=%s user=su2 password=pw sslmode=disable", in.Port, db))
+	dsn, err := pgconninfo.Format(
+		pgconninfo.Pair{Key: "host", Value: "127.0.0.1"},
+		pgconninfo.Pair{Key: "port", Value: strconv.Itoa(in.Port)},
+		pgconninfo.Pair{Key: "dbname", Value: db},
+		pgconninfo.Pair{Key: "user", Value: "su2"},
+		pgconninfo.Pair{Key: "password", Value: "pw"},
+		pgconninfo.Pair{Key: "sslmode", Value: "disable"},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.Connect(ctx, dsn)
 }
 
 func pgCode(err error) string {

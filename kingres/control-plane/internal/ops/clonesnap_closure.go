@@ -513,6 +513,16 @@ func inDoubt(res map[int32]clonesnap.StepResult) error {
 
 // Copy is phase C: it ends sessions and workers on every group until one round finds every group quiet (rule 3), records stage copying, runs copy on every group at once and
 // watches for the deadline and for a failover. copy is the task's own statement; it is cancelled by its context when the watch trips, and the error then is the watch's.
+// The points of the fault hook of the closure (fault.Hook.ClosurePoint; tests only).
+const (
+	faultClosureRecordAfter = "closure:record:after"
+	faultClosureDoorAfter   = "closure:door:after"
+	faultClosureQuietAfter  = "closure:quiet:after"
+	faultClosureCopyBefore  = "closure:copy:before"
+	faultClosureCopyAfter   = "closure:copy:after"
+	faultClosureOpenBefore  = "closure:open:before"
+)
+
 func (e *closureEngine) Copy(ctx context.Context, quiet time.Duration, copy func(ctx context.Context, g closureGroup) error) error {
 	rec, err := e.recordOf(ctx)
 	if err != nil {
@@ -572,6 +582,7 @@ func (e *closureEngine) Copy(ctx context.Context, quiet time.Duration, copy func
 			return err
 		}
 	}
+	e.o.Fault.ClosurePoint(faultClosureCopyBefore)
 	wctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stop := make(chan struct{})
@@ -770,15 +781,22 @@ func (o *Ops) closureSteps(copy func(ctx context.Context, env *task.Env, g closu
 			if err != nil {
 				return err
 			}
-			_, err = e.Begin(ctx, time.Duration(s.Clone.MaxClosedSeconds)*time.Second)
-			return err
+			if _, err = e.Begin(ctx, time.Duration(s.Clone.MaxClosedSeconds)*time.Second); err != nil {
+				return err
+			}
+			o.Fault.ClosurePoint(faultClosureRecordAfter)
+			return nil
 		}},
 		{Name: stepClosureDoor, Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
 			e, err := o.newClosureEngine(env.Task)
 			if err != nil {
 				return err
 			}
-			return e.Door(ctx)
+			if err := e.Door(ctx); err != nil {
+				return err
+			}
+			o.Fault.ClosurePoint(faultClosureDoorAfter)
+			return nil
 		}},
 		{Name: stepClosureQuiet, Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
 			e, err := o.newClosureEngine(env.Task)
@@ -789,7 +807,11 @@ func (o *Ops) closureSteps(copy func(ctx context.Context, env *task.Env, g closu
 			if err != nil {
 				return err
 			}
-			return e.Quiet(ctx, time.Duration(s.Clone.QuietSeconds)*time.Second)
+			if err := e.Quiet(ctx, time.Duration(s.Clone.QuietSeconds)*time.Second); err != nil {
+				return err
+			}
+			o.Fault.ClosurePoint(faultClosureQuietAfter)
+			return nil
 		}},
 		{Name: stepClosureCopy, Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
 			e, err := o.newClosureEngine(env.Task)
@@ -800,13 +822,18 @@ func (o *Ops) closureSteps(copy func(ctx context.Context, env *task.Env, g closu
 			if err != nil {
 				return err
 			}
-			return e.Copy(ctx, time.Duration(s.Clone.QuietSeconds)*time.Second, func(ctx context.Context, g closureGroup) error { return copy(ctx, env, g) })
+			if err := e.Copy(ctx, time.Duration(s.Clone.QuietSeconds)*time.Second, func(ctx context.Context, g closureGroup) error { return copy(ctx, env, g) }); err != nil {
+				return err
+			}
+			o.Fault.ClosurePoint(faultClosureCopyAfter)
+			return nil
 		}},
 		{Name: stepClosureOpen, Run: func(ctx context.Context, env *task.Env) error {
 			e, err := o.newClosureEngine(env.Task)
 			if err != nil {
 				return err
 			}
+			o.Fault.ClosurePoint(faultClosureOpenBefore)
 			return e.Reopen(ctx)
 		}},
 	}

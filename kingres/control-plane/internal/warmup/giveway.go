@@ -35,6 +35,10 @@ var giveWayKinds = map[string]bool{
 	"ledger.upgrade": true,
 	// Phase 19: a mixed cluster is never warmed (the kind is in the contract since 0.39.0).
 	"cluster.upgrade": true,
+	// Phase 23: a closure stops the clients of a database and a copy reads all of it; a snapshot delete and a table snapshot are heavy file and row work on the same disks
+	// (design section 24: every kind of the phase is listed). A clone from a snapshot is the kind database.clone.
+	"database.clone": true, "database.reopen": true, "database.snapshot.create": true, "database.snapshot.delete": true, "database.snapshot.revert": true,
+	"table.snapshot.create": true, "table.snapshot.delete": true, "table.snapshot.revert": true,
 }
 
 // notMatterKinds are the kinds that are known not to matter to warming. Every kind of the contract is in this list or in giveWayKinds; the test of
