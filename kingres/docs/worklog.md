@@ -8,6 +8,72 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch formation-signin): the intermittent "the administrator cannot sign in on node 1" of the Docker cluster tests, its cause and fixes
+
+**What was done.** The phase 20 Docker harness (`scripts/run-walmove-docker.sh`) had failed about 3 times in 40 runs, on PostgreSQL 18 and 19, at `internal/clustertest/clustertest.go` `joinRest` (the administrator cannot sign in on node 1), about 80 s after the start and before any WAL move. It never failed in 148 formations on the loopback of WSL.
+
+- Harness: `clustertest` passed `-allow-no-watchdog` without a value (a string flag; kingresd exited) when no `kingres-watchdog` sits next to kingresd, here and in `cmd/kingresd/e2e_test.go`; it now passes `true`. `run-walmove-docker.sh --evidence DIR` keeps, for a failed run, the whole test output, and for every server the kingresd log, the instance logs, `kingres-startup.log`, the lease directory with its fence and wait markers, the fault directory, the `*.conf` files, the cgroup memory counters and the list of the WAL roots (the container is removed with `--rm`, so `inside.sh` copies them out); `--port-range "LO HI"` sets `net.ipv4.ip_local_port_range` of the container, default `32768 49151`. New test `TestFormationOnly` (three servers with the lease settings of the failover tests, about 30 s) is the unit of the loop.
+- Diagnostics: the existing warning `internal call refused` (reason `not the leader`) now carries `known_leader` and `view` (`last_leader=<id> (age) instance_down lease_waiting`, `internalapi.Backend.Diagnose`, no catalog read, no new line).
+- Loop: `TestFormationOnly` in the container, alternating PG18 and PG19, one at a time (memory limit 2 GB, peak 392-401 MB, `oom` 0).
+
+**Root cause (from the evidence of two failures).** Run 65 (PG18) and run 66 (PG19), both on the main code:
+
+- The PostgreSQL log of node 1 (`127.0.0.3`): `could not bind IPv4 address "127.0.0.1": Address already in use`, `Is another postmaster already running on port 58406?`, `WARNING: could not create listen socket for "127.0.0.1"`, `listening on IPv4 address "127.0.0.3", port 58406`, then `database system is ready to accept connections` (run 66: port 58606). PostgreSQL only warns when it binds some listen addresses and not others.
+- The ports of a run (57200 and up; mine 58400 and 58600) lie inside the range that the kernel of the container gives to source ports (`32768 60999`). A connection of the host held the port when the instance bound it (the holder was not identified; a long-lived pooled connection fits the third finding below). On a bare WSL the test ports are below the range, so it never happened there.
+- kingresd reads the catalog by TCP `127.0.0.1:<pgport>`: `login backend failure ... dial tcp 127.0.0.1:58406: connect: connection refused`, every 10 s for 80 s. The readiness check `Unavailable()` of the internal API probed only the service connection, which goes over the unix socket and worked, so `notReady()` said ready, the leader was unknown, and every leader call got 403 `not_leader`: `"known_leader":"","view":"last_leader=none instance_down=false lease_waiting=false"` (POST /peers, /config/state, /standby/*, /exec, /host/facts). The leader's tasks do not repeat a 403, the join was reported done, and node 1 never served. The hypothesis of a stale remembered leader was wrong (`last_leader=none`); memory, the mount namespaces and the CPU were not involved.
+
+**Fixes.**
+
+1. `internal/instance/manager.go` `start()`: after a successful `pg_ctl start` the startup log and the log directory of this start are read with the existing `startupLogSince` and `bindFailure`; an instance that came up without a listen address that was in use is stopped and started again, three times, 2 s apart (`listenTries`, `listenRetryPause`); a start that still lacks it fails as a port clash (`IsPortInUse`: a new standby takes another port). Tests (`listen_partial_test.go`, fake pg_ctl with a new `stop`): the lost address in the startup log, in the log directory, kept lost (error, three tries, stopped), a clean start and a start that only lacks IPv6 are not repeated. With `manager.go` of kingres-18 the first three fail.
+2. `cmd/kingresd/reachable.go`: `Unavailable()` counts the instance as reachable only when the service connection and the system DSN of the store (TCP) both answer (`anyProbeFails`, `catalogRouteProbe`), so a server in that state answers 503 `service_unavailable` with Retry-After, which the leader's tasks wait for. Tests in `reachable_test.go` (these do not compile without the helpers, so they only pin the new behaviour; there is no end-to-end test that fails before the change). A change of the 403 branch to answer 503 whenever the leader is unknown was tried and dropped: `TestAuthorizationTable` and `TestJoiningServerAcceptsAnyPeerClusterServerOnlyTheLeader` state that nothing leader-only is accepted, with 403, while no leader is known.
+3. `cmd/kingresd/ephemeral.go`: at start kingresd reads `/proc/sys/net/ipv4/ip_local_port_range` and `ip_local_reserved_ports` and logs one warning that names `pg-port`, the standby ports, `listen` and `internal-listen` that lie in the range and are not reserved, with the advice to move them or reserve them; it never refuses to start. Tests with fake proc files (`ephemeral_test.go`). [install.md](guide/install.md) and [quickstart.md](guide/quickstart.md) carry the advice.
+
+**Changes after the independent review (host tests only, no Docker loop was repeated).**
+
+- The CHANGELOG, install, quickstart and limitations text of the first commits had lost its backticks and some letters to an escape slip (`` `n `` and `` `t `` of PowerShell became a newline and a tab); it is rewritten, and the diff was searched for control characters other than LF (none).
+- The claim "a join fails fast with a retryable error" was only partly wired: nothing maps the port clash to a join error. What the code does is stated now: the step that creates the instance fails after the three tries (about 15 s), the cluster discards the join, and the setup task already says `start again with the setup token` with `retryable: true`.
+- The last failed try returns `startError{portInUse: true, listenLost: true}` itself, and `start()` returns it before the fallback to the last good configuration (which could start the instance up to three more times); an orderly stop of the service that begins in the pause between two tries, and a cancelled request, also end the loop. Test `TestTheLastTryIsAPortClashWithoutAFallback` counts the starts.
+- No restart of a healthy instance on somebody else's line: the log directory can be shared, so the restart now needs (a) the hint of PostgreSQL that names this instance's own port (`Is another postmaster already running on port N?`) together with `Address already in use`, and (b) a refused TCP connection (`ECONNREFUSED`) to one of the configured listen addresses (`*`, `0.0.0.0`, `localhost` and an empty value are tried on 127.0.0.1; an address that cannot be tried, such as `::1` without IPv6, or a timeout, says nothing). Tests: a line about another port, and a real listener on the port, give no restart.
+- The stop in the retry loop has no "stopped on purpose" mark, and none is needed. Read in the code: `LocalInstanceDown` is set only by the operations of the console (stop and start of this server's instance); `kingres-watchdog` acts on the running postmaster named in `postmaster.pid` when the lease is lost, and its stand-down file names one postmaster, so the next start is another one; the lease wait and fence markers are written by the lease manager, not by a stop. The loop only stops the postmaster that this very `start()` has just started, so the instance was down before the call and nobody sees a new kind of stop; the gap grows by at most about 15 s (three starts, three stops, two pauses of 2 s), which the failover monitor, which watches several rounds, sees as the same outage. Not measured under a real failover.
+- `Unavailable()` is `availability.unavailable` (`cmd/kingresd/reachable.go`): the socket is probed first and TCP only when the socket answered, and the answer is kept for 1.5 s, so the GET /leader of the peers does not make a connection with an authentication each time. Tests with fakes of both routes: the socket answers and TCP is refused gives unavailable (the real closure, not only the helper); TCP is not probed after a failed socket; five calls inside the time to live make one probe of each route.
+- The evidence of a failed run (`--evidence`) holds the data directories' files of the test cluster (settings, service passwords, certificates, keys): it is private and not to be shared; said in the help of `run-walmove-docker.sh`.
+
+**Second review of the change (host tests, a unit-test run in WSL; no Docker loop).**
+
+- Windows: a refused connection is `WSAECONNREFUSED` (10061), not the `Errno` that `syscall.ECONNREFUSED` names, so `lacksTCPListener` never saw a refusal on a Windows host and four tests failed there. `isConnRefused` (`listen_refused.go`, with `listen_refused_windows.go` that also matches 10061) replaces the direct comparison; the seven tests of the change pass on the Windows host.
+- What happens to an instance that stays without its address and is stopped after the third try. Traced in the code; the instance is tried again by every path that starts an instance by itself, none was left that stays down for good, so no new retry was added:
+  - the lease manager (`startPrimary`): a failed start puts the markers back and the next round tries again, for ever (the log line `starting the primary after the lease was won` at ERROR, with the reason);
+  - the start of `kingresd` (`Resume`): the error ends `kingresd`, `Restart=always` with `RestartSec=3s` starts it again, so a try about every 18 s (three tries); an instance that is already running at that moment is adopted and not checked, so a healthy primary is never stopped by a restart of the service;
+  - the standby agent: every round of its reconcile loop starts a standby that is down (`standby: starting a standby instance`, WARN); a new standby takes another port;
+  - a start or restart that an operator asks for (console, kingres-cli, the restart of a configuration change): the task fails with the message, the instance stays stopped and answers `system_database_stopped`; it is started again by the operator when the port is free. That is how every failed start behaves, and it was not changed. A join fails in its create-instance step and the operator repeats it.
+  Not checked: whether a generic alert is raised for a stopped instance; the operator sees the log lines above and the failed task. While the standby agent retries, it holds its operation lock for the time of the tries.
+- The cached answer of `Unavailable()` is dropped when the system DSN changes (a promotion of the map group moves it); test added.
+- `cmd/kingresd` under `-race` reported a data race in the test helper `flakyStore` (`engine_loop_test.go`: the claims of the engine loop come from several goroutines and `failures` was not locked); a mutex in the helper fixes it. It is test code and has nothing to do with this change.
+
+**How it was verified.**
+
+| Run | Binaries | Runs | Failures |
+|---|---|---|---|
+| before | main code and the diagnostics | 80 (PG18, PG19 alternating) | 2 (run 65 PG18, 100 s; run 66 PG19, 85 s) |
+| after, fix 1 only | the listen-address retry | 26 of 80 (the run was cut by a restart of WSL, not by the test) | 1 (run 7, PG18): the port stayed taken for all three tries, `the instance started without one of its listen addresses ... on every try`, and the join failed after 14 s with the retryable `the cluster discarded this server's join; start again with the setup token` |
+| after, all fixes | fixes 1 to 3 and the port range of the container | 12 (alternating PostgreSQL 18 and 19, 22 to 34 s each) | 0 |
+
+- The third finding: the holder of the port outlasts three tries, so it is a long-lived socket, not a transient one. A start that keeps failing is therefore a fast, explicit and retryable failure of the join, which beats the silent hang of 80 s and more; the fix that makes the join succeed is to keep the ports out of the range (the harness default) or reserve them.
+- Unit tests: `go test ./cmd/kingresd ./internal/internalapi ./internal/instance ./internal/membership ./internal/standby ./internal/leader -count=1` passes on the final tree. The evidence of the failed runs (before-run65-pg18, before-run66-pg19, after-run7-pg18) is kept in `~/kw-formsi2/evidence` on the test machine (1.3 MB).
+- Not checked: the identity of the process that held the port; the behaviour on a host with a different `ip_local_port_range`.
+
+**Production exposure.** No shipped default is inside 32768-60999: `pg-port` 5432 (`internal/config/config.go`, `packaging/deb/kingresd.json`), the standby ports `pg-port` plus 1000 for 499 ports, 6432-6930 (`internal/config/ha.go`), the console 8091 and the internal API 8092, client entry points off. An operator can choose any port from 1024 to 65535 for all of them; setup and configuration validation checked only the minimum, and no document warned (a search for "ephemeral" and `ip_local_port_range` found nothing). Releases 0.1.x and 0.2.x start the instance without any check of its listen addresses (kingres-18-0.2 and kingres-0.2.3-pg18 have the same `start()`; 0.1.0 lacks even the log-directory reading), so a port in the range can leave a server unreachable for the leader without a clear sign; see [guide/limitations.md](guide/limitations.md). No default was changed.
+
+**Needs-verification items.** None of `architecture.md`.
+
+**Decisions and deviations.** The warning at start is advice only (no refusal), as the owner asked on 2026-12-04; the 403 branch for an unknown leader stays as it is.
+
+**Still open.** `Unavailable()` and the leader read can still disagree for a reason other than the TCP address (only the two routes are probed). A backport of fixes 1 to 3 to `kingres-18-0.2` and `kingres-19-0.2` is not made. The holder of the port was not identified.
+
+**Core patches.** none.
+
+---
+
 ## 2026-12-04 (branch deps030): the open Dependabot alerts fixed on the project's own commits
 
 ### What was done

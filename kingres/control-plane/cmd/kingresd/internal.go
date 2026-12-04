@@ -144,6 +144,7 @@ func serveInternal(ctx context.Context, d internalDeps) {
 		// The leader is the server holding the primary of shard group 0.
 		Leader:         leaderOf(d),
 		PeerLeader:     peerLeaderOf(d),
+		Diagnose:       diagnoseLeader(d),
 		Self:           me,
 		Gather:         d.gather,
 		Revoked:        d.svc.RevokedSerials,
@@ -155,25 +156,7 @@ func serveInternal(ctx context.Context, d internalDeps) {
 		// An instance held back until its group lease is won (the fence marker, or the wait marker
 		// of an instance that was not running when kingresd started) cannot read the catalog: its
 		// callers get 503 service_unavailable and wait, not 403 not_leader.
-		Unavailable: func() bool {
-			if lease.Waiting(filepath.Join(d.dataDir, leaseDirName), d.svc.SystemInstance().Role.Group) {
-				return true
-			}
-			// The instance is not (yet) running: right after the lease was won it is starting.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			running, err := d.svc.Manager().Running(ctx, d.svc.SystemInstance().ID)
-			if err == nil && !running {
-				return true
-			}
-			// Running but not accepting connections yet (starting, recovering): the catalog cannot be read.
-			c, cerr := d.svc.SystemConn(ctx)
-			if cerr != nil {
-				return true
-			}
-			_ = c.Close(context.WithoutCancel(ctx))
-			return false
-		},
+		Unavailable: newAvailability(d).unavailable,
 		Resources: func(context.Context) (any, error) {
 			return serverinfo.Resources(map[string]string{"data": filepath.Join(d.dataDir, "instances")}, nil), nil
 		},
@@ -361,6 +344,16 @@ func leaderOf(d internalDeps) func() string {
 			return ""
 		}
 		return d.lastLeader.recent()
+	}
+}
+
+// diagnoseLeader describes this server's view of the leader for the log line of a not_leader refusal (internalapi.Backend.Diagnose): the
+// leader remembered and its age, whether the instance was stopped on purpose, and whether it waits for its group lease. It reads no catalog.
+func diagnoseLeader(d internalDeps) func() string {
+	return func() string {
+		down := d.ops != nil && d.ops.LocalInstanceDown()
+		waiting := lease.Waiting(filepath.Join(d.dataDir, leaseDirName), d.svc.SystemInstance().Role.Group)
+		return fmt.Sprintf("last_leader=%s instance_down=%t lease_waiting=%t", d.lastLeader.describe(), down, waiting)
 	}
 }
 

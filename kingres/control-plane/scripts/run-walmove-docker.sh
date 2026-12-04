@@ -15,10 +15,18 @@
 #   --pg DIR      an installation of PostgreSQL with the four extensions of this tree (a private copy: it is mounted read-only)
 #   --prefix      the name of the image, the volume and the container (default kingres-walmove); nothing else is touched
 #   --ports BASE  the first of the 200 ports a run takes (default 57200 for 18 and 57300 for 19)
+#   --port-range "LO HI"  sets net.ipv4.ip_local_port_range of the container (default "32768 49151"; "none" keeps the kernel's 32768-60999). The ports of a run (57200 and up) lie inside the kernel's range, so
+#                 the source port of a connection on the loopback can take the port of an instance a moment before it binds it (the intermittent
+#                 failure that kingres/docs/worklog.md 2026-12-04 describes); the default range ends below the ports of every run (the ports of a run must stay above 49151), which rules that out.
+#   --evidence DIR  a directory of the machine (it must exist) that is mounted at /evidence. The whole output of the test is written to DIR/test.log, and
+#                 when the test fails inside.sh also copies out of the test root (the container is removed): for every server the log of kingresd, the
+#                 log and startup log of every instance, the lease directory with its fence and wait markers, the fault directory, the settings, and
+#                 the memory counters of the container (DIR/cgroup-memory.txt). Everything copied there is readable and removable by every user, so that the user of the machine (whatever its uid) can use and delete it. Without it nothing is kept. The test root is then kept (KINGRES_TEST_KEEP=1).
+#                 The evidence can hold settings, service passwords, certificates and private keys of the test cluster (the data directories of the servers):#                 keep it private and do not share it, in an issue or elsewhere, without going through it.
 # The container has --memory 2g and the capability SYS_ADMIN (for the mount namespaces of the servers). It is removed when the run ends.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-bin="" pg="" major="" prefix="kingres-walmove" ports=""
+bin="" pg="" major="" prefix="kingres-walmove" ports="" evidence="" portrange="32768 49151"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bin) bin="$2"; shift 2 ;;
@@ -26,6 +34,8 @@ while [ "$#" -gt 0 ]; do
         --major) major="$2"; shift 2 ;;
         --prefix) prefix="$2"; shift 2 ;;
         --ports) ports="$2"; shift 2 ;;
+        --evidence) evidence="$2"; shift 2 ;;
+        --port-range) portrange="$2"; shift 2 ;;
         *) break ;;
     esac
 done
@@ -43,9 +53,14 @@ cp "${bin}/kingresd" "${stage}/kingresd.real"
 [ -f "${bin}/kingres-watchdog" ] && cp "${bin}/kingres-watchdog" "${stage}/kingres-watchdog"
 cp "${here}/walmove-docker/kingresd-wrap" "${stage}/kingresd"
 cp "${here}/walmove-docker/inside.sh" "${stage}/inside.sh"
-chmod 0755 "${stage}"/*
+# mktemp -d makes the stage 0700: the user of the container (uid 1000) must be able to read it also when the user of the machine has another uid
+chmod 0755 "${stage}" "${stage}"/*
 name="${prefix}-run"
 docker rm -f "${name}" >/dev/null 2>&1 || true
-docker run --rm --name "${name}" --memory 2g --memory-swap 2g --cap-add SYS_ADMIN --security-opt apparmor=unconfined --user kingres \
-    -v "${prefix}-work:/work" -v "${pg}:/opt/pg${major}:ro" -v "${stage}:/opt/kw:ro" --entrypoint /opt/kw/inside.sh \
+evmount=()
+[ -z "${evidence}" ] || { [ -d "${evidence}" ] || { echo "--evidence: ${evidence} is not a directory" >&2; exit 2; }; chmod 0777 "${evidence}"; evmount=(-v "${evidence}:/evidence"); }
+rangeopt=()
+[ "${portrange}" = none ] || rangeopt=(--sysctl "net.ipv4.ip_local_port_range=${portrange}")
+docker run --rm --name "${name}" "${rangeopt[@]}" --memory 2g --memory-swap 2g --cap-add SYS_ADMIN --security-opt apparmor=unconfined --user kingres \
+    -v "${prefix}-work:/work" -v "${pg}:/opt/pg${major}:ro" -v "${stage}:/opt/kw:ro" "${evmount[@]}" --entrypoint /opt/kw/inside.sh \
     "${image}" "${major}" "${ports}" -test.run "${re}"
