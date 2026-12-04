@@ -69,6 +69,9 @@ A cluster is formed by joining servers to the first one. Install the same packag
    | `pg-listen` | `127.0.0.1,db2.example.com` | Where the instance listens; the other servers connect here |
    | `pg-port` | `5432` | The database port |
 
+   Keep these ports, and the standby ports (6432 and up), outside the range of source ports of the kernel (cat /proc/sys/net/ipv4/ip_local_port_range, usually 32768-60999) or in 
+et.ipv4.ip_local_reserved_ports; kingresd logs a warning at start for a port inside the range.
+
    Open the internal port (8092) and the database port (5432) between the three machines. The console port is for people and clients only. Restart the service after the change (`sudo systemctl restart kingres`).
 
 2. Create the cluster on the first machine, as in the one-node steps.

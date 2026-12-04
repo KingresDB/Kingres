@@ -133,6 +133,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	logLevel.Set(cfg.SlogLevel())
 	log := newLogger(cfg, stderr, &logLevel)
 	log.Info("starting kingresd", "version", version, "config", cfg)
+	if w := ephemeralWarning(ephemeralRangeFile, ephemeralReservedFS, configPortSpans(&cfg)); w != "" {
+		log.Warn(w)
+	}
 
 	hostname, err := os.Hostname()
 	if err != nil {
