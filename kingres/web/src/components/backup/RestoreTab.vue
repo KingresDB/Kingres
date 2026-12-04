@@ -48,6 +48,7 @@ const typedTime = ref('')
 const acknowledged = ref(false)
 // what the person types and ticks to confirm the restore of the cluster
 const typedCluster = ref('')
+const typedUpgrade = ref('')
 const typedPoint = ref('')
 const acks = ref({
   dataLoss: false,
@@ -74,6 +75,7 @@ const clusterReady = computed(
     !isCluster.value ||
     (typedCluster.value === (session.session?.clusterName ?? '') &&
       typedPoint.value === (plan.value?.restorePoint ?? '') &&
+      (!plan.value?.upgrade || typedUpgrade.value === plan.value.upgrade.name) &&
       Object.values(acks.value).every(Boolean) &&
       (!transferRefusal.value || endTransfers.value)),
 )
@@ -123,7 +125,7 @@ function changed(): void {
   planning.reset()
   typedGroup.value = typedTime.value = ''
   acknowledged.value = false
-  typedCluster.value = typedPoint.value = ''
+  typedCluster.value = typedPoint.value = typedUpgrade.value = ''
   acks.value = {
     dataLoss: false,
     downtime: false,
@@ -152,6 +154,7 @@ function startBody(): components['schemas']['BackupRestoreStartRequest'] {
       word: 'restore',
       clusterName: typedCluster.value,
       restorePoint: typedPoint.value,
+      ...(p.upgrade ? { upgrade: typedUpgrade.value } : {}),
     }
     body.acknowledgeDataLoss = acks.value.dataLoss
     body.acknowledgeDowntime = acks.value.downtime
@@ -579,6 +582,22 @@ const duration = (s: number): string =>
             data-testid="restore-type-point"
           />
         </FormField>
+        <template v-if="plan?.upgrade">
+          <p class="tone-warning notice" data-testid="restore-upgrade-notice">
+            <span aria-hidden="true">&#9650;</span> An upgrade of the cluster is unfinished (state
+            {{ plan.upgrade.state }}{{ plan.upgrade.target ? `, to ${plan.upgrade.target}` : '' }}).
+            This restore ends it: the state of the cluster is none afterwards, and the servers that
+            already run the newer version migrate the restored data when they start.
+          </p>
+          <FormField v-slot="slot" label="Id of the unfinished upgrade (as in the plan)">
+            <input
+              v-bind="slot"
+              v-model="typedUpgrade"
+              class="input mono"
+              data-testid="restore-type-upgrade"
+            />
+          </FormField>
+        </template>
         <fieldset class="stack" data-testid="restore-cluster-acks">
           <legend>I confirm that</legend>
           <label class="row">

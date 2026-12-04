@@ -128,6 +128,7 @@ var backupSpecs = []Spec{
 			{Name: "confirm-word", Body: "confirm.word", Kind: "string", Help: "type the word restore", Required: true},
 			{Name: "confirm-cluster", Body: "confirm.clusterName", Kind: "string", Help: "type the name of the cluster", Required: true},
 			{Name: "confirm-restore-point", Body: "confirm.restorePoint", Kind: "string", Help: "type the name of the restore point", Required: true},
+			{Name: "confirm-upgrade", Body: "confirm.upgrade", Kind: "string", Help: "when the plan names an unfinished upgrade of the cluster (the restore ends it), type its id"},
 			{Name: "acknowledge-data-loss", Body: "acknowledgeDataLoss", Kind: "bool", Help: "confirm that everything written after the point is lost on every group", Required: true},
 			{Name: "acknowledge-downtime", Body: "acknowledgeDowntime", Kind: "bool", Help: "confirm that every group is stopped for the duration", Required: true},
 			{Name: "acknowledge-ledger", Body: "acknowledgeLedger", Kind: "bool", Help: "confirm that the ledger chains go back to the point and the publisher refuses to sign until the restore is accepted", Required: true},

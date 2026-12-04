@@ -56,6 +56,10 @@ interface BackupMockState {
   restart: boolean
   /** The servers whose WAL is on the shared WAL device: the switch-on needs a choice for each of them. */
   sharedWal: string[]
+  /** The servers whose shared WAL device has not the room for the archive backlog: the switch-on answers 409 wal_device_too_small. */
+  walTooSmall: string[]
+  /** An unfinished upgrade of the cluster (phase 19) that a cluster restore ends: the plan names it and the confirmation must type its id. */
+  upgrade: S['RestorePlan']['upgrade'] | null
   /** The retention policy of each repository that has one of its own (the two cluster settings are the defaults of the mock). */
   retention: Record<number, S['BackupRetentionRequest']>
   /** The overrides of the backup settings that each server has of its own (only the servers that have one). */
@@ -76,6 +80,8 @@ function fresh(on: boolean): BackupMockState {
   return {
     on,
     sharedWal: [],
+    walTooSmall: [],
+    upgrade: null,
     enableBody: null,
     sheets: {},
     retention: {},
@@ -209,6 +215,16 @@ export function setBackupRestartPending(on: boolean): void {
 /** Says which servers have their WAL on the shared WAL device (the switch-on then needs a choice for each). */
 export function setBackupSharedWal(servers: string[]): void {
   mock.sharedWal = servers
+}
+
+/** Says which of the servers on the shared WAL device have not the room for the archive backlog (the switch-on is then refused with the sizes). */
+export function setBackupWalTooSmall(servers: string[]): void {
+  mock.walTooSmall = servers
+}
+
+/** Says that an upgrade of the cluster is unfinished (or none): a cluster restore then names it and ends it. */
+export function setBackupUpgrade(upgrade: S['RestorePlan']['upgrade'] | null): void {
+  mock.upgrade = upgrade
 }
 
 /** The state of the mock, for the tests that look at what an operation changed. */
@@ -381,6 +397,7 @@ function planOf(b: S['BackupRestoreRequest']): S['RestorePlan'] {
     reissues: { sequences: b.kind === 'cluster' },
     notRestored: ['owners and grants', 'functions, procedures and triggers', 'foreign keys'],
     notes: ['a table that was a ledger table is restored as an ordinary table: not a ledger'],
+    ...(b.kind === 'cluster' && mock.upgrade ? { upgrade: mock.upgrade } : {}),
     confirmations:
       b.kind === 'instance'
         ? [
@@ -630,6 +647,12 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
           'key_sheet_unchecked',
           `The recovery sheet of the repository ${repo.name} was never checked.`,
         )
+      const small = mock.sharedWal.filter((s) => mock.walTooSmall.includes(s))
+      if (small.length > 0)
+        throw problem(
+          'wal_device_too_small',
+          `${small[0]}: the WAL device /dev/sdb1 xfs has 6442450944 bytes free and the instances need 7516192768 for their WAL (1073741824 of them for the archive backlog: 64 segments for each of 1 instances).`,
+        )
       const missing = mock.sharedWal.filter(
         (s) => !(b.walDevicePolicy ?? []).some((p) => p.serverId === s),
       )
@@ -875,6 +898,13 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
               field: '/confirm',
               message:
                 'Type the word restore, the name of the cluster and the name of the restore point.',
+            },
+          ])
+        if (plan.upgrade && b.confirm.upgrade !== plan.upgrade.name)
+          throw validationFailed([
+            {
+              field: '/confirm/upgrade',
+              message: `An upgrade of the cluster is unfinished and the restore ends it: type its id, ${plan.upgrade.name}.`,
             },
           ])
         if (mock.planRefusals.some((r) => r.code === 'transfer_active') && !b.endTransfers)

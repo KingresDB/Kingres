@@ -221,6 +221,17 @@ type Inputs struct {
 	// EngineMajor is the PostgreSQL major that the servers of the cluster run (0: not read, and the check of the majors is left out). A backup is restored by the major
 	// that made it: the package of a new major does not carry the binaries of the old one, and there is no move between majors.
 	EngineMajor int
+	// Upgrade is the unfinished upgrade of the cluster (phase 19) that a cluster restore ends, or nil when none is unfinished (design 24, the exit of a failed upgrade).
+	Upgrade *UpgradeInfo
+}
+
+// UpgradeInfo names an unfinished upgrade of the cluster: the person types Name to confirm that the restore ends it.
+type UpgradeInfo struct {
+	// Name is the id of the upgrade: the id of its newest task, or its target version when no task is known.
+	Name string `json:"name"`
+	// Target is the version the upgrade was going to, and State is the state of the cluster (none or mixed).
+	Target string `json:"target,omitempty"`
+	State  string `json:"state"`
 }
 
 // GroupPlan is the plan for one group.
@@ -314,6 +325,9 @@ type Plan struct {
 	Notes         []string      `json:"notes,omitempty"`
 	Confirmations []string      `json:"confirmations"`
 	Refusals      []PlanRefusal `json:"refusals"`
+	// Upgrade is set for a cluster restore while an upgrade of the cluster is unfinished: the restore ends it, the state of the cluster becomes none in the restored system
+	// database, and the confirmation names it (confirm.upgrade).
+	Upgrade *UpgradeInfo `json:"upgrade,omitempty"`
 }
 
 // Digest of a plan covers what the restore would do, and not what changes by itself (the free space, the clock).
@@ -885,6 +899,12 @@ func fillText(in Inputs, plan *Plan, point *Point) {
 		plan.Loses.HoursAfterPoint = in.Now.Sub(point.TakenAt).Hours()
 		plan.Loses.Text = fmt.Sprintf("everything committed on any group after the restore point %q, %.1f hours ago", point.Name, plan.Loses.HoursAfterPoint)
 		plan.Confirmations = []string{"confirm: the word restore", "restorePoint: the name of the restore point", "planDigest", "acknowledgeDataLoss", "acknowledgeDowntime", "acknowledgeLedger", "acknowledgeSequences", "acknowledgeStandbys"}
+		if in.Upgrade != nil {
+			u := *in.Upgrade
+			plan.Upgrade = &u
+			plan.Confirmations = append(plan.Confirmations, "confirm.upgrade: the id of the unfinished upgrade ("+u.Name+")")
+			plan.Notes = append(plan.Notes, "an upgrade of the cluster is unfinished (id "+u.Name+", state "+u.State+"): the restore ends it and the state of the cluster is none afterwards; servers that already run newer binaries than the data migrate the system database at the start, and the extensions are updated by the usual path")
+		}
 	case KindInstance:
 		plan.Rewinds.LedgerChains = []string{"the ledger chains of the group"}
 		plan.Loses.Text = "everything after the last archived segment of the group is lost, and a distributed transaction that touched this group and another may now be partly there"

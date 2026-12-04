@@ -20544,6 +20544,7 @@ components:
             lastArchivedTime: { type: string, description: 'The time the plan gives as the end of what survives, RFC 3339 in UTC to the second (an instance).' }
             clusterName: { type: string }
             restorePoint: { type: string }
+            upgrade: { type: string, description: 'The id of the unfinished upgrade of the cluster that the plan names in `upgrade` (a cluster restore while an upgrade is unfinished; the restore ends it). Required then, and checked against the plan.' }
         acknowledgeDataLoss: { type: boolean, description: 'Required for an instance and a cluster: what was written after the last archived segment (an instance) or after the point (a cluster) is lost.' }
         acknowledgeDowntime: { type: boolean }
         acknowledgeLedger: { type: boolean }
@@ -20634,6 +20635,14 @@ components:
           required: [sequences]
           properties:
             sequences: { type: boolean }
+        upgrade:
+          type: object
+          description: 'Set for a cluster restore while an upgrade of the cluster (phase 19) is unfinished: the restore ends it, the state of the cluster is none in the restored system database, and `confirm.upgrade` must be this `name`.'
+          required: [name, state]
+          properties:
+            name: { type: string, description: 'The id of the upgrade: the id of its newest task, or its target version when none is known.' }
+            target: { type: string }
+            state: { type: string, enum: [none, mixed] }
         notRestored: { type: array, items: { type: string } }
         notes: { type: array, items: { type: string } }
         confirmations: { type: array, items: { type: string } }

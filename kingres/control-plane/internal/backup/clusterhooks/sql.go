@@ -162,6 +162,9 @@ type OwnTask struct {
 // ReconcileResult is what Reconcile changed.
 type ReconcileResult struct {
 	TasksEnded, SchedulesMoved int64
+	// UpgradeCleared is true when the state of an upgrade of the cluster (phase 19) was mixed and is none now (design 24): the restored database is from before the upgrade, and
+	// whatever the unfinished run left is over.
+	UpgradeCleared bool
 	// OwnRecorded is true when the row of the restore's own task was written by this call.
 	OwnRecorded bool
 }
@@ -190,6 +193,12 @@ func Reconcile(ctx context.Context, db catalog.DB, in ReconcileInput) (Reconcile
 		return res, fmt.Errorf("ending the tasks of the restored system database: %w", err)
 	}
 	res.TasksEnded = tag.RowsAffected()
+	// the upgrade that the restore ends: the state of the cluster is none in the restored system database (it repeats: nothing changes when it is none already)
+	tag, err = db.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'none', target = NULL, started_at = NULL, pause_requested = false, start_audited_task = NULL, updated_at = now() WHERE state <> 'none'`)
+	if err != nil {
+		return res, fmt.Errorf("clearing the state of the upgrade: %w", err)
+	}
+	res.UpgradeCleared = tag.RowsAffected() > 0
 	if in.Own != nil {
 		// after the tasks of the past are ended, so that the exclusions of the system database do not refuse the row
 		if res.OwnRecorded, err = task.RecordRunning(ctx, db, in.Own.Task, in.Own.Lease, in.Own.LeaseFor); err != nil {

@@ -126,6 +126,11 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 	if err := c.QueryRow(ctx, `SELECT current_setting('server_version_num')::int / 10000`).Scan(&major); err == nil {
 		in.EngineMajor = major
 	}
+	if req.Kind == restoreplan.KindCluster {
+		if in.Upgrade, err = ReadUpgrade(ctx, c); err != nil {
+			return restoreplan.Plan{}, zero, err
+		}
+	}
 	in.ReservePercent = st.Restore.ScratchReservePercent
 	in.ReplayMBps = float64(st.Restore.AssumedReplayMegabytesPerSecond)
 	in.ReadMBps = readRate(chosen.LastProbe)
@@ -254,6 +259,8 @@ type RestoreConfirm struct {
 	// ClusterName and RestorePoint are those of a cluster restore.
 	ClusterName  string `json:"clusterName,omitempty"`
 	RestorePoint string `json:"restorePoint,omitempty"`
+	// Upgrade is the id of the unfinished upgrade that the plan names (a cluster restore while an upgrade of the cluster is unfinished).
+	Upgrade string `json:"upgrade,omitempty"`
 }
 
 // RestoreRequest is the body of startRestore.
@@ -287,6 +294,9 @@ func (s *Service) checkClusterConfirm(req RestoreRequest, plan restoreplan.Plan)
 	}
 	if plan.Point == nil || c.RestorePoint != *plan.Point {
 		return &ValidationError{"confirm.restorePoint", "type the name of the restore point that the plan names"}
+	}
+	if plan.Upgrade != nil && c.Upgrade != plan.Upgrade.Name {
+		return &ValidationError{"confirm.upgrade", "an upgrade of the cluster is unfinished and the restore ends it: type its id, " + plan.Upgrade.Name}
 	}
 	for field, ok := range map[string]bool{"acknowledgeDataLoss": req.AcknowledgeDataLoss, "acknowledgeDowntime": req.AcknowledgeDowntime, "acknowledgeLedger": req.AcknowledgeLedger,
 		"acknowledgeSequences": req.AcknowledgeSequences, "acknowledgeStandbys": req.AcknowledgeStandbys} {

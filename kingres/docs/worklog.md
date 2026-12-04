@@ -8,6 +8,25 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-05 (branch p22-impl): the WAL allowance composes, the join and the pages count it, the restore of a cluster ends an unfinished upgrade, the console
+
+### What was done
+
+- **One place for the terms of the WAL allowance.** `walcheck.SumAllowances(terms ...AllowanceFunc)` adds the terms and ignores nil ones; `ops.SumWalAllowances(terms ...func(ctx) AllowanceFunc)` reads each term at the time of the check and sums them. `kingresd` sets `opsSvc.WalAllowance = ops.SumWalAllowances(bkp.walAllowance)` in `cmd/kingresd/main.go` (the line has a comment). **Where phase 24's term joins:** the same call, as a second argument (`ops.SumWalAllowances(bkp.walAllowance, liveTransferTerm)`), and nothing else sets `WalAllowance`. The readers are all behind `Ops.WalAllowanceFunc(ctx)`: the plan of a WAL move (`planWalMove`), the WAL disk alert (`walDiskProbe`), the Configuration push warning (`pgconfig.Leader.WalAllowance`, set in `config_wiring.go`) and the join (`membership.Manager.WalAllowance`). If phase 24 also defines `walcheck.SumAllowances` with this signature, take one definition when the phases land (both are the same function).
+- **Where the allowance is counted now:** the warning of a push of `max_wal_size` or `wal_keep_size` (it said "never a refusal" and still does; the figure includes the allowance); the alert `diskSpaceLow` for purpose `wal` (the page of the formula in the sense of design 17 is this alert and the plan of the WAL move); the size check of the WAL root at a server join: the leader sends `walAllowanceBytes` in the create call (`wire.CreateInstanceRequest`, omitted when none) and the joining server checks `cluster.SetupWalNeedWith`. The check of the form of the join before the cluster exists cannot know it, and at the setup backup is off.
+- **Design 24, items a and c.** The plan of a cluster restore carries `upgrade` (`name`, `target`, `state`) while an upgrade is unfinished (the state is mixed, or a `cluster.upgrade` task is pending, running or paused; the name is the id of the newest task, else the target); the confirmations and the notes say so; `confirm.upgrade` must equal the name (400 on a missing or wrong id); `kingres-cli backup restore cluster --confirm-upgrade`; the console shows the notice and asks for the id. `clusterhooks.Reconcile` sets `cluster_upgrade_state` to none in the restored system database (after the tasks of the past are ended, before the schedules move; `ReconcileResult.UpgradeCleared`). Contract 0.42.0 gets two additive members (`RestorePlan.upgrade`, `confirm.upgrade`).
+- **Console.** The switch-on dialog says what the device needs for the backlog (from the setting); the restore dialog of a cluster; the mock has `setBackupWalTooSmall`, `setBackupUpgrade` and answers 409 `wal_device_too_small` with the sizes.
+
+### What is not built
+
+- The check of the form of the join before the cluster exists; the update of an existing device alert text with the part of backup. The database test of `ReadUpgrade` (the SQL reads two rows) and of the clearing (the fake only checks the statement and its order).
+
+### How it was verified
+
+- Windows host: `go build`, `go vet`, `gofmt` clean; `go test` of walcheck, pgconfig, cluster, membership (one Windows temp-directory flake of `TestAFormerLeaderThatStillHoldsTheKeySendsNothing` passed on the second run), ops, wire, backup/..., cli, httpapi, contract, cmd/kingresd: ok. New: SumAllowances, the push warning with an allowance, SetupWalNeedWith, the plan with an upgrade, the confirmation, UpgradeInfoOf, Reconcile's statement order. `check-contract.mjs` holds. Console: vue-tsc, eslint and prettier clean; the two new console tests and the backup tests pass. No Docker, WSL or PostgreSQL.
+
+---
+
 ## 2026-12-04 (branch p22-impl): phase 22 merged with kingres-18 (phases 19, 16, 21, 20), the WAL allowance of backup, the mixed state of an upgrade
 
 ### What was done

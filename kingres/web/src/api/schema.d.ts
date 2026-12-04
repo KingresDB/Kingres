@@ -14440,6 +14440,8 @@ export interface components {
                 lastArchivedTime?: string;
                 clusterName?: string;
                 restorePoint?: string;
+                /** @description The id of the unfinished upgrade of the cluster that the plan names in `upgrade` (a cluster restore while an upgrade is unfinished; the restore ends it). Required then, and checked against the plan. */
+                upgrade?: string;
             };
             /** @description Required for an instance and a cluster: what was written after the last archived segment (an instance) or after the point (a cluster) is lost. */
             acknowledgeDataLoss?: boolean;
@@ -14535,6 +14537,14 @@ export interface components {
             };
             reissues: {
                 sequences: boolean;
+            };
+            /** @description Set for a cluster restore while an upgrade of the cluster (phase 19) is unfinished: the restore ends it, the state of the cluster is none in the restored system database, and `confirm.upgrade` must be this `name`. */
+            upgrade?: {
+                /** @description The id of the upgrade: the id of its newest task, or its target version when none is known. */
+                name: string;
+                target?: string;
+                /** @enum {string} */
+                state: "none" | "mixed";
             };
             notRestored?: string[];
             notes?: string[];

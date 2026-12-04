@@ -8,13 +8,22 @@ import { computed, reactive, ref } from 'vue'
 import FormField from '@/components/FormField.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useBackupRepositories, useServers } from '@/api/queries'
+import { keys, useBackupRepositories, useBackupSettings, useServers } from '@/api/queries'
 import type { components } from '@/api/schema'
 
 type Policy = components['schemas']['BackupWalDevicePolicy']
 const emit = defineEmits<{ close: [] }>()
 const repositories = useBackupRepositories()
 const servers = useServers()
+const backupSettings = useBackupSettings()
+// the allowance of the archive backlog in the size of the WAL device (setting archive.walAllowanceSegments, segments of 16 MiB for each instance)
+const allowanceSegments = computed(
+  () => backupSettings.data.value?.archive?.walAllowanceSegments ?? 64,
+)
+const allowanceText = computed(() => {
+  const mib = allowanceSegments.value * 16
+  return mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
+})
 
 const INTERVALS = [
   { minutes: 5, text: 'every 5 minutes' },
@@ -155,6 +164,12 @@ function body() {
             Leave a server alone if its WAL is not on the shared device. For a server whose WAL is,
             a repository outage fills the device for every instance on it: choose a level at which
             the archive is abandoned automatically, or acknowledge the risk.
+          </p>
+          <p class="muted" data-testid="enable-wal-allowance">
+            The device must also have room for the archive backlog: {{ allowanceSegments }} segments
+            ({{ allowanceText }}) for each instance on it, added to the size that the WAL device is
+            checked against. A device without that room refuses the switch-on and the answer gives
+            the sizes. The allowance is the setting <code>archive.walAllowanceSegments</code>.
           </p>
           <div v-for="id in serverIds" :key="id" class="row">
             <span class="mono">{{ id }}</span>

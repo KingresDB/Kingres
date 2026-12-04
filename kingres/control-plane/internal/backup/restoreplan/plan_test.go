@@ -402,3 +402,32 @@ func TestATimeOrLatestTargetStartsFromABackupOnThePathToTheNewestTimeline(t *tes
 		t.Errorf("without the history file: %v", err)
 	}
 }
+
+// A cluster restore while an upgrade of the cluster is unfinished names it in the plan, in the list of confirmations and in the notes; without one the plan has none.
+func TestAClusterRestoreNamesTheUnfinishedUpgrade(t *testing.T) {
+	f := newFixture(t)
+	f.wal(t, 1, 1, 12)
+	p := int64(7)
+	in := f.inputs(Request{Kind: KindCluster, Target: Target{Type: TargetRestorePoint, RestorePointID: &p}}, backup("full-b", "", 1, 5, 6, now.Add(-5*time.Hour)))
+	in.Point = point("rp-1", 8, 1, true)
+	in.LiveGroups = []int{0}
+	plan, err := Build(context.Background(), in)
+	if err != nil || plan.Upgrade != nil {
+		t.Fatalf("no upgrade: %v %+v", err, plan.Upgrade)
+	}
+	in.Upgrade = &UpgradeInfo{Name: "41", Target: "0.3.1", State: "mixed"}
+	plan, err = Build(context.Background(), in)
+	if err != nil || plan.Upgrade == nil || plan.Upgrade.Name != "41" {
+		t.Fatalf("%v %+v", err, plan.Upgrade)
+	}
+	var conf, note bool
+	for _, c := range plan.Confirmations {
+		conf = conf || strings.HasPrefix(c, "confirm.upgrade")
+	}
+	for _, n := range plan.Notes {
+		note = note || strings.Contains(n, "unfinished (id 41")
+	}
+	if !conf || !note {
+		t.Fatalf("%v %v", plan.Confirmations, plan.Notes)
+	}
+}
