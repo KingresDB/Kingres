@@ -46,7 +46,7 @@ In the console: Settings, "Outgoing transfers", "Start a push".
 | Abandon | In the order that keeps the groups safe: the target is stopped from reconnecting, the role is made `NOLOGIN` and its sessions end, every slot of the transfer (the main slot and the tablesync slots of the recorded subscriptions) is dropped, the subscriptions on the target are detached and dropped, then the publications and the role. The tables on the target are kept unless `--remove-target-tables` is given, and then only a table whose comment is exactly this transfer's marker is dropped | built, tested with fakes |
 | Recover | After a crash or a change of leader, compares the record with the servers: an object made before the crash is adopted, one that is gone is reported and not made again | built, tested with fakes |
 
-**Not built:** the structure of the tables on the target (it comes from the normaliser of the database import and is not connected, so `Prepare` stops before it touches the target), the real reads and writes of the groups and of the target, the tasks and the keeper that call the steps, the alerts, the sequences, and the freeze of the writers (you stop them; the cutover only checks and reports).
+**Not built:** the structure of the tables on the target (it comes from the normaliser of the database import and is not connected, so `Prepare` stops before it touches the target), the real reads and writes of the groups and of the target, the tasks and the keeper that call the steps (the alerts below are decided and tested, but nothing reads the servers to raise them yet), the sequences, and the freeze of the writers (you stop them; the cutover only checks and reports).
 
 ## Abandoning
 
@@ -55,6 +55,10 @@ kingres-cli live-transfer abandon ID [--remove-target-tables] [--drop-untracked-
 ```
 
 A slot whose name has the form of a tablesync slot but that no record of this transfer claims is **listed and never dropped on a guess**; name it with `--drop-untracked-slots` if you know it is yours. A slot that cannot be dropped keeps the role and the publications in place and is tried again; the transfer ends only when no slot and no subscription is left.
+
+## Alerts
+
+The contract and the console know eight alerts of the push: `liveTransferBehind` (lag over `lagWarnSeconds`, critical at ten times), `liveTransferSlotBehind` (a slot holds half of `maxRetainedWalBytes`, critical at the whole, when the keeper drops it), `liveTransferBroken`, `liveTransferWaiting` (the target did not connect within half of `maxIdleSlotMinutes`), `liveTransferCleanupLeft` (an object is still left after three passes of the janitor), `liveTransferExpiring` (80 percent of the life of the transfer role; critical when it has expired), `liveTransferUnusedLogin` (a target connection unused for 30 days) and `liveTransferSecretUnsealed` (a server without a passphrase file). Their subject is `transfer:<id>` (with `group:<n>` for one group). **Not built:** the keeper pass that reads the servers and calls the decision; the rules themselves and the opening and closing of the alerts are written and tested over fakes.
 
 ## Limits
 

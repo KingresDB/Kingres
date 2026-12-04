@@ -6,6 +6,28 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-04: phase 24, increment 17: the alerts of the outgoing push (contract, decision, console labels)
+
+### What was done
+
+- **Contract 0.44.0 (placeholder)**: eight new `AlertKind` members of the outgoing push (`liveTransferBehind`, `liveTransferSlotBehind`, `liveTransferBroken`, `liveTransferWaiting`, `liveTransferCleanupLeft`, `liveTransferExpiring`, `liveTransferUnusedLogin`, `liveTransferSecretUnsealed`), described in the `AlertKind` and `AlertSubject` text (subject `transfer:<id>`, read as the `aspect`, with `group:<n>`; `connection:<id>` for an unused login), the revision history of `api/README.md`, and the token list of `check-contract.mjs`. The Go and TypeScript generated files were generated again. No new operation, so the CLI needs no new command (it prints an alert kind as sent).
+- `internal/livetransfer/alerts.go`: the decisions of design section 18 as one pure function (`EvaluateAlerts` of a snapshot: lag at one and ten times `lagWarnSeconds`, retention at half and at the whole `maxRetainedWalBytes` through `CheckRetention`, broken, waiting longer than half of `maxIdleSlotMinutes`, janitor left after three passes, 80 percent of the life, unused login after 30 days, unsealed server) and `Reconcile` over an `AlertSink` (the shape that the keeper of phase 20 uses): it opens what the conditions say and closes only the open alerts of its own kinds that they no longer say; a failed read of the open alerts clears nothing.
+- Console: labels for the eight kinds in `web/src/lib/status.ts` and the count test (68 to 76); titles in the monitor.
+- Guide: a section "Alerts" in `docs/guide/live-transfer.md`, with what is not built marked.
+
+### How it was verified
+
+- `go vet`, `gofmt`, `go test` of `monitor`, `livetransfer`, `httpapi`, `contract` and `cli` (nine new unit tests in `alerts_test.go`); `check-contract.mjs` (211 paths, 267 operations); `vue-tsc --noEmit`; `vitest` of the label, contract and ledger-count tests (34 tests).
+
+### Still open
+
+- The keeper pass that reads the slots, the lag, the janitor and the servers and calls the decision, and the metrics of section 18 (they need the real reads of the groups). The alert kinds `clusterSlotMissing`, `slotHeadroomLow`, `foreignSlotRetainsWal`, `transferSlotUntracked`, `liveTransferStructureChanged` and `liveTransferConnectionHint` of the design are not in the contract yet: they belong with the keeper and the incoming side.
+
+### Core patches
+
+- None.
+
+---
 ## 2026-12-04: phase 24, merge of kingres-18 (phases 19, 16, 21, 20) and increment 16: the WAL allowance of the push
 
 ### What was done
