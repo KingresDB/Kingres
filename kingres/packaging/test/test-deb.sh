@@ -85,7 +85,7 @@ if [ "${no_other}" -eq 0 ]; then
     if [ -z "${other_major}" ] || [ "${other_major}" = "${major}" ]; then echo "test-deb.sh: --other-deb must be a package of another major than ${major}" >&2; exit 2; fi
 fi
 
-name=kingres-deb-test
+name="${KINGRES_DEB_TEST_NAME:-kingres-deb-test}"
 image="${KINGRES_TEST_IMAGE:-kingres-systemd-test}"
 tmp="$(mktemp -d)"
 x() { docker exec "${name}" "$@"; }
