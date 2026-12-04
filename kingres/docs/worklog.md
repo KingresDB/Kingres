@@ -38,6 +38,18 @@ in [dev/documentation.md](dev/documentation.md).
 - `Unavailable()` is `availability.unavailable` (`cmd/kingresd/reachable.go`): the socket is probed first and TCP only when the socket answered, and the answer is kept for 1.5 s, so the GET /leader of the peers does not make a connection with an authentication each time. Tests with fakes of both routes: the socket answers and TCP is refused gives unavailable (the real closure, not only the helper); TCP is not probed after a failed socket; five calls inside the time to live make one probe of each route.
 - The evidence of a failed run (`--evidence`) holds the data directories' files of the test cluster (settings, service passwords, certificates, keys): it is private and not to be shared; said in the help of `run-walmove-docker.sh`.
 
+**Second review of the change (host tests, a unit-test run in WSL; no Docker loop).**
+
+- Windows: a refused connection is `WSAECONNREFUSED` (10061), not the `Errno` that `syscall.ECONNREFUSED` names, so `lacksTCPListener` never saw a refusal on a Windows host and four tests failed there. `isConnRefused` (`listen_refused.go`, with `listen_refused_windows.go` that also matches 10061) replaces the direct comparison; the seven tests of the change pass on the Windows host.
+- What happens to an instance that stays without its address and is stopped after the third try. Traced in the code; the instance is tried again by every path that starts an instance by itself, none was left that stays down for good, so no new retry was added:
+  - the lease manager (`startPrimary`): a failed start puts the markers back and the next round tries again, for ever (the log line `starting the primary after the lease was won` at ERROR, with the reason);
+  - the start of `kingresd` (`Resume`): the error ends `kingresd`, `Restart=always` with `RestartSec=3s` starts it again, so a try about every 18 s (three tries); an instance that is already running at that moment is adopted and not checked, so a healthy primary is never stopped by a restart of the service;
+  - the standby agent: every round of its reconcile loop starts a standby that is down (`standby: starting a standby instance`, WARN); a new standby takes another port;
+  - a start or restart that an operator asks for (console, kingres-cli, the restart of a configuration change): the task fails with the message, the instance stays stopped and answers `system_database_stopped`; it is started again by the operator when the port is free. That is how every failed start behaves, and it was not changed. A join fails in its create-instance step and the operator repeats it.
+  Not checked: whether a generic alert is raised for a stopped instance; the operator sees the log lines above and the failed task. While the standby agent retries, it holds its operation lock for the time of the tries.
+- The cached answer of `Unavailable()` is dropped when the system DSN changes (a promotion of the map group moves it); test added.
+- `cmd/kingresd` under `-race` reported a data race in the test helper `flakyStore` (`engine_loop_test.go`: the claims of the engine loop come from several goroutines and `failures` was not locked); a mutex in the helper fixes it. It is test code and has nothing to do with this change.
+
 **How it was verified.**
 
 | Run | Binaries | Runs | Failures |

@@ -108,3 +108,21 @@ func TestAvailabilityProbesTCPOnlyAfterTheSocketAndCachesTheAnswer(t *testing.T)
 		t.Fatalf("after the time to live the probes run again: %d %d", s2, c2)
 	}
 }
+
+// A promotion of the map group moves the system DSN: the kept answer is about the old route and is dropped.
+func TestAvailabilityDropsTheCachedAnswerWhenTheSystemDSNChanges(t *testing.T) {
+	var s, c int
+	dsn := "host=a"
+	a := fakeAvailability(nil, nil, &s, &c)
+	a.dsn = func() string { return dsn }
+	a.unavailable()
+	a.unavailable()
+	if s != 1 {
+		t.Fatalf("the second call must use the kept answer: %d probes", s)
+	}
+	dsn = "host=b"
+	a.unavailable()
+	if s != 2 || c != 2 {
+		t.Fatalf("a new DSN must be probed at once: %d socket, %d tcp probes", s, c)
+	}
+}

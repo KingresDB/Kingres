@@ -49,26 +49,27 @@ func catalogRouteProbe(dsn func() string) func(context.Context) error {
 	}
 }
 
-// probeCache keeps the answer of f for ttl; callers that come while it is computed wait for it and share it.
+// probeCache keeps the answer of f for ttl, or until the key changes (the system DSN: a promotion of the map group moves it); callers that come while it is computed wait for it and share it.
 type probeCache struct {
 	mu  sync.Mutex
 	at  time.Time
 	val bool
+	key string
 	ttl time.Duration
 	now func() time.Time
 }
 
-func (c *probeCache) get(f func() bool) bool {
+func (c *probeCache) get(key string, f func() bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now
 	if c.now != nil {
 		now = c.now
 	}
-	if !c.at.IsZero() && now().Sub(c.at) < c.ttl {
+	if !c.at.IsZero() && c.key == key && now().Sub(c.at) < c.ttl {
 		return c.val
 	}
-	c.val = f()
+	c.val, c.key = f(), key
 	c.at = now()
 	return c.val
 }
@@ -80,7 +81,9 @@ type availability struct {
 	running func(ctx context.Context) (bool, error)
 	// socket and tcp are the two routes; tcp is probed only when socket answered.
 	socket, tcp func(ctx context.Context) error
-	cache       probeCache
+	// dsn is the system DSN, the key of the cache.
+	dsn   func() string
+	cache probeCache
 }
 
 func newAvailability(d internalDeps) *availability {
@@ -99,6 +102,7 @@ func newAvailability(d internalDeps) *availability {
 			return c.Close(context.WithoutCancel(ctx))
 		},
 		tcp:   catalogRouteProbe(d.svc.SystemDSN),
+		dsn:   d.svc.SystemDSN,
 		cache: probeCache{ttl: probeTTL},
 	}
 }
@@ -114,5 +118,9 @@ func (a *availability) unavailable() bool {
 		return true
 	}
 	// Running but not accepting connections yet (starting, recovering), or not on every route: the catalog cannot be read.
-	return a.cache.get(func() bool { return anyProbeFails(ctx, a.socket, a.tcp) })
+	key := ""
+	if a.dsn != nil {
+		key = a.dsn()
+	}
+	return a.cache.get(key, func() bool { return anyProbeFails(ctx, a.socket, a.tcp) })
 }

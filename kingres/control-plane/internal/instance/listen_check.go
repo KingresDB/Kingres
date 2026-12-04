@@ -4,11 +4,9 @@
 package instance
 
 import (
-	"errors"
 	"net"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -54,7 +52,7 @@ func lacksTCPListener(listen string, port int) bool {
 			_ = c.Close()
 			continue
 		}
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if isConnRefused(err) {
 			return true
 		}
 	}
