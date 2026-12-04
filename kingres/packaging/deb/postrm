@@ -18,11 +18,15 @@ case "$1" in
         ;;
     purge)
         deb-systemd-helper purge 'kingres.service' >/dev/null || true
+        deb-systemd-helper purge 'kingres-upgrade.socket' >/dev/null || true
+        deb-systemd-helper unmask 'kingres-upgrade.socket' >/dev/null || true
         deb-systemd-helper unmask 'kingres.service' >/dev/null || true
         if [ -d /run/systemd/system ]; then
             systemctl --system daemon-reload >/dev/null || true
         fi
         rm -rf /var/lib/kingres
+        # the state of the upgrade helper (audit logs, added keys, records of requests)
+        rm -rf /var/lib/kingres-upgrade
         rm -f /etc/kingres/kingresd.json.dpkg-* /etc/kingres/kingresd.env.dpkg-*
         rmdir /etc/kingres 2>/dev/null || true
         if getent passwd kingres >/dev/null; then

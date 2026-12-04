@@ -67,7 +67,7 @@ func run(args []string, in io.Reader, out, errw io.Writer) int {
 		return 2
 	}
 	switch args[0] {
-	case "version":
+	case "version", "--version":
 		fmt.Fprintf(out, "kingres-upgrade-helper %s (%s)\n", version, packageManager)
 		return 0
 	case "serve":

@@ -133,6 +133,18 @@ mkdir -p "$(dirname "${unit}")"
 sed 's#^Documentation=file:///usr/share/doc/kingres/README.Debian$#Documentation=file:///usr/share/doc/kingres/README.rpm#' \
     "${deb}/kingres.service" >"${unit}"
 chmod 0644 "${unit}"
+# The upgrade helper (phase 19) and its two units, as in the Debian package (the units are the same files except for the README they name).  The helper is the
+# rpm build of it (build.sh made it with -X main.packageManager=rpm); a package without it leaves the console upgrade with nothing to install with.
+[ -x "${root}${prefix}/bin/kingres-upgrade-helper" ] || die "kingres-upgrade-helper is missing from the staged tree (kingres/verifier must build it)"
+[ "$("${root}${prefix}/bin/kingres-upgrade-helper" version | awk '{print $NF}')" = "(rpm)" ] || die "the staged kingres-upgrade-helper is not the build for rpm: build.sh must run with KINGRES_SKIP_SHLIBDEPS=1 (or KINGRES_PACKAGE_MANAGER=rpm)"
+grep -q "^ExecStart=/opt/kingres/bin/kingres-upgrade-helper serve$" "${deb}/kingres-upgrade@.service" || die "kingres-upgrade@.service does not start the helper from /opt/kingres/bin"
+grep -qx "SocketGroup=kingres" "${deb}/kingres-upgrade.socket" && grep -qx "SocketMode=0660" "${deb}/kingres-upgrade.socket" || die "kingres-upgrade.socket is not root:kingres 0660"
+for u in kingres-upgrade.socket kingres-upgrade@.service; do
+    sed 's#^Documentation=file:///usr/share/doc/kingres/README.Debian$#Documentation=file:///usr/share/doc/kingres/README.rpm#' \
+        "${deb}/${u}" >"${root}/usr/lib/systemd/system/${u}"
+    chmod 0644 "${root}/usr/lib/systemd/system/${u}"
+    grep -q "^Documentation=file:///usr/share/doc/kingres/README.rpm$" "${root}/usr/lib/systemd/system/${u}" || die "${u} does not name README.rpm"
+done
 grep -qx "Documentation=file:///usr/share/doc/kingres/README.rpm" "${unit}" || die "the Documentation line of the unit was not changed"
 [ "$(diff "${deb}/kingres.service" "${unit}" | grep -c '^[<>]')" -eq 2 ] || die "the unit differs from the Debian unit in more than the Documentation line"
 grep -qx "LimitCORE=0" "${unit}" || die "the unit lost LimitCORE=0"
@@ -141,7 +153,7 @@ install -D -m 0644 "${deb}/kingres-wal.conf" "${root}/usr/lib/tmpfiles.d/kingres
 install -D -m 0644 "${deb}/kingresd.json" "${root}/etc/kingres/kingresd.json"
 install -D -m 0600 "${deb}/kingresd.env" "${root}/etc/kingres/kingresd.env"
 install -D -m 0644 "${deb}/kingres.pam" "${root}/etc/pam.d/kingres"
-mkdir -p "${root}/var/lib/kingres"
+mkdir -p "${root}/var/lib/kingres" "${root}/var/lib/kingres/secrets"
 doc="${root}/usr/share/doc/kingres"
 # The Debian copyright file (machine-readable) says which licence covers which files; it
 # lists README.Debian among the AGPL files, so README.rpm is added next to it.
@@ -216,6 +228,7 @@ fi
 # ---- permissions and times ----------------------------------------------------
 find "${root}" -type d -exec chmod 0755 {} +
 chmod 0750 "${root}/var/lib/kingres"
+chmod 0700 "${root}/var/lib/kingres/secrets"
 find "${root}${prefix}" -type f -perm -u+x -exec chmod 0755 {} +
 find "${root}${prefix}" -type f ! -perm -u+x -exec chmod 0644 {} +
 find "${root}${prefix}/lib" -type f -name '*.so*' -exec chmod 0644 {} +

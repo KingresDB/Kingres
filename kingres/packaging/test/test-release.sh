@@ -219,7 +219,11 @@ cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<'JSON'
   "notes_url": "https://example.invalid/releases"
 }
 JSON
-for n in 0001_first 0002_second 0047_latest; do echo "-- migration" >"${repo}/kingres/control-plane/internal/sysdb/migrations/${n}.sql"; done
+# The highest migration of the fixture is the highest of the real tree, read from it, so that the schema version expected below follows the tree and cannot go stale.
+sysdb_latest="$(ls "${here}/../../control-plane/internal/sysdb/migrations" | sed -n 's/^\([0-9]\{4\}\)_.*/\1/p' | sort -n | tail -1)"
+[ -n "${sysdb_latest}" ] || { echo "test-release.sh: no migration found in kingres/control-plane/internal/sysdb/migrations" >&2; exit 2; }
+sysdb_expected=$((10#${sysdb_latest}))
+for n in 0001_first 0002_second "${sysdb_latest}_latest"; do echo "-- migration" >"${repo}/kingres/control-plane/internal/sysdb/migrations/${n}.sql"; done
 printf 'package internalapi\n\nconst Version = "1"\n' >"${repo}/kingres/control-plane/internal/internalapi/internalapi.go"
 printf 'package instance\n\nconst PreloadLibraries = "kingres_shard,kingres_ledger,pg_stat_statements"\n' >"${repo}/kingres/control-plane/internal/instance/render.go"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
@@ -629,7 +633,7 @@ check "no file named SHA256SUMS is written (it would collide with the sums of th
 check "the signed note exists" test -s "${out1}/kingres-SHA256SUMS.note"
 check "the output has the upgrade manifest, listed in the signed sums" bash -c "test -s '${out1}/kingres-upgrade-${version}.json' && grep -q ' kingres-upgrade-${version}.json\$' '${out1}/kingres-SHA256SUMS'"
 check "the manifest reads back against the sums" "${KINGRES_REL_TOOL}" manifest-verify --manifest "${out1}/kingres-upgrade-${version}.json" --sums "${out1}/kingres-SHA256SUMS"
-check "the manifest has the schema version (the highest migration), the internal version and the files of both majors" bash -c "grep -q '\"sysdb_version\": 47' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"internal_version\": \"1\"' '${out1}/kingres-upgrade-${version}.json' && grep -q 'kingres_${version}+pg19-1_amd64.deb' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"libssl3\"' '${out1}/kingres-upgrade-${version}.json'"
+check "the manifest has the schema version (the highest migration), the internal version and the files of both majors" bash -c "grep -q '\"sysdb_version\": ${sysdb_expected}' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"internal_version\": \"1\"' '${out1}/kingres-upgrade-${version}.json' && grep -q 'kingres_${version}+pg19-1_amd64.deb' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"libssl3\"' '${out1}/kingres-upgrade-${version}.json'"
 check "the manifest says the preload list does not change (no earlier release to compare with: the script warns)" bash -c "grep -q '\"preload_changes\": false' '${out1}/kingres-upgrade-${version}.json'"
 check "the verifier accepts the manifest as a file of the release" "${KINGRES_REL_VERIFY}" release verify --sums "${out1}/kingres-SHA256SUMS" --note "${out1}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out1}/kingres-upgrade-${version}.json"
 check "the shipped key directory of the commit passes keys-check with the key that signed" "${KINGRES_REL_TOOL}" keys-check --dir "${repo}/kingres/packaging/release-keys" --key-file "${keyfile}"
