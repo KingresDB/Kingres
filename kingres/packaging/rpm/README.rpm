@@ -130,14 +130,15 @@ Removing and removing everything
 --------------------------------
   sudo dnf remove kingres-pg18
 stops the service and the database and removes the program files.  The data
-(/var/lib/kingres), the service user and group stay, and so does a settings file
+(/var/lib/kingres), the state of the upgrade helper (/var/lib/kingres-upgrade), the
+service user and group stay, and so does a settings file
 that you changed (kept as kingresd.json.rpmsave or kingresd.env.rpmsave; a settings
 file that you did not change is removed with the package).  Installing the package
 again brings the same cluster back with the default settings: if you changed a settings file (a listen address, a port), copy the .rpmsave file back over the new default after the reinstall.
 
 RPM has no "purge".  To delete everything the node is, after the removal:
 
-  sudo rm -rf /var/lib/kingres /etc/kingres
+  sudo rm -rf /var/lib/kingres /var/lib/kingres-upgrade /etc/kingres
   sudo userdel kingres        # the group goes with it (the user and the group have no fixed id; see below)
   sudo systemctl daemon-reload
 
@@ -174,6 +175,22 @@ kingres-SHA256SUMS of the release and its signed note:
 
     kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
         --key <release key> --binary kingres-pg18-<version>-<revision>.el9.x86_64.rpm
+
+The upgrade helper
+------------------
+The upgrade of a cluster from the console (kingres-cli upgrade start) cannot run
+as the kingres user, so the package ships a small root program that installs a
+signed set of packages and nothing else: /opt/kingres/bin/kingres-upgrade-helper
+(root, 0755), started per request by the socket unit kingres-upgrade.socket
+(enabled and started by the package; kingres-upgrade@.service is its instance).
+The socket is /run/kingres-upgrade/helper.sock, root:kingres 0660: only the
+kingres service user can connect, and the helper checks the peer's uid again.
+It installs only packages whose SHA-256 is in a sums file signed by a release key
+in /opt/kingres/share/release-keys or added with "kingres-upgrade-helper keys".
+Its state is /var/lib/kingres-upgrade (an erase keeps it, like the data directory).  The units are never stopped or
+restarted by an upgrade of the package (the helper may be the process that runs it).
+"kingres-upgrade-helper version" shows the build.  Details: the README of
+kingres/verifier/cmd/kingres-upgrade-helper in the source tree.
 
 The service unit sets LimitCORE=0: kingresd can hold the ledger signing key in
 memory, and a core file would write it to disk.  Keep that line in any drop-in

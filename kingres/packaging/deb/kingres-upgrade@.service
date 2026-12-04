@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# DRAFT (phase 19, not installed by any package yet).  One instance per connection of
+# The service of the upgrade helper (phase 19; ADR 0036, 0038): one instance per connection of
 # kingres-upgrade.socket: the helper handles the one request and exits.
 #
 # Two rules that the maintainer scripts must keep (the container test for the upgrade
@@ -24,7 +24,7 @@
 # run the maintainer scripts of the package as root, so the file system cannot be made
 # read only here.  What can be taken away is taken away.  The capability set is the one
 # that dpkg and rpm need to unpack files with their owners and to run the scripts; it is
-# a draft and is fixed by the package tests on Debian 12 and 13, AlmaLinux 9 and 10 and
+# fixed by the package tests on Debian 12 and 13, AlmaLinux 9 and 10 and
 # Fedora 44 and 45 (a script that needs another capability fails in the test).
 
 [Unit]
