@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,7 +83,7 @@ func TestAnInterruptedStandbyCreationIsRemoved(t *testing.T) {
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
 			m, dir := halfMadeDir(t, setup)
-			removed, err := m.RemoveHalfMadeStandby(101)
+			removed, err := m.RemoveHalfMadeStandby(101, 1)
 			if err != nil || !removed {
 				t.Fatalf("RemoveHalfMadeStandby = %v, %v; want true, nil", removed, err)
 			}
@@ -96,7 +97,7 @@ func TestAnInterruptedStandbyCreationIsRemoved(t *testing.T) {
 // No directory is not an error and removes nothing.
 func TestAMissingStandbyDirectoryIsNothingToRemove(t *testing.T) {
 	m := newTestManager(t)
-	if removed, err := m.RemoveHalfMadeStandby(101); err != nil || removed {
+	if removed, err := m.RemoveHalfMadeStandby(101, 1); err != nil || removed {
 		t.Fatalf("= %v, %v; want false, nil", removed, err)
 	}
 }
@@ -166,7 +167,7 @@ func TestAnythingThatIsNotProvedHalfMadeIsKept(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, dir := halfMadeDir(t, setup)
 			before := listTree(t, dir)
-			removed, err := m.RemoveHalfMadeStandby(101)
+			removed, err := m.RemoveHalfMadeStandby(101, 1)
 			if removed || !errors.Is(err, ErrNotHalfMade) {
 				t.Fatalf("RemoveHalfMadeStandby = %v, %v; want false, ErrNotHalfMade", removed, err)
 			}
@@ -182,7 +183,7 @@ func TestAPrimaryDirectoryIsNeverRemovedAsAHalfMadeStandby(t *testing.T) {
 	m := newTestManager(t)
 	dir, _ := m.Dir(1)
 	writeFile(t, filepath.Join(dir, "pgdata", "PG_VERSION"), "18")
-	if removed, err := m.RemoveHalfMadeStandby(1); removed || !errors.Is(err, ErrNotHalfMade) {
+	if removed, err := m.RemoveHalfMadeStandby(1, 1); removed || !errors.Is(err, ErrNotHalfMade) {
 		t.Fatalf("= %v, %v; want false, ErrNotHalfMade", removed, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "pgdata", "PG_VERSION")); err != nil {
@@ -207,4 +208,43 @@ func listTree(t *testing.T, root string) string {
 		return nil
 	})
 	return out
+}
+
+// With no data directory the directory is removed only when it holds names that InitStandby writes; the first other entry keeps all of it.
+func TestADirectoryWithAnUnknownEntryIsKept(t *testing.T) {
+	for _, name := range []string{"notes.txt", "backup", "kingres-standby.json", "postgresql.conf"} {
+		t.Run(name, func(t *testing.T) {
+			m, dir := halfMadeDir(t, func(m *Manager, dir string) {
+				if err := m.MarkCopyUnfinished(101); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(dir, name), "x")
+			})
+			before := listTree(t, dir)
+			removed, err := m.RemoveHalfMadeStandby(101, 1)
+			if removed || !errors.Is(err, ErrNotHalfMade) || !strings.Contains(err.Error(), filepath.Join(dir, name)) {
+				t.Fatalf("= %v, %v; want false and ErrNotHalfMade naming %s", removed, err, filepath.Join(dir, name))
+			}
+			if listTree(t, dir) != before {
+				t.Fatal("the directory changed")
+			}
+		})
+	}
+}
+
+// Every name the creation writes before the data directory is allowed.
+func TestTheEntriesOfACreationAreAllowed(t *testing.T) {
+	m, dir := halfMadeDir(t, func(m *Manager, dir string) {
+		for _, f := range []string{MarkerName + ".tmp", RoleFileName, TrustFile, CopyUnfinishedMarker, NeverStartedMarker, ".pki-123"} {
+			writeFile(t, filepath.Join(dir, f), "")
+		}
+		if err := os.Mkdir(filepath.Join(dir, "run"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, RoleFileName), `{"group":1,"role":"standby","origin":"copy"}`)
+	})
+	if removed, err := m.RemoveHalfMadeStandby(101, 1); err != nil || !removed {
+		t.Fatalf("= %v, %v", removed, err)
+	}
+	_ = dir
 }

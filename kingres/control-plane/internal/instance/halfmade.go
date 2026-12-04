@@ -11,15 +11,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
 
 // ErrNotHalfMade means that the directory of a standby id is not proved to be the leftover of a creation that was cut off, so it is neither removed nor reused
 // (fail closed): the caller reports it and an operator decides.
 var ErrNotHalfMade = errors.New("instance: the directory is not proved to be a half-made standby")
 
-// RemoveHalfMadeStandby removes the directory of standby id when it is proved to be what a creation of the standby (InitStandby) left behind when the process
+// RemoveHalfMadeStandby removes the directory of standby id (from is the instance whose WAL settings name the cluster and server of this one, the own instance of the server) when it is proved to be what a creation of the standby (InitStandby) left behind when the process
 // ended in the middle of it, before the instance had a valid marker. Exists does not see such a directory, so nothing else removes it and InitStandby refuses
 // it with ErrExists on every try. It returns false and no error when there is no directory. It never touches a directory that has a valid marker (an
 // instance of ours: its removal is Remove, under the proof of the caller), and it refuses (ErrNotHalfMade) unless all of this holds:
@@ -27,13 +25,14 @@ var ErrNotHalfMade = errors.New("instance: the directory is not proved to be a h
 //   - the marker is absent, or is a regular file that is not a marker at all (a cut-off write): one that parses as a marker, of any node, is a real one;
 //   - there is no postmaster.pid in the data directory, which is not a link (a stale file is refused as well: it says an instance lived there);
 //   - the role file is absent, or valid and says standby;
+//   - with no data directory the directory holds only names that InitStandby writes (unknownEntry), so that nothing else is deleted with it;
 //   - and the data is a copy of ours that no registration can need: there is no data directory yet, or the mark of an unfinished copy is there (written
 //     before the first byte of the copy), or the role file says standby and standby.signal is there (a standby whose removal was cut off).
 //
 // A leftover WAL directory of the standby below the WAL root is removed after it, under its own proofs (removeLeftoverStandbyWal); when those fail the error names the path.
 //
 // The caller holds the lock of the lifecycle and has checked that the standby has no complete record of its own.
-func (m *Manager) RemoveHalfMadeStandby(id int) (bool, error) {
+func (m *Manager) RemoveHalfMadeStandby(id, from int) (bool, error) {
 	dir, err := m.Dir(id)
 	if err != nil {
 		return false, err
@@ -43,7 +42,7 @@ func (m *Manager) RemoveHalfMadeStandby(id int) (bool, error) {
 	}
 	st, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, m.removeLeftoverStandbyWal(id) // the end of the process after the WAL directory was made and before the instance directory
+		return false, m.removeLeftoverStandbyWal(id, from) // the end of the process after the WAL directory was made and before the instance directory
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrNotHalfMade, err)
@@ -83,7 +82,7 @@ func (m *Manager) RemoveHalfMadeStandby(id int) (bool, error) {
 		if _, err := os.Lstat(filepath.Join(data, "postmaster.pid")); !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("%w: %s has or may have had a running instance", ErrNotHalfMade, dir)
 		}
-		if tgt, err := os.Readlink(filepath.Join(data, "pg_wal")); err == nil && m.WalRootDir() != "" && filepath.Clean(tgt) != filepath.Join(m.walDirOf(id), "pg_wal") {
+		if tgt, err := os.Readlink(filepath.Join(data, "pg_wal")); err == nil && m.linkTarget(filepath.Join(data, "pg_wal"), tgt) != m.absPath(filepath.Join(m.walDirOf(id), "pg_wal")) {
 			return false, fmt.Errorf("%w: pg_wal of %s is a link to %s, not to the WAL directory of this standby", ErrNotHalfMade, dir, tgt)
 		}
 	}
@@ -100,13 +99,75 @@ func (m *Manager) RemoveHalfMadeStandby(id int) (bool, error) {
 			return false, fmt.Errorf("%w: %s holds data that is not marked as an unfinished copy and is not proved to be a standby", ErrNotHalfMade, dir)
 		}
 	}
+	if !hasData {
+		if name, err := m.unknownEntry(dir); err != nil {
+			return false, fmt.Errorf("%w: reading %s: %w", ErrNotHalfMade, dir, err)
+		} else if name != "" {
+			return false, fmt.Errorf("%w: %s holds the entry %s, which a creation of a standby does not write", ErrNotHalfMade, dir, filepath.Join(dir, name))
+		}
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return false, fmt.Errorf("instance: removing %s: %w", dir, err)
 	}
 	if sock, err := m.SocketDir(id); err == nil && m.sockBase != "" {
 		_ = os.RemoveAll(sock)
 	}
-	return true, m.removeLeftoverStandbyWal(id)
+	return true, m.removeLeftoverStandbyWal(id, from)
+}
+
+// creationEntries are the names InitStandby writes into the directory of a standby before the data directory exists: the marker (and the temporary file of its
+// atomic write), the role file, the trust file, the mark of an unfinished copy, the mark of an instance that never ran, the temporary files of pki.WriteFile, and
+// the socket directory when it lies in the instance directory ("run"). Anything else in a directory without data is not ours to delete.
+func creationEntries(name string) bool {
+	switch name {
+	case MarkerName, MarkerName + ".tmp", RoleFileName, TrustFile, TrustFile + ".tmp", CopyUnfinishedMarker, NeverStartedMarker, NeverStartedMarker + ".tmp", "run":
+		return true
+	}
+	return strings.HasPrefix(name, ".pki-")
+}
+
+// unknownEntry returns the first entry of dir that creationEntries does not know ("" when there is none).
+func (m *Manager) unknownEntry(dir string) (string, error) {
+	ents, err := m.readDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range ents {
+		if !creationEntries(e.Name()) {
+			return e.Name(), nil
+		}
+	}
+	return "", nil
+}
+
+func (m *Manager) lstat(p string) (os.FileInfo, error) {
+	if m.fsLstat != nil {
+		return m.fsLstat(p)
+	}
+	return os.Lstat(p)
+}
+
+func (m *Manager) readDir(p string) ([]os.DirEntry, error) {
+	if m.fsReadDir != nil {
+		return m.fsReadDir(p)
+	}
+	return os.ReadDir(p)
+}
+
+// absPath is the cleaned absolute path of p (p itself when it cannot be made absolute).
+func (m *Manager) absPath(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return filepath.Clean(p)
+}
+
+// linkTarget is the cleaned absolute target of the link at path whose Readlink result is tgt: a relative target is read against the directory of the link.
+func (m *Manager) linkTarget(path, tgt string) string {
+	if !filepath.IsAbs(tgt) {
+		tgt = filepath.Join(filepath.Dir(path), tgt)
+	}
+	return m.absPath(tgt)
 }
 
 // removeLeftoverStandbyWal removes the directory of the WAL of standby id below the WAL root (<root>/<id>) that a creation which was cut off left behind
@@ -115,70 +176,75 @@ func (m *Manager) RemoveHalfMadeStandby(id int) (bool, error) {
 // only when all of this holds, and otherwise refuses with ErrNotHalfMade naming the path (the directory is left):
 //   - there is none: nothing to do;
 //   - it is a real directory, not a link, directly below the configured root (not a path that leaves it), and so is its pg_wal when it exists;
-//   - the root marker is readable and names a cluster, and the instance marker of the directory names this instance id and that cluster; a directory
-//     with no instance marker is removed only when it is empty;
-//   - no other instance directory of this server has a pg_wal that is a link into it, and no instance directory of id is left (a complete instance of id
-//     would have its pg_wal linked here).
-func (m *Manager) removeLeftoverStandbyWal(id int) error {
-	root := filepath.Clean(m.WalRootDir())
-	wdir := m.walDirOf(id)
+//   - the root of this server is proved the way the start of an instance proves it (checkRootMarker): the settings of instance from place its WAL below this
+//     root, and the root marker names exactly the WalCluster and WalServer of those settings; the instance marker of the directory names this instance id and
+//     that cluster; a directory with no instance marker is removed only when it is empty;
+//   - no instance directory of id is left (any error but "does not exist" refuses), the instance directories can be listed, and no other instance has a
+//     pg_wal that is a link into it (a relative target is read against its link; paths are compared cleaned and absolute).
+func (m *Manager) removeLeftoverStandbyWal(id, from int) error {
+	root := m.absPath(m.WalRootDir())
+	wdir := m.absPath(m.walDirOf(id))
 	refuse := func(format string, a ...any) error {
 		return fmt.Errorf("%w: the WAL directory %s of standby %d: %s", ErrNotHalfMade, wdir, id, fmt.Sprintf(format, a...))
 	}
-	st, err := os.Lstat(wdir)
+	st, err := m.lstat(wdir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if filepath.Dir(filepath.Clean(wdir)) != root {
+	if filepath.Dir(wdir) != root {
 		return refuse("it is not directly below the WAL root %s", root)
 	}
 	if !st.IsDir() {
 		return refuse("it is not a real directory (a link or a file)")
 	}
-	if pst, err := os.Lstat(filepath.Join(wdir, "pg_wal")); err == nil && !pst.IsDir() {
+	if pst, err := m.lstat(filepath.Join(wdir, "pg_wal")); err == nil && !pst.IsDir() {
 		return refuse("its pg_wal is not a real directory (a link or a file)")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return refuse("%v", err)
 	}
 	own, err := m.Dir(id)
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if _, err := os.Lstat(own); err == nil {
+	if _, err := m.lstat(own); err == nil {
 		return refuse("an instance directory %s exists", own)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return refuse("the instance directory %s cannot be examined: %v", own, err)
 	}
-	rb, err := os.ReadFile(filepath.Join(root, walcheck.RootMarker)) //nolint:gosec // fixed name below the WAL root
-	if err != nil {
-		return refuse("the root marker is not readable, so it is not proved to belong to this cluster")
+	s, err := m.Settings(from)
+	if err != nil || !s.WantsWal() || s.WalCluster == "" || s.WalServer == "" || m.absPath(s.WalRoot) != root {
+		return refuse("the settings of instance %d do not place the WAL below %s, so the root is not proved to be this server's", from, root)
 	}
-	rootCluster := ""
-	for _, f := range strings.Fields(string(rb)) {
-		if v, ok := strings.CutPrefix(f, "cluster="); ok {
-			rootCluster = v
-		}
-	}
-	if rootCluster == "" {
-		return refuse("the root marker names no cluster")
+	if err := m.checkRootMarker(s.WalCluster, s.WalServer); err != nil {
+		return refuse("%v", err)
 	}
 	cl, _, merr := instanceMarkerAt(wdir, id)
 	switch {
-	case merr == nil && cl != rootCluster:
+	case merr == nil && cl != s.WalCluster:
 		return refuse("its marker names another cluster")
 	case merr != nil && errors.Is(merr, os.ErrNotExist) && dirEmpty(wdir):
 		// an empty directory that a try made before its marker was written
 	case merr != nil:
 		return refuse("its marker is missing or does not name instance %d (%v) and it is not empty", id, merr)
 	}
-	ents, _ := os.ReadDir(m.root)
+	ents, err := m.readDir(m.root)
+	if err != nil {
+		return refuse("the instance directories cannot be listed, so no live instance is proved not to use it: %v", err)
+	}
 	for _, e := range ents {
 		if n, err := strconv.Atoi(e.Name()); err != nil || n == id {
 			continue
 		}
-		if tgt, err := os.Readlink(filepath.Join(m.root, e.Name(), "pgdata", "pg_wal")); err == nil {
-			if t := filepath.Clean(tgt); t == filepath.Join(wdir, "pg_wal") || t == wdir || strings.HasPrefix(t, wdir+string(filepath.Separator)) {
-				return refuse("the pg_wal of instance %s is a link into it", e.Name())
-			}
+		link := filepath.Join(m.root, e.Name(), "pgdata", "pg_wal")
+		tgt, err := os.Readlink(link)
+		if err != nil {
+			continue // not a link (or not there): it does not point here
+		}
+		if t := m.linkTarget(link, tgt); t == wdir || strings.HasPrefix(t, wdir+string(filepath.Separator)) {
+			return refuse("the pg_wal of instance %s is a link into it", e.Name())
 		}
 	}
 	if err := os.RemoveAll(wdir); err != nil {

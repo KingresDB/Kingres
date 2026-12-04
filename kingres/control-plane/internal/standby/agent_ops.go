@@ -647,9 +647,9 @@ func (a *Agent) removeHalfMade(id int) error {
 		return nil
 	}
 	if _, err := os.Lstat(filepath.Join(dir, metaFile)); err == nil || !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: the directory of the standby has a record file but no valid marker", ErrNotProvedStandby)
+		return fmt.Errorf("%w: the directory %s of the standby has a record file but no valid marker", ErrNotProvedStandby, dir)
 	}
-	removed, err := a.mgr().RemoveHalfMadeStandby(id)
+	removed, err := a.mgr().RemoveHalfMadeStandby(id, a.Svc.AccessSourceID())
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotProvedStandby, err)
 	}

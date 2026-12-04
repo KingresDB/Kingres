@@ -98,6 +98,9 @@ type Manager struct {
 	gate                func(id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
+	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
+	fsLstat   func(string) (os.FileInfo, error)
+	fsReadDir func(string) ([]os.DirEntry, error)
 	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
 	secrets      SecretResolver
 	ldapVerified func() bool
@@ -879,6 +882,9 @@ func (m *Manager) run(ctx context.Context, prog string, args ...string) (string,
 	// pg_ctl start leaves the postmaster running after it exits; do not wait
 	// for pipes the postmaster inherited.
 	cmd.WaitDelay = 5 * time.Second
+	if prog == "pg_basebackup" {
+		defer bindToParent(cmd)()
+	}
 	err := cmd.Run()
 	return strings.TrimSpace(buf.String()), err
 }
