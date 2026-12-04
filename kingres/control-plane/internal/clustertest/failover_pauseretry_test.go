@@ -99,10 +99,13 @@ func TestPausedFailoverIsRepeatedByTheLeaderUntilTheConnectionWorks(t *testing.T
 	t.Logf("+%s done, %s after the fault was lifted (no operator request)", time.Since(start).Round(time.Second), time.Since(healed).Round(time.Second))
 	audits := retryAudits(t, leader)
 	log := leader.LogTail(8000000)
-	logged := strings.Count(log, `"msg":"failover paused task: repeating the step"`)
+	logged := strings.Count(log, `"msg":"failover paused task: repeated the step"`)
 	t.Logf("repetition audit events: %d, log lines 'repeating the step': %d", len(audits), logged)
 	for _, a := range audits {
 		t.Logf("audit: %s", a)
+		if !strings.Contains(a, `"resourceType":"server"`) {
+			t.Errorf("the audit event does not have the resource type server: %s", a)
+		}
 	}
 	if len(audits) < 2 || len(audits) != logged {
 		t.Errorf("one autoFailover audit event per repetition expected: %d events, %d repetitions logged", len(audits), logged)
@@ -144,7 +147,7 @@ func TestOrdinaryFailoverPauseIsNotRepeated(t *testing.T) {
 	if a := retryAudits(t, leader); len(a) != 0 {
 		t.Fatalf("a repetition was audited for an ordinary pause: %v", a)
 	}
-	if n := strings.Count(leader.LogTail(8000000), `"msg":"failover paused task: repeating the step"`); n != 0 {
+	if n := strings.Count(leader.LogTail(8000000), `"msg":"failover paused task: repeated the step"`); n != 0 {
 		t.Fatalf("the loop logged %d repetitions of an ordinary pause", n)
 	}
 	leader.Heal()
@@ -155,8 +158,8 @@ func TestOrdinaryFailoverPauseIsNotRepeated(t *testing.T) {
 	foWaitTask(t, leader, id, 8*time.Minute, "done")
 }
 
-// Run 2 (about 40 minutes, the real bounds; set KINGRES_TEST_HAPAUSE_LONG=1): the fault is held until the repetitions end. The alert says so, the task stays
-// paused, and the repeated request of an operator finishes it once the fault is lifted.
+// Run 2 (about 40 minutes, the real bounds; set KINGRES_TEST_HAPAUSE_LONG=1): the fault is held until the repetitions end. The detail of the task and the alert say
+// so, the alert stays open while the task is paused, and the repeated request of an operator finishes the task once the fault is lifted.
 func TestPausedFailoverRepetitionsEndAndTheOperatorFinishesIt(t *testing.T) {
 	if os.Getenv("KINGRES_TEST_HAPAUSE_LONG") == "" {
 		t.Skip("set KINGRES_TEST_HAPAUSE_LONG=1: the run holds the fault for more than the 30 minutes of the bound")
@@ -171,16 +174,25 @@ func TestPausedFailoverRepetitionsEndAndTheOperatorFinishesIt(t *testing.T) {
 		}
 		return false
 	})
-	t.Logf("+%s the repetitions ended; %d audit events", time.Since(start).Round(time.Second), len(retryAudits(t, leader)))
-	for _, a := range retryAudits(t, leader) {
+	ended := time.Now()
+	audits := retryAudits(t, leader)
+	t.Logf("+%s the repetitions ended; %d audit events (%d repetitions)", time.Since(start).Round(time.Second), len(audits), len(audits)-1)
+	for _, a := range audits {
 		t.Logf("audit: %s", a)
+		if !strings.Contains(a, `"resourceType":"server"`) || !strings.Contains(a, fmt.Sprintf(`"resourceId":"%s"`, old.Host)) {
+			t.Errorf("the audit event does not name the server %s: %s", old.Host, a)
+		}
 	}
-	// The task may be running its last repetition: wait until it is paused again, then read the alert.
 	task := foWaitTask(t, leader, id, 10*time.Minute, "done", "failed", "paused")
 	if task["state"] != "paused" {
 		t.Fatalf("expected paused after the repetitions ended: %v", task)
 	}
-	t.Logf("detail after the end: %v", task["detail"])
+	d, _ := task["detail"].(string)
+	t.Logf("detail after the end: %v", d)
+	if !strings.HasPrefix(d, "[automatic repetitions ended]") {
+		t.Errorf("the detail of the task after the give-up lacks the prefix: %v", d)
+	}
+	// The alert says so and stays open for the next minutes while the task is paused (a few loop turns of 10 s each).
 	var msgs []string
 	until(t, 2*time.Minute, "the alert to say the repetitions ended", func() bool {
 		msgs = failoverBlockedAlerts(leader)
@@ -191,19 +203,37 @@ func TestPausedFailoverRepetitionsEndAndTheOperatorFinishesIt(t *testing.T) {
 		}
 		return false
 	})
-	t.Logf("alerts: %v", msgs)
-	// Hold a while longer: no further repetition may run now.
+	t.Logf("+%s after the give-up the alert is open: %v", time.Since(ended).Round(time.Second), msgs)
 	n := len(retryAudits(t, leader))
-	time.Sleep(90 * time.Second)
+	for time.Since(ended) < 4*time.Minute {
+		time.Sleep(15 * time.Second)
+		open := false
+		for _, m := range failoverBlockedAlerts(leader) {
+			if strings.Contains(m, "automatic repetitions ended") {
+				open = true
+			}
+		}
+		if !open {
+			t.Fatalf("the alert of the give-up was closed %s after it while the task is paused", time.Since(ended).Round(time.Second))
+		}
+		_, cur := leader.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+		if cur["state"] != "paused" {
+			t.Fatalf("the task left paused by itself after the give-up: %v", cur)
+		}
+	}
 	if m := len(retryAudits(t, leader)); m != n {
 		t.Errorf("a repetition ran after the end: %d -> %d", n, m)
 	}
+	t.Logf("+%s the alert is still open and the task still paused", time.Since(ended).Round(time.Second))
 	leader.Heal()
 	st, resp := leader.DoThroughRestart("POST", "/servers/"+old.Host+"/failover", map[string]any{"mode": "hard"}, nil)
 	if st != 202 && st != 200 {
 		t.Fatalf("the repeated request: %d %v", st, resp)
 	}
 	foWaitTask(t, leader, id, 12*time.Minute, "done")
+	t.Logf("+%s the operator's request finished the task", time.Since(start).Round(time.Second))
 	waitAlert(t, leader, "failoverBlocked", false, 2*time.Minute)
-	_ = failover.StepCatalog
+	if a := failoverBlockedAlerts(leader); len(a) != 0 {
+		t.Errorf("failoverBlocked is not cleared after the task is done: %v", a)
+	}
 }

@@ -5,6 +5,45 @@
 The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
+---
+## 2026-12-04 (branch ha-pause-retry): cluster proof of the repetition of a paused failover (ADR 0061)
+
+### What was done
+
+- A test-only fault point `promote:nodeconnect` (mode `connect`, set with `FailoverPoint` in the fault file of the leader, read only when `fault-dir` is set): `foCatalog.PromoteNode` answers with SQLSTATE `08006` "could not connect to node N", as the extension does when a node cannot be connected to. `RunPromoteNode` waits for it for `WaitBound` (2 minutes), the step hands the lease over and tries a second time (2 more minutes), then pauses with `promote_incomplete` and the prefix (the pause is reached about 5 minutes after the request).
+- Cluster tests in `internal/clustertest/failover_pauseretry_test.go` (three servers, processes on loopback, kingresd built with `-tags kingres_testhooks`): `TestPausedFailoverIsRepeatedByTheLeaderUntilTheConnectionWorks` (Run 1), `TestOrdinaryFailoverPauseIsNotRepeated` (control: a pause injected at the step, no prefix), `TestPausedFailoverRepetitionsEndAndTheOperatorFinishesIt` (Run 2, real bounds, only with `KINGRES_TEST_HAPAUSE_LONG=1`).
+- Run in WSL as user kingres, in `~/kw-hapause` (own GOCACHE, private `cp -a` copies of the installs `kw-rg21-int18/w/install` and `kw-rg21-int19/w/install`), ports 15000-15299, tests under `timeout`; the directory and its processes were removed afterwards.
+
+### How it was verified
+
+Before the review fixes (commit aeabb823c4 plus the fault point), PostgreSQL 18, Run 1: PASS in 630 s. Paused with the prefix at +5m28s; the leader made two repetitions on its own (audit events at +30 s and about +4m20 s after each pause); the fault was lifted during the second; the task was `done` 14 s later with no request of an operator; two `autoFailover` events and two log lines; `failoverBlocked` cleared. Defect found in that tree: the audit events had resource type `shardGroup`/`0` (the review fixed it).
+
+After the fixes (merge of `ha-pause-fix`, 99a4ff529e and 97563103f7), PostgreSQL 18 and 19:
+
+| Test | PG | Result | Time |
+|---|---|---|---|
+| Run 1 (two repetitions, fault lifted, ends done, no request, alert cleared, audit resource type `server`) | 18 | PASS | 630 s |
+| Run 1 again after a fix of the test's log text | 18 | PASS | 630 s |
+| Run 1 | 19 | PASS | 601 s |
+| Control: ordinary pause (injected) not repeated: stays paused 3 minutes, no prefix, no audit event, no log line; the operator's request finishes it | 18 | PASS | 266 s |
+| Run 2 (real bounds, fault held until the end) | 18 | PASS | 2583 s |
+
+Run 2: seven repetitions, each step run against the fault takes about 4 minutes, so the 30-minute window ended it after 7 repetitions in 33 min 1 s (the ADR says 8 at about 27.5 minutes for an instant step). One audit event with `retry: ended`; the detail of the task starts with `[automatic repetitions ended]`; the alert `failoverBlocked` says so and stayed open for the 4 minutes watched while the task stayed paused; no further repetition; after the fault was lifted, the operator's repeated request finished the task and the alert was cleared. The audit events name the server (`resourceType` `server`, `resourceId` the server).
+
+PostgreSQL tests of the fix, run in WSL with `KINGRES_PG_BIN` of the private PG 18 copy and a port range of their own: `TestConditionalResumeOnThePGStore` (7.7 s) and `TestPausedTasksReadsThePausedFailoversOnly` (8.9 s) pass, not skipped.
+
+### Decisions and deviations
+
+- No setting lowers the bounds, so Run 2 uses the real ones (about 43 minutes).
+- Not run: PostgreSQL 19 for Run 2 and the control.
+
+### Still open
+
+- None for the proof.
+
+### Core patches
+
+- None.
 
 ---
 ## 2026-12-04 (branch ha-pause-retry): a failover that paused for a connection is repeated by the leader (ADR 0061)
