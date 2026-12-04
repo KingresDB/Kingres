@@ -78,5 +78,9 @@ func (m *MemStore) backupExcludedLocked(t Task) error {
 	if code, other := BackupExclusion(t.Kind, t.Input, others); code != "" {
 		return &ExcludedError{Kind: t.Kind, Other: other}
 	}
+	// KX013 by the state of the cluster (migration 0091): a backup or a restore point is not taken while an upgrade has left the cluster mixed. The detail is the target.
+	if m.upgradeState == "mixed" && (t.Kind == "backup.run" || t.Kind == "backup.restorepoint") {
+		return &ExcludedError{Kind: t.Kind, Other: m.upgradeTarget}
+	}
 	return nil
 }

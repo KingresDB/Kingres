@@ -482,3 +482,37 @@ func TestARestoreAndABackupCannotBothStart(t *testing.T) {
 		t.Fatalf("a restore and a backup were both created (%d): %v", ok, errs)
 	}
 }
+
+// While the state of the cluster is mixed (migration 0048, phase 19) a backup and a restore point are refused by the trigger of migration 0091 with KX013 and the target
+// version as the detail; a restore of a cluster is not refused by the state; with the state none nothing is refused. (Written for the database; the mirror of the in-memory
+// store says the same in TestABackupIsRefusedWhileTheClusterIsMixed of internal/task.)
+func TestABackupIsRefusedByTheTriggerWhileTheClusterIsMixed(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	if _, err := e.sys.Exec(ctx, `UPDATE kingres_cp.cluster_upgrade_state SET state = 'mixed', target = '1.2.3', started_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"backup.run", "backup.restorepoint"} {
+		_, err := insertTask(ctx, e.sys, kind, task.Pending, kind, `{}`)
+		var pe *pgconn.PgError
+		if !errors.As(err, &pe) || pe.Code != "KX013" || pe.Detail != "1.2.3" {
+			t.Errorf("%s while mixed: %v", kind, err)
+		}
+	}
+	for i, kind := range []string{"backup.expire", "backup.restore.cluster"} {
+		if i == 1 {
+			if _, err := e.sys.Exec(ctx, `DELETE FROM kingres_cp.task WHERE kind = 'backup.expire'`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := insertTask(ctx, e.sys, kind, task.Pending, kind, `{}`); err != nil {
+			t.Errorf("%s while mixed: %v", kind, err)
+		}
+	}
+	if _, err := e.sys.Exec(ctx, `DELETE FROM kingres_cp.task; UPDATE kingres_cp.cluster_upgrade_state SET state = 'none', target = NULL, started_at = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := insertTask(ctx, e.sys, "backup.run", task.Pending, "x", `{}`); err != nil {
+		t.Errorf("a backup with the state none: %v", err)
+	}
+}

@@ -19,6 +19,10 @@
 --   KX015  a task of kind backup.restore.cluster, backup.restore.instance, backup.restore.rollback or backup.restore.cleanup is refused while any other task of this phase except
 --          backup.archive.abandon, backup.repository.probe, backup.repository.credentials and backup.catalog.rebuild, or of the kinds of KX013 except cluster.upgrade,
 --          is pending, running or paused (a restore of a cluster is the exit of a failed upgrade, so an unfinished cluster.upgrade does not refuse it).
+--   KX013 also, by the state of the cluster and not by a task: a backup.run or a backup.restorepoint is refused while kingres_cp.cluster_upgrade_state (migration 0048, phase 19) is
+--          mixed, whether or not a cluster.upgrade task exists (a failed run leaves the cluster mixed): a backup that straddles primaries restarted by the upgrade would end a
+--          chain in the middle of it. The detail is the target version, as in 0048, so that the problem is "the cluster is mixed after an upgrade to X". A restore of a cluster is
+--          not refused by the state: it is the documented exit.
 --   KX016  server.failover and replication.restorePreferredPrimaries are refused while a backup.restore.cluster or a backup.restore.rollback is pending or running, or a backup.restore.instance
 --          is pending or running whose group is one the failover concerns (the input of the failover names its groups; none named means every group). A failover of
 --          another group is never refused by an instance restore, and a failover is never refused for a backup, expire, verification or restore-point task.
@@ -30,6 +34,7 @@ CREATE FUNCTION kingres_cp.backup_task_exclusion() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
     other text;
+    tgt   text;
 BEGIN
     IF NEW.state NOT IN ('pending', 'running', 'paused') THEN
         RETURN NEW;
@@ -48,6 +53,13 @@ BEGIN
         IF FOUND THEN
             RAISE EXCEPTION 'a task of kind % cannot start while a task of kind % is unfinished', NEW.kind, other
                 USING ERRCODE = 'KX013', DETAIL = other;
+        END IF;
+        IF NEW.kind IN ('backup.run', 'backup.restorepoint') THEN
+            SELECT target INTO tgt FROM kingres_cp.cluster_upgrade_state WHERE state = 'mixed';
+            IF FOUND THEN
+                RAISE EXCEPTION 'a task of kind % cannot start while the cluster is mixed after an upgrade to %', NEW.kind, tgt
+                    USING ERRCODE = 'KX013', DETAIL = tgt;
+            END IF;
         END IF;
     ELSIF NEW.kind IN ('backup.restore.cluster', 'backup.restore.instance', 'backup.restore.rollback', 'backup.restore.cleanup') THEN
         PERFORM kingres_cp.lock_operations();

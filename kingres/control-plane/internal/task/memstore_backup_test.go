@@ -239,3 +239,29 @@ func TestARollbackIsRefusedBesideAnyOtherTaskButIsAloneInItsOwnKind(t *testing.T
 		t.Errorf("a rollback after the restore task was cancelled: %q", got)
 	}
 }
+
+// While an upgrade has left the cluster mixed (phase 19), a backup and a restore point are refused with the target version as the detail, as the trigger of migration 0091 does;
+// the restore of a cluster is the exit and is not refused by the state; with the state none nothing is refused.
+func TestABackupIsRefusedWhileTheClusterIsMixed(t *testing.T) {
+	st := NewMemStore()
+	st.SetUpgradeState("mixed", "1.2.3")
+	for _, kind := range []string{"backup.run", "backup.restorepoint"} {
+		_, err := st.Create(context.Background(), Task{Kind: kind, State: Pending, SubjectType: "cluster", SubjectID: kind, Input: json.RawMessage(`{}`)})
+		var x *ExcludedError
+		if !errors.As(err, &x) || x.Other != "1.2.3" {
+			t.Errorf("%s while mixed: %v", kind, err)
+		}
+	}
+	for _, kind := range []string{"backup.expire", "backup.restore.cluster"} {
+		st = NewMemStore()
+		st.SetUpgradeState("mixed", "1.2.3")
+		if _, err := st.Create(context.Background(), Task{Kind: kind, State: Pending, SubjectType: "cluster", SubjectID: kind, Input: json.RawMessage(`{}`)}); err != nil {
+			t.Errorf("%s while mixed: %v", kind, err)
+		}
+	}
+	st = NewMemStore()
+	st.SetUpgradeState("none", "")
+	if _, err := st.Create(context.Background(), Task{Kind: "backup.run", State: Pending, SubjectType: "cluster", SubjectID: "x", Input: json.RawMessage(`{}`)}); err != nil {
+		t.Errorf("a backup with the state none: %v", err)
+	}
+}
