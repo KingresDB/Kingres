@@ -128,7 +128,7 @@ hp_run_install_flow() {
     hp_expect "the first set again, now not newer, is refused" E_NOT_NEWER kingres install good "${gname}" rk-again001
     check "the audit log and the install log are root's and 0600" sh_ \
         'for f in audit.log install.log; do [ "$(stat -c %U:%a /var/lib/kingres-upgrade/$f)" = root:600 ] || { stat -c "%n %U:%a" /var/lib/kingres-upgrade/$f; exit 1; }; done'
-    check "the install log has the started line and the end line of the install" sh_ 'grep -c "\"op\":\"install\"" /var/lib/kingres-upgrade/install.log | grep -qE "^[2-9]"'
+    check "the install log has the started line and the end line of the install" sh_ 'grep -q "\"op\":\"install-start\"" /var/lib/kingres-upgrade/install.log && grep -q "\"op\":\"install\",\"request_key\":\"'"${rk}"'\"" /var/lib/kingres-upgrade/install.log'
     check "no helper process and no private copy are left" sh_ '! pgrep -f "[k]ingres-upgrade-helper serve" && [ -z "$(ls -A /var/lib/kingres-upgrade/incoming 2>/dev/null)" ]'
     wait_ready
 }
