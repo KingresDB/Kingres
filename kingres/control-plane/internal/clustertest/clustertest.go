@@ -163,7 +163,7 @@ func (n *Node) args() []string {
 	}
 	if !hasWatchdog() {
 		// kingres-watchdog is not built next to the binary under test (a development machine): without it a server refuses to start
-		args = append(args, "-allow-no-watchdog")
+		args = append(args, "-allow-no-watchdog", "true")
 	}
 	return append(args, n.Extra...)
 }
