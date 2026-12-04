@@ -65,6 +65,8 @@ type Service struct {
 	locks    map[string]*sync.Mutex
 	gapStart map[gapKey]time.Duration // (database, gap number) -> Mono at which the gap ended on this server
 	last     map[string]*sample       // database -> the latest reading of the keeper (alerts, metrics deltas)
+	// notReadySeen holds the primaries that a pass of the keeper found with their group not ready while the stored cluster state was ready (noteNodeGaps).
+	notReadySeen map[nodeKey]bool
 }
 
 // New returns a Service; it fills the defaults.
@@ -108,7 +110,7 @@ func New(cfg Config) *Service {
 			}
 		}
 	}
-	return &Service{cfg: cfg, log: cfg.Log, locks: map[string]*sync.Mutex{}, gapStart: map[gapKey]time.Duration{}, last: map[string]*sample{}}
+	return &Service{cfg: cfg, log: cfg.Log, locks: map[string]*sync.Mutex{}, gapStart: map[gapKey]time.Duration{}, last: map[string]*sample{}, notReadySeen: map[nodeKey]bool{}}
 }
 
 func (s *Service) now() time.Duration { return s.cfg.Clock.Mono() }

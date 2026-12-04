@@ -431,6 +431,65 @@ func (s *Service) notePrimaries(ctx context.Context, st DBState, rs []reading) D
 	return st
 }
 
+// nodeKey names one primary for one database.
+type nodeKey struct {
+	db   string
+	node int32
+}
+
+// noteNodeGaps finds the gaps that a node entered by itself. The extension marks the group of its instance not ready on an update or a downgrade of the
+// extension, a restore, a reset and a node that was added (the seams document, section 4, rule 9); it cannot tell the cluster, and only kingresd restores a
+// group. While the stored cluster state says ready, such a group would stay not ready for ever (statements fail at the node, which is the safe side, and the
+// alert says so), because the restore of tryRestore runs only for a cluster that is not ready. So a group that is not ready at a primary while the cluster is
+// ready is a gap of the cluster: it is entered as for a promotion that was not proved (stored not ready, pushed, acknowledged), counted from now (the node
+// marked the group before this pass, so Wt counted from here is stricter), and the keeper restores it with the same conditions as any other gap.
+//
+// A group is judged only when it was found not ready by two passes in a row, because the promotion of a group that was proved complete (markPromoted) clears the
+// mark of the extension a moment after the promotion; the statements fail at the node meanwhile, so the wait costs no safety. It returns the state as it is
+// stored afterwards.
+func (s *Service) noteNodeGaps(ctx context.Context, st DBState, rs []reading) DBState {
+	var notReady []reading
+	s.mu.Lock()
+	for _, r := range primaries(rs) {
+		k := nodeKey{st.Database, r.Node.ID}
+		switch {
+		case !r.ok():
+			// Nothing is known of a node that does not answer; what was seen stays.
+		case r.St.GroupReady:
+			delete(s.notReadySeen, k)
+		case s.notReadySeen[k]:
+			notReady = append(notReady, r)
+		default:
+			s.notReadySeen[k] = true
+		}
+	}
+	s.mu.Unlock()
+	if !st.ClusterReady || len(notReady) == 0 {
+		return st
+	}
+	parts := make([]string, 0, len(notReady))
+	for _, r := range notReady {
+		p := fmt.Sprintf("group %d at node %d", r.Node.GroupID, r.Node.ID)
+		if r.St.GroupNote != "" {
+			p += " (" + r.St.GroupNote + ")"
+		}
+		parts = append(parts, p)
+	}
+	why := "the node marked its group not ready by itself and the cluster did not know: " + strings.Join(parts, ", ")
+	gen, err := s.enterGap(ctx, st.Database, why, "", st.Mode, actionFor(st.Mode))
+	if gen > 0 {
+		// The action of this gap (the mark at the node) is already done: the gap ends now. A push that failed is repeated by the keeper.
+		s.markGap(st.Database, gen)
+	}
+	if err != nil {
+		s.log.Warn("atomic visibility: a gap that a node entered could not be pushed to every node", "database", st.Database, "error", err)
+	}
+	if again, gerr := s.cfg.Store.Get(ctx, st.Database); gerr == nil {
+		return again
+	}
+	return st
+}
+
 // Tick is one pass of the keeper: it makes the nodes agree with the kill switch, and for every database that records it notices a promotion that the hook did
 // not report, pushes the stored cluster state to the primaries that miss it, restores the readiness when the conditions hold, and reads the metrics. A database
 // with an unfinished mode task is left to the task. It returns the alert conditions of the pass (the caller reconciles them with the alert table) and the kinds it
@@ -474,6 +533,7 @@ func (s *Service) Tick(ctx context.Context) ([]monitor.Condition, map[string]boo
 				continue
 			}
 		}
+		st = s.noteNodeGaps(ctx, st, rs)
 		s.converge(ctx, st.Database, st, rs)
 		if !st.ClusterReady {
 			if _, why, err := s.tryRestore(ctx, st.Database, "", -1); err != nil {

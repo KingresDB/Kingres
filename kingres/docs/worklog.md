@@ -8,6 +8,23 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch p8-int): the keeper enters the gaps that a node enters by itself (P8-4 follow-up)
+
+### What was done
+
+- `internal/atomicvis/keeper.go`: `noteNodeGaps`. The extension marks the group of its instance not ready on an update or a downgrade of the extension, a restore, a reset and a node that was added (seams document, section 4, rule 9) but cannot tell the cluster, and the restore of the keeper ran only for a cluster that was already not ready, so such a group stayed not ready for ever (statements failed at the node: the safe side, but no recovery). A group that a primary reports not ready while the stored cluster state is ready, seen by two passes in a row (the first pass only remembers, because a promotion that was proved complete clears the mark a moment after the promotion), now enters a gap of the cluster as for an unproved promotion (stored not ready, pushed, acknowledged, the gap counted from now, which is stricter than from the node's mark) and is restored by the existing conditions (Wt, no older prepared transaction, enforce conditions). A database with a running mode task is left to the task. No new contract field, alert or audit action: the existing not-ready event carries the reason.
+- The operator guide chapter 18 says what is covered now and what is still owed.
+
+### How it was verified
+
+Host, no WSL, no Docker, no PostgreSQL: four new tests in `internal/atomicvis/node_gap_test.go` on the fake nodes (the two-pass rule, the restore after Wt, a mark that clears in one pass, no second gap number for one cause, a running task); mutant: with the call removed two of them fail; `go test ./internal/atomicvis/` ok, `go vet` on the host and with GOOS=linux clean.
+
+### Needs-verification items (owed)
+
+- The same behaviour against the real extension (a node whose extension is updated in a cluster test) needs WSL and the cluster lane, and the extension part 2 that writes the rows.
+
+---
+
 ## 2026-12-04 (branch p8-int): kingres-18 merged into the phase 8 integration line
 
 ### What was done
