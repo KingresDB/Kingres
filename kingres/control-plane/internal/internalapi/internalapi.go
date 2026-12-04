@@ -119,6 +119,7 @@ var Calls = map[string]Policy{
 	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
 	// generations of another and fetches a slot from a holder (a server that joins or comes back brings itself up to date by generation). The body of a call that
 	// carries a slot holds the password and is never logged.
+	// state and fetch need a member (memberRequired), not only a certificate.
 	"POST /secret/state":   AnyPeer,
 	"POST /secret/fetch":   AnyPeer,
 	"POST /secret/install": LeaderOnly,
@@ -286,7 +287,14 @@ var fenceRequired = map[string]bool{"POST /failover/demote": true, "POST /failov
 	// Every caller is a step of a task run; the lifting of a freeze is an undo call and stays unfenced.
 	"POST /failover/freeze": true,
 	// The WAL root (phase 20, design section 8): the preparation of the root and every phase of a move change files, so they come from a live run of the task only.
-	"POST /wal/prepare": true, "POST /wal/move": true, "POST /standby/move-sync": true}
+	"POST /wal/prepare": true, "POST /wal/move": true, "POST /standby/move-sync": true,
+	// The sealed store of the stored LDAP bind password (phase 16, security review of increment 11, L1): stage, promote and delete are steps of a task run.
+	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true}
+
+// memberRequired are the calls of policy AnyPeer that give out or reveal a secret: a valid certificate is not enough, the caller must also be a current member of
+// the cluster (security review of increment 11, M2). A removed server whose revocation has not arrived, or a server in the middle of its join, holds a valid
+// certificate and is not a member.
+var memberRequired = map[string]bool{"POST /secret/state": true, "POST /secret/fetch": true}
 
 // heldBackFenced are the calls of policy LeaderOrHeldBack that a held-back server accepts only with the fence header of a task run: the
 // server cannot read its catalog term, so the live run (task and epoch) is what proves that the caller is not a superseded leader.
@@ -629,7 +637,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A forwarded operation is gated by the backend's Forward (it must answer the stopped
 	// instance of the leader in the documented way, see cmd/kingresd forwardGate).
-	if policy == ToLeader && key != "POST /forward" && key != "POST /forward-stream" && s.be.Member != nil {
+	if (policy == ToLeader && key != "POST /forward" && key != "POST /forward-stream" || memberRequired[key]) && s.be.Member != nil {
 		member, err := s.isMember(r.Context(), peer)
 		switch {
 		case err != nil:

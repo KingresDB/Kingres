@@ -222,3 +222,27 @@ func TestTheCatalogueTellsAboutALanguage(t *testing.T) {
 		t.Fatalf("%+v", pure)
 	}
 }
+
+// Security review of increment 11, L2: the setting that lets unlisted extensions be installed does not reach the untrusted languages, which go through
+// languageGate as entries of the registry only.
+func TestTheEscapeHatchRefusesKnownUntrustedLanguages(t *testing.T) {
+	c, events := languageRig(t, "a", "b")
+	c.leader().ExtAllowUnlisted = true
+	for _, name := range []string{"plpython3u", "plpythonu", "plpython2u", "plperlu", "pltclu", "PLPERLU"} {
+		_, err := c.leader().PrepareInstallExtension(context.Background(), "admin", "shop", api.InstallExtensionRequest{Name: name, AcknowledgeUntrustedLanguage: extregistry.UntrustedLanguageText, Reason: "x"})
+		if got := fieldsOf(t, err); got != "/name" {
+			t.Errorf("%s: fields %q (err %v)", name, got, err)
+		}
+	}
+	if len(*events) != 0 {
+		t.Fatalf("%+v", *events)
+	}
+	// the switch of the hatch does not change what it did before for other names
+	if err := refuseUnlistedUntrustedLanguage("somethingelse", false); err != nil {
+		t.Fatal(err)
+	}
+	// a listed entry of that kind is not touched here: it goes through languageGate
+	if err := refuseUnlistedUntrustedLanguage("plpython3u", true); err != nil {
+		t.Fatal(err)
+	}
+}

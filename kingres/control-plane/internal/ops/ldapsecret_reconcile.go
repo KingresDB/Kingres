@@ -22,6 +22,9 @@ import (
 // opened by a fetch of the same secret (the old file is moved aside first). It never invents a secret and never regenerates a lost key silently. When something
 // changed the access rules are rendered again. It reports whether anything changed.
 func (o *Ops) ReconcileSecrets(ctx context.Context) (bool, error) {
+	if !secretstore.StoredPasswordAvailable() {
+		return false, nil // held out of the release: there is nothing to bring up to date (secretstore/gate.go)
+	}
 	if o.SecretStore == nil {
 		return false, nil
 	}

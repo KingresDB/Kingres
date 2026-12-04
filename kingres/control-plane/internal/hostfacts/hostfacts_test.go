@@ -44,16 +44,19 @@ func TestKeytabStates(t *testing.T) {
 		{"world readable", FileInfo{Mode: 0o644, Size: 100}, nil, true, api.FileTooOpen},
 		{"group writable", FileInfo{Mode: 0o660, Size: 100}, nil, true, api.FileTooOpen},
 		{"owner execute", FileInfo{Mode: 0o740, Size: 100}, nil, true, api.FileTooOpen},
-		{"the service cannot read it", FileInfo{Mode: reg, Size: 100}, nil, false, api.FileNotReadable},
-		{"root 0640", FileInfo{Mode: reg, Size: 100}, nil, true, api.FileOK},
+		{"the service cannot read it", FileInfo{Mode: reg, Size: 100, GID: 100}, nil, false, api.FileNotReadable},
+		{"root 0640 in the service group", FileInfo{Mode: reg, Size: 100, GID: 100}, nil, true, api.FileOK},
+		{"root 0640 in another group", FileInfo{Mode: reg, Size: 100, GID: 0}, nil, true, api.FileTooOpen},
+		{"root 0440 in another group", FileInfo{Mode: 0o440, Size: 100, GID: 4}, nil, true, api.FileTooOpen},
+		{"root 0600 in another group: no group may read it", FileInfo{Mode: 0o600, Size: 100, GID: 4}, nil, true, api.FileOK},
 		{"root 0600", FileInfo{Mode: 0o600, Size: 100}, nil, true, api.FileOK},
-		{"root 0440", FileInfo{Mode: 0o440, Size: 100}, nil, true, api.FileOK},
+		{"root 0440 in the service group", FileInfo{Mode: 0o440, Size: 100, GID: 100}, nil, true, api.FileOK},
 		{"a link", FileInfo{Mode: os.ModeSymlink | 0o777, Size: 10}, nil, true, api.FileMissing},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			read := c.read
-			r := Reader{Stat: statOf(c.fi, c.err), CanRead: func(string) bool { return read }}
+			r := Reader{Stat: statOf(c.fi, c.err), CanRead: func(string) bool { return read }, ServiceGID: func() int { return 100 }}
 			got := r.KeytabState()
 			if got.State != c.want || got.Path != KeytabPath {
 				t.Fatalf("%+v, want %s", got, c.want)
@@ -66,11 +69,11 @@ func TestKeytabIsNeverRead(t *testing.T) {
 	// the check opens the file for the right to read it and closes it; its content is not asked for. A keytab with content that would fail a parse is ok.
 	p := filepath.Join(t.TempDir(), "krb5.keytab")
 	write(t, p, "secret key material")
-	r := Reader{Keytab: p, Stat: statOf(FileInfo{Mode: 0o640, Size: 19}, nil)}
+	r := Reader{Keytab: p, Stat: statOf(FileInfo{Mode: 0o640, Size: 19}, nil), ServiceGID: func() int { return 0 }}
 	if got := r.KeytabState(); got.State != api.FileOK {
 		t.Fatalf("%+v", got)
 	}
-	if got := (Reader{Keytab: p, Stat: statOf(FileInfo{Mode: 0o640, Size: 19}, nil), CanRead: func(string) bool { return false }}).KeytabState(); got.State != api.FileNotReadable {
+	if got := (Reader{Keytab: p, Stat: statOf(FileInfo{Mode: 0o640, Size: 19}, nil), CanRead: func(string) bool { return false }, ServiceGID: func() int { return 0 }}).KeytabState(); got.State != api.FileNotReadable {
 		t.Fatalf("%+v", got)
 	}
 }
