@@ -473,6 +473,9 @@ type Backend struct {
 	// catalog (nil: it cannot); "" when they do not agree or do not answer. Only the calls of policy LeaderOrHeldBack
 	// use it, and only while the server is held back.
 	PeerLeader func(ctx context.Context) string
+	// Diagnose describes, for the log line of a not_leader refusal, what this server knows about the leader and about its instance
+	// (the leader remembered, how old it is, whether the instance is down or waits for its lease); nil: nothing is added. It must be cheap.
+	Diagnose func() string
 	// Fault is the fault-injection hook of the tests (nil in production): a call from
 	// a blocked peer is dropped without an answer.
 	Fault *fault.Hook
@@ -593,7 +596,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if !heldBack {
 				if l := s.leader(r.Context()); l == "" || l != peer {
-					s.log.Warn("internal call refused", "reason", "not the leader", "call", key, "peer", peer)
+					s.log.Warn("internal call refused", "reason", "not the leader", "call", key, "peer", peer, "known_leader", l, "view", s.diagnose())
 					fail(w, http.StatusForbidden, "not_leader", "Only the manager leader may make this call.")
 					return
 				}
@@ -836,6 +839,14 @@ func (s *Server) notReady(ctx context.Context) bool {
 		return false
 	}
 	return s.be.Unavailable()
+}
+
+// diagnose is the Backend.Diagnose text, "" without one.
+func (s *Server) diagnose() string {
+	if s.be.Diagnose == nil {
+		return ""
+	}
+	return s.be.Diagnose()
 }
 
 func failNotReady(w http.ResponseWriter) {

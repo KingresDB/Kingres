@@ -480,17 +480,43 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	var logDirBefore map[string]int64
 	logDir, _ := m.LogDir(id)
 	pgStart := func() (string, error) {
-		logDirBefore = logDirSizes(logDir)
-		if st, serr := os.Stat(logPath); serr == nil {
-			logFrom = st.Size()
-		} else {
-			logFrom = 0
+		var out string
+		for try := 1; ; try++ {
+			logDirBefore = logDirSizes(logDir)
+			if st, serr := os.Stat(logPath); serr == nil {
+				logFrom = st.Size()
+			} else {
+				logFrom = 0
+			}
+			// pg_ctl runs under its own deadline, not the one of the request: a request that is cancelled in the middle
+			// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
+			var err error
+			out, err = m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
+			cancel()
+			if err != nil || !cameUpWithoutAnAddress(logPath, logFrom, logDir, logDirBefore) {
+				return out, err
+			}
+			// PostgreSQL goes on when it can bind some of its listen addresses (only a warning, "could not create listen socket"): the instance
+			// is up but unreachable on the address that kingresd and the other servers use (the port was taken for a moment, for example as the
+			// source port of a connection on the loopback when the port lies in the range the kernel gives to those). Kept, it answers on its
+			// socket and nowhere else, and the server never serves. It is stopped and started again, as a start that failed on its port.
+			m.log.Warn("the instance started without one of its listen addresses (address already in use); it is stopped and started again", "instance", id, "attempt", try)
+			stctx, stcancel := context.WithTimeout(context.WithoutCancel(ctx), m.stopTO+startBackstop)
+			sout, serr := m.run(stctx, "pg_ctl", "stop", "-D", data, "-m", "fast", "-w", "-t", secs(m.stopTO))
+			stcancel()
+			if serr != nil {
+				return out, fmt.Errorf("instance: stopping the instance that started without a listen address: %w: %s", serr, sout)
+			}
+			if try >= listenTries {
+				return out, errors.New("instance: the instance started without one of its listen addresses (address already in use) on every try; it is stopped")
+			}
+			select {
+			case <-ctx.Done():
+				return out, ctx.Err()
+			case <-time.After(listenRetryPause):
+			}
 		}
-		// pg_ctl runs under its own deadline, not the one of the request: a request that is cancelled in the middle
-		// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
-		defer cancel()
-		return m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
 	}
 	out, err := pgStart()
 	if err != nil {
@@ -532,6 +558,24 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		}
 	}
 	return nil
+}
+
+// listenTries is how many times a start is made when the instance comes up without one of its listen addresses; listenRetryPause is the wait
+// between them (a variable for the tests).
+const listenTries = 3
+
+var listenRetryPause = 2 * time.Second
+
+// cameUpWithoutAnAddress says whether the start that just succeeded left a listen address unbound because it was in use: the lines of this start in
+// the startup log and in the log directory (the logging collector) say so.
+func cameUpWithoutAnAddress(logPath string, logFrom int64, logDir string, logDirBefore map[string]int64) bool {
+	if _, bind := startupLogSince(logPath, logFrom); bind {
+		return true
+	}
+	if collected := logDirSince(logDir, logDirBefore); collected != "" {
+		return bindFailure(collected)
+	}
+	return false
 }
 
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped

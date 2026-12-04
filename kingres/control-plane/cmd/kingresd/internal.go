@@ -144,6 +144,7 @@ func serveInternal(ctx context.Context, d internalDeps) {
 		// The leader is the server holding the primary of shard group 0.
 		Leader:         leaderOf(d),
 		PeerLeader:     peerLeaderOf(d),
+		Diagnose:       diagnoseLeader(d),
 		Self:           me,
 		Gather:         d.gather,
 		Revoked:        d.svc.RevokedSerials,
@@ -167,12 +168,14 @@ func serveInternal(ctx context.Context, d internalDeps) {
 				return true
 			}
 			// Running but not accepting connections yet (starting, recovering): the catalog cannot be read.
-			c, cerr := d.svc.SystemConn(ctx)
-			if cerr != nil {
-				return true
-			}
-			_ = c.Close(context.WithoutCancel(ctx))
-			return false
+			// It must answer by every route the catalog is read by: the service connection (the unix socket) and the system DSN of the store (TCP).
+			return anyProbeFails(ctx, func(ctx context.Context) error {
+				c, err := d.svc.SystemConn(ctx)
+				if err != nil {
+					return err
+				}
+				return c.Close(context.WithoutCancel(ctx))
+			}, catalogRouteProbe(d.svc.SystemDSN))
 		},
 		Resources: func(context.Context) (any, error) {
 			return serverinfo.Resources(map[string]string{"data": filepath.Join(d.dataDir, "instances")}, nil), nil
@@ -361,6 +364,16 @@ func leaderOf(d internalDeps) func() string {
 			return ""
 		}
 		return d.lastLeader.recent()
+	}
+}
+
+// diagnoseLeader describes this server's view of the leader for the log line of a not_leader refusal (internalapi.Backend.Diagnose): the
+// leader remembered and its age, whether the instance was stopped on purpose, and whether it waits for its group lease. It reads no catalog.
+func diagnoseLeader(d internalDeps) func() string {
+	return func() string {
+		down := d.ops != nil && d.ops.LocalInstanceDown()
+		waiting := lease.Waiting(filepath.Join(d.dataDir, leaseDirName), d.svc.SystemInstance().Role.Group)
+		return fmt.Sprintf("last_leader=%s instance_down=%t lease_waiting=%t", d.lastLeader.describe(), down, waiting)
 	}
 }
 
