@@ -5,6 +5,7 @@
 The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
+
 ---
 ## 2026-12-04 (branch ha-pause-retry): cluster proof of the repetition of a paused failover (ADR 0061)
 
