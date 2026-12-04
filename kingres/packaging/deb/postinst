@@ -57,9 +57,32 @@ if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-decon
     fi
     if [ -d /run/systemd/system ]; then
         systemctl --system daemon-reload >/dev/null || true
-        # "start" of a socket that is listening does nothing: a running upgrade is not touched.  Only a first installation (or a socket that was stopped) starts it.
-        if [ "$1" = "configure" ]; then
-            deb-systemd-invoke start 'kingres-upgrade.socket' >/dev/null || true
+        # The socket of the upgrade helper (phase 19).  Rules (the helper can be the process that runs this script, and a helper instance holds an install that may
+        # take minutes):
+        #  - a first installation starts it (it was just enabled);
+        #  - an upgrade restarts it so that a changed unit file reaches the running system, but ONLY when no instance kingres-upgrade@*.service is active (a restart
+        #    would otherwise cut the connection of the helper that runs this very script); with an instance active it leaves the note
+        #    /run/kingres-upgrade-socket-restart-pending and the new unit applies at the next start of the socket or at the next boot;
+        #  - a socket that the administrator disabled stays stopped;
+        #  - an aborted removal or deconfigure starts again the socket that prerm stopped.
+        sock_note=/run/kingres-upgrade-socket-restart-pending
+        if systemctl is-enabled --quiet kingres-upgrade.socket 2>/dev/null; then
+            case "$1" in
+                configure)
+                    if [ -z "$2" ]; then
+                        deb-systemd-invoke start 'kingres-upgrade.socket' >/dev/null || true
+                    elif [ -n "$(systemctl list-units --no-legend --state=active,activating 'kingres-upgrade@*.service' 2>/dev/null)" ]; then
+                        : >"${sock_note}" || true
+                        echo "kingres: kingres-upgrade.socket is not restarted now (an upgrade helper instance is running); a changed unit applies at its next start or at the next boot" >&2
+                    else
+                        rm -f "${sock_note}"
+                        deb-systemd-invoke restart 'kingres-upgrade.socket' >/dev/null || true
+                    fi
+                    ;;
+                abort-remove | abort-deconfigure)
+                    deb-systemd-invoke start 'kingres-upgrade.socket' >/dev/null || true
+                    ;;
+            esac
         fi
         # Only "configure" starts or restarts anything.  A first installation starts the service.
         # An upgrade that went through (configure with an old version) restarts a service that

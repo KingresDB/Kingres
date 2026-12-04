@@ -221,7 +221,7 @@ messages and why:
 |---|---|
 | `dir-or-file-in-opt` (error) | The product is one self-contained tree under `/opt/kingres`, next to the distribution's PostgreSQL (the lintian override of the Debian package) |
 | `binary-or-shlib-defines-rpath` (error), `postin-without-ldconfig`, `postun-without-ldconfig` (errors) | The programs and modules find the private `libpq` through their RUNPATH `/opt/kingres/lib`, so it never shadows the distribution's `libpq`; the directory is not on the ldconfig path on purpose |
-| `statically-linked-binary` (error) | `kingresd`, `kingres-watchdog` and `kingres-verify` are static Go programs on purpose |
+| `statically-linked-binary` (error) | `kingresd`, `kingres-watchdog`, `kingres-verify` and `kingres-upgrade-helper` are static Go programs on purpose |
 | `shared-lib-without-dependency-information` (error), `library-not-linked-against-libc` (warning) | PostgreSQL loadable modules are not linked against libc; the server that loads them provides it (rpmlint 1.11) |
 | `non-readable /etc/kingres/kingresd.env` (error) | The file may hold secrets: root only, 0600 |
 | `non-standard-dir-perm /var/lib/kingres` (error) | The directory holds the setup token, the CA key and the databases: 0750 |

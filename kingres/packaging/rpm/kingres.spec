@@ -206,15 +206,28 @@ fi
 # The keys that this package ships are written down for the upgrade helper (ADR 0039).  The helper may be the process that runs this script and holds its lock:
 # the command takes none and only creates files that do not exist.  Its failure must not fail the install (the helper records the keys at its next request).
 /opt/kingres/bin/kingres-upgrade-helper keys record-shipped >/dev/null 2>&1 || :
-# The socket of the upgrade helper: enabled on a first installation and on an upgrade from a version that did not have it; never stopped or restarted here (the
-# helper can be the process that runs this script), started only when it is not listening.
+# The socket of the upgrade helper: enabled on a first installation and on an upgrade from a version that did not have it; never stopped here (the
+# helper can be the process that runs this script), see below for the start.
 if [ "$1" -eq 1 ] || [ ! -e /run/kingres-upgrade-had-socket ]; then
     systemctl enable kingres-upgrade.socket >/dev/null 2>&1 || :
 fi
 rm -f /run/kingres-upgrade-had-socket
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || :
-    systemctl start kingres-upgrade.socket >/dev/null 2>&1 || :
+    # The socket of the upgrade helper: a first installation starts it; an upgrade restarts it so that a changed unit file reaches the running system, but only when no
+    # instance kingres-upgrade@*.service is active (a restart would cut the connection of the helper that runs this very script; then a note is left in /run and the
+    # new unit applies at the next start of the socket or the next boot); a socket that the administrator disabled stays stopped.
+    if systemctl is-enabled --quiet kingres-upgrade.socket 2>/dev/null; then
+        if [ "$1" -eq 1 ]; then
+            systemctl start kingres-upgrade.socket >/dev/null 2>&1 || :
+        elif [ -n "$(systemctl list-units --no-legend --state=active,activating 'kingres-upgrade@*.service' 2>/dev/null)" ]; then
+            : >/run/kingres-upgrade-socket-restart-pending || :
+            echo "kingres: kingres-upgrade.socket is not restarted now (an upgrade helper instance is running); a changed unit applies at its next start or at the next boot" >&2
+        else
+            rm -f /run/kingres-upgrade-socket-restart-pending
+            systemctl restart kingres-upgrade.socket >/dev/null 2>&1 || :
+        fi
+    fi
     # An upgrade restarts a service that is running (new server programs must not run under
     # an old postmaster; the database is shut down and started by the unit) and leaves a
     # service that was stopped on purpose stopped: try-restart.

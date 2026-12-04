@@ -234,17 +234,6 @@ check "the instance unit keeps its hardening (no new privileges, no network, pri
     'u=/usr/lib/systemd/system/kingres-upgrade@.service; for l in NoNewPrivileges=yes PrivateNetwork=yes PrivateTmp=yes RestrictAddressFamilies=AF_UNIX LimitCORE=0 ProtectHome=yes; do grep -qx "$l" $u || { echo "missing $l"; exit 1; }; done'
 check "kingres.service is not tied to the helper (a restart of one never stops the other)" sh_ \
     '! grep -Eq "kingres-upgrade" /usr/lib/systemd/system/kingres.service'
-# A real exchange through the socket, as the service user: the "status" request is answered by an instance that systemd starts for the connection, which
-# shows the whole path (socket permission, the activation, the unit's sandbox, the peer's uid check, the shipped key read).  The frame is a 4 byte length and JSON.
-if x apt-get install -y --no-install-recommends netcat-openbsd >"${tmp}/nc.log" 2>&1; then
-    status_out="$(sh_ "printf '\000\000\000\017{\"op\":\"status\"}' | runuser -u kingres -- nc -U -q 2 -w 20 /run/kingres-upgrade/helper.sock | tr -d '\000' | tr -c '[:print:]' ' '" || true)"
-    echo "info: status answer: ${status_out:0:300}"
-    check "the service user gets an answer to status through the socket (ok, with the shipped key)" bash -c 'grep -q "\"ok\":true" <<<"$1" && grep -q "$2" <<<"$1"' _ "${status_out}" "$(basename "$(ls "${here}"/../release-keys/*.key | head -1)" .key)"
-    check "another user cannot connect to the socket" sh_ '! runuser -u nobody -- nc -U -q 1 -w 5 /run/kingres-upgrade/helper.sock </dev/null >/dev/null 2>&1'
-    check "an instance of the helper ran and has ended (no helper process is left)" sh_ '! pgrep -f "[k]ingres-upgrade-helper serve"'
-else
-    echo "NOT RUN  the exchange through the socket (netcat-openbsd cannot be installed here)"
-fi
 # The ledger signing key can be in the memory of kingresd: no core file may be written.
 check_eq "the unit says LimitCORE=0" 0 "$(x systemctl show -p LimitCORE --value kingres)"
 check "the manager runs with a zero core file limit" sh_ \
@@ -367,7 +356,7 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
     check "apt-get install of revision 2" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
     check_eq "version after upgrade" "${base_version}-2" "$(x dpkg-query -W -f '${Version}' kingres)"
-    check_eq "the upgrade did not restart the socket of the upgrade helper (the helper may be the process that runs the upgrade)" "${sock_since}" "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
+    check "an upgrade by apt (no helper instance is active) restarts the socket of the helper, so that a changed unit applies" test "${sock_since}" != "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     check_eq "the socket is still enabled and listening after the upgrade" "enabled active" "$(x systemctl is-enabled kingres-upgrade.socket) $(x systemctl is-active kingres-upgrade.socket)"
     check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
     check "... and no database process was started by it" sh_ '! pgrep -x postgres && ! pgrep -x kingresd'
@@ -390,6 +379,37 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     flow_check_api "after upgrade"
     flow_check_data "after upgrade"
     check "local configuration change kept" sh_ 'grep -q "# local change" /etc/kingres/kingresd.env'
+fi
+
+# ----------------------------------------------- the helper installs through its socket
+# H1 and M5: a real install through the socket as the user kingres (helper-flow.sh), then the rules of the maintainer scripts about the socket (H2, M1, M6): an upgrade
+# with no helper instance active restarts the socket, a disabled socket stays stopped, an instance is not cut by a stop of the socket, an aborted removal starts it again.
+if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
+    # shellcheck source=helper-flow.sh
+    . "${here}/helper-flow.sh"
+    hp_installed() { x dpkg-query -W -f '${Version}' kingres; }
+    hp_service_pid() { x systemctl show -p MainPID --value kingres; }
+    for r in 3 4 5 6; do "${here}/../deb/build-deb.sh" --work "${work}" --revision "${r}" --out "${tmp}/r${r}" >/dev/null; done
+    # revision 4 gets a dependency that nothing provides (the same file name pattern, so that only the dependency check can refuse it)
+    rm -rf "${tmp}/r4x"; dpkg-deb -R "${tmp}"/r4/kingres_*-4_amd64.deb "${tmp}/r4x" && sed -i 's/^Depends: /Depends: kw-nonexistent-package, /' "${tmp}/r4x/DEBIAN/control" \
+        && dpkg-deb --root-owner-group -Zxz -z1 -b "${tmp}/r4x" "${tmp}/r4/kingres_${base_version}-4_amd64.deb" >/dev/null
+    hp_run_install_flow "$(ls "${tmp}"/up/kingres_*-2_amd64.deb)" "$(ls "${tmp}"/r3/kingres_*-3_amd64.deb)" "$(ls "${tmp}"/r4/kingres_*-4_amd64.deb)" "${base_version}-3"
+    wait_for "database is back after the install through the helper" 120 db_up
+    flow_check_api "after the install through the helper"
+
+    note "the socket during maintainer scripts (H2, M1, M6)"
+    since0="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
+    docker cp "$(ls "${tmp}"/r5/kingres_*-5_amd64.deb)" "${name}:/tmp/kingres5.deb"; docker cp "$(ls "${tmp}"/r6/kingres_*-6_amd64.deb)" "${name}:/tmp/kingres6.deb"
+    check "a direct upgrade (no helper instance is active)" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres5.deb
+    check "... restarted the socket, so that a changed unit reaches the running system" test "${since0}" != "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
+    check "... and left no note" sh_ '! test -e /run/kingres-upgrade-socket-restart-pending'
+    check_eq "the socket listens again" active "$(x systemctl is-active kingres-upgrade.socket)"
+    x systemctl disable --now kingres-upgrade.socket >/dev/null 2>&1 || true
+    check "an upgrade while the administrator disabled the socket" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres6.deb
+    check_eq "... leaves the socket disabled and stopped" "disabled inactive" "$(x systemctl is-enabled kingres-upgrade.socket || true) $(x systemctl is-active kingres-upgrade.socket || true)"
+    x systemctl enable --now kingres-upgrade.socket >/dev/null 2>&1 || true
+    hp_socket_stop_experiment
+    wait_ready
 fi
 
 # ------------------------------------------------------------ other major

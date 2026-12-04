@@ -108,6 +108,7 @@ install -D -m 0644 "${here}/kingres-wal.conf" "${root}/usr/lib/tmpfiles.d/kingre
 # of the RPM too.  No link in /usr/bin: the helper is started by its socket unit, and root runs its local commands by the full path.  A package without it would
 # leave "kingres-cli upgrade start" with nothing to install with, so a staged tree that has none is an error.
 [ -x "${root}${prefix}/bin/kingres-upgrade-helper" ] || die "kingres-upgrade-helper is missing from the staged tree (kingres/verifier must build it)"
+[ "$("${root}${prefix}/bin/kingres-upgrade-helper" version | awk '{print $NF}')" = "(dpkg)" ] || die "the staged kingres-upgrade-helper is not the build for dpkg (build.sh must run without KINGRES_SKIP_SHLIBDEPS and KINGRES_PACKAGE_MANAGER)"
 grep -q "^ExecStart=/opt/kingres/bin/kingres-upgrade-helper serve$" "${here}/kingres-upgrade@.service" || die "kingres-upgrade@.service does not start the helper from /opt/kingres/bin"
 grep -qx "SocketGroup=kingres" "${here}/kingres-upgrade.socket" && grep -qx "SocketMode=0660" "${here}/kingres-upgrade.socket" || die "kingres-upgrade.socket is not root:kingres 0660"
 install -D -m 0644 "${here}/kingres-upgrade.socket" "${root}/usr/lib/systemd/system/kingres-upgrade.socket"
