@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
 // ErrInvalid is wrapped by validation errors of this package.
@@ -177,6 +178,10 @@ func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust,
 		}
 		sb.WriteString(line)
 		sb.WriteByte('\n')
+	}
+	// The guard of the hold-out (secretstore/gate.go): whatever a rule holds, no line of the file carries a bind password while the stored password is held out.
+	if !secretstore.StoredPasswordAvailable() && strings.Contains(strings.ToLower(sb.String()), "ldapbindpasswd") {
+		return "", errors.New("the stored LDAP bind password is held out of this release: ldapbindpasswd is never written")
 	}
 	return sb.String(), nil
 }

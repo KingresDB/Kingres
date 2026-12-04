@@ -339,6 +339,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	authn.Log = log
 	if svc.Enabled() {
 		authn.SetVerifierSource(svc.RoleVerifier)
 	}
