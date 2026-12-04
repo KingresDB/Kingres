@@ -89,7 +89,7 @@ Set `PROVE_TESTS` to run selected TAP files.
 
 ```
 ~/kingres-work/install/bin/postgres --version     # postgres (PostgreSQL) 18.7
-psql -c 'select version()'                         # ... 64-bit (KingresDB 0.2.1)
+psql -c 'select version()'                         # ... 64-bit (KingresDB 0.2.3)
 ```
 
 The PostgreSQL version symbols are deliberately unchanged; only the long

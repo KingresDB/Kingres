@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
 // ErrInvalid is wrapped by validation errors of this package.
@@ -27,17 +28,22 @@ func invalid(format string, a ...any) error {
 
 // HBARule is one rule of the managed part of pg_hba.conf.
 type HBARule struct {
-	// Type is host, hostssl or hostnossl.
+	// Type is host, hostssl, hostnossl or hostgssenc.
 	Type string
 	// Databases and Users are names or the single word "all".
 	Databases, Users []string
 	// Address is a CIDR or "all".
 	Address string
-	// Method is scram-sha-256, cert or reject.
+	// Method is scram-sha-256, cert, reject, gss, ldap or pam.
 	Method string
 	// Map is the pg_ident.conf map of a cert rule (optional).
 	Map string
+	// Options are the options of a gss or ldap rule (nil for the other methods).
+	Options *HBAOptions
 }
+
+// KeytabFile is the path of the Kerberos keytab on every server (phase 16, section 4.2): owner root, group of the service, mode 0640.
+const KeytabFile = "/etc/kingres/krb5.keytab"
 
 // IdentMap is the name of the pg_ident.conf map used for proxy connections.
 const IdentMap = "kingres_proxy"
@@ -99,24 +105,59 @@ func RenderHBA(rules []HBARule, tlsRequired bool) (string, error) {
 // RenderHBAWithNodes is RenderHBA with the certificate rules for the other
 // servers of the cluster (design D3) in front of everything else.
 func RenderHBAWithNodes(rules []HBARule, tlsRequired bool, nodes NodeTrust) (string, error) {
-	return RenderHBAFull(rules, tlsRequired, nodes, TransferRules{})
+	return RenderHBAForBuild(rules, tlsRequired, nodes, nil)
 }
 
-// RenderHBAFull is RenderHBAWithNodes with the rules of the outgoing live transfers (phase 24). They are written after the rules of the
-// nodes and of the service role and before the rules of the administrator, so that a general reject earlier in the administrator's list
-// cannot silently stop a transfer that the administrator started, and so that a transfer rule can match nothing but its own role and
-// database. With no transfer rule the text is the text of RenderHBAWithNodes, byte for byte.
+// RenderHBAForBuild is RenderHBAWithNodes for an installation with the given options: a rule whose method the build lacks is written as a reject rule
+// with the same type, databases, users and address (phase 16, section 4.1: the server does not start with the line, and a rule that is left out would
+// let a later rule admit the users). caps nil means that the build has every method (the validation of a request, which is not for one server).
+func RenderHBAForBuild(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions) (string, error) {
+	return RenderHBAForBuildSecrets(rules, tlsRequired, nodes, caps, nil)
+}
+
+// RenderHBAForBuildSecrets is RenderHBAForBuild for a server that holds stored bind passwords: res gives, for a reference, the canonical tuple and the password of the
+// ACTIVE slot of this server. A rule whose secret is missing, unreadable, of another tuple or not writable is written as a reject line for the same type, databases,
+// users and address, never with an empty or a placeholder password (design 4.3a A.2). res nil is the validation of a request: no password is written.
+func RenderHBAForBuildSecrets(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, res SecretResolver) (string, error) {
+	return RenderHBAForBuildPolicy(rules, tlsRequired, nodes, caps, RenderPolicy{Secrets: res})
+}
+
+// RenderPolicy is what a server knows at render time besides the rules (phase 16, design 4.3a A.2 and A.9): the secrets of its own store, and whether the LDAP client
+// library of this server verifies the certificate of the directory. The zero value is the validation of a request: no password is written and nothing is rejected.
+type RenderPolicy struct {
+	// Secrets resolves bindPasswordRef from the ACTIVE slot of this server (nil: no password is written).
+	Secrets SecretResolver
+	// LdapUnverified makes every ldap rule a reject line: a rule that sends the password of the user (a simple bind, an anonymous search) or of the service account
+	// over a connection whose certificate is not verified is a channel without authentication. A check that could not be completed counts as unverified.
+	LdapUnverified bool
+	// Real marks the render of a file that a server will use (m.policy()), as opposed to the validation of a request (the zero value). On a real write a rule with
+	// a bind DN and no resolver of secrets must not become a bind without a password (an unauthenticated bind that a directory may accept as anonymous): it is a
+	// reject line, like a rule whose stored password is missing.
+	Real bool
+	// Transfer is the set of rules of the outgoing live transfers of phase 24 (their lines are written after the rules of the nodes and of the service role and
+	// before the rules of the administrator, so that a general reject earlier in the administrator's list cannot silently stop a transfer that the administrator
+	// started, and so that a transfer rule can match nothing but its own role and database). The zero value writes no line.
+	Transfer TransferRules
+}
+
+// RenderHBAFull is RenderHBAForBuild with the rules of the outgoing live transfers (phase 24); with no transfer rule the text is that of RenderHBAWithNodes.
 func RenderHBAFull(rules []HBARule, tlsRequired bool, nodes NodeTrust, transfer TransferRules) (string, error) {
+	return RenderHBAForBuildPolicy(rules, tlsRequired, nodes, nil, RenderPolicy{Transfer: transfer})
+}
+
+// RenderHBAForBuildPolicy is RenderHBAForBuildSecrets with the policy of the server.
+func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, pol RenderPolicy) (string, error) {
+	res := pol.Secrets
 	if err := nodes.Validate(); err != nil {
 		return "", err
 	}
-	if err := transfer.Validate(); err != nil {
+	if err := pol.Transfer.Validate(); err != nil {
 		return "", err
 	}
 	var sb strings.Builder
 	sb.WriteString("# Generated by kingresd. Do not edit: changes are overwritten.\n")
 	sb.WriteString("# TYPE  DATABASE  USER  ADDRESS  METHOD\n")
-	sb.WriteString(nodes.hbaLines())
+	sb.WriteString(nodes.hbaBlock())
 	fmt.Fprintf(&sb, "local   all  %s  scram-sha-256\n", ServiceRole)
 	fmt.Fprintf(&sb, "host    all  %s  127.0.0.1/32  scram-sha-256\n", ServiceRole)
 	fmt.Fprintf(&sb, "host    all  %s  ::1/128  scram-sha-256\n", ServiceRole)
@@ -124,30 +165,56 @@ func RenderHBAFull(rules []HBARule, tlsRequired bool, nodes NodeTrust, transfer 
 	// kingresd (pg_ident.conf, see Manager.WriteIdent) so that kingresd can
 	// open connections as them over the unix socket without their password.
 	fmt.Fprintf(&sb, "local   all  all  peer map=%s\n", IdentMap)
-	sb.WriteString(transfer.hbaLines())
+	sb.WriteString(pol.Transfer.hbaLines())
 	for i, r := range rules {
-		line, err := renderRule(r, tlsRequired)
+		line, err := renderRuleWith(r, tlsRequired, res)
+		if err == nil && pol.LdapUnverified && r.Method == "ldap" {
+			f := strings.Fields(line)
+			line = f[0] + " " + f[1] + " " + f[2] + " " + f[3] + " reject # " + RejectTLSMarker
+		}
+		if errors.Is(err, errSecretUnavailable) || (err == nil && pol.Real && res == nil && r.Method == "ldap" && r.Options != nil && r.Options.BindDN != "") {
+			as := r
+			as.Method, as.Options = "reject", nil
+			base, berr := renderRule(as, tlsRequired)
+			if berr != nil {
+				return "", fmt.Errorf("rule %d: %w", i+1, berr)
+			}
+			f := strings.Fields(base)
+			line, err = f[0]+" "+f[1]+" "+f[2]+" "+f[3]+" reject # "+RejectSecretMarker, nil
+		}
 		if err != nil {
 			return "", fmt.Errorf("rule %d: %w", i+1, err)
+		}
+		if caps != nil && ExternalMethod(r.Method) && !caps.HasMethod(r.Method) {
+			f := strings.Fields(line)
+			line = rejectLine(f[0], f[1], f[2], f[3], r.Method)
 		}
 		sb.WriteString(line)
 		sb.WriteByte('\n')
 	}
+	// The guard of the hold-out (secretstore/gate.go): whatever a rule holds, no line of the file carries a bind password while the stored password is held out.
+	if !secretstore.StoredPasswordAvailable() && strings.Contains(strings.ToLower(sb.String()), "ldapbindpasswd") {
+		return "", errors.New("the stored LDAP bind password is held out of this release: ldapbindpasswd is never written")
+	}
 	return sb.String(), nil
 }
 
+// The comments of the reject lines that a server writes for a rule it cannot use (the text of a line is what the next check reads).
+const (
+	RejectSecretMarker = "kingresd: the stored bind password of this rule is not usable on this server"
+	RejectTLSMarker    = "kingresd: the TLS of the directory is not verified on this server"
+)
+
 func renderRule(r HBARule, tlsRequired bool) (string, error) {
-	switch r.Type {
-	case "hostssl":
-	case "host", "hostnossl":
-		if tlsRequired {
-			return "", invalid("type %s is not allowed while TLS is required", r.Type)
-		}
-	default:
-		return "", invalid("unknown connection type %q", trunc(r.Type))
+	return renderRuleWith(r, tlsRequired, nil)
+}
+
+func renderRuleWith(r HBARule, tlsRequired bool, res SecretResolver) (string, error) {
+	if err := ruleType(r.Type, r.Method, tlsRequired); err != nil {
+		return "", err
 	}
 	switch r.Method {
-	case "scram-sha-256", "reject":
+	case "scram-sha-256", "reject", "gss", "ldap", "pam":
 	case "cert":
 		if r.Type != "hostssl" {
 			return "", invalid("method cert needs type hostssl")
@@ -171,7 +238,21 @@ func renderRule(r HBARule, tlsRequired bool) (string, error) {
 		}
 		addr = p.String() // canonical text, no zone, no surprises
 	}
-	line := fmt.Sprintf("%-9s %s %s %s %s", r.Type, dbs, users, addr, r.Method)
+	opts, err := methodOptions(r.Method, r.Options, res)
+	if err != nil {
+		return "", err
+	}
+	// A simple bind puts the name of the user into the DN of the bind (prefix + name + suffix): the roles must be named one by one, so that a role made later by
+	// SQL with a name that changes the DN (a comma, an equals sign) can never be matched by the rule (review of 2026-12-03: "all", +group and @file match roles
+	// that nobody looked at).
+	if r.Method == "ldap" && r.Options != nil && (r.Options.Prefix != "" || r.Options.Suffix != "") {
+		for _, u := range r.Users {
+			if u == "all" || strings.HasPrefix(u, "+") || strings.HasPrefix(u, "@") {
+				return "", invalid("an ldap rule with a simple bind (prefix and suffix) must name its roles one by one, not all, a group or a file: the name of the role is put into the DN")
+			}
+		}
+	}
+	line := fmt.Sprintf("%-9s %s %s %s %s", r.Type, dbs, users, addr, r.Method) + opts
 	if r.Map != "" {
 		if r.Method != "cert" || !identMapRE.MatchString(r.Map) {
 			return "", invalid("map %q is only valid for the cert method and must be a plain name", trunc(r.Map))
@@ -219,6 +300,25 @@ type ManagedSettings struct {
 	// maintenance_work_mem are derived from it (MemorySettings) unless Extra
 	// names them.
 	MemoryMegabytes int
+	// MemoryShareMB is the share of this instance (phase 20, design section 13): when it is set the instance derives its memory from it instead
+	// of from the quota, so that the instances of one server divide the memory. Empty (every instance of every existing server) is 0.2.0's
+	// behaviour byte for byte. Never copied to an instance made later.
+	MemoryShareMB int `json:",omitempty"`
+	// Profile is the memory profile of the server ("" is balanced) and Custom the ratios of the profile custom.
+	Profile Profile       `json:",omitempty"`
+	Custom  *CustomRatios `json:",omitempty"`
+	// Staged is a memory change that waits for a restart an administrator starts (design section 13, "The apply"). It changes nothing in
+	// kingres-managed.conf and nothing in a running instance.
+	Staged *StagedMemory `json:",omitempty"`
+	// WalRoot is the fixed WAL root below which the WAL of this instance lives (phase 20, design section 17); empty is every instance of 0.2.0 (the WAL
+	// is in the data directory, or an operator's link that nothing here looks at). WalCluster and WalServer are the ids the markers of the root name,
+	// WalToken is the random token of the instance directory below the root, and WalDevice the mount source and file system type recorded when the root
+	// was accepted (for the report). Only the manager and the move write them; WriteManaged keeps them.
+	WalRoot    string `json:",omitempty"`
+	WalCluster string `json:",omitempty"`
+	WalServer  string `json:",omitempty"`
+	WalToken   string `json:",omitempty"`
+	WalDevice  string `json:",omitempty"`
 	// LogDirectory is log_directory: an absolute path, or empty for "log" below
 	// the data directory.
 	LogDirectory string
@@ -276,6 +376,9 @@ func RenderManaged(s ManagedSettings) (string, error) {
 		// physical part of the same WAL. (An instance created before this setting needs a restart.)
 		{"wal_level", "logical"},
 		{"password_encryption", "scram-sha-256"},
+		// The keytab of Kerberos (decision Q7): the administrator places it here as root. Always set, because the compiled default depends on the build and is
+		// not a path that anyone would choose; the server reads the file only when a gss rule is used.
+		{"krb_server_keyfile", KeytabFile},
 		{"logging_collector", "on"},
 		{"log_directory", logDir},
 		{"log_filename", "postgresql-%a.log"},
@@ -330,7 +433,11 @@ func RenderManaged(s ManagedSettings) (string, error) {
 	}
 	extra := map[string]string{}
 	if s.MemoryMegabytes > 0 {
-		for k, v := range MemorySettings(s.MemoryMegabytes) {
+		dv, err := DerivedMemory(s)
+		if err != nil {
+			return "", invalid("%v", err)
+		}
+		for k, v := range dv.Settings() {
 			extra[k] = v
 		}
 	}

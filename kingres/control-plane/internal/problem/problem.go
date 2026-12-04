@@ -124,6 +124,10 @@ const (
 	ExtensionHasDependents   Code = "extension_has_dependents"
 	FeatureLocked            Code = "feature_locked"
 	PreloadRolledBack        Code = "preload_rolled_back"
+	// The stored LDAP bind password (contract 0.40.0, phase 16).
+	SecretGenerationMismatch Code = "secret_generation_mismatch"
+	SecretInUse              Code = "secret_in_use"
+	SecretServersUnavailable Code = "secret_servers_unavailable"
 	ConversionRefused        Code = "conversion_refused"
 	PartitionPolicyConflict  Code = "partition_policy_conflict"
 	// Added in contract 0.19.0 (data transfer).
@@ -160,6 +164,48 @@ const (
 	TransferConnectionFailed  Code = "transfer_connection_failed"
 	PreflightFailed           Code = "preflight_failed"
 	PreflightStale            Code = "preflight_stale"
+	// Contract 0.41.0 (phase 20: Warm-up).
+	WarmupDisabled                Code = "warmup_disabled"
+	WarmupSettingConflict         Code = "warmup_setting_conflict"
+	WarmBudgetExceeded            Code = "warm_budget_exceeded"
+	TableNotWarmable              Code = "table_not_warmable"
+	NewestNotSupported            Code = "newest_not_supported"
+	PolicyBindingOK               Code = "policy_binding_ok"
+	AdoptStale                    Code = "adopt_stale"
+	TableNotFound                 Code = "table_not_found"
+	RevisionConflict              Code = "revision_conflict"
+	WarmupRunInProgress           Code = "warmup_run_in_progress"
+	WarmupRunFinished             Code = "warmup_run_finished"
+	WarmupNoTarget                Code = "warmup_no_target"
+	ExtensionUntrusted            Code = "extension_untrusted"
+	WarmupBusy                    Code = "warmup_busy"
+	AdviceStale                   Code = "advice_stale"
+	AdviceCannotFit               Code = "advice_cannot_fit"
+	MemoryLoweringNotAcknowledged Code = "memory_lowering_not_acknowledged"
+	MemoryOverridePresent         Code = "memory_override_present"
+	MemorySharesPresent           Code = "memory_shares_present"
+	MemoryChangeStaged            Code = "memory_change_staged"
+	NothingStaged                 Code = "nothing_staged"
+	PreloadWorkerSlots            Code = "preload_worker_slots"
+	WalDirectoryUnusable          Code = "wal_directory_unusable"
+	WalMoveSystemDatabase         Code = "wal_move_system_database"
+	WalMoveSwitchoverRequired     Code = "wal_move_switchover_required"
+	WalMoveInProgress             Code = "wal_move_in_progress"
+	WarmupDatabaseOff             Code = "warmup_database_off"
+	MemoryCeilingExceeded         Code = "memory_ceiling_exceeded"
+	MemoryOvercommitted           Code = "memory_overcommitted"
+	AutoPrewarmNotAvailable       Code = "autoprewarm_not_available"
+	// Contract 0.39.0 (phase 19, upgrade of a cluster).
+	ClusterUpgradeInProgress Code = "cluster_upgrade_in_progress"
+	UpgradeInProgress        Code = "upgrade_in_progress"
+	UpgradeBlocked           Code = "upgrade_blocked"
+	UpgradeCheckUnavailable  Code = "upgrade_check_unavailable"
+	UpgradeFetchUnavailable  Code = "upgrade_fetch_unavailable"
+	UpgradeNotConsistent     Code = "upgrade_not_consistent"
+	KeyWithdrawn             Code = "key_withdrawn"
+	StatementInvalid         Code = "statement_invalid"
+	UseCancelUpgrade         Code = "use_cancel_upgrade"
+	UpgradeUploadOrder       Code = "upgrade_upload_order"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -204,6 +250,8 @@ type Problem struct {
 	Blockers any `json:"blockers,omitempty"`
 	// Reasons are further reasons in the shape of Blockers (contract 0.19.0, optional).
 	Reasons any `json:"reasons,omitempty"`
+	// Instances are the figures of every instance for warm_budget_exceeded (contract 0.41.0).
+	Instances any `json:"instances,omitempty"`
 
 	// retryAfter, when positive, is sent as a Retry-After header (seconds).
 	retryAfter int
@@ -310,6 +358,9 @@ var specs = map[Code]struct {
 	ExtensionHasDependents:          {409, "Objects depend on the extension", "extension-has-dependents"},
 	FeatureLocked:                   {409, "A feature is locked or in use", "feature-locked"},
 	PreloadRolledBack:               {409, "The preload list was rolled back", "preload-rolled-back"},
+	SecretGenerationMismatch:        {409, "The staged generation differs", "secret-generation-mismatch"},
+	SecretInUse:                     {409, "The stored password is in use", "secret-in-use"},
+	SecretServersUnavailable:        {409, "A server cannot take part", "secret-servers-unavailable"},
 	ConversionRefused:               {409, "The storage format cannot be changed", "conversion-refused"},
 	PartitionPolicyConflict:         {409, "The table cannot have this policy", "partition-policy-conflict"},
 	DataTransferDisabled:            {403, "Data transfer is disabled", "data-transfer-disabled"},
@@ -339,6 +390,46 @@ var specs = map[Code]struct {
 	TransferConnectionFailed:        {422, "The connection to the other server failed", "transfer-connection-failed"},
 	PreflightFailed:                 {422, "The preflight found a blocker", "preflight-failed"},
 	PreflightStale:                  {409, "The preflight is out of date", "preflight-stale"},
+	WarmupDisabled:                  {409, "Warm-up is switched off", "warmup-disabled"},
+	WarmupSettingConflict:           {422, "The settings disagree", "warmup-setting-conflict"},
+	WarmBudgetExceeded:              {409, "The warm tables do not fit the budget", "warm-budget-exceeded"},
+	TableNotWarmable:                {409, "The table cannot be warmed", "table-not-warmable"},
+	NewestNotSupported:              {409, "The table has no single range key", "newest-not-supported"},
+	PolicyBindingOK:                 {409, "There is nothing to adopt", "policy-binding-ok"},
+	AdoptStale:                      {409, "The table at the name changed", "adopt-stale"},
+	TableNotFound:                   {409, "The table is missing", "table-not-found"},
+	RevisionConflict:                {409, "The revision is not the stored one", "revision-conflict"},
+	WarmupRunInProgress:             {409, "A warm-up run is in progress", "warmup-run-in-progress"},
+	WarmupRunFinished:               {409, "The warm-up run is finished", "warmup-run-finished"},
+	WarmupNoTarget:                  {409, "There is nothing to warm", "warmup-no-target"},
+	ExtensionUntrusted:              {409, "The extension fails the trust check", "extension-untrusted"},
+	WarmupBusy:                      {503, "Warm-up is busy", "warmup-busy"},
+	AdviceStale:                     {409, "The advice is stale", "advice-stale"},
+	AdviceCannotFit:                 {409, "The advice cannot fit a server", "advice-cannot-fit"},
+	MemoryLoweringNotAcknowledged:   {409, "The lowering of the memory is not acknowledged", "memory-lowering-not-acknowledged"},
+	MemoryOverridePresent:           {409, "A memory setting is overridden", "memory-override-present"},
+	MemorySharesPresent:             {409, "The instances have memory shares", "memory-shares-present"},
+	MemoryChangeStaged:              {409, "A memory change is staged", "memory-change-staged"},
+	NothingStaged:                   {409, "Nothing is staged", "nothing-staged"},
+	PreloadWorkerSlots:              {409, "The worker slots do not fit", "preload-worker-slots"},
+	WalDirectoryUnusable:            {409, "The WAL directory cannot be used", "wal-directory-unusable"},
+	WalMoveSystemDatabase:           {409, "The server holds the system database", "wal-move-system-database"},
+	WalMoveSwitchoverRequired:       {409, "A switchover is required first", "wal-move-switchover-required"},
+	WalMoveInProgress:               {409, "The WAL of the instance is being moved", "wal-move-in-progress"},
+	WarmupDatabaseOff:               {409, "Warm-up is off for the database", "warmup-database-off"},
+	MemoryCeilingExceeded:           {409, "The memory ceiling would be exceeded", "memory-ceiling-exceeded"},
+	MemoryOvercommitted:             {409, "The memory would be overcommitted", "memory-overcommitted"},
+	AutoPrewarmNotAvailable:         {409, "The automatic prewarm is not available", "autoprewarm-not-available"},
+	ClusterUpgradeInProgress:        {409, "The cluster is being upgraded", "cluster-upgrade-in-progress"},
+	UpgradeInProgress:               {409, "An upgrade is unfinished", "upgrade-in-progress"},
+	UpgradeBlocked:                  {409, "The preflight blocks the upgrade", "upgrade-blocked"},
+	UpgradeCheckUnavailable:         {409, "The check for a release is unavailable", "upgrade-check-unavailable"},
+	UpgradeFetchUnavailable:         {409, "The release cannot be fetched", "upgrade-fetch-unavailable"},
+	UpgradeNotConsistent:            {409, "The servers do not run one version", "upgrade-not-consistent"},
+	KeyWithdrawn:                    {409, "The release key was withdrawn", "key-withdrawn"},
+	StatementInvalid:                {422, "The statement is not valid", "statement-invalid"},
+	UseCancelUpgrade:                {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
+	UpgradeUploadOrder:              {409, "The sums and the note come first", "upgrade-upload-order"},
 }
 
 // New returns a Problem for the code with the standard status, title and

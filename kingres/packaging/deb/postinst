@@ -19,6 +19,12 @@ case "$1" in
         fi
         # Owner-only: the data directory holds the setup token and the databases.
         install -d -o kingres -g kingres -m 0750 /var/lib/kingres
+        # The sealed store of the secrets that kingresd hands to a server process (the bind password of an LDAP rule, phase 16): owner only, outside every instance
+        # directory, so that a base backup or a standby copy never carries it. The directory is made empty; kingresd makes the key and the files.
+        # /var/lib/kingres is owned by the service account, which could have planted a symbolic link here: root never follows it (a link is removed, and the directory
+        # is made by the service user itself, who can change nothing that he does not own; review of 2026-12-03).
+        if [ -L /var/lib/kingres/secrets ]; then rm -f /var/lib/kingres/secrets; fi
+        runuser -u kingres -- install -d -m 0700 /var/lib/kingres/secrets
         # The environment file may hold secrets.
         chown root:root /etc/kingres/kingresd.env
         chmod 0600 /etc/kingres/kingresd.env

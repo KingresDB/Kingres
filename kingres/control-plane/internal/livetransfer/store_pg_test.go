@@ -224,3 +224,36 @@ func mustExec(t *testing.T, conn *pgx.Conn, sql string, args ...any) {
 		t.Fatalf("%s: %v", sql, err)
 	}
 }
+
+// TestSlotsPerNodeCountsActiveSourceSlots reads the slots that active transfers recorded on their source groups, per instance; a slot of an ended
+// transfer, a slot on the target and an object that is not a slot are not counted. Written for the cluster run (a PostgreSQL instance); not run on the host.
+func TestSlotsPerNodeCountsActiveSourceSlots(t *testing.T) {
+	conn := sysConn(t)
+	ctx := context.Background()
+	var active, ended int64
+	if err := conn.QueryRow(ctx, insertTransfer, "out", "shop", "streaming").Scan(&active); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, insertTransfer, "out", "old", "finished").Scan(&ended); err != nil {
+		t.Fatal(err)
+	}
+	add := func(id int64, side, kind, name string, node any) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id) VALUES ($1, $2, $3, $4, $5)`, id, side, kind, name, node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(active, "source", "slot", "main1", 3)
+	add(active, "source", "slot", "sync1", 3)
+	add(active, "source", "slot", "main2", 4)
+	add(active, "source", "publication", "pub", 3)
+	add(active, "target", "slot", "elsewhere", 3)
+	add(ended, "source", "slot", "gone", 3)
+	got, err := recordsOn(conn).SlotsPerNode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[3] != 2 || got[4] != 1 {
+		t.Errorf("slots per node %v, want map[3:2 4:1]", got)
+	}
+}

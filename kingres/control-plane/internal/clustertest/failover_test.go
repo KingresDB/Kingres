@@ -155,7 +155,15 @@ func foClusterOf(t *testing.T, n int, lease ...string) (*clustertest.Cluster, in
 	c := clustertest.FormEach(t, n, func(n *clustertest.Node) []string {
 		return append(append([]string{"-client-listen", fmt.Sprintf("%s:%d", n.Host, port)}, lease...), standbyArgs...)
 	}, nil)
-	waitStandbys(t, c, 1)
+	pool := foPrepare(t, c, len(c.Nodes), port)
+	return c, port, pool
+}
+
+// foPrepare makes the role, the sharded database fo and its distributed table items on a cluster whose first `nodes` servers are joined (the others
+// may be started and not joined yet).
+func foPrepare(t *testing.T, c *clustertest.Cluster, nodes, port int) *x509.CertPool {
+	t.Helper()
+	waitStandbysOf(t, c, nodes, 1, 6*time.Minute)
 	leader := c.Leader()
 	mkRole(t, leader, foUser, foPass, "kingres_admin")
 	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "fo", "sharding": map[string]any{"enabled": true, "bucketCount": 16},
@@ -182,9 +190,9 @@ func foClusterOf(t *testing.T, n int, lease ...string) (*clustertest.Cluster, in
 		fc := leader.ServicePG("fo")
 		defer func() { _ = fc.Close(ctx) }()
 		var n int
-		return fc.QueryRow(ctx, `SELECT count(*) FROM kingres.node WHERE role = 'standby'`).Scan(&n) == nil && n >= len(c.Nodes)
+		return fc.QueryRow(ctx, `SELECT count(*) FROM kingres.node WHERE role = 'standby'`).Scan(&n) == nil && n >= nodes
 	})
-	return c, port, pool
+	return pool
 }
 
 // foVictim finds a group other than the map group whose primary runs on a server that is not

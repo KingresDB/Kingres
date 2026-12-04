@@ -31,7 +31,7 @@ const (
 )
 
 // Managed lists the alert kinds the checks own; others are never cleared by them.
-var Managed = []string{"serverDown", "serverSuspect", "diskSpaceLow", "memoryPressure", "replicationLagHigh", "certificateExpiring", "ledgerPendingTooOld", "versionMismatch", "certificateRenewalFailed", "replicationPending", "leaseLost", "groupWithoutSynchronousStandby", "groupUnderReplicated", "clockDifference", "transferStagingLow", "extensionSchemaUntrusted"}
+var Managed = []string{"serverDown", "serverSuspect", "diskSpaceLow", "memoryPressure", "replicationLagHigh", "certificateExpiring", "ledgerPendingTooOld", "versionMismatch", "certificateRenewalFailed", "replicationPending", "leaseLost", "groupWithoutSynchronousStandby", "groupUnderReplicated", "clockDifference", "transferStagingLow", "extensionSchemaUntrusted", "walMoveIncomplete", "walDirectoryUnrecognised"}
 
 // Readings are the inputs of the checks; nil means "not measured", which
 // neither raises nor clears an alert.
@@ -187,6 +187,7 @@ var titles = map[string]string{
 	"ledgerPendingTooOld": "Ledger entries pending for too long", "versionMismatch": "KingresDB versions differ",
 	"certificateRenewalFailed": "Certificate renewal failed", "replicationPending": "A server is behind on role and grant changes", "leaseLost": "A group lease was lost",
 	"groupWithoutSynchronousStandby": "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
+	"walMoveIncomplete": "The move of the WAL of an instance is not finished", "walDirectoryUnrecognised": "The WAL directory of an instance is not recognised",
 	"extensionSchemaUntrusted": "The schema of a KingresDB extension cannot be trusted", "extensionSkipped": "An extension was not installed in a database on a server",
 	"oldPrimaryNotStopped": "An old primary could not be stopped", "oldPrimaryRunning": "An old primary is running", "oldPrimaryNotRebuilt": "An old primary has not been turned into a standby",
 	"ledgerPublicationAltered": "The published ledger was altered", "ledgerPublicationBehind": "The ledger publication is behind the database", "ledgerPublicationUnreadable": "The audit of the ledger publication cannot read it",

@@ -183,7 +183,7 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 				map[string]any{"group": g, "reason": "retention limit exceeded", "retainedBytes": s.retained})
 			continue
 		}
-		if !dropGoneEntry(e, gone, frozen) && a.mayName(ctx, lp.Dir, e, listed, streaming) {
+		if a.plannedForList(e, gone, frozen) && a.mayName(ctx, lp.Dir, e, listed, streaming) {
 			names = append(names, AppName(e.ID))
 		}
 		if streaming[AppName(e.ID)] {

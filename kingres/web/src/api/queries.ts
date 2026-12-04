@@ -153,6 +153,8 @@ export const keys = {
   configChanges: ['config', 'changes'] as const,
   timeZones: ['config', 'timeZones'] as const,
   extensionCatalog: ['extensions', 'catalog'] as const,
+  serverPackages: ['servers', 'packages'] as const,
+  ldapSecrets: ['ldapBindSecrets'] as const,
   extensionPackages: ['extensions', 'packages'] as const,
   extensionCatalogue: (name: string) => ['extensions', 'catalogue', name] as const,
   featureSet: (name: string) => ['extensions', 'features', name] as const,
@@ -950,3 +952,31 @@ export const usePreloadLibraries = () =>
     queryFn: endpoints.getPreloadLibraries,
     refetchInterval: every(POLL.normal),
   })
+
+// --- upgrade of the cluster from the console (0.39.0, phase 19) ---------------------------------
+
+const upgradeKeys = {
+  status: ['upgrade', 'status'] as const,
+  settings: ['upgrade', 'settings'] as const,
+  releases: ['upgrade', 'releases'] as const,
+  keys: ['upgrade', 'keys'] as const,
+}
+export { upgradeKeys }
+
+/** The state of the upgrade: the state of the cluster (none or mixed), the servers with their versions, the newer release, the run. */
+export const useUpgradeStatus = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    enabled: computed(() => toValue(enabled)),
+    queryKey: upgradeKeys.status,
+    queryFn: endpoints.getUpgradeStatus,
+    refetchInterval: every(POLL.normal),
+  })
+
+export const useUpgradeSettings = () =>
+  useQuery({ queryKey: upgradeKeys.settings, queryFn: endpoints.getUpgradeSettings })
+
+export const useUpgradeReleases = () =>
+  useQuery({ queryKey: upgradeKeys.releases, queryFn: endpoints.listUpgradeReleases })
+
+export const useUpgradeKeys = () =>
+  useQuery({ queryKey: upgradeKeys.keys, queryFn: endpoints.listUpgradeKeys })

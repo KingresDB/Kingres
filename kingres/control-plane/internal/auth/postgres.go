@@ -5,9 +5,15 @@ package auth
 
 import (
 	"context"
+	"crypto/md5"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scram"
+	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,6 +68,10 @@ type Postgres struct {
 	timeout time.Duration
 	// verifierSource reads stored password verifiers (see SetVerifierSource).
 	verifierSource func(ctx context.Context, username string) (string, error)
+	// Log receives the warning about a role that still uses MD5 (nil: the default logger); md5Warned remembers the roles that were warned about.
+	Log        *slog.Logger
+	md5Warned  sync.Map
+	permWarned sync.Once
 }
 
 // NewPostgres builds an authenticator from the DSN of the local instance.
@@ -102,7 +112,9 @@ func (p *Postgres) config() *pgx.ConnConfig {
 func (p *Postgres) Authenticate(ctx context.Context, username, password string) ([]string, error) {
 	cfg := p.config()
 	cfg.User = username
-	cfg.Password = password
+	// libpq folds the password with SASLprep before the SCRAM exchange and the client of pgx does not: without this a password with a compatibility character
+	// (U+FB01, full-width digits) is refused by PostgreSQL for the right password.
+	cfg.Password = scram.SASLprep(password)
 	if cfg.RuntimeParams == nil {
 		cfg.RuntimeParams = map[string]string{}
 	}
@@ -115,6 +127,12 @@ func (p *Postgres) Authenticate(ctx context.Context, username, password string) 
 		return nil, classifyConnectError(err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	// The connection only proves that the first matching rule of pg_hba.conf accepted the password: for a rule by ldap or pam that is the password of the
+	// directory or of the system, which must not sign a role in to the console (phase 16, decision Q6; security review of increment 11, M1). The console takes
+	// the password of the role itself: it has to match the SCRAM verifier stored in PostgreSQL, and a role without one is refused like a wrong password.
+	if err := p.checkVerifier(cctx, username, password); err != nil {
+		return nil, err
+	}
 	rows, err := conn.Query(cctx, memberSQL, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading cluster roles: %w", ErrUnavailable, err)
@@ -124,6 +142,73 @@ func (p *Postgres) Authenticate(ctx context.Context, username, password string) 
 		return nil, fmt.Errorf("%w: reading cluster roles: %w", ErrUnavailable, err)
 	}
 	return Normalize(roles), nil
+}
+
+// checkVerifier returns ErrInvalidCredentials unless the role has a password verifier and password is the password it was made from. The verifier is a
+// SCRAM-SHA-256 verifier, or an MD5 hash ("md5" and the hex of md5(password + role name)) of a role that was imported, restored or made before
+// password_encryption was scram: refusing it would lock out an administrator after the upgrade, and the refusal would look like a wrong password (security
+// review of increment 11, F2). A role that does not exist, cannot log in or has no verifier (a role of an external method) gets the same answer as a wrong
+// password.
+func (p *Postgres) checkVerifier(ctx context.Context, username, password string) error {
+	stored, err := p.rawVerifier(ctx, username)
+	if err != nil {
+		// Without a verifier source the verifier is read with the connection of the DSN. A DSN role that may not read pg_authid (an external PostgreSQL that
+		// kingresd does not manage: no service connection exists) cannot be asked: the check is skipped there, with a warning once, as the proof key is
+		// (a managed instance always has the source, and then this is not reached).
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" && p.noSource() {
+			p.permWarned.Do(func() {
+				l := p.Log
+				if l == nil {
+					l = slog.Default()
+				}
+				l.Warn("the role of the DSN may not read the password verifiers (pg_authid): the console sign-in is checked by the connection only; this is an unmanaged PostgreSQL")
+			})
+			return nil
+		}
+		if errors.Is(err, scram.ErrNotSCRAM) {
+			return ErrInvalidCredentials
+		}
+		return err
+	}
+	if isMD5Verifier(stored) {
+		if !md5Matches(stored, username, password) {
+			return ErrInvalidCredentials
+		}
+		if _, seen := p.md5Warned.LoadOrStore(username, true); !seen {
+			l := p.Log
+			if l == nil {
+				l = slog.Default()
+			}
+			l.Warn("the role signed in to the console with a password stored as MD5; move it to SCRAM-SHA-256 (set the password again with password_encryption = scram-sha-256)", "role", username)
+		}
+		return nil
+	}
+	v, err := scram.Parse(stored)
+	if err != nil {
+		return ErrInvalidCredentials
+	}
+	key, err := v.ClientKey(password)
+	if err != nil || subtle.ConstantTimeCompare(scram.Stored(key), v.StoredKey) != 1 {
+		return ErrInvalidCredentials
+	}
+	return nil
+}
+
+// isMD5Verifier tells whether a stored password is an MD5 hash: "md5" and 32 hexadecimal digits.
+func isMD5Verifier(s string) bool {
+	if len(s) != 35 || s[:3] != "md5" {
+		return false
+	}
+	_, err := hex.DecodeString(s[3:])
+	return err == nil
+}
+
+// md5Matches checks the MD5 hash of PostgreSQL in constant time.
+func md5Matches(stored, role, password string) bool {
+	sum := md5.Sum([]byte(password + role)) //nolint:gosec // the stored form of an old PostgreSQL password, checked and never made here
+	want := "md5" + hex.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(want), []byte(strings.ToLower(stored))) == 1
 }
 
 // classifyConnectError maps a connection failure to ErrInvalidCredentials
@@ -188,4 +273,11 @@ func (p *Postgres) CurrentRoles(ctx context.Context, username string) ([]string,
 		return nil, ErrInvalidCredentials
 	}
 	return Normalize(roles), nil
+}
+
+// noSource tells whether the authenticator reads verifiers with its own connection.
+func (p *Postgres) noSource() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.verifierSource == nil
 }

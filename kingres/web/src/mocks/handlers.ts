@@ -13,10 +13,14 @@ import { transferHandlers } from './transfer'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
+import { need as needWarmup, warmupHandlers } from './warmup'
+import { profileValues } from './memory'
+import { ldapSecretHandlers } from './ldapsecrets'
+import { upgradeHandlers } from './upgrade'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
-import type { OperationId } from '@/api/operations.generated'
+import { operations, type OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
 import { addressRefused, liveSwitches, liveTest, liveTransferErrors } from './livetransfer'
 import {
@@ -1428,6 +1432,9 @@ export function createHandlers(): HttpHandler[] {
     ...archiveHandlers(),
     ...importHandlers(),
     ...extensionHandlers(),
+    ...warmupHandlers(),
+    ...ldapSecretHandlers(),
+    ...upgradeHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),
@@ -1560,6 +1567,9 @@ export function createHandlers(): HttpHandler[] {
         )
       if (b.memoryQuota) {
         const mb = b.memoryQuota.totalMegabytes
+        const q = b.memoryQuota
+        const profileErrors = memoryProfileErrors(q)
+        if (profileErrors.length) throw validationFailed(profileErrors)
         if (!(mb >= 512 && mb <= 16_777_216))
           throw validationFailed([
             { field: '/memoryQuota/totalMegabytes', message: 'Use 512 to 16777216 MB.' },
@@ -1584,8 +1594,35 @@ export function createHandlers(): HttpHandler[] {
             ],
           })
       }
-      if (b.memoryQuota && b.memoryQuota.totalMegabytes !== l.memoryQuota.totalMegabytes) {
-        l.memoryQuota = b.memoryQuota
+      // A profile change, and a quota change on a server whose profile is not balanced, is staged whole (phase 20); a quota alone is written.
+      const inForce = l.memoryQuota.profile ?? 'balanced'
+      const q = b.memoryQuota
+      if (
+        q &&
+        (q.profile !== undefined ||
+          (q.totalMegabytes !== l.memoryQuota.totalMegabytes && inForce !== 'balanced'))
+      ) {
+        if (q.profile !== undefined) needWarmup(c.s, 'profiles')
+        if (l.memoryStaged)
+          throw problem(
+            'memory_change_staged',
+            'A memory change is staged and waits for a restart.',
+          )
+        const next = {
+          totalMegabytes: q.totalMegabytes,
+          profile: q.profile ?? inForce,
+          custom: q.custom ?? null,
+        }
+        if (
+          next.totalMegabytes !== l.memoryQuota.totalMegabytes ||
+          next.profile !== inForce ||
+          JSON.stringify(next.custom) !== JSON.stringify(l.memoryQuota.custom ?? null)
+        ) {
+          l.memoryStaged = stagedMemory(l.memoryQuota, next)
+          l.restartRequired = true
+        }
+      } else if (q && q.totalMegabytes !== l.memoryQuota.totalMegabytes) {
+        l.memoryQuota = { ...q, profile: inForce }
         l.restartRequired = true
       }
       if (b.logLevel) l.logLevel = b.logLevel
@@ -2144,6 +2181,26 @@ export function createHandlers(): HttpHandler[] {
       return ok(t)
     },
 
+    getServerPackages: (c) =>
+      ok({
+        items: c.s.servers.map((x) => ({
+          serverId: x.id,
+          buildOptions: {
+            gssapi: true,
+            ldap: true,
+            pam: true,
+            plpython: false,
+            plperl: false,
+            jit: false,
+          },
+          packages: [],
+          keytab: { state: 'missing', path: '/etc/kingres/krb5.keytab' },
+          pamService: { state: 'default', path: '/etc/pam.d/kingres' },
+          ldapTls: { verified: true, request: 'demand', source: 'default' },
+        })),
+        requiredPackages: [],
+        differs: false,
+      }),
     listServerGroups: (c) =>
       ok({
         items: c.s.serverGroups.map((g) => ({
@@ -2797,7 +2854,8 @@ export function createHandlers(): HttpHandler[] {
     getTask: (c) => ok(requireTask(c.s, num(c, 'taskId')).task),
     resumeTask: (c) => {
       const rec = requireTask(c.s, num(c, 'taskId'))
-      if (rec.task.kind !== 'preload.update') throw problem('unsupported_operation')
+      if (rec.task.kind !== 'preload.update' && rec.task.kind !== 'wal.move')
+        throw problem('unsupported_operation')
       if (rec.task.state !== 'paused') throw problem('operation_in_progress')
       rec.task.state = 'running'
       return ok(rec.task)
@@ -3560,11 +3618,58 @@ export function createHandlers(): HttpHandler[] {
     },
   }
 
-  return (Object.entries(withFeatureLocks(h)) as [OperationId, Handler][]).map(([id, fn]) =>
-    register(id, fn),
-  )
+  // A literal segment wins over a parameter, as in the router of kingresd: /servers/packages is not the server named "packages".
+  const params = (id: OperationId) => (operations[id].path.match(/{/g) ?? []).length
+  return (Object.entries(withFeatureLocks(h)) as [OperationId, Handler][])
+    .sort(([a], [b]) => params(a) - params(b))
+    .map(([id, fn]) => register(id, fn))
 }
 
 // Re-exported for tests that want to inspect derived data without going through HTTP.
 export { bucketCounts, groupView, tickTasks, getState, instancesOfServer }
 export const SETUP_TOKEN = MOCK_SETUP_TOKEN
+
+const PROFILES = ['balanced', 'cache', 'analytic', 'custom']
+
+/** The field errors of the profile and the ratios of a memory quota, as the server answers them (400). */
+function memoryProfileErrors(q: S['MemoryQuota']): { field: string; message: string }[] {
+  const out: { field: string; message: string }[] = []
+  if (q.profile !== undefined && !PROFILES.includes(q.profile))
+    out.push({ field: '/memoryQuota/profile', message: 'Use balanced, cache, analytic or custom.' })
+  else if (q.profile === 'custom' && !q.custom)
+    out.push({ field: '/memoryQuota/custom', message: 'The profile custom needs its ratios.' })
+  else if (q.profile !== 'custom' && q.custom)
+    out.push({ field: '/memoryQuota/custom', message: 'Only the profile custom has ratios.' })
+  else if (q.custom && !(q.custom.sharedBuffers >= 0.05 && q.custom.sharedBuffers <= 0.4))
+    out.push({ field: '/memoryQuota/custom', message: 'sharedBuffers must be 0.05 to 0.40.' })
+  return out
+}
+
+/** The staged memory change the answer shows: the settings now and after the restart that an administrator starts. */
+function stagedMemory(
+  cur: S['MemoryQuota'],
+  next: { totalMegabytes: number; profile: string; custom: S['MemoryCustomRatios'] | null },
+): S['StagedMemory'] {
+  const a = profileValues(cur.totalMegabytes, cur.profile ?? 'balanced', cur.custom)
+  const b = profileValues(next.totalMegabytes, next.profile, next.custom)
+  const row = (setting: S['StagedMemorySetting']['setting'], x: number, y: number) => ({
+    setting,
+    current: `${x}MB`,
+    staged: `${y}MB`,
+    restartRequired: true,
+  })
+  const settings = [
+    row('shared_buffers', a.sb, b.sb),
+    row('effective_cache_size', a.ec, b.ec),
+    row('maintenance_work_mem', a.mw, b.mw),
+  ].filter((r) => r.current !== r.staged)
+  return {
+    memoryQuota: {
+      totalMegabytes: next.totalMegabytes,
+      profile: next.profile as S['MemoryProfile'],
+      ...(next.custom ? { custom: next.custom } : {}),
+    },
+    stagedAt: new Date().toISOString(),
+    settings,
+  }
+}

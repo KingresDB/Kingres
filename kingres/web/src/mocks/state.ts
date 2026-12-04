@@ -41,6 +41,7 @@ import { createConfigState, type ConfigState } from './config-data'
 import { createLedger7State, type Ledger7State } from './ledger-data'
 import type { AnalyticsState } from './analytics'
 import type { ExtensionsState } from './extensions-data'
+import type { WarmupState } from './warmup'
 import {
   createTransferState,
   defaultDataTransferSettings,
@@ -364,6 +365,8 @@ export interface MockState {
   analytics?: AnalyticsState
   /** Phase 15 (0.35.0): installed extensions, dependents and the preload list; see mocks/extensions.ts. */
   extensions?: ExtensionsState
+  /** Phase 20 (0.41.0): the Warm-up settings, policies and runs; see mocks/warmup.ts. */
+  warmup?: WarmupState
   tasks: TaskRec[]
   nextTaskId: number
   roles: Role[]
@@ -1163,7 +1166,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         walDirectory: null,
         logDirectory: '/var/log/kingresdb',
       },
-      memoryQuota: { totalMegabytes: 16384 },
+      memoryQuota: { totalMegabytes: 16384, profile: 'balanced' },
       logLevel: 'info',
       clientPorts: { readWritePort: 5432, readOnlyPort: 5433 },
       restartRequired: false,

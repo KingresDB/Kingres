@@ -168,8 +168,13 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
+| `ldapSecret.stage`, `ldapSecret.activate`, `ldapSecret.delete` (0.40.0) | `ldapSecret` | the reference name of the stored LDAP bind password: one unfinished task per reference (a second is 409 `operation_in_progress`). `ldapSecret.stage` steps: `Check the servers`, `Store the staged generation on server <id>` for each server; `ldapSecret.activate`: `Check the servers`, `Promote the staged generation on server <id>` for each server, `Record the activated generation`, `Write pg_hba.conf and reload on server <id>` for each server; `ldapSecret.delete`: `Check the rules`, `Delete on server <id>`, `Leave the reminders`. The password is never in the input or in a step. |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
+| `memory.run`, `memory.apply`, `warmup.install` (0.41.0) | `warmup` (`memory.run`: id `run`, one manual run at a time; `warmup.install`: id `database:<name>`), `memory` (`memory.apply`: id `apply`) | Warm-up (phase 20). `memory.run` steps: `Plan the run`, `Warm` (every server of the scope at once, inside a server its instances one after the other), `Record the run`; it only reads, so it takes part in no exclusion and a switch that is turned off ends it canceled. `memory.apply` steps: `Check the plan on server <id>`, `Stage the memory settings on server <id>`, `Record`; its input has `mode` `stage` or `revert`; it stages values that no running instance reads. `warmup.install` installs the two extensions on every node of a database and switches the database on only when every node succeeded, otherwise it undoes what it created |
+| `wal.move` (0.41.0) | `walmove` | the `ServerId` whose instances move their WAL to `/var/lib/kingres/wal`: one move per server (not `server`, which is the subject of a failover of the server). The instances of the server are stopped one at a time, their WAL is copied, and they are started again; after the first stop the task is committed and is brought to its end or to its rollback, never left half-done |
+| `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
+| `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
 | `standby.reconcile` (0.7.0) | `replication` | `standbys`: adds, removes and rebuilds standby instances until every group has `defaultReplicaCount` of them; the step `standby.register_in_catalog` ends in the step state `skipped` (0.9.0; `done` before) with the task `detail` `skipped: needs kingres_shard 0.5` until `kingresd` registers standbys in the sharding catalog |
@@ -418,7 +423,7 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 ### 0.44.0
 
 Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number is a placeholder that is taken at the merge. Summary for the panel:
-10 operations added (209 operations, 165 paths): `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, six problem codes and six audit actions added; **no change that is not additive**.
+10 operations added (267 operations, 211 paths): `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, six problem codes and six audit actions added; **no change that is not additive**.
 
 #### Breaking
 
@@ -434,6 +439,95 @@ None.
 #### Documentation
 
 The descriptions of `updateClusterSettings`, `ProblemCode` and the two schemas say so; the console has a "Live transfer" block in Settings, and `kingres-cli live-transfer settings` and `live-transfer set` read and change it.
+
+### 0.41.0
+
+Warm-up (phase 20). Summary for the panel:
+31 operations added (257 operations, 205 paths): the tag `Warm-up` with the operations `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `getWarmupReport`, `refreshWarmupReport`, `listWarmupDatabases`, `setWarmupDatabase`, `listWarmTables`, `getWarmPolicy`, `putWarmPolicy`, `deleteWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `startWarmupRun`, `listWarmupRuns`, `getWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `getHostReport`, `refreshHostReport`, `getWalDirectory`, `moveWalDirectory` and `checkSetupMemory`; four task kinds, five alert kinds, twenty audit actions and thirty problem codes added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Every part of Warm-up is off in a new cluster and in a cluster upgraded from 0.2.x. The master switch `enabled` and the switch of each part (`manual`, `autoPrewarm`, `keeper`, `advice`, `profiles`, `walMove`) are members of `WarmupSettings`, written only by `updateWarmupSettings`; an operation whose part is off answers 409 `warmup_disabled`. `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, the ways out of what was started before (`getWalDirectory`, `revertStagedMemory`, the cancel and the resume of a move or an apply, `setWarmupDatabase` with `enabled: false`) and `calculateMemory` without `fresh` stay reachable while it is off.
+- `TaskKind` has `memory.run`, `memory.apply`, `warmup.install` and `wal.move`; `TaskSubject.type` has `warmup`, `memory` and `walmove`; `AlertKind` has `warmTableBelowTarget`, `warmBudgetExceeded`, `warmupFailing`, `walMoveIncomplete` and `walDirectoryUnrecognised`.
+- `AuditAction` has the audited operations above and the events `warmupKeeperPass`, `walMoveLocalRecovery`, `warmupExtensionInstalled` and `warmupExtensionRemoved`.
+- `ProblemCode` has thirty codes for Warm-up, listed in the description of the enum (`warmup_disabled` first).
+- `WarmupDatabaseRequest.revokePublic` and `WarmupDatabase.installed[].publicExecute` (the report of PUBLIC EXECUTE on the functions of `pg_prewarm` and the one-click revoke on an existing, trusted installation).
+- `resumeTask` takes a paused `wal.move` as well as a paused `preload.update` (no new operation, no new schema): the move is entered again and the server goes on from the phase in its state file, so a cause that still holds brings the same pause again; a move whose server does not answer is refused with 503. The pauses `startedWithWarning` and `stopWaitExceeded` had no way on but the cancel.
+- The exclusion code `KX012` is raised by the system database when a `wal.move` meets an instance task of its server or an unfinished upgrade; the API answers it as 409 `operation_in_progress`.
+
+#### Documentation
+
+The design is `kingres/docs/design/memory-warmup-phase20.md`. This revision carries the whole contract of the phase; the operations are answered as the build of each part lands, and until then an operation that is not built answers 422 `unsupported_operation`.
+
+### 0.40.0
+
+Revision for phase 16 (build options and package split): three more authentication methods in the network rules, roles that log in without a password, the package state of every server, the language entries of the registry (the mechanics: the package, the confirmation and the reason) and eight alert kinds. This is a placeholder number of the integration plan of releases 0.3 and 0.4; it is renumbered when the branch lands. Summary for the panel:
+7 operations added (226 operations, 180 paths): `getServerPackages`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `activateLdapBindSecret`, `deleteLdapBindSecret` and `confirmLdapBindPasswordChanged`; four schemas of the package state, one of the rule options and several members added to existing schemas; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `NetworkAccessRule.method` has `gss`, `ldap` and `pam`, `NetworkAccessRule.type` has `hostgssenc` (valid for `gss` only; `ldap` and `pam` need `hostssl`), and the rule has an optional `options` object (`NetworkRuleOptions`, closed: `includeRealm`, `krbRealm`, `map` for `gss`; `scheme`, `servers`, `port`, `startTls`, `prefix`, `suffix`, `baseDn`, `searchAttribute`, `searchFilter` for `ldap`). A rule set that uses a method is refused with 422 while a server of the cluster has no build with it; a server whose build lacks it later writes the rule as `reject`, and `applyStatus[].rejectedRules` lists the positions. `NetworkRuleOptions` also has `bindDn`, `bindPasswordRef` (only together) and `acknowledgeClearPassword`: the search and bind of a service account whose password is stored with `setLdapBindSecret`; the rule names the reference and never carries the password.
+- `Role.externalAuth` and `RoleCreateRequest.externalAuth`: a role that logs in without a password verifier; it cannot sign in to the console.
+- `getServerPackages` (`GET /servers/packages`, `kingres_readonly`): per server the build options, the optional packages, the state of the keytab file, of the PAM service file and of the LDAP TLS verification; the cluster's required packages and whether the servers differ.
+- The stored LDAP bind password is HELD OUT of 0.3.0 (owner decision of 2026-12-04, ADR 0062; no contract change): `setLdapBindSecret`, `activateLdapBindSecret`, `deleteLdapBindSecret` and `confirmLdapBindPasswordChanged` answer 422 `unsupported_operation` with "Storing an LDAP bind password is not available in this release; it is planned for 0.3.1. Use simple bind or search and bind with an anonymous search.", and a rule that names `bindPasswordRef` is refused with 422 on `/rules/N/options/bindPasswordRef`; the two reads stay and are empty on an install that never stored one. The rest of this item describes what 0.3.1 turns on (decision R-P16-1: the password stands in clear text in `pg_hba.conf` as PostgreSQL requires, and the exposure is told before it is stored): `setLdapBindSecret` (`PUT /settings/ldap-bind-secrets/{secretId}`, write-only `password`, stages a generation and renders nothing), `activateLdapBindSecret` (`POST .../activation`, `generation` required, 409 `secret_generation_mismatch`), `deleteLdapBindSecret` (a tombstone; 409 `secret_in_use` while a rule names it), `confirmLdapBindPasswordChanged` (`POST .../directory-confirmation`), `getLdapBindSecretStatus` and `listLdapBindSecrets` (metadata only: no response schema has a password member). All six need `kingres_admin`. Problem codes `secret_generation_mismatch`, `secret_in_use` and `secret_servers_unavailable` (all 409); task kinds `ldapSecret.stage`, `ldapSecret.activate` and `ldapSecret.delete` (subject type `ldapSecret`); audit actions are the four mutating operation ids.
+- Alert kinds `packageSetDiffers`, `authMethodUnavailable`, `kerberosKeytabMissing`, `ldapBindSecretStale` and `ldapTlsUnverified`, `ldapBindPasswordChangeDue` and `ldapRoleNameUnsafe`, and `serverFactsUnreadable` (the facts of a server could not be read for ten minutes; `warning`; cleared when they can be read again); audit actions `language.untrusted.enable`, `language.untrusted.disable` and `package.set.changed`.
+- `InstallExtensionRequest.acknowledgeUntrustedLanguage` and `reason` (required by the server for an untrusted language, optional in the schema), the query `reason` of `removeDatabaseExtension`, and the members `package`, `untrustedLanguage` and `untrustedLanguageText` of `ExtensionCatalogEntry`.
+
+#### Documentation
+
+The descriptions of the schemas and of `getServerPackages` say so.
+
+### 0.39.0
+
+Revision of phase 19, the upgrade of a cluster from the console (`kingres/docs/design/cluster-upgrade-phase19.md`, ADR 0038 and 0039). 0.38.0 is the revision of the descriptions of the extensions (0.37.0 added `resumeTask`), so this revision is the next one.
+Summary for the panel: 20 operations added (219 operations, 175 paths); two task kinds, ten problem codes, five alert kinds and fourteen audit actions added; **no change that is not additive**.
+The four operations of the chunked upload of release files (for a cluster that cannot reach GitHub) are in this revision: `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk` (`x-streams: upload`, the third streaming operation) and `deleteUpgradeUpload`; the problem code `upgrade_upload_order` says that the sums and the note must be uploaded first.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Upgrade` with `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` (chunked upload) and `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`,
+  `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey` and `retireUpgradeKey`. Administrators change; read-only users read; `kingres_ops` reads and does no more. `AuditAction` also has `createUpgradeUpload` and `deleteUpgradeUpload`.
+- `TaskKind` has `cluster.upgrade` and `upgrade.fetch` (subject type `cluster`). `cancelTask` refuses `cluster.upgrade` with 422 `use_cancel_upgrade` (a description change of an operation, no new field).
+- `ProblemCode` has `cluster_upgrade_in_progress`, `upgrade_in_progress`, `upgrade_blocked`, `upgrade_check_unavailable`, `upgrade_fetch_unavailable`, `upgrade_not_consistent`, `key_withdrawn`, `statement_invalid` and `use_cancel_upgrade`.
+- `AlertKind` has `upgradeAvailable`, `upgradeStopped`, `releaseKeyPending`, `upgradeHelperMissing` and `clusterMixed`. `AuditAction` has the operation ids `updateUpgradeSettings`, `checkUpgrade`, `fetchUpgradeRelease`, `getUpgradePreflight`,
+  `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `addUpgradeKey` and `retireUpgradeKey`.
+- Schemas: `UpgradeSettings` (closed), `UpgradeServerState`, `UpgradeRelease`, `UpgradeReleaseList`, `UpgradeStatus`, `UpgradePreflightRequest` (closed), `UpgradeCheck`, `UpgradeGroupPause`, `UpgradePreflight`, `StartUpgradeRequest`,
+  `CancelUpgradeRequest`, `DeclareUpgradeConsistentRequest`, `AddUpgradeKeyRequest` and `RetireUpgradeKeyRequest` (all closed), `UpgradeKey`, `UpgradeKeyList`; parameters `UpgradeVersion` and `UpgradeKeyFingerprint`.
+
+#### Documentation
+
+- Validation of the Upgrade operations answers 400 `validation_failed` as everywhere; 422 is `unsupported_operation`, `statement_invalid` and `use_cancel_upgrade`. The text of the operations names the audit action (the operation id), and `operation_in_progress` is the answer of a pause of a run that is not going and of a resume of one that is not paused.
+- The task table has the two new kinds and the frozen step list of `cluster.upgrade`. While the cluster state is `mixed` the operations that the state refuses answer 409 `cluster_upgrade_in_progress` (the allow-list is in section 9 of the design).
+
+### 0.38.0
+
+Revision for the descriptions of the extensions (release 0.3.0; [design](../docs/design/extension-management-phase15.md), "Descriptions and conflicts between extensions"). Summary for the panel:
+0 operations added (199 operations, 159 paths); one schema added, two members added to two existing schemas; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `ExtensionCatalogEntry.description` and `DatabaseExtensionCatalogueEntry.description` (always present): a short paragraph in plain English that says what the extension is, what it does and what it needs in KingresDB.
+- `ExtensionCatalogEntry.extensionConflicts` and `DatabaseExtensionCatalogueEntry.extensionConflicts` (always present, may be empty): `OtherExtensionConflict` lines (`name` of another entry of the registry, `text`). A relation is listed on both sides. It is information, never a refusal: a conflict with a component of KingresDB stays in `compatibility.conflicts` and a dependency in `requires`.
+
+#### Documentation
+
+The number 0.38.0 is the placeholder that the integration plan ([releases-0.3-0.4-integration.md](../docs/design/releases-0.3-0.4-integration.md), section 2.3) gives to this change; the merge takes the next free number.
 
 ### 0.37.0
 
@@ -802,7 +896,7 @@ None.
 
 #### Additive
 
-- `ConfigChangePreview` has the optional `warnings` (`ConfigWarning`: `index`, `pointer`, `code`, `message`), the codes `config_value_unusual` and `config_reserved_connections`.
+- `ConfigChangePreview` has the optional `warnings` (`ConfigWarning`: `index`, `pointer`, `code`, `message`), the codes `config_value_unusual`, `config_reserved_connections` and, from 0.41.0 (a placeholder number), `config_wal_device_too_small`.
   A warning never makes a request invalid; `valid` is still a function of `problems` only.
 - `ConfigChangeRequest` has the optional `expectedRevision`: `applyConfigChange` answers 409 `config_change_superseded` when a value the request changes was changed by a later revision (the repeat of a recorded change passes).
 

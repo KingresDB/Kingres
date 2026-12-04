@@ -5,8 +5,11 @@ package httpapi
 
 import (
 	"net/http"
+	"path/filepath"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 )
 
@@ -17,6 +20,7 @@ func (s *Server) extensionHandlers() map[string]handlerFunc {
 		"listExtensionCatalog":          s.listExtensionCatalog,
 		"getExtensionCatalogEntry":      s.getExtensionCatalogEntry,
 		"getExtensionPackages":          s.getExtensionPackages,
+		"getServerPackages":             s.getServerPackages,
 		"listDatabaseExtensions":        s.listDatabaseExtensions,
 		"getDatabaseExtensionCatalogue": s.getDatabaseExtensionCatalogue,
 		"planDatabaseExtensionSwitch":   s.planDatabaseExtensionSwitch,
@@ -56,6 +60,34 @@ func (s *Server) getExtensionCatalogEntry(_ *call, w http.ResponseWriter, r *htt
 	}
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
+}
+
+// getServerPackages is getServerPackages (contract 0.40.0): the build options, the optional packages and the authentication files of every server.
+// A role below kingres_ops sees the source of the LDAP TLS setting without the directory it is in (security review of increment 11, L7).
+func (s *Server) getServerPackages(c *call, w http.ResponseWriter, r *http.Request) error {
+	o, err := s.needOps()
+	if err != nil {
+		return err
+	}
+	out := o.GetServerPackages(r.Context())
+	if c == nil || c.session == nil || !auth.Allows(c.session.ClusterRoles, auth.RoleOps) {
+		out = hidePackagePaths(out)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
+}
+
+// hidePackagePaths cuts the directories out of the sources of the LDAP TLS setting (a file name stays: "ldaprc", "ldap.conf").
+func hidePackagePaths(p api.ServerPackages) api.ServerPackages {
+	items := make([]api.ServerPackageState, len(p.Items))
+	copy(items, p.Items)
+	for i := range items {
+		if src := items[i].LdapTLS.Source; strings.ContainsAny(src, `/\`) {
+			items[i].LdapTLS.Source = filepath.Base(filepath.FromSlash(strings.ReplaceAll(src, `\`, "/")))
+		}
+	}
+	p.Items = items
+	return p
 }
 
 func (s *Server) getExtensionPackages(_ *call, w http.ResponseWriter, r *http.Request) error {
@@ -209,7 +241,7 @@ func (s *Server) removeDatabaseExtension(c *call, w http.ResponseWriter, r *http
 		s.writeJSON(w, r, http.StatusOK, out)
 		return nil
 	}
-	in, err := o.PrepareRemoveExtension(r.Context(), c.session.Username, db, name)
+	in, err := o.PrepareRemoveExtensionWithReason(r.Context(), c.session.Username, db, name, r.URL.Query().Get("reason"))
 	if err != nil {
 		return err
 	}

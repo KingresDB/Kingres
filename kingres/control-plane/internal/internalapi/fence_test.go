@@ -81,3 +81,19 @@ func TestTheFreezeCallNeedsTheFenceHeader(t *testing.T) {
 		}
 	}
 }
+
+// Phase 20: the calls of the WAL move that change files need the fence header; the one that only reads (POST /wal/state: the reads of the console and of
+// the alerts, which are no task run) must not, or getWalDirectory answers nothing for any server but the leader's.
+func TestTheWalMoveNeedsTheFenceHeaderAndTheWalStateDoesNot(t *testing.T) {
+	for _, k := range []string{"POST /wal/prepare", "POST /wal/move"} {
+		if !fenceRequired[k] {
+			t.Errorf("%s must be in fenceRequired", k)
+		}
+	}
+	if fenceRequired["POST /wal/state"] {
+		t.Error("POST /wal/state is a read and must not need the fence header")
+	}
+	if Calls["POST /wal/state"] != LeaderOnly || !handled["POST /wal/state"] {
+		t.Error("POST /wal/state is a leader-only call that the backend handles")
+	}
+}

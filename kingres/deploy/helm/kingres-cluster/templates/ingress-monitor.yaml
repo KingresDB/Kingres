@@ -1,0 +1,117 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The optional console Ingress (K-e, design 10.1) and the optional ServiceMonitor.
+
+The Ingress is a Helm hook ordered after the formation Job (weight 10 after the
+Job's 0): between the Ingress and the end of the formation the servers are
+uninitialized with remote setup allowed, and the token-guarded setup calls must
+not be reachable through it. Being a hook, it is not removed by helm uninstall:
+the notes say so.
+*/ -}}
+{{- $name := include "kingres.name" . -}}
+{{- $ing := .Values.ingress.console -}}
+{{- if $ing.enabled }}
+{{- if eq $ing.preset "traefik" }}
+# Traefik has no source-range annotation: the restriction of allowedSourceRanges is a Middleware of the
+# Traefik API (ipAllowList), attached to the Ingress by its router.middlewares annotation.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ $name }}-console-allow
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "9"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  ipAllowList:
+    sourceRange:
+      {{- range $ing.allowedSourceRanges }}
+      - {{ . | quote }}
+      {{- end }}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-console
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+    {{- if eq $ing.preset "nginx" }}
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/session-cookie-secure: "true"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "Strict"
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ join "," $ing.allowedSourceRanges | quote }}
+    {{- if $ing.verifyBackend }}
+    nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"
+    nginx.ingress.kubernetes.io/proxy-ssl-secret: {{ printf "%s/%s" .Release.Namespace $ing.verifyBackendCaSecret | quote }}
+    nginx.ingress.kubernetes.io/proxy-ssl-name: {{ printf "%s-console.%s.svc" $name .Release.Namespace | quote }}
+    {{- end }}
+    {{- else if eq $ing.preset "traefik" }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s-console-allow@kubernetescrd" .Release.Namespace $name | quote }}
+    {{- end }}
+    {{- with $ing.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  ingressClassName: {{ $ing.className }}
+  tls:
+    - hosts:
+        - {{ $ing.host | quote }}
+      secretName: {{ $ing.tls.secretName }}
+  rules:
+    - host: {{ $ing.host | quote }}
+      http:
+        paths:
+          {{- range $ing.paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ $name }}-console
+                port:
+                  name: rest
+          {{- end }}
+{{- end }}
+{{- if .Values.metrics.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kingres.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "kingres.selectorLabels" . | nindent 6 }}
+      kingres.db/service: console
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  endpoints:
+    - port: rest
+      path: /metrics
+      scheme: https
+      tlsConfig:
+        serverName: {{ printf "%s-console.%s.svc" $name .Release.Namespace | quote }}
+        ca:
+          secret:
+            name: {{ include "kingres.tlsSecret" . }}
+            key: ca.crt
+      authorization:
+        credentials:
+          name: {{ include "kingres.secretPrefix" . }}-metrics
+          key: token
+{{- end }}

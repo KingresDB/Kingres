@@ -54,6 +54,7 @@ const create = reactive({
   walDirectory: '',
   logDirectory: '',
   memoryMb: 4096,
+  profile: 'balanced' as 'balanced' | 'cache' | 'analytic',
   sharding: true,
   ledger: true,
   replicaCount: 1,
@@ -65,6 +66,7 @@ const join = reactive({
   adminPassword: '',
   dataDirectory: '/var/lib/kingres',
   memoryMb: 4096,
+  profile: 'balanced' as 'balanced' | 'cache' | 'analytic',
   serverGroup: '',
   expectedFingerprint: '',
 })
@@ -124,6 +126,27 @@ const remember = (accepted: Promise<Task>): Promise<Task> =>
     return task
   })
 
+const memoryChecking = ref(false)
+const memoryError = ref(false)
+const memoryFigures = ref<Awaited<ReturnType<typeof endpoints.checkSetupMemory>>['memory'] | null>(
+  null,
+)
+/** The calculator on this machine for the quota and profile of the form (the answer never refuses by itself). */
+async function checkMemory(): Promise<void> {
+  memoryChecking.value = true
+  memoryError.value = false
+  try {
+    const r = await endpoints.checkSetupMemory({
+      memoryQuota: { totalMegabytes: create.memoryMb, profile: create.profile },
+    })
+    memoryFigures.value = r.memory ?? null
+  } catch {
+    memoryError.value = true
+  } finally {
+    memoryChecking.value = false
+  }
+}
+
 const createAction = useTaskAction(
   () =>
     remember(
@@ -135,7 +158,10 @@ const createAction = useTaskAction(
           walDirectory: create.walDirectory || null,
           logDirectory: create.logDirectory || null,
         },
-        memoryQuota: { totalMegabytes: create.memoryMb },
+        memoryQuota: {
+          totalMegabytes: create.memoryMb,
+          ...(create.profile !== 'balanced' ? { profile: create.profile } : {}),
+        },
         features: { sharding: create.sharding, ledger: create.ledger },
         defaultReplicaCount: create.replicaCount,
         defaultDurability: create.durability,
@@ -150,7 +176,10 @@ const joinAction = useTaskAction(
         existingNodeAddress: join.address,
         admin: { username: join.adminUser, password: join.adminPassword },
         dataPaths: { dataDirectory: join.dataDirectory },
-        memoryQuota: { totalMegabytes: join.memoryMb },
+        memoryQuota: {
+          totalMegabytes: join.memoryMb,
+          ...(join.profile !== 'balanced' ? { profile: join.profile } : {}),
+        },
         serverGroup: join.serverGroup || null,
         ...(joinUnpinned.value
           ? { allowUnpinned: true }
@@ -462,6 +491,39 @@ async function finish(): Promise<void> {
                 step="256"
               />
             </FormField>
+            <FormField
+              v-slot="slot"
+              label="Memory profile"
+              hint="How the quota is divided. The profiles other than balanced are provisional until measured."
+            >
+              <select v-bind="slot" v-model="create.profile" data-testid="create-profile">
+                <option value="balanced">balanced</option>
+                <option value="cache">cache (provisional until measured)</option>
+                <option value="analytic">analytic (provisional until measured)</option>
+              </select>
+            </FormField>
+            <div class="field">
+              <button
+                type="button"
+                class="btn"
+                data-testid="memory-check"
+                :disabled="memoryChecking"
+                @click="checkMemory"
+              >
+                Check the memory on this machine
+              </button>
+              <p v-if="memoryError" class="error" role="alert">The check could not be made.</p>
+              <p v-else-if="memoryFigures" role="status" data-testid="memory-figures">
+                This machine has
+                {{ memoryFigures.physicalMegabytes ?? 'an unknown amount of' }} MiB. The largest
+                quota this profile fits with is
+                {{ memoryFigures.largestQuotaMegabytes ?? 'not known' }} MiB.
+                <template v-if="memoryFigures.refused.length">
+                  The setup would be refused:
+                  {{ memoryFigures.refused.map((r) => r.detail).join(', ') }}.
+                </template>
+              </p>
+            </div>
           </fieldset>
           <fieldset>
             <legend>Features</legend>
@@ -584,6 +646,17 @@ async function finish(): Promise<void> {
                 min="512"
                 step="256"
               />
+            </FormField>
+            <FormField
+              v-slot="slot"
+              label="Memory profile"
+              hint="How the quota is divided. The profiles other than balanced are provisional until measured."
+            >
+              <select v-bind="slot" v-model="join.profile" data-testid="join-profile">
+                <option value="balanced">balanced</option>
+                <option value="cache">cache (provisional until measured)</option>
+                <option value="analytic">analytic (provisional until measured)</option>
+              </select>
             </FormField>
             <FormField v-slot="slot" label="Server group (optional)" hint="Rack or zone name.">
               <input v-bind="slot" v-model="join.serverGroup" class="input" />

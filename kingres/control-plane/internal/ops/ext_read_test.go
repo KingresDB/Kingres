@@ -53,7 +53,17 @@ func TestCatalogIsTheRegistry(t *testing.T) {
 	if e := byName["fx_free"]; e.Compatibility.Colour != "amber" || len(e.Compatibility.Limits) != 1 {
 		t.Errorf("fx_free %+v", e.Compatibility)
 	}
-	if e, err := c.leader().ExtensionCatalogEntry("fx_pure"); err != nil || e.Name != "fx_pure" {
+	// The description and the conflicts between extensions reach the answer, from either side; an entry without any has an empty list, never null.
+	if e := byName["fx_pure"]; e.Description != "A pure fixture: types and functions only." || len(e.ExtensionConflicts) != 1 || e.ExtensionConflicts[0].Name != "fx_files" || e.ExtensionConflicts[0].Text != "Both do the same fixture job." {
+		t.Errorf("fx_pure description and conflicts %+v", e)
+	}
+	if e := byName["fx_files"]; len(e.ExtensionConflicts) != 1 || e.ExtensionConflicts[0].Name != "fx_pure" {
+		t.Errorf("fx_files conflicts %+v", e.ExtensionConflicts)
+	}
+	if e := byName["fx_free"]; e.ExtensionConflicts == nil || len(e.ExtensionConflicts) != 0 {
+		t.Errorf("an entry without conflicts has an empty list: %#v", e.ExtensionConflicts)
+	}
+	if e, err := c.leader().ExtensionCatalogEntry("fx_pure"); err != nil || e.Name != "fx_pure" || len(e.ExtensionConflicts) != 1 {
 		t.Errorf("entry: %+v %v", e, err)
 	}
 	_, err := c.leader().ExtensionCatalogEntry("nope")
@@ -247,6 +257,12 @@ func TestCatalogueSwitchesAndDigestStates(t *testing.T) {
 	}
 	if len(cat.Items) != len(c.leader().registry().Entries()) || cat.Revision == "" || cat.DatabaseName != "shop" {
 		t.Fatalf("catalogue %+v", cat)
+	}
+	if e := by["fx_pure"]; e.Description != "A pure fixture: types and functions only." || len(e.ExtensionConflicts) != 1 || e.ExtensionConflicts[0].Name != "fx_files" {
+		t.Errorf("the catalogue of a database carries the description and the conflicts: %+v", e)
+	}
+	if e := by["fx_free"]; e.ExtensionConflicts == nil {
+		t.Error("the conflicts of a catalogue entry are an empty list, never null")
 	}
 	if e := by["fx_files"]; e.DigestState != "mismatch" || e.Switch.CanTurnOn || blockerCodes(e.Switch.Blockers) != blkFilesDiffer || !e.Bundled {
 		t.Errorf("fx_files %+v", e)

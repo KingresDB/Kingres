@@ -20,7 +20,7 @@
 #   release.sh --version V --commit18 SHA --commit19 SHA --out DIR
 #              --key-file FILE [--date YYYY-MM-DD]
 #              [--checks-file FILE] [--work DIR] [--revision N]
-#              [--skip-images] [--skip-rpm] [--sign-tags] [--dry-run]
+#              [--skip-images] [--skip-rpm] [--sign-tags] [--first-release] [--dry-run]
 #
 #   --version V        the release version. It must equal kingres_version in meson.build
 #                      on both branches; it is never guessed (source-info.sh reads it)
@@ -58,6 +58,7 @@
 #                      check is then not required, and the notes say the RPMs were not built
 #   --sign-tags        make the tags with git tag -s (a signing key is then needed);
 #                      default: annotated, unsigned
+#   --first-release    there is no earlier release tag, so the preload list cannot be compared with a previous release (without it a missing previous tag is an error)
 #   --dry-run          run every gate and print the plan; build nothing, write nothing,
 #                      create no tag. Exits non-zero when a gate fails
 #
@@ -73,6 +74,10 @@
 #   - neither tag exists yet
 #   - kingres/CHANGELOG.md has a section for the version that no longer has a
 #     "### Pending" part (the draft marker), and the release-notes template exists
+#   - the heading of the version in kingres/CHANGELOG.md is "## [<version>] - <date>" with
+#     the date of --date, and README.md, kingres/README.md, kingres/docs/guide/README.md and
+#     kingres/docs/guide/install.md do not say "not released yet", on both commits (the date
+#     is set by hand in the commit that is tagged)
 #   - the record of checks says every required check passed on the expected commit
 #   - a git committer identity is set (user.name and user.email in the git configuration of
 #     the repository, or GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL), because the tags are
@@ -136,6 +141,8 @@ noext_notes=""
 dropped_notes=""
 sign_tags=0
 dry_run=0
+first_release=0
+key_files=()
 
 die() { printf 'release.sh: error: %s\n' "$*" >&2; exit 1; }
 need_value() { [ "$2" -ge 2 ] || die "$1 needs a value"; }
@@ -147,7 +154,7 @@ while [ "$#" -gt 0 ]; do
         --commit19)    need_value "$1" "$#"; commit19="$2"; shift 2 ;;
         --out)         need_value "$1" "$#"; out="$2"; shift 2 ;;
         --checks-file) need_value "$1" "$#"; checks_file="$2"; shift 2 ;;
-        --key-file)    need_value "$1" "$#"; key_file="$2"; shift 2 ;;
+        --key-file)    need_value "$1" "$#"; key_files+=("$2"); shift 2 ;;
         --date)        need_value "$1" "$#"; release_date="$2"; shift 2 ;;
         --work)        need_value "$1" "$#"; work="$2"; shift 2 ;;
         --revision)    need_value "$1" "$#"; revision="$2"; shift 2 ;;
@@ -157,6 +164,7 @@ while [ "$#" -gt 0 ]; do
         --rpm-without-extensions) need_value "$1" "$#"; no_ext_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
         --dry-run)     dry_run=1; shift ;;
+        --first-release) first_release=1; shift ;;
         *) die "unknown argument '$1' (see the header of this script)" ;;
     esac
 done
@@ -165,6 +173,7 @@ done
 case "${version}" in
     *[!0-9A-Za-z.+-]*|[!0-9]*) die "the version '${version}' must start with a digit and hold only letters, digits and . + -" ;;
 esac
+key_file="${key_files[0]:-}"   # the first key; every key of --key-file signs (a rotation signs with the old and the new key)
 [ -n "${commit18}" ] || die "--commit18 is required"
 [ -n "${commit19}" ] || die "--commit19 is required"
 [ -n "${out}" ] || die "--out is required"
@@ -262,12 +271,14 @@ else
 fi
 
 # ---- gate 1c: the release key -------------------------------------------------
-if [ -n "${key_file}" ]; then
-    if [ -f "${key_file}" ] && [ -r "${key_file}" ]; then
-        gate_pass "the key file ${key_file} exists and is readable"
-    else
-        gate_fail "the key file ${key_file} does not exist or is not readable"
-    fi
+if [ "${#key_files[@]}" -gt 0 ]; then
+    for kf in "${key_files[@]}"; do
+        if [ -f "${kf}" ] && [ -r "${kf}" ]; then
+            gate_pass "the key file ${kf} exists and is readable"
+        else
+            gate_fail "the key file ${kf} does not exist or is not readable"
+        fi
+    done
 elif [ "${dry_run}" -eq 1 ]; then
     printf 'SKIP  release key: no --key-file; a dry run builds and signs nothing (a real run is refused without a key)\n'
 else
@@ -286,6 +297,34 @@ if [ -n "${actual19}" ] && same_commit "${commit19}" "${actual19}"; then
     gate_pass "kingres-19 is at ${actual19:0:12}"
 else
     gate_fail "kingres-19 is at '${actual19:-no such branch}', expected ${commit19}"
+fi
+
+# ---- gate 2b: what the upgrade from the console needs of the release (phase 19) --------------------------------
+# The key directory that the packages ship, and the hand written part of the upgrade manifest, are in the commit of kingres-18 (the tool checks the
+# directory and writes the manifest after it is built, in the real run; here only that they exist).
+keys_dir_rel="kingres/packaging/release-keys"
+manifest_in_rel="kingres/packaging/release/upgrade-manifest.in.json"
+if [ -n "${actual18}" ]; then
+    if g ls-tree -r --name-only "${actual18}" -- "${keys_dir_rel}" 2>/dev/null | grep -q '\.key$'; then
+        gate_pass "kingres-18 ships release keys (${keys_dir_rel})"
+    else
+        gate_fail "kingres-18 has no key file in ${keys_dir_rel}: the packages ship the keys that servers trust (a file <fingerprint>.key for every key)"
+    fi
+    if [ -n "${actual19}" ]; then
+        # the package of kingres-19 is built from its own commit, which a sync can leave without the directory or with other keys: it must be the same tree
+        t18="$(g rev-parse --verify --quiet "${actual18}:${keys_dir_rel}" 2>/dev/null || true)"
+        t19="$(g rev-parse --verify --quiet "${actual19}:${keys_dir_rel}" 2>/dev/null || true)"
+        if [ -n "${t18}" ] && [ "${t18}" = "${t19}" ]; then
+            gate_pass "kingres-19 ships the same release keys as kingres-18"
+        else
+            gate_fail "kingres-19 does not have the directory ${keys_dir_rel} of kingres-18 (the pg19 package would ship other keys or none): sync it and check that the sync took the additions and the deletions"
+        fi
+    fi
+    if g cat-file -e "${actual18}:${manifest_in_rel}" 2>/dev/null; then
+        gate_pass "kingres-18 has the hand written part of the upgrade manifest (${manifest_in_rel})"
+    else
+        gate_fail "kingres-18 has no ${manifest_in_rel}: the release publishes kingres-upgrade-${version}.json, which the upgrade from the console reads"
+    fi
 fi
 
 # ---- gate 3: versions --------------------------------------------------------
@@ -382,6 +421,44 @@ if [ -n "${actual18}" ]; then
         gate_fail "kingres/docs/release-notes-template.md does not exist on kingres-18"
     fi
 fi
+
+# ---- gate 6c: the date and the "not released yet" marker of each tagged commit ---------------------------------
+# The date of a release is set by hand in the commit that is tagged (releases.md); 0.2.2 was tagged with the heading and the README files
+# still "not released". Both commits are checked: the heading of the version in the CHANGELOG must be exactly "## [<version>] - <--date>"
+# (a heading without a date, or with another date, is refused), and the README files and the install page must not say "<version> ... not released yet" on one line.
+for m in 18 19; do
+    actual="actual${m}"
+    sha="${!actual}"
+    if [ -z "${sha}" ]; then continue; fi
+    cl_text="$(g show "${sha}:kingres/CHANGELOG.md" 2>/dev/null || true)"
+    # no early exit of awk (see gate 6)
+    heading="$(printf '%s\n' "${cl_text}" | awk -v v="${version}" '!done && index($0, "## [" v "]") == 1 { print; done = 1 }')"
+    expected_heading="## [${version}] - ${release_date}"
+    if [ "${heading}" = "${expected_heading}" ]; then
+        gate_pass "kingres-${m}: the CHANGELOG heading of ${version} is '${expected_heading}'"
+    else
+        gate_fail "kingres-${m}: the CHANGELOG heading of ${version} is '${heading:-missing}', expected '${expected_heading}' (--date): set the date by hand in the commit that is tagged"
+    fi
+    # a line that names this version and says "not released yet" (another version, or a feature, may be unreleased); a heading of
+    # the developer release notes of this version that says "(not released)"
+    bad=0
+    vre="${version//./\.}"
+    for f in README.md kingres/README.md kingres/docs/guide/README.md kingres/docs/guide/install.md; do
+        f_text="$(g show "${sha}:${f}" 2>/dev/null || true)"
+        if grep -qi "${vre}.*not released yet" <<<"${f_text}"; then
+            gate_fail "kingres-${m}: ${f} still says 'not released yet' of ${version}: set the date by hand in the commit that is tagged"
+            bad=1
+        fi
+    done
+    f_text="$(g show "${sha}:kingres/docs/dev/releases.md" 2>/dev/null || true)"
+    if grep -qE "^#+ .*${vre}.*\(not released" <<<"${f_text}"; then
+        gate_fail "kingres-${m}: a heading of kingres/docs/dev/releases.md still says '(not released)' of ${version}: set the date by hand in the commit that is tagged"
+        bad=1
+    fi
+    if [ "${bad}" -eq 0 ]; then
+        gate_pass "kingres-${m}: no README file, install page or release notes heading says ${version} is 'not released yet'"
+    fi
+done
 
 # ---- gate 6b: the targets of the RPM -------------------------------------------
 # The RPMs are built for every line of kingres/packaging/rpm/targets.txt of the commit of kingres-18 (gate 4 makes the file the same on
@@ -663,9 +740,55 @@ if [ -z "${rel_tool}" ] || [ -z "${rel_verify}" ]; then
     rel_tool="${rel_tool:-${tool_dir}/kingres-release-tool}"
     rel_verify="${rel_verify:-${tool_dir}/kingres-verify}"
 fi
-pubkey="$("${rel_tool}" pub --key-file "${key_file}" 2>/dev/null | sed -n 's/^public key:  //p' || true)"
-[ -n "${pubkey}" ] || die "the key file ${key_file} is not a release key (the file that kingres-release-tool keygen made, mode 0600; nothing was built or tagged)"
-printf 'Release key: %s\n' "${pubkey}"
+pubkeys=()
+for kf in "${key_files[@]}"; do
+    pk="$("${rel_tool}" pub --key-file "${kf}" 2>/dev/null | sed -n 's/^public key:  //p' || true)"
+    [ -n "${pk}" ] || die "the key file ${kf} is not a release key (the file that kingres-release-tool keygen made, mode 0600; nothing was built or tagged)"
+    printf 'Release key: %s\n' "${pk}"
+    pubkeys+=("${pk}")
+done
+pubkey="${pubkeys[0]}"
+pubkey_list="$(printf '%s, ' "${pubkeys[@]}" | sed 's/, $//')"
+key_args=()
+for kf in "${key_files[@]}"; do key_args+=(--key-file "${kf}"); done
+
+# What the upgrade from the console needs of this release (phase 19, increment R1), read from the commit of kingres-18 and not from the working tree: the key directory that
+# the packages ship (checked with the code of the helper: a directory that passes is one that the helper loads, and every key that signs is in it and not retired), the
+# schema version of the system database (the highest migration), the version of the internal API and the preload list of this release and of the previous one.
+src_dir="${tmp}/src"
+mkdir -p "${src_dir}"
+g archive --format=tar "${actual18}" "${keys_dir_rel}" "${manifest_in_rel}" kingres/control-plane/internal/sysdb/migrations kingres/control-plane/internal/internalapi/internalapi.go \
+    kingres/control-plane/internal/instance/render.go | tar -x -C "${src_dir}" 2>/dev/null \
+    || die "cannot take the key directory, the manifest input and the version files from ${actual18:0:12} (nothing was built or tagged)"
+"${rel_tool}" keys-check --dir "${src_dir}/${keys_dir_rel}" "${key_args[@]}" || die "the key directory ${keys_dir_rel} does not pass keys-check, or a key that signs this release is not in it (nothing was built or tagged)"
+sysdb_version="$(ls "${src_dir}/kingres/control-plane/internal/sysdb/migrations" | sed -n 's/^\([0-9]\{4\}\)_.*/\1/p' | sort -n | tail -1)"
+[ -n "${sysdb_version}" ] || die "no migration found in kingres/control-plane/internal/sysdb/migrations (nothing was built or tagged)"
+sysdb_version=$((10#${sysdb_version}))
+internal_version="$(sed -n 's/^const Version = "\([0-9]\{1,4\}\)"$/\1/p' "${src_dir}/kingres/control-plane/internal/internalapi/internalapi.go")"
+[ -n "${internal_version}" ] || die "internalapi.Version is not a number in internalapi.go (nothing was built or tagged)"
+# the previous release: the newest tag kingres-<X.Y.Z>-pg18 below this version (version order); none on the first release
+prev_tag=""
+while read -r t; do
+    v="${t#kingres-}"; v="${v%-pg18}"
+    if [ "$(printf '%s\n%s\n' "${v}" "${version}" | sort -V | head -1)" = "${v}" ] && [ "${v}" != "${version}" ]; then prev_tag="${t}"; fi
+done < <(g tag --list 'kingres-[0-9]*-pg18' | sort -V)
+preload_changes=false
+preload_old=""
+if [ -n "${prev_tag}" ]; then
+    preload_old="${tmp}/render-previous.go"
+    if g show "${prev_tag}:kingres/control-plane/internal/instance/render.go" >"${preload_old}" 2>/dev/null; then
+        dir="$("${rel_tool}" preload-diff --old "${preload_old}" --new "${src_dir}/kingres/control-plane/internal/instance/render.go")" || die "cannot compare the preload list with ${prev_tag} (nothing was built or tagged)"
+        if [ "${dir}" != none ]; then preload_changes=true; fi
+        printf 'Preload list against %s: %s\n' "${prev_tag}" "${dir}"
+    else
+        preload_old=""
+        die "${prev_tag} has no preload list in kingres/control-plane/internal/instance/render.go: the comparison cannot be made (nothing was built or tagged)"
+    fi
+elif [ "${first_release}" -eq 1 ]; then
+    printf 'NOTE: --first-release: there is no earlier release tag, so the preload list is not compared; the manifest says it does not change\n'
+else
+    die "no earlier release tag kingres-<x.y.z>-pg18 below ${version} was found, so the preload list cannot be compared with the previous release: fetch the tags, or give --first-release if this is the first release (nothing was built or tagged)"
+fi
 
 # ---- the source archives of the bundled extensions, before the first build ---------------------------------
 # The pinned archives (the url and the SHA-256 of kingres/extensions/<project>/source.yaml of each commit) are fetched ONCE here into a cache outside the repository
@@ -781,27 +904,53 @@ if [ "${skip_images}" -eq 1 ]; then
     artifact_lines="${artifact_lines}- Container images: **not built** for this release (the build machine has no Docker)."$'\n'
 fi
 
+# ---- the upgrade manifest (phase 19) -----------------------------------------------
+# kingres-upgrade-<version>.json is made from the files that were just built and from the hand written part in the tree, listed in the signed sums (so the
+# signature covers it), and checked: the tool reads it back as a program that upgrades from it would, and the preload flag is compared with the lists of the
+# previous release. It reaches the output directory together with the sums.
+manifest_dir="${tmp}/manifest"
+mkdir -p "${manifest_dir}"
+manifest_name="kingres-upgrade-${version}.json"
+manifest_path="${manifest_dir}/${manifest_name}"
+pkg_paths=()
+for f in "${sums_files[@]}"; do
+    case "${f}" in *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
+done
+"${rel_tool}" manifest --in "${src_dir}/${manifest_in_rel}" --out "${manifest_path}" --version "${version}" --sysdb-version "${sysdb_version}" \
+    --internal-version "${internal_version}" --preload-changes "${preload_changes}" "${pkg_paths[@]}" \
+    || die "cannot write the upgrade manifest ${manifest_name} (nothing was tagged)"
+if [ -n "${preload_old}" ]; then
+    "${rel_tool}" preload-check --manifest "${manifest_path}" --old "${preload_old}" --new "${src_dir}/kingres/control-plane/internal/instance/render.go" \
+        || die "the upgrade manifest and the preload lists disagree (nothing was tagged)"
+fi
+
 # ---- checksums, signed ------------------------------------------------------------
 # One list for both majors, the plain names of the files (the release page of each tag holds them without their directory), so that it is checked in a
 # directory that holds the downloaded files. Its name differs from the verifier's (kingres-verify-SHA256SUMS), which is on the same page.
 sums_name="kingres-SHA256SUMS"
 sums_paths=()
 for f in "${sums_files[@]}"; do sums_paths+=("${out}/${f}"); done
+sums_paths+=("${manifest_path}")
 sums_tmp="${tmp}/sums"
 mkdir -p "${sums_tmp}"
 "${rel_tool}" sums --out "${sums_tmp}/${sums_name}" "${sums_paths[@]}" || die "cannot write the checksums"
 check_dir="${tmp}/check"
 mkdir -p "${check_dir}"
 for f in "${sums_files[@]}"; do ln -s "${out}/${f}" "${check_dir}/$(basename "${f}")"; done
+ln -s "${manifest_path}" "${check_dir}/${manifest_name}"
 ( cd "${check_dir}" && sha256sum -c "${sums_tmp}/${sums_name}" >/dev/null ) || die "sha256sum does not accept the sums that were just written"
-"${rel_tool}" sign --key-file "${key_file}" --sums "${sums_tmp}/${sums_name}" --out "${sums_tmp}/${sums_name}.note" || die "cannot sign the checksums"
+"${rel_tool}" sign "${key_args[@]}" --sums "${sums_tmp}/${sums_name}" --out "${sums_tmp}/${sums_name}.note" || die "cannot sign the checksums"
 verify_args=()
 for f in "${sums_files[@]}"; do verify_args+=(--binary "${out}/${f}"); done
-"${rel_verify}" release verify --sums "${sums_tmp}/${sums_name}" --note "${sums_tmp}/${sums_name}.note" --key "${pubkey}" "${verify_args[@]}" >/dev/null \
-    || die "the signed note that was just made does not verify"
+verify_args+=(--binary "${manifest_path}")
+for pk in "${pubkeys[@]}"; do
+    "${rel_verify}" release verify --sums "${sums_tmp}/${sums_name}" --note "${sums_tmp}/${sums_name}.note" --key "${pk}" "${verify_args[@]}" >/dev/null \
+        || die "the signed note that was just made does not verify with the key ${pk}"
+done
+"${rel_tool}" manifest-verify --manifest "${manifest_path}" --sums "${sums_tmp}/${sums_name}" >/dev/null || die "the upgrade manifest does not verify against the sums that were just written"
 # the sums and the note reach the output directory only now: a failure above leaves no set that looks complete
-mv "${sums_tmp}/${sums_name}" "${sums_tmp}/${sums_name}.note" "${out}/"
-printf '\n%s (signed in %s.note by the release key %s):\n' "${sums_name}" "${sums_name}" "${pubkey}"
+mv "${sums_tmp}/${sums_name}" "${sums_tmp}/${sums_name}.note" "${manifest_path}" "${out}/"
+printf '\n%s (signed in %s.note by the release key %s):\n' "${sums_name}" "${sums_name}" "${pubkey_list}"
 cat "${out}/${sums_name}"
 
 # ---- release notes --------------------------------------------------------------

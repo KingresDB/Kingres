@@ -59,6 +59,8 @@ type Marker struct {
 	CreatedAt time.Time `json:"createdAt"`
 	// Magic identifies the file as kingresd's.
 	Magic string `json:"magic"`
+	// WalPath is the directory pg_wal links to below the WAL root (empty: the WAL is in the data directory).
+	WalPath string `json:"walPath,omitempty"`
 }
 
 const markerMagic = "kingresd-instance-v1"
@@ -80,6 +82,8 @@ type Options struct {
 	StartTimeout, StopTimeout time.Duration
 	// AllowRoot disables the refusal to run as root (tests of the refusal only).
 	AllowRoot bool
+	// WalRoot replaces the fixed WAL root (walcheck.Root); tests only.
+	WalRoot string
 }
 
 // Manager manages the instances below Root.
@@ -94,8 +98,22 @@ type Manager struct {
 	gate                func(id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
+	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
+	fsLstat    func(string) (os.FileInfo, error)
+	fsReadDir  func(string) ([]os.DirEntry, error)
+	fsReadlink func(string) (string, error)
+	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
+	secrets      SecretResolver
+	ldapVerified func() bool
+	// buildOptions replaces the reading of share/BUILD-OPTIONS in a test (nil: read the file).
+	buildOptions func() BuildOptions
 	// afterPortStep ends setStandbyPort after a step in a test, as a crash would (nil: never).
 	afterPortStep func(step string) error
+	// The WAL root (phase 20): its path, the reader of a file system type and of the token of an instance under a move, and the starts it refused.
+	walRoot      string
+	walFsType    func(path string) (string, error)
+	walMoveToken WalMoveExpect
+	walRef       walRefused
 }
 
 // New validates the options and returns a Manager.
@@ -133,7 +151,7 @@ func New(o Options) (*Manager, error) {
 			return nil, fmt.Errorf("instance: creating %s: %w", sockBase, err)
 		}
 	}
-	m := &Manager{sockBase: sockBase, root: root, bin: bin, log: log, startTO: o.StartTimeout, stopTO: o.StopTimeout}
+	m := &Manager{sockBase: sockBase, root: root, bin: bin, log: log, startTO: o.StartTimeout, stopTO: o.StopTimeout, walRoot: o.WalRoot}
 	if m.startTO == 0 {
 		m.startTO = 90 * time.Second
 	}
@@ -218,9 +236,26 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 	if err != nil {
 		return err
 	}
-	hba, err := RenderHBA(s.HBA, s.TLSRequired)
+	caps := m.BuildOptions()
+	hba, err := RenderHBAForBuildPolicy(s.HBA, s.TLSRequired, NodeTrust{}, &caps, m.policy())
 	if err != nil {
 		return err
+	}
+	// The WAL directory below the root (phase 20): the root marker is verified before anything is created, so that a device that is not mounted
+	// leaves nothing on the empty mount point; the instance directory below the root and its marker are made first.
+	var waldir string
+	if s.Settings.WantsWal() {
+		if waldir, err = m.prepareWal(s.ID, &s.Settings); err != nil {
+			return err
+		}
+		walSettings := s.Settings
+		defer func() {
+			if err != nil {
+				if rmErr := m.removeWalDirectory(s.ID, walSettings); rmErr != nil {
+					m.log.Error("removing the WAL directory of a failed instance", "instance", s.ID, "error", rmErr)
+				}
+			}
+		}()
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("instance: creating %s: %w", dir, err)
@@ -243,7 +278,7 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 			}
 		}()
 	}
-	mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: s.Settings.Port, CreatedAt: time.Now().UTC(), Magic: markerMagic})
+	mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: s.Settings.Port, CreatedAt: time.Now().UTC(), Magic: markerMagic, WalPath: waldir})
 	if err := os.WriteFile(filepath.Join(dir, MarkerName), mk, 0o600); err != nil {
 		return err
 	}
@@ -260,6 +295,9 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 		"--auth-local=scram-sha-256", "--auth-host=scram-sha-256", "--data-checksums", "--no-instructions"}
 	if s.Locale != "" {
 		args = append(args, "--locale="+s.Locale)
+	}
+	if waldir != "" {
+		args = append(args, "--waldir="+waldir)
 	}
 	out, runErr := m.run(ctx, "initdb", args...)
 	_ = os.Remove(pw) // the password does not stay on disk
@@ -346,9 +384,32 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 	return false, fmt.Errorf("instance: pg_ctl status: %w", err)
 }
 
+// RunningOrUnfinishedCopy is Running for the one case where a data directory that is missing or empty is not an error: the directory of an instance that carries
+// the positive mark of an unfinished copy (CopyUnfinishedMarker). A copy that was cut off (pg_basebackup removes its own target when it ends on SIGTERM, or it
+// was cut off before its first file) is like that: pg_ctl status answers exit 4 ("not a database cluster directory"), and nothing runs in a directory that has no
+// postmaster.pid, so the answer is "not running" and the copy can be thrown away. Without the mark the answer of Running stands, an error: a primary whose
+// data directory is missing or empty (an unmounted volume) must stay an error for the callers that decide on it (the start at boot, the failover, the rebuild).
+func (m *Manager) RunningOrUnfinishedCopy(ctx context.Context, id int) (bool, error) {
+	up, err := m.Running(ctx, id)
+	if err == nil || !m.CopyUnfinished(id) {
+		return up, err
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 4 {
+		data, _ := m.DataDir(id)
+		if _, serr := os.Stat(filepath.Join(data, "postmaster.pid")); errors.Is(serr, os.ErrNotExist) {
+			return false, nil
+		}
+	}
+	return false, err
+}
+
 // Start starts the instance and waits until it accepts connections. Starting
 // a running instance is not an error.
 func (m *Manager) Start(ctx context.Context, id int) error {
+	if err := m.moveGuard(ctx, id, opStart); err != nil {
+		return err
+	}
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -392,6 +453,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			return err
 		}
 	}
+	// The WAL directory is recognised again at every start by its marker (phase 20): an instance that has a WalRoot, or a move under way, is not started
+	// when the directory is not the one its settings name (a device that is not mounted); the retry is the caller's, every 30 seconds.
+	if err := m.checkWalAtStart(id); err != nil {
+		return err
+	}
 	// A change of the port of a standby that never ran may have been cut short: the files follow the marker before the start.
 	if err := m.reconcileStandbyPort(id); err != nil {
 		return err
@@ -405,6 +471,12 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if err := os.MkdirAll(sock, 0o700); err != nil {
 		return fmt.Errorf("instance: creating the socket directory: %w", err)
 	}
+	// The rules are made to fit the build that starts now (a method that the build lacks is a reject rule: the server does not start with such a line).
+	if n, err := m.refilterHBA(id); err != nil {
+		return fmt.Errorf("instance: making the access rules fit the build: %w", err)
+	} else if n > 0 {
+		m.log.Warn("access rules of a method that this build lacks were written as reject", "instance", id, "rules", n)
+	}
 	data, _ := m.DataDir(id)
 	logPath := filepath.Join(data, "kingres-startup.log")
 	// The startup log is appended to by every start: the reason of this start is what comes after the size it had before it.
@@ -412,20 +484,55 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	var logDirBefore map[string]int64
 	logDir, _ := m.LogDir(id)
 	pgStart := func() (string, error) {
-		logDirBefore = logDirSizes(logDir)
-		if st, serr := os.Stat(logPath); serr == nil {
-			logFrom = st.Size()
-		} else {
-			logFrom = 0
+		var out string
+		for try := 1; ; try++ {
+			logDirBefore = logDirSizes(logDir)
+			if st, serr := os.Stat(logPath); serr == nil {
+				logFrom = st.Size()
+			} else {
+				logFrom = 0
+			}
+			// pg_ctl runs under its own deadline, not the one of the request: a request that is cancelled in the middle
+			// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
+			var err error
+			out, err = m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
+			cancel()
+			if err != nil || !m.lostListenAddress(id, logPath, logFrom, logDir, logDirBefore) {
+				return out, err
+			}
+			// PostgreSQL goes on when it can bind some of its listen addresses (only a warning, "could not create listen socket"): the instance
+			// is up but unreachable on the address that kingresd and the other servers use (the port was taken for a moment, for example as the
+			// source port of a connection on the loopback when the port lies in the range the kernel gives to those). Kept, it answers on its
+			// socket and nowhere else, and the server never serves. It is stopped and started again, as a start that failed on its port.
+			m.log.Warn("the instance started without one of its listen addresses (address already in use); it is stopped and started again", "instance", id, "attempt", try)
+			stctx, stcancel := context.WithTimeout(context.WithoutCancel(ctx), m.stopTO+startBackstop)
+			sout, serr := m.run(stctx, "pg_ctl", "stop", "-D", data, "-m", "fast", "-w", "-t", secs(m.stopTO))
+			stcancel()
+			if serr != nil {
+				return out, fmt.Errorf("instance: stopping the instance that started without a listen address: %w: %s", serr, sout)
+			}
+			if try >= listenTries {
+				// A port clash by name, not by the luck of a log line: the caller does not try the last good configuration for it.
+				return out, &startError{err: errors.New("instance: the instance started without one of its listen addresses (address already in use) on every try; it is stopped"), portInUse: true, listenLost: true}
+			}
+			select {
+			case <-ctx.Done():
+				return out, ctx.Err()
+			case <-time.After(listenRetryPause):
+			}
+			// The orderly stop of the service may have begun during the pause: nothing starts an instance then.
+			if m.serviceAskedStop() {
+				return out, ErrServiceStopping
+			}
 		}
-		// pg_ctl runs under its own deadline, not the one of the request: a request that is cancelled in the middle
-		// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
-		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
-		defer cancel()
-		return m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
 	}
 	out, err := pgStart()
 	if err != nil {
+		var lost *startError
+		if errors.As(err, &lost) && lost.listenLost || errors.Is(err, ErrServiceStopping) || ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return err
+		}
 		// A start that fails on an override file of the console (a value the host cannot honour) is tried once more with the
 		// last file the instance ran with, whoever starts it: a restart of the configuration task, the start after a
 		// reboot or a crash, the start of an operator. The fact is left in a mark for the task that asked (P13S-01).
@@ -469,6 +576,9 @@ func (m *Manager) start(ctx context.Context, id int) error {
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped
 // instance is not an error.
 func (m *Manager) Stop(ctx context.Context, id int) error {
+	if err := m.moveGuard(ctx, id, opStop); err != nil {
+		return err
+	}
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -478,7 +588,7 @@ func (m *Manager) Stop(ctx context.Context, id int) error {
 }
 
 func (m *Manager) stop(ctx context.Context, id int) error {
-	if up, err := m.Running(ctx, id); err != nil || !up {
+	if up, err := m.RunningOrUnfinishedCopy(ctx, id); err != nil || !up {
 		return err
 	}
 	data, _ := m.DataDir(id)
@@ -509,6 +619,15 @@ func (m *Manager) stop(ctx context.Context, id int) error {
 // The lock of the instance is held for the whole of it, so another start, stop or restart of this instance waits behind a long shutdown (its own caller's
 // context ends that wait); the operator's restart task stays "running" for as long as the shutdown takes.
 func (m *Manager) Restart(ctx context.Context, id int) error {
+	if err := m.moveGuard(ctx, id, opStop); err != nil {
+		return err
+	}
+	return m.restart(ctx, id, nil)
+}
+
+// restart is Restart with an optional step between the stop and the start (phase 20: the adoption of a staged memory change). The step may return a
+// function that is called with the error of a failed start: when it returns nil the instance is started once more with what the function restored.
+func (m *Manager) restart(ctx context.Context, id int, before func() (func(error) error, error)) error {
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -540,7 +659,23 @@ func (m *Manager) Restart(ctx context.Context, id int) error {
 		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), m.startTO+30*time.Second)
 		defer cancel()
 	}
+	var undo func(error) error
+	if before != nil && stopErr == nil {
+		var berr error
+		if undo, berr = before(); berr != nil {
+			return berr
+		}
+	}
 	if serr := m.start(startCtx, id); serr != nil {
+		if undo != nil {
+			if uerr := undo(serr); uerr != nil {
+				return errors.Join(serr, uerr)
+			}
+			if serr2 := m.start(startCtx, id); serr2 != nil {
+				return errors.Join(serr, serr2)
+			}
+			return ErrStagedRolledBack
+		}
 		return errors.Join(stopErr, serr)
 	}
 	return stopErr // nil for a stop that ended late; the stop error when the instance still runs unchanged
@@ -612,7 +747,10 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	if terr != nil {
 		transfer = TransferRules{}
 	}
-	text, err := RenderHBAFull(rules, tlsRequired, trust, transfer)
+	caps := m.BuildOptions()
+	pol := m.policy()
+	pol.Transfer = transfer
+	text, err := RenderHBAForBuildPolicy(rules, tlsRequired, trust, &caps, pol)
 	if err != nil {
 		return err
 	}
@@ -620,6 +758,7 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	// its private socket by peer authentication (StandbyIdentMap). The rule must survive the rewrite of the rules that a primary gets.
 	text = withStandbyAccessRule(text, m.IsCopy(id))
 	data, _ := m.DataDir(id)
+	removeStaleHBATemps(data)
 	if !m.IsWritable(id) {
 		dropHold(data) // a standby has no hold: the rules written for it are the rules
 	}
@@ -662,6 +801,11 @@ func (m *Manager) writeManagedLocked(id int, s ManagedSettings) error {
 	}
 	m.markColumnarPreload(id, text)
 	s.Preload = ""
+	// The placement of the WAL is the manager's and the move's: a caller that built the settings from its own copy keeps it (a writer that changes
+	// its own fields and never the WAL fields).
+	if cur, cerr := m.Settings(id); cerr == nil && s.WalRoot == "" {
+		s.WalRoot, s.WalCluster, s.WalServer, s.WalToken, s.WalDevice = cur.WalRoot, cur.WalCluster, cur.WalServer, cur.WalToken, cur.WalDevice
+	}
 	return m.saveSettings(id, s)
 }
 
@@ -681,15 +825,35 @@ func (m *Manager) LogDir(id int) (string, error) {
 }
 
 func writeAtomic(path string, b []byte) error {
+	// A file that can hold a secret (pg_hba.conf and its copies hold the bind password of an ldap rule): a stale temp file is removed first, never written over
+	// (its mode would stay), the new one is made with O_EXCL and 0600, written and fsynced, renamed, and the directory is fsynced (design 4.3a A.5).
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // next to the file that is replaced
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return nil
+	return syncDirOf(filepath.Dir(path))
 }
 
 // startBackstop is how long past the -t of pg_ctl its process may live before it is killed (pg_ctl ends itself at -t).
@@ -700,6 +864,8 @@ const startBackstop = 30 * time.Second
 type startError struct {
 	err       error
 	portInUse bool
+	// listenLost: the instance came up without one of its listen addresses on every try and was stopped (not a failure of pg_ctl).
+	listenLost bool
 }
 
 func (e *startError) Error() string { return e.err.Error() }
@@ -764,6 +930,9 @@ func (m *Manager) run(ctx context.Context, prog string, args ...string) (string,
 	// pg_ctl start leaves the postmaster running after it exits; do not wait
 	// for pipes the postmaster inherited.
 	cmd.WaitDelay = 5 * time.Second
+	if prog == "pg_basebackup" {
+		defer bindToParent(cmd)()
+	}
 	err := cmd.Run()
 	return strings.TrimSpace(buf.String()), err
 }

@@ -46,17 +46,16 @@ const (
 // covers (so the list never grows stale).
 var notCovered = map[string]string{
 	// First-run setup.
-	"checkSetupToken": reasonSetup, "initCluster": reasonSetup, "joinCluster": reasonSetup,
+	"checkSetupToken": reasonSetup, "initCluster": reasonSetup, "joinCluster": reasonSetup, "checkSetupMemory": reasonSetup,
 	// Node-local pages.
-	"getThisServer": reasonLocal, "getThisServerResources": reasonLocal, "getThisServerSettings": reasonLocal, "updateThisServerSettings": reasonLocal,
+	"getThisServer": reasonLocal, "getThisServerResources": reasonLocal,
 	"listThisServerLogs": reasonLocal, "leaveCluster": reasonLocal + " (a server leaves the cluster with its own wizard or is removed with 'server remove')",
 	// Interactive or visual.
 	"listLogs": reasonConsole, "queryMetrics": reasonConsole, "cancelStatement": reasonConsole, "getDatabaseCreateOptions": reasonConsole,
 	// Rare or structured administration.
 	"updateDatabase": reasonRare, "getApproximateAggregates": reasonRare, "configureApproximateAggregates": reasonRare,
 	"createGrant": reasonRare, "revokeGrants": reasonRare, "applyGrantTemplate": reasonRare, "updateRole": reasonRare,
-	"replaceNetworkAccess": reasonRare,
-	"getCaEscrow":          reasonRare, "setCaEscrow": reasonRare, "rotateCaEscrow": reasonRare, "renewServerCertificates": reasonRare, "revokeServerCertificates": reasonRare,
+	"getCaEscrow": reasonRare, "setCaEscrow": reasonRare, "rotateCaEscrow": reasonRare, "renewServerCertificates": reasonRare, "revokeServerCertificates": reasonRare,
 	// Ledger administration.
 	"acknowledgeLedgerDivergence": reasonLedgerAdmin, "createLedgerAnchorTarget": reasonLedgerAdmin, "updateLedgerAnchorTarget": reasonLedgerAdmin, "deleteLedgerAnchorTarget": reasonLedgerAdmin,
 	"getLedgerAnchorTarget": reasonLedgerAdmin, "createLedgerBundle": reasonLedgerAdmin, "getLedgerBundle": reasonLedgerAdmin, "createLedgerSigningKey": reasonLedgerAdmin,

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ArgKind says what a positional argument fills.
@@ -49,7 +50,8 @@ type FlagSpec struct {
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
-	// "intlist" or "json" (the value is a JSON document or @file).
+	// "intlist", "json" (the value is a JSON document or @file), "file" (the value is the path of a text file, or - for the standard input;
+	// the member is the text of the file) or "duration" (a Go duration such as 24h; the member is the whole seconds).
 	Kind string
 	Help string
 	// Required flags must be given.
@@ -73,6 +75,8 @@ type Spec struct {
 	Confirm string
 	// Cols are the columns of a list or the rows of a detail view.
 	Cols []Col
+	// Detail, when set, prints a detail answer (an object, not a list) instead of the generic view; --json is not affected.
+	Detail func(w io.Writer, obj map[string]any)
 	// Items is the member that holds the list in the answer: "items" for a list answer.
 	Items string
 	// Paged adds --limit, --cursor and --all.
@@ -100,6 +104,9 @@ type SecretSpec struct {
 	Optional bool
 	// FileOnly never reads the secret from the environment: a variable that is set for another command must not change what this one sends.
 	FileOnly bool
+	// Strict refuses a file whose mode is wider than 0600 (the password of a service account that stays in clear text in an access file: phase 16). The file
+	// '-' (the standard input) has no mode.
+	Strict bool
 }
 
 // fval is a flag value that remembers whether it was set.
@@ -126,6 +133,10 @@ func (f *fval) Set(s string) error {
 	case "bool":
 		if _, err := strconv.ParseBool(s); err != nil {
 			return fmt.Errorf("%q is not true or false", s)
+		}
+	case "duration":
+		if _, err := parseSeconds(s); err != nil {
+			return err
 		}
 	case "intlist":
 		for _, p := range strings.Split(s, ",") {
@@ -173,6 +184,15 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			}
 		}
 		return out, nil
+	case "duration":
+		n, _ := parseSeconds(s)
+		return n, nil
+	case "file":
+		raw, err := readTextFile(s, stdin)
+		if err != nil {
+			return nil, err
+		}
+		return string(raw), nil
 	case "json":
 		raw, err := readAtFile(s, stdin)
 		if err != nil {
@@ -207,6 +227,37 @@ func readAtFile(s string, stdin io.Reader) ([]byte, error) {
 	b, err := os.ReadFile(s[1:])
 	if err != nil {
 		return nil, exitf(ExitFailure, "%v", err)
+	}
+	return b, nil
+}
+
+// parseSeconds reads a duration ("90m", "24h") as whole seconds; a bare number is seconds.
+func parseSeconds(s string) (int64, error) {
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a duration such as 24h", s)
+	}
+	return int64(d / time.Second), nil
+}
+
+// readTextFile returns the content of the file at path, or the standard input for "-". The text is at most 64 KiB (a statement or an endorsement).
+func readTextFile(path string, stdin io.Reader) ([]byte, error) {
+	if path == "-" {
+		b, err := io.ReadAll(io.LimitReader(stdin, 64<<10+1))
+		if err == nil && len(b) > 64<<10 {
+			return nil, usagef("the standard input is larger than 64 KiB: a statement or an endorsement is not that long, so it was not cut and sent")
+		}
+		return b, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, exitf(ExitFailure, "%v", err)
+	}
+	if len(b) > 64<<10 {
+		return nil, usagef("%s is larger than 64 KiB", path)
 	}
 	return b, nil
 }

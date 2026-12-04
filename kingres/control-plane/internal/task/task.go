@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,13 +168,18 @@ func (e *ExcludedError) Error() string {
 	return "task of kind " + e.Kind + " excluded by " + e.Other
 }
 
-// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises (KX001 to KX009).
+// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises: the class KX followed by three
+// digits (KX001 to KX009 since migration 0009; KX012 and later codes are added by the phases that need them).
 func IsExclusionCode(code string) bool {
-	switch code {
-	case "KX001", "KX002", "KX003", "KX004", "KX005", "KX006", "KX007", "KX008", "KX009":
-		return true
+	if len(code) != 5 || code[0] != 'K' || code[1] != 'X' {
+		return false
 	}
-	return false
+	for _, c := range code[2:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return code != "KX000"
 }
 
 // excluded maps the database error of the exclusion trigger, nil for any other error.
@@ -189,9 +195,22 @@ func excluded(kind string, err error) error {
 // engine records the task as paused, releases the lease and keeps the steps that
 // are done; the step that paused runs again from its start when the task is
 // resumed (Engine.Resume), so it must be able to pick up where it left off.
-type PauseError struct{ Reason string }
+type PauseError struct {
+	Reason string
+	// Transient marks a pause whose cause is expected to go away by itself (a node that cannot be reached for a while) and whose repetition cannot do
+	// harm. The engine records it with TransientPausePrefix at the start of the detail, so that a watcher on the leader can find it (ADR 0061); the
+	// operator's resume works as for any other pause.
+	Transient bool
+}
 
 func (e *PauseError) Error() string { return "task paused: " + e.Reason }
+
+// TransientPausePrefix starts the detail of a task that paused with PauseError.Transient. It is text for the operator too: it says that the
+// pause is repeated by the manager without being asked.
+const TransientPausePrefix = "[repeated automatically] "
+
+// IsTransientPause says whether the detail of a paused task was recorded for a transient pause.
+func IsTransientPause(detail string) bool { return strings.HasPrefix(detail, TransientPausePrefix) }
 
 // SkipError is what a step returns when it decided on purpose to do nothing: the
 // engine records the step as skipped (not done), keeps the reason as the task's
@@ -667,6 +686,62 @@ func (e *Engine) RunNow(ctx context.Context, id int64, secrets map[string]string
 	return e.run(ctx, *t, started, secrets)
 }
 
+// KindFilter limits the tasks that RunOnceKinds may claim: only the tasks whose kind is in Kinds, or, when Exclude is
+// set, only the tasks whose kind is not in Kinds. The filter without Kinds lets everything through, as RunOnce does.
+type KindFilter struct {
+	Kinds   []string
+	Exclude bool
+}
+
+// Matches tells whether a task of the kind may be claimed under the filter.
+func (f KindFilter) Matches(kind string) bool {
+	if len(f.Kinds) == 0 {
+		return true
+	}
+	for _, k := range f.Kinds {
+		if k == kind {
+			return !f.Exclude
+		}
+	}
+	return f.Exclude
+}
+
+// KindClaimStore is implemented by the stores that can claim by kind (all stores of this package). The claim is the
+// one of Claim in every other respect: the lease, the epoch, the guard and the order (oldest first) do not change.
+type KindClaimStore interface {
+	ClaimKinds(ctx context.Context, holder string, lease time.Duration, f KindFilter) (*Task, error)
+}
+
+// RunOnceKinds is RunOnce for the tasks that the filter lets through. It exists so that a second polling loop can
+// serve the tasks that must not wait for a long task of the first one (HACriticalKinds in internal/failover).
+// A store that cannot claim by kind answers with an error.
+func (e *Engine) RunOnceKinds(ctx context.Context, f KindFilter) (bool, error) {
+	if len(f.Kinds) == 0 {
+		return e.RunOnce(ctx)
+	}
+	ks, ok := e.store.(KindClaimStore)
+	if !ok {
+		return false, errors.New("task: the store cannot claim by kind")
+	}
+	if e.gateClosed() {
+		return false, nil
+	}
+	e.claimMu.RLock()
+	started := e.now()
+	t, err := ks.ClaimKinds(ctx, e.holder, e.lease, f)
+	e.claimMu.RUnlock()
+	if err != nil || t == nil {
+		return false, err
+	}
+	return true, e.run(ctx, *t, started, nil)
+}
+
+// CanClaimByKind tells whether the store can claim by kind (RunOnceKinds); a caller that cannot rely on it polls with RunOnce.
+func (e *Engine) CanClaimByKind() bool {
+	_, ok := e.store.(KindClaimStore)
+	return ok
+}
+
 // RunOnce claims and runs one available task. It reports whether it ran one.
 func (e *Engine) RunOnce(ctx context.Context) (bool, error) {
 	if e.gateClosed() {
@@ -799,6 +874,34 @@ func (e *Engine) Resume(ctx context.Context, id int64) error {
 	return ps.Resume(ctx, id)
 }
 
+// CondResumeStore is implemented by stores that can act on a paused task only while it is still in the pause that the caller saw (the same time and the same
+// detail). A task that was resumed meanwhile, and paused again, is another pause and is left alone (ErrNotPaused).
+type CondResumeStore interface {
+	// ResumeIf changes the paused task to Pending when it paused at pausedAt with this detail.
+	ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error
+	// SetPausedDetailIf replaces the detail of such a pause; the time of the pause does not change.
+	SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error
+}
+
+// ResumeIf makes a paused task pending only if it is still in the pause seen at pausedAt with this detail (ErrNotPaused otherwise). It is for a watcher that
+// acts on what it read; an operator's request uses Resume.
+func (e *Engine) ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error {
+	cs, ok := e.store.(CondResumeStore)
+	if !ok {
+		return errors.New("task: the store cannot resume a pause conditionally")
+	}
+	return cs.ResumeIf(ctx, id, pausedAt, detail)
+}
+
+// SetPausedDetailIf replaces the detail of the pause seen at pausedAt (ErrNotPaused when the task is not in that pause any more).
+func (e *Engine) SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	cs, ok := e.store.(CondResumeStore)
+	if !ok {
+		return errors.New("task: the store cannot change a pause conditionally")
+	}
+	return cs.SetPausedDetailIf(ctx, id, pausedAt, detail, newDetail)
+}
+
 // RunNowID claims and runs the task id like RunNow, for a caller that wants to
 // run it in the background right after Resume.
 func (e *Engine) RunNowID(ctx context.Context, id int64) error { return e.RunNow(ctx, id, nil) }
@@ -926,7 +1029,11 @@ func (e *Engine) run(ctx context.Context, t Task, started time.Time, secrets map
 			}
 			var pe *PauseError
 			if errors.As(err, &pe) && runCtx.Err() == nil {
-				cancelReq, perr := e.pause(ctx, t, i, pe.Reason)
+				reason := pe.Reason
+				if pe.Transient {
+					reason = TransientPausePrefix + reason
+				}
+				cancelReq, perr := e.pause(ctx, t, i, reason)
 				if perr != nil {
 					return perr
 				}
@@ -1208,6 +1315,11 @@ func (e *Engine) pause(ctx context.Context, t Task, i int, reason string) (bool,
 	if cancelReq {
 		return true, nil
 	}
+	if strings.TrimSpace(reason) == "" {
+		// every pause says why; a step that pauses with no text gets the step and what to do
+		reason = "The task paused at the step \"" + t.Steps[i].Name + "\" without saying why. Look at the log of the server that runs it, then resume."
+		e.log.Error("a task was paused without a reason", "task", t.ID, "kind", t.Kind, "step", t.Steps[i].Name)
+	}
 	c := context.WithoutCancel(ctx)
 	return false, e.retry(c, func() error { return ps.Pause(c, t.ID, e.leaseOf(t), clip(reason)) })
 }
@@ -1426,6 +1538,9 @@ func (e *Engine) SubmitHeld(ctx context.Context, kind string, subj Subject, inpu
 // operation_in_progress (a rebalance refused by a change of the servers).
 func (e *ExcludedError) Problem() *problem.Problem {
 	switch {
+	case upgradeTargetRE.MatchString(e.Other):
+		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
+		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")
 	case e.Other == "database.import":
@@ -1463,6 +1578,8 @@ func (e *Engine) honourCancel(ctx context.Context, t Task, def Definition) bool 
 	}
 	return def.Cancellable(now)
 }
+
+var upgradeTargetRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // later ends a run whose step asked to be run again after a while (LaterError): the step goes back to pending, the detail says why, the lease of the task is
 // shortened to the asked time (the renewals of this run are stopped first, so that none lengthens it again) and the run returns without a verdict; the poll

@@ -6,13 +6,14 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "865e41eda58a8da7"
+const GeneratedRevision = "0dd24357a97f3cbd"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
 	{
 		Name: "plpgsql", Summary: "The PL/pgSQL procedural language.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "The PL/pgSQL procedural language of PostgreSQL: it lets a function, a procedure or a DO block be written with variables, conditions, loops and exception handling around SQL statements. It is the language of most stored functions and triggers, and PostgreSQL installs it in every new database. It is trusted, so a database owner can switch it on. It is installed on every node of the database, in the schema pg_catalog, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
@@ -25,7 +26,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_stat_statements", Summary: "Statistics of the statements that run on a node.", Status: "supported", Placement: "perNode",
-		Classes: []string{"preload", "hooks"},
+		Description: "Records the statistics of every SQL statement that a server plans and runs: number of calls, total and mean time, rows, buffer use and more, grouped by a normalised text of the statement, and shows them in the view pg_stat_statements. The typical use is to find the slowest and the most frequent statements. Its library must be in the preload list of every server (the Preload tab, with a restart) before the extension is created. It is not trusted: creating it needs a superuser. It is per node: each node counts only what it runs, and a fragment that KingresDB sends to a group is a statement of its own on that node, so it is counted there. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database.",
+		Classes:     []string{"preload", "hooks"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.12"}, Default: "1.12"},
 			{Major: 19, Versions: []string{"1.13"}, Default: "1.13"},
@@ -40,7 +42,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "vector", Summary: "Vector types, distance operators and the HNSW and IVFFlat index methods (pgvector).", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "pgvector: the vector, halfvec and sparsevec types, and binary vectors stored in the built-in bit type, with the distances L2, inner product, cosine, L1, and Hamming and Jaccard for binary vectors, and the approximate nearest-neighbour index methods HNSW and IVFFlat. It stores embeddings of a model next to the rows they describe, for semantic search, recommendations and retrieval for language models. It is not trusted: creating it needs a superuser. It is installed on every node. A distributed or reference table may use the hnsw and ivfflat indexes, and the indexes serve the statements that go to one group; a nearest-neighbour query on a distributed table is answered by the complete scan, which is exact and slow on a large table, until the pushdown of pgvector is built. The recall settings (hnsw.ef_search, ivfflat.probes and the others) are applied by the sender on the session of the group. The vector types cannot be the distribution column. Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"0.8.7"}, Default: "0.8.7"},
 			{Major: 19, Versions: []string{"0.8.7"}, Default: "0.8.7"},
@@ -85,7 +88,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_cron", Summary: "Job scheduler of PostgreSQL with cron syntax (pg_cron).", Status: "supported", Placement: "mapGroup",
-		Classes: []string{"preload", "workers"},
+		Description: "pg_cron: a cron-style job scheduler inside PostgreSQL. A job is a SQL command scheduled with the cron syntax (cron.schedule) and run by a background worker as the role that scheduled it, for example a nightly clean-up or the refresh of a summary table. In KingresDB there is one scheduler for the cluster: the extension exists on the primary of the map group only, in the one database named by cron.database_name, and every job runs on that node (after a failover, on the promoted primary). It is not trusted: creating it needs a superuser. Its library must be in the preload list of every server (with a restart) before it is created, and three settings must hold on every server before it is switched on: cron.use_background_workers = on, cron.max_running_jobs at most 4, and cron.database_name naming this database. The statements of a job are routed like those of any session; the job itself is not distributed. Its objects cannot be used by a distributed or reference table. Like every extension it needs sharding on in the database.",
+		Classes:     []string{"preload", "workers"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.5", "1.6"}, Default: "1.6"},
 			{Major: 19, Versions: []string{"1.5", "1.6"}, Default: "1.6"},
@@ -208,7 +212,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pgaudit", Summary: "Session and object audit logging (pgaudit).", Status: "supported", Placement: "perNode",
-		Classes: []string{"preload", "hooks"},
+		Description: "pgaudit: detailed session and object audit logging into the PostgreSQL log, in the form that audit standards ask for: which role ran which class of statement (read, write, function, role, ddl, misc) on which object. The typical use is compliance. It is not trusted: creating it needs a superuser. Its library must be in the preload list of every server (with a restart) before it is created, and pgaudit.log must name at least one class before it is switched on, because the default (none) audits nothing. It is per node: every node logs the statements it runs, into its own log. A fragment that is sent to a group is logged there as a statement of the sharding extension (application name kingres_shard), so the text of the client appears only in the log of the node that received it. Its objects cannot be used by a distributed or reference table. Like every extension it needs sharding on in the database.",
+		Classes:     []string{"preload", "hooks"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"18.1"}, Default: "18.1"},
 			{Major: 19, Versions: []string{"19.0"}, Default: "19.0"},
@@ -257,6 +262,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "citus", Summary: "Distributed PostgreSQL (Citus).", Status: "refused", Placement: "everywhere",
+		Description: "Citus: an extension that turns PostgreSQL into a distributed database, with a coordinator and worker nodes, distributed tables, a distributed query executor and a rebalancer. KingresDB refuses it: it does the same job as kingres_shard (sharding), takes the planner, executor and utility hooks of every backend, and would keep its own metadata and topology for the same tables. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with citus_ are refused with it.",
+		ExtensionConflicts: []ExtensionConflict{
+			{Name: "timescaledb", Text: "Both install planner and utility hooks and must be loaded through shared_preload_libraries; Citus must be the first library, so where both are used citus has to come before timescaledb. Both are refused by KingresDB."},
+		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "sharding", Text: "Takes over the planner, executor and utility hooks of every backend."},
@@ -268,6 +277,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "citus_columnar", Summary: "The columnar storage of Citus.", Status: "refused", Placement: "everywhere",
+		Description: "The columnar table storage of Citus, which Citus ships as an extension of its own: it stores a table by column with compression, for analytics on data that is rarely updated. KingresDB refuses it: it duplicates kingres_columnar (columnar storage); a table has one access method, and a table access method other than heap and kingres_columnar cannot be moved or split by KingresDB. It cannot be switched on, and the escape hatch for unlisted extensions never admits it.",
+		ExtensionConflicts: []ExtensionConflict{
+			{Name: "pg_mooncake", Text: "Both are a columnar storage engine for tables; a table has one access method, so only one columnar engine can be used for it. Both are refused by KingresDB, which has kingres_columnar for this."},
+		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "columnar", Text: "A second columnar engine."},
@@ -278,6 +291,11 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "timescaledb", Summary: "Time-series extension.", Status: "refused", Placement: "everywhere",
+		Description: "TimescaleDB: a time-series extension. It turns a table into a hypertable that is cut into time chunks automatically, with compression, continuous aggregates, retention policies and its own background workers. KingresDB refuses it: it duplicates the time partitioning of KingresDB (kingres_timepart), so two creators of partitions would race, it replaces planner and utility paths with its own chunk catalogue, and a hypertable could not be distributed, referenced or moved. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with timescaledb_ are refused with it.",
+		ExtensionConflicts: []ExtensionConflict{
+			{Name: "citus", Text: "Both install planner and utility hooks and must be loaded through shared_preload_libraries; Citus must be the first library, so where both are used citus has to come before timescaledb. Both are refused by KingresDB."},
+			{Name: "pg_partman", Text: "Both create and drop time partitions of a table by a retention rule (TimescaleDB as hypertable chunks, pg_partman as native partitions). KingresDB refuses both and offers kingres_timepart."},
+		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "timepart", Text: "A second creator of partitions."},
@@ -290,6 +308,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_partman", Summary: "Partition creation and retention by function and background worker.", Status: "refused", Placement: "everywhere",
+		Description: "pg_partman: creates and maintains sets of time-based or serial-based partitions of native PostgreSQL partitioning, with functions (create_parent, run_maintenance) and an optional background worker that makes the next partitions ahead of time and drops or archives old ones by a retention rule. KingresDB refuses it: it duplicates the time partitioning of KingresDB (kingres_timepart), and two creators of partitions of one table would race. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with pg_partman_ (such as its background worker) are refused with it.",
+		ExtensionConflicts: []ExtensionConflict{
+			{Name: "timescaledb", Text: "Both create and drop time partitions of a table by a retention rule (TimescaleDB as hypertable chunks, pg_partman as native partitions). KingresDB refuses both and offers kingres_timepart."},
+		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "timepart", Text: "A second creator of partitions."},
@@ -301,6 +323,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_mooncake", Summary: "A second columnar storage engine.", Status: "refused", Placement: "everywhere",
+		Description: "pg_mooncake: a columnar storage engine for analytics in PostgreSQL, whose tables are stored by column in an open file format and queried by an embedded analytical engine. KingresDB refuses it: it duplicates kingres_columnar (columnar storage), and a table has one access method, so kingres_columnar cannot own the same table. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with pg_mooncake_ are refused with it.",
+		ExtensionConflicts: []ExtensionConflict{
+			{Name: "citus_columnar", Text: "Both are a columnar storage engine for tables; a table has one access method, so only one columnar engine can be used for it. Both are refused by KingresDB, which has kingres_columnar for this."},
+		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "columnar", Text: "kingres_columnar cannot own the same table."},
@@ -312,6 +338,7 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pglogical", Summary: "Logical replication between PostgreSQL servers.", Status: "refused", Placement: "everywhere",
+		Description: "pglogical: logical replication between PostgreSQL servers by publish and subscribe with replication sets, also between different major versions, used for upgrades and for copying chosen tables to other servers. KingresDB refuses it: it overlaps the failover and replication of KingresDB: it takes the replication slots and replication origins that bucket moves and failover use, and a second replicator would apply rows to a distributed table behind the router. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with pglogical_ are refused with it.",
 		Classes:     []string{"refused"},
 		Reason:      "Duplicates KingresDB failover and replication: it takes the replication slots and origins that bucket moves and failover use.",
 		SQLState:    "KE002",
@@ -320,7 +347,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pgcrypto", Summary: "Hash, HMAC, encryption and random-bytes functions.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "Cryptographic functions: hashes (digest, hmac), password hashing (crypt, gen_salt), PGP and raw symmetric encryption (pgp_sym_encrypt, encrypt) and cryptographically strong random bytes (gen_random_bytes). Typical uses are storing password hashes and encrypting chosen columns. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.4"}, Default: "1.4"},
 			{Major: 19, Versions: []string{"1.4"}, Default: "1.4"},
@@ -332,7 +360,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "uuid-ossp", Summary: "Functions that make UUIDs (libuuid).", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "Functions that generate universally unique identifiers (UUIDs) by the standard algorithms: uuid_generate_v1, v1mc, v3, v4 and v5, and the constants of the namespaces (it uses the libuuid library). The typical use is a UUID primary key. PostgreSQL itself has gen_random_uuid() for version 4 and, since PostgreSQL 18, uuidv7(), so this module is needed only for the other versions. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.1"}, Default: "1.1"},
 			{Major: 19, Versions: []string{"1.1"}, Default: "1.1"},
@@ -344,7 +373,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "citext", Summary: "Case-insensitive text type.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "A case-insensitive character string type: comparisons, sorting, unique indexes and = treat abc and ABC as the same value, as if both sides were lower-cased. The typical uses are e-mail addresses and user names. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database. A citext column is a distribution column only when its collation is deterministic.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.8"}, Default: "1.8"},
 			{Major: 19, Versions: []string{"1.8"}, Default: "1.8"},
@@ -357,7 +387,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "hstore", Summary: "Key-value type with GiST and GIN operator classes.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "A key-value type: a set of text keys with text values in one column, with operators to read, test, merge and delete keys and with GiST and GIN index support for containment and key search. The typical use is loosely structured attributes next to the columns of a row (jsonb is the more common choice for new designs). It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.8"}, Default: "1.8"},
 			{Major: 19, Versions: []string{"1.8"}, Default: "1.8"},
@@ -369,7 +400,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_trgm", Summary: "Trigram similarity with GiST and GIN operator classes.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "Trigram text matching: the similarity of two strings (similarity, word_similarity and the operators %, <%) and GiST and GIN operator classes that speed up LIKE, ILIKE, regular-expression and similarity searches. The typical use is fuzzy, typo-tolerant search. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database. Its index classes can be used by local, reference and distributed tables.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.6"}, Default: "1.6"},
 			{Major: 19, Versions: []string{"1.6"}, Default: "1.6"},
@@ -381,7 +413,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "btree_gin", Summary: "Scalar types in GIN indexes.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"indexMethods"},
+		Description: "Adds GIN operator classes for ordinary scalar types (integers, text, dates, timestamps, uuid and others), so that such a column can be in a GIN index, usually together with a column of an array, jsonb or tsvector type in one multicolumn GIN index. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.3"}, Default: "1.3"},
 			{Major: 19, Versions: []string{"1.4"}, Default: "1.4"},
@@ -393,7 +426,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "btree_gist", Summary: "Scalar types in GiST indexes and exclusion constraints.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"indexMethods"},
+		Description: "Adds GiST operator classes for ordinary scalar types. They are needed to combine a scalar column with a range or geometric column in one GiST index, and to write exclusion constraints such as no two bookings of one room that overlap in time (EXCLUDE USING gist (room WITH =, during WITH &&)); some types also get nearest-neighbour search. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database. On a distributed table an exclusion constraint is enforced inside one bucket only, because the table-level rules for exclusion constraints are not built.",
+		Classes:     []string{"indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.8"}, Default: "1.8"},
 			{Major: 19, Versions: []string{"1.9"}, Default: "1.9"},
@@ -406,7 +440,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "fuzzystrmatch", Summary: "Soundex, Levenshtein and metaphone functions.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "Functions that tell how strings sound or look alike: soundex and difference, levenshtein and levenshtein_less_equal (edit distance), metaphone and dmetaphone (double metaphone). The typical use is matching misspelled names. They are plain functions with no index support (pg_trgm is the module for indexed fuzzy search). It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},
 			{Major: 19, Versions: []string{"1.2"}, Default: "1.2"},
@@ -418,7 +453,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "unaccent", Summary: "Text search dictionary and function that remove accents.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "A text search dictionary and a function that remove accents (diacritical marks) from text with a rules file, so that a search for hotel also finds the same word with accents. It is used alone or as a dictionary in a text search configuration. Its rules file ships with the package. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.1"}, Default: "1.1"},
 			{Major: 19, Versions: []string{"1.1"}, Default: "1.1"},
@@ -430,7 +466,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "intarray", Summary: "Functions and GiST and GIN operator classes for arrays of integers.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "Functions, operators and index support for one-dimensional arrays of integers: sorting, removing duplicates, intersection and union, the query-language operators @@ and ~~, and the GiST and GIN operator classes gist__int_ops and gin__int_ops. The typical use is lists of tag or category numbers that are searched by containment. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.5"}, Default: "1.5"},
 			{Major: 19, Versions: []string{"1.5"}, Default: "1.5"},
@@ -442,7 +479,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "ltree", Summary: "Tree-path type with GiST and B-tree operator classes.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "A type for labels of paths in a tree such as Top.Science.Astronomy, with operators and functions that test ancestors and descendants and match patterns on a path, and with GiST and B-tree operator classes. The typical use is category trees and other hierarchies that are stored as a path. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.3"}, Default: "1.3"},
 			{Major: 19, Versions: []string{"1.3"}, Default: "1.3"},
@@ -454,7 +492,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "cube", Summary: "Multi-dimensional cube type with a GiST operator class.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "A type for multi-dimensional cubes and points (up to 100 dimensions) with containment, overlap and distance operators and a GiST operator class for range and nearest-neighbour search. It is used for points in several dimensions, and it is the base of earthdistance. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.5"}, Default: "1.5"},
 			{Major: 19, Versions: []string{"1.5"}, Default: "1.5"},
@@ -466,7 +505,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "earthdistance", Summary: "Great-circle distance on the earth (needs cube).", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "Two ways to compute the great-circle distance between points on the surface of the earth: the earth domain with ll_to_earth and earth_distance (built on cube), and a point-based operator <@> (in statute miles). The typical use is to find places within a radius. It requires cube, which is switched on in the database first (the registry lists it as required). It is not trusted: creating it needs a superuser. It is installed on every node of the database, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},
 			{Major: 19, Versions: []string{"1.2"}, Default: "1.2"},
@@ -478,7 +518,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "isn", Summary: "International product numbers (ISBN, ISSN, EAN).", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "Data types for international product numbers: EAN13, UPC, ISBN (10 and 13), ISMN and ISSN, with a check of the check digit, conversion between the formats and hyphenation. The typical use is book and product numbers. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.3"}, Default: "1.3"},
 			{Major: 19, Versions: []string{"1.3"}, Default: "1.3"},
@@ -490,7 +531,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "seg", Summary: "Line segments and floating-point intervals with a GiST operator class.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes", "indexMethods"},
+		Description: "A type for line segments or intervals of floating-point numbers that remembers the precision of the end points (for example a measurement with its uncertainty: 1.5 .. 2.5), with overlap and containment operators and a GiST operator class. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes", "indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.4"}, Default: "1.4"},
 			{Major: 19, Versions: []string{"1.4"}, Default: "1.4"},
@@ -502,7 +544,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "tablefunc", Summary: "Crosstab and tree-walking table functions.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "Table functions: crosstab (turns the rows of a query into columns, a pivot), normal_rand (normally distributed random numbers) and connectby (walks a tree that is stored with the id of the parent). The typical use is pivot reports. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
@@ -514,7 +557,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "bloom", Summary: "Bloom filter index access method.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"indexMethods"},
+		Description: "A Bloom filter index access method (USING bloom): one compact index over several columns that can answer equality tests on any combination of them, with some false positives that PostgreSQL rechecks. The typical use is a wide table that is searched by arbitrary combinations of equality conditions. It is not trusted: creating it needs a superuser, which an administrator of KingresDB does through the console or the REST operation. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database. A distributed or reference table may use the bloom access method.",
+		Classes:     []string{"indexMethods"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
@@ -526,7 +570,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "lo", Summary: "Large-object maintenance trigger and type.", Status: "supported", Placement: "perNode",
-		Classes: []string{"pureTypes"},
+		Description: "Support for large objects: the type lo and the trigger function lo_manage, which removes the large object when the row that points to it is changed or deleted, so that no orphan large object is left (it is used with drivers that treat large objects as a column type). It is trusted, so a database owner can switch it on. It is per node: large objects belong to the node on which they were made, each copy of the module works on the large objects of its own node, and the cluster does not copy or move a large object. Its type cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},
 			{Major: 19, Versions: []string{"1.2"}, Default: "1.2"},
@@ -539,7 +584,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "tsm_system_rows", Summary: "TABLESAMPLE method that takes a number of rows.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "A TABLESAMPLE method, SYSTEM_ROWS(n), that returns a random sample of at most n rows of a table, chosen by blocks, so the size of the sample is a number of rows and not a percentage. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
@@ -551,7 +597,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "tsm_system_time", Summary: "TABLESAMPLE method that samples for a time.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "A TABLESAMPLE method, SYSTEM_TIME(milliseconds), that reads random blocks of a table until the time is used up, so that sampling a very large table takes a bounded time; the number of rows that it returns is not predictable. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
@@ -563,7 +610,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "dict_int", Summary: "Text search dictionary template for integers.", Status: "supported", Placement: "everywhere",
-		Classes: []string{"pureTypes"},
+		Description: "An example text search dictionary template that controls how integers are indexed: it limits their length and can drop the sign, so that numbers in a text do not bloat a full-text index. It is trusted, so a database owner can switch it on. It is installed on every node of the database in one step, and like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
 			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
@@ -575,7 +623,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "amcheck", Summary: "Checks the structure of the tables and B-tree indexes of a node.", Status: "supported", Placement: "perNode",
-		Classes: []string{"pureTypes"},
+		Description: "Functions that check the logical consistency of the structure of tables (verify_heapam) and of B-tree indexes (bt_index_check, bt_index_parent_check), to find the damage that a fault of hardware or software can cause. The typical use is after a crash, a restore or an upgrade. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy reads or acts on the node it runs on, so run it on each node that is to be examined. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.5"}, Default: "1.5"},
 			{Major: 19, Versions: []string{"1.5"}, Default: "1.5"},
@@ -587,7 +636,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pgstattuple", Summary: "Tuple-level statistics of the tables and indexes of a node.", Status: "supported", Placement: "perNode",
-		Classes: []string{"pureTypes"},
+		Description: "Functions that report the physical statistics of a table or an index: live and dead tuples, free space and bloat (pgstattuple, pgstattuple_approx, pgstatindex, pgstatginindex). The typical use is to judge whether a table needs a vacuum or a rewrite. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy reads or acts on the node it runs on, so run it on each node that is to be examined. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.5"}, Default: "1.5"},
 			{Major: 19, Versions: []string{"1.5"}, Default: "1.5"},
@@ -599,19 +649,21 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_buffercache", Summary: "Views of the shared buffers of a node.", Status: "supported", Placement: "perNode",
-		Classes: []string{"pureTypes"},
+		Description: "Views of the shared buffer cache of a server: which relations hold which buffers, how many are dirty and how often they were used. The typical use is to see what is cached and to tune shared_buffers. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy reads or acts on the node it runs on, so run it on each node that is to be examined. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.6"}, Default: "1.6"},
 			{Major: 19, Versions: []string{"1.7"}, Default: "1.7"},
 		},
-		Limits:        []string{"Reads the node it runs on: run it on each node that is to be examined."},
+		Limits:        []string{"Reads the node it runs on: run it on each node that is to be examined.", "A role that may read the view sees which relations of every database of the instance are in the buffers, and every reading takes the header lock of every buffer and writes a temporary file; the console installs it in one database of each instance that tenants are not given."},
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.6",
 	},
 	{
 		Name: "pg_visibility", Summary: "Visibility map and page-level visibility of a node.", Status: "supported", Placement: "perNode",
-		Classes: []string{"pureTypes"},
+		Description: "Functions that examine the visibility map and the page-level visibility information of a table (pg_visibility_map, pg_check_visible, pg_check_frozen) and can reset the map. The typical use is to diagnose the behaviour of vacuum and of index-only scans and to find visibility corruption. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy reads or acts on the node it runs on, so run it on each node that is to be examined. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},
 			{Major: 19, Versions: []string{"1.2"}, Default: "1.2"},
@@ -622,19 +674,27 @@ var generated = File{Revision: 1, Entries: []Entry{
 		TestedVersion: "1.2",
 	},
 	{
-		Name: "pg_prewarm", Summary: "Loads relation data into the buffers of a node.", Status: "supported", Placement: "perNode",
-		Classes: []string{"pureTypes"},
+		Name: "pg_prewarm", Summary: "Loads relation data into the buffers of a node, and restores the buffers after a restart.", Status: "supported", Placement: "perNode",
+		Description: "Loads the data of a table or an index into the operating-system cache or the shared buffers with pg_prewarm(), for example after a restart, so that the first queries are not slow. It is not trusted: creating it needs a superuser. It is per node: every node has an independent copy, and each copy acts on the node it runs on. Its objects cannot be used by a distributed or reference table (refused with KE005). Like every extension it needs sharding on in the database. Its library can be put in the preload list so that the buffers are loaded again after a restart (the automatic prewarm); that is a separate change of the preload list.",
+		Classes:     []string{"pureTypes", "preload", "workers"},
 		Versions: []MajorVersions{
 			{Major: 18, Versions: []string{"1.2"}, Default: "1.2"},
 			{Major: 19, Versions: []string{"1.2"}, Default: "1.2"},
 		},
-		Limits:        []string{"Acts on the node it runs on; the automatic prewarm of the library is not part of this entry (the library is not preloaded)."},
+		Preload:       []string{"pg_prewarm"},
+		PreloadRank:   40,
+		WorkerSlots:   2,
+		Limits:        []string{"The function acts on the node it runs on. With the library in the preload list each instance writes the list of its buffers (autoprewarm.blocks in its data directory) and loads it again after a start, on a standby too; it uses two slots of max_worker_processes.", "The automatic prewarm has no budget, no priority and no rate limit: after a start it reads the blocks of the list in the order of the relation files. On PostgreSQL 18 it stops when the buffer pool has no free buffer; on 19 it reads the whole list (at most as many blocks as the pool has buffers) and displaces pages that were read since the start.", "While it loads a relation it holds a lock on that relation until every listed block of it is read: a DDL statement on that relation waits for it, and on a standby the replay of such a statement waits for it up to max_standby_streaming_delay.", "Every pg_prewarm.autoprewarm_interval seconds it takes the header lock of every buffer and writes the list (about 25 bytes per used buffer). It is switched off only by taking the library out of the preload list or by pg_prewarm.autoprewarm = off, and both need a restart.", "Once the extension is in a database, PostgreSQL lets every role call pg_prewarm() on a table it may read (one call, one lock, no limit) and call autoprewarm_start_worker() and autoprewarm_dump_now(); the install of the console revokes these from PUBLIC."},
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.2",
 	},
 	{
 		Name: "postgres_fdw", Summary: "Foreign tables on other PostgreSQL servers.", Status: "refused", Placement: "everywhere",
+		Description: "postgres_fdw: the foreign data wrapper that lets a PostgreSQL server query and change the tables of another PostgreSQL server as foreign tables, with the pushdown of conditions and joins. KingresDB refuses it: it overlaps sharding: a foreign table reaches the rows of another server around the router, the bucket map and the two-phase commit, and a pushed-down statement runs where the router does not see it. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with postgres_fdw_ are refused with it.",
+		ExtensionConflicts: []ExtensionConflict{
+			{Name: "dblink", Text: "Both reach the tables of another PostgreSQL server from SQL; the documentation of dblink points to postgres_fdw as the more modern and standards-compliant way to do the same, so only one of them is needed. Both are refused by KingresDB."},
+		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "sharding", Text: "A second way to reach the rows of other servers."},
@@ -646,6 +706,10 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "dblink", Summary: "Queries on other PostgreSQL servers from SQL.", Status: "refused", Placement: "everywhere",
+		Description: "dblink: functions (dblink, dblink_connect, dblink_exec and the asynchronous ones) that connect to another PostgreSQL database from SQL and run statements on it. KingresDB refuses it: it overlaps sharding: a statement sent by dblink reaches another server around the router, the bucket map and the two-phase commit. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with dblink_ are refused with it.",
+		ExtensionConflicts: []ExtensionConflict{
+			{Name: "postgres_fdw", Text: "Both reach the tables of another PostgreSQL server from SQL; the documentation of dblink points to postgres_fdw as the more modern and standards-compliant way to do the same, so only one of them is needed. Both are refused by KingresDB."},
+		},
 		Classes: []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "sharding", Text: "A second way to reach the rows of other servers."},
@@ -657,7 +721,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_repack", Summary: "Online reorganisation of tables and indexes.", Status: "refused", Placement: "everywhere",
-		Classes: []string{"refused"},
+		Description: "pg_repack: removes the bloat of tables and indexes online, by building a new copy of the table while a trigger collects the changes and then swapping the files in with only short locks; it can also reorder a table by a column. KingresDB refuses it: it conflicts with the ledger: it rewrites a table by copying it and swapping the files, which a ledger table must never do, and it does the same to the bucket tables that a move or a split tracks. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with pg_repack_ are refused with it.",
+		Classes:     []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "ledger", Text: "A rewrite of a ledger table breaks its chain."},
 			{Feature: "moves", Text: "A rewrite of a bucket table under a move."},
@@ -669,7 +734,8 @@ var generated = File{Revision: 1, Entries: []Entry{
 	},
 	{
 		Name: "pg_ivm", Summary: "Incrementally maintained materialised views.", Status: "refused", Placement: "everywhere",
-		Classes: []string{"refused"},
+		Description: "pg_ivm: incrementally maintained materialised views: after a change of a base table the view is brought up to date by triggers instead of a full refresh (create_immv, refresh_immv). KingresDB refuses it: it conflicts with the ledger: it adds triggers to the tables it reads, and the ledger forbids triggers of this kind on a ledger table. It cannot be switched on, and the escape hatch for unlisted extensions never admits it. Parts of it whose names start with pg_ivm_ are refused with it.",
+		Classes:     []string{"refused"},
 		Conflicts: []Conflict{
 			{Feature: "ledger", Text: "A trigger on a ledger table."},
 		},

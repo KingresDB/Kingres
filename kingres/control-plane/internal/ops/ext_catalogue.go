@@ -76,7 +76,7 @@ func nzs(s []string) []string {
 
 func toAPIEntry(e extregistry.Entry) api.ExtensionCatalogEntry {
 	out := api.ExtensionCatalogEntry{
-		Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Classes: nzs(e.Classes), Placement: e.Placement,
+		Name: e.Name, Summary: e.Summary, Description: e.Description, ExtensionConflicts: otherConflicts(e), Status: apiStatus(e.Status), Classes: nzs(e.Classes), Placement: e.Placement,
 		Versions: []api.ExtensionVersions{}, PreloadLibraries: nzs(e.Preload), NeedsPreload: e.NeedsPreload, Requires: nzs(e.Requires),
 		Locks: nzs(e.Locks), NeedsFree: nzs(e.NeedsFree), Limits: nzs(e.Limits), TrustedOK: e.TrustedOK, Network: e.Network, Bundled: e.Bundled,
 		Compatibility: compat(e),
@@ -96,6 +96,15 @@ func toAPIEntry(e extregistry.Entry) api.ExtensionCatalogEntry {
 	if e.TestedVersion != "" {
 		out.TestedVersion = strp(e.TestedVersion)
 	}
+	if e.Package != "" {
+		out.Package = strp(e.Package)
+	}
+	if e.UntrustedLanguage {
+		out.UntrustedLanguage = true
+	}
+	if id := e.NeedsLanguageConfirmation(); id != "" {
+		out.UntrustedLanguageText = strp(id)
+	}
 	if len(e.Preload) > 0 {
 		r := e.PreloadRank
 		out.PreloadRank = &r
@@ -112,6 +121,15 @@ func apiStatus(s string) string {
 		return "localOnly"
 	}
 	return s
+}
+
+// otherConflicts are the lines of the registry that name another extension (never nil: the contract always has the list).
+func otherConflicts(e extregistry.Entry) []api.OtherExtensionConflict {
+	out := []api.OtherExtensionConflict{}
+	for _, c := range e.ExtensionConflicts {
+		out = append(out, api.OtherExtensionConflict{Name: c.Name, Text: c.Text})
+	}
+	return out
 }
 
 func compat(e extregistry.Entry) api.ExtensionCompatibility {
@@ -623,7 +641,7 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 			fmt.Sprintf("Set the setting to %s for the cluster on the Configuration page (the cluster level), restart the servers that wait for it, then try again; to use the extension in another database, name that database instead.", f.db), ke004, "servers", wrongDB...))
 	}
 	if len(missingPkg) > 0 {
-		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server.", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
+		out = append(out, mkBlocker(blkPackage, name+" is not in the package of a server"+inPackage(e)+".", "Install the KingresDB package that contains the extension on that server.", ke004, "servers", missingPkg...))
 	}
 	if len(filesMissing) > 0 {
 		out = append(out, mkBlocker(blkFilesMissing, "A bundled file of the extension is missing on a server.", "Reinstall the KingresDB package on that server.", ke004, "servers", filesMissing...))
@@ -932,7 +950,7 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 	o.installAvailable(ctx, db, &install)
 	for _, e := range r.Entries() {
 		item := api.DatabaseExtensionCatalogueEntry{
-			Name: e.Name, Summary: e.Summary, Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
+			Name: e.Name, Summary: e.Summary, Description: e.Description, ExtensionConflicts: otherConflicts(e), Status: apiStatus(e.Status), Bundled: e.Bundled, Servers: []api.ExtensionServerState{}, PreloadLibraries: nzs(e.Preload),
 			Compatibility: compat(e), Scope: "database",
 		}
 		if e.Reason != "" {

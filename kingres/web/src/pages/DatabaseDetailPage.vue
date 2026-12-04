@@ -136,7 +136,11 @@ function storageBlocked(t: Table): string {
         role="tabpanel"
         aria-labelledby="tab-extensions"
       >
-        <DatabaseExtensionsTab :name="name" />
+        <DatabaseExtensionsTab
+          :name="name"
+          :sharding-on="shardingOn"
+          @edit-database="dialog = 'edit'"
+        />
       </div>
       <div
         v-else

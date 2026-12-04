@@ -275,6 +275,10 @@ type extTaskParams struct {
 	Unsupported bool `json:"unsupported"`
 	// Current is the installed version (update, remove).
 	Current string `json:"current"`
+	// Reason is the reason that the administrator gave for an untrusted language (audited), and RevokePublic says that the install revokes USAGE of the
+	// language from PUBLIC on every server (the trusted plperl).
+	Reason       string `json:"reason,omitempty"`
+	RevokePublic bool   `json:"revokePublic,omitempty"`
 }
 
 const (
@@ -349,6 +353,8 @@ type extCheckOp struct {
 	// Grants asks the read back to check the grants that the install makes (postInstallGrants) on the server that answers, and to make the missing ones there. The
 	// server that holds the extension makes them through its own service connection, so the task needs no leader that is the primary of the map group.
 	Grants bool `json:"grants,omitempty"`
+	// RevokePublic asks the read back to revoke USAGE of the language from PUBLIC on the server that answers (idempotent).
+	RevokePublic bool `json:"revokePublic,omitempty"`
 }
 
 // packagesLocal is ApplyExtensionPackages on this server: the package has the extension and its bundled files match the registry. A missing file or
@@ -375,7 +381,7 @@ func (o *Ops) packagesLocal(ctx context.Context, p extCheckOp) error {
 		return extErr(problem.ExtensionNotListed, "the extension %s is not bundled in this package of KingresDB (SQLSTATE KE001)", p.Name)
 	}
 	if _, ok := st.Available[p.Name]; !ok {
-		return extErr(problem.ServerRequirementMissing, "the package of server %s does not contain %s (SQLSTATE KE004)", o.ServerHost, p.Name)
+		return extErr(problem.ServerRequirementMissing, "the package of server %s does not contain %s%s (SQLSTATE KE004)", o.ServerHost, p.Name, inPackage(e))
 	}
 	if p.Version != "" && !e.HasVersion(st.Major, p.Version) {
 		return extErr(problem.ExtensionNotListed, "version %s of %s is not tested for PostgreSQL %d (SQLSTATE KE001)", p.Version, p.Name, st.Major)
@@ -436,6 +442,11 @@ func (o *Ops) readBackLocal(ctx context.Context, p extCheckOp) error {
 			return err
 		}
 	}
+	if p.RevokePublic && p.Present {
+		if err := o.revokePublicUsage(ctx, p.Database, p.Name); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -492,7 +503,7 @@ func (o *Ops) stepExtRegistry(ctx context.Context, env *task.Env) error {
 }
 
 func (o *Ops) extCheckOpOf(p extTaskParams, present bool) extCheckOp {
-	return extCheckOp{Database: p.Database, Name: p.Name, Version: p.Version, Present: present, Unsupported: p.Unsupported}
+	return extCheckOp{Database: p.Database, Name: p.Name, Version: p.Version, Present: present, Unsupported: p.Unsupported, RevokePublic: present && p.RevokePublic}
 }
 
 func (o *Ops) stepExtPackages(ctx context.Context, env *task.Env, server string) error {
@@ -768,12 +779,28 @@ func (o *Ops) extTaskPrepare(ctx context.Context, actor, db, name, version, sche
 // side of phase 15 is 422 unsupported_operation after every other check has passed, so a refused request always says why it is refused.
 func (o *Ops) PrepareInstallExtension(ctx context.Context, actor, db string, req api.InstallExtensionRequest) (any, error) {
 	name := req.Name
+	// The escape hatch for unlisted extensions does not reach the untrusted languages: they need the confirmation and the reason of languageGate (review L2).
+	_, listedName := o.registry().Lookup(name)
+	if err := refuseUnlistedUntrustedLanguage(name, listedName); err != nil {
+		return nil, err
+	}
 	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, req.Schema, true)
 	if err != nil {
 		return nil, err
 	}
 	if err := blockerProblem(name, bl); err != nil {
 		return nil, err
+	}
+	// A language needs the confirmation and the reason of the request, checked here and not only in the console (phase 16, section 4.4 item 2).
+	entry, listed := o.registry().Lookup(name)
+	if listed {
+		if err := languageGate(entry, req.AcknowledgeUntrustedLanguage, req.Reason); err != nil {
+			return nil, err
+		}
+		p.RevokePublic = entry.RevokePublicUsage
+		if entry.NeedsLanguageConfirmation() != "" {
+			p.Reason = strings.TrimSpace(req.Reason)
+		}
 	}
 	if err := o.extBusy(ctx, db, name); err != nil {
 		return nil, err
@@ -783,6 +810,9 @@ func (o *Ops) PrepareInstallExtension(ctx context.Context, actor, db string, req
 	}
 	if p.Unsupported {
 		o.Log.Warn("an extension that the registry does not list is installed through the escape hatch", "extension", req.Name, "database", db, "actor", actor, "unsupported", true)
+	}
+	if listed && entry.UntrustedLanguage {
+		o.auditAs(ctx, actor, "language.untrusted.enable", map[string]any{"language": name, "database": db, "reason": p.Reason, "servers": p.Servers})
 	}
 	return p, nil
 }
@@ -828,6 +858,11 @@ func (o *Ops) PrepareUpdateExtension(ctx context.Context, actor, db, name string
 
 // PrepareRemoveExtension validates removeDatabaseExtension without dryRun.
 func (o *Ops) PrepareRemoveExtension(ctx context.Context, actor, db, name string) (any, error) {
+	return o.PrepareRemoveExtensionWithReason(ctx, actor, db, name, "")
+}
+
+// PrepareRemoveExtensionWithReason is PrepareRemoveExtension with the reason that the administrator gave (audited for an untrusted language).
+func (o *Ops) PrepareRemoveExtensionWithReason(ctx context.Context, actor, db, name, reason string) (any, error) {
 	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, "", "", false)
 	if err != nil {
 		return nil, err
@@ -835,11 +870,22 @@ func (o *Ops) PrepareRemoveExtension(ctx context.Context, actor, db, name string
 	if err := blockerProblem(name, bl); err != nil {
 		return nil, err
 	}
+	reason = strings.TrimSpace(reason)
+	if len(reason) > languageReasonMax {
+		return nil, problem.Validation("The request is invalid.", field("/reason", fmt.Sprintf("must be at most %d characters", languageReasonMax), "out_of_range"))
+	}
+	entry, listed := o.registry().Lookup(name)
+	if listed && entry.UntrustedLanguage {
+		p.Reason = reason
+	}
 	if err := o.extBusy(ctx, db, name); err != nil {
 		return nil, err
 	}
 	if ok, err := o.clusterExt().Available(ctx, db); err != nil || !ok {
 		return nil, unsupportedExt()
+	}
+	if listed && entry.UntrustedLanguage {
+		o.auditAs(ctx, actor, "language.untrusted.disable", map[string]any{"language": name, "database": db, "reason": reason, "servers": p.Servers})
 	}
 	return p, nil
 }

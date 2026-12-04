@@ -2143,8 +2143,20 @@ after a switchover of the map group; and (M18) that the WAL of a primary with a 
 
 This is the most conservative part of the phase, because it is the one task that stops an instance and changes its files. By M10 it ships with 0.3.0
 whatever happens, and a fault test of it that fails holds the release back (section 25). The target is always the WAL root `/var/lib/kingres/wal`
-(M14): a move takes the WAL of an instance from its data directory into the root, or, when the device of the root was replaced, from one instance
-directory to a new one below the same root.
+(M14): a move takes the WAL of an instance from its data directory into the root and in no other direction.
+
+**Decided by recommendation on 2026-12-02 (owner may overrule): no move between two directories below the root.** The question this design left open was
+whether the task should also move the WAL "from one instance directory to a new one below the same root" when the device of the root was replaced.
+Options: (a) build it (a second direction of the state machine, with its own fault points and cluster tests); (b) do not build it: a replaced device is a
+mount, the root path does not change, and the operator copies the root with its markers while the service is stopped (a procedure in the operator
+guide); (c) build only the check that tells a root whose device was replaced from an unrecognised one. Recommendation and decision: (b). Reasons: the root is
+one fixed path (M14), so "another directory below the root" is never a new place for a device, only the same device under another instance directory, which
+nobody asks for; a move that stops an instance and changes its files is the riskiest part of the phase (M10 makes its fault tests a gate of the
+release), so a second direction doubles that gate for a case that a copy of one root already solves; and the markers (root, instance and token) are the
+identity of the WAL, so a copy that keeps them is recognised at the next start without any code. What follows in the code: an instance that already has its
+WAL below the root is skipped (`alreadyBelowRoot`), and a `pg_wal` that is a link without a `WalRoot` is refused with `wal_link_unknown`; the sentence on
+the `swapping` phase about an old link below the root describes a case that the task does not reach and is kept only as the description of what the
+recovery would do with a link it finds. The operator guide has the procedure; the limitations page says that it is not exercised by a test.
 
 **Its own switch.** `walMove.enabled` (default off) is separate from the master switch: switching the master on never switches it on. A move is started
 only when `enabled` and `walMove.enabled` are both on (`PrepareWalMove` reads them). Once a move is submitted, **no step tests the switches**: switching

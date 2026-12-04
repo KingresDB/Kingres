@@ -124,7 +124,7 @@ func (s Spec) Command() *Command {
 			if sc.FileOnly {
 				env = ""
 			}
-			v, err := c.readSecret(b.secretFile, env, sc.What)
+			v, err := c.readSecretMode(b.secretFile, env, sc.What, sc.Strict)
 			if err != nil {
 				return err
 			}

@@ -30,6 +30,7 @@ Everything in the tree exists; `kingres-cli` is `control-plane/cmd/kingres-cli` 
     verifier/                      Standalone ledger verifier (does not trust the database)
     packaging/                     deb, Docker image, systemd unit, release script for the kingres package
     dev/                           Developer scripts
+    bench/                         Measurement scripts of phase 20 (Warm-up); phase 17 extends the folder
     docs/
       architecture.md              Design and decisions (source of truth)
       research/                    Research notes behind the architecture document

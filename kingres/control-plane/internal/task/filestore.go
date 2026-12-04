@@ -107,6 +107,15 @@ func (f *FileStore) Claim(ctx context.Context, holder string, lease time.Duratio
 	return t, f.save(t.ID) //nolint:contextcheck // saving does not depend on a request
 }
 
+// ClaimKinds implements KindClaimStore.
+func (f *FileStore) ClaimKinds(ctx context.Context, holder string, lease time.Duration, kf KindFilter) (*Task, error) {
+	t, err := f.inner.ClaimKinds(ctx, holder, lease, kf)
+	if err != nil || t == nil {
+		return t, err
+	}
+	return t, f.save(t.ID) //nolint:contextcheck // saving does not depend on a request
+}
+
 // ClaimID implements Store.
 func (f *FileStore) ClaimID(ctx context.Context, id int64, holder string, lease time.Duration) (*Task, error) {
 	t, err := f.inner.ClaimID(ctx, id, holder, lease)
@@ -186,6 +195,22 @@ func (f *FileStore) SetMark(ctx context.Context, id int64, l Lease, mark string)
 // SetDetail implements DetailStore.
 func (f *FileStore) SetDetail(ctx context.Context, id int64, l Lease, detail string) error {
 	if err := f.inner.SetDetail(ctx, id, l, detail); err != nil {
+		return err
+	}
+	return f.save(id) //nolint:contextcheck // saving does not depend on a request
+}
+
+// ResumeIf implements CondResumeStore.
+func (f *FileStore) ResumeIf(ctx context.Context, id int64, pausedAt time.Time, detail string) error {
+	if err := f.inner.ResumeIf(ctx, id, pausedAt, detail); err != nil {
+		return err
+	}
+	return f.save(id) //nolint:contextcheck // saving does not depend on a request
+}
+
+// SetPausedDetailIf implements CondResumeStore.
+func (f *FileStore) SetPausedDetailIf(ctx context.Context, id int64, pausedAt time.Time, detail, newDetail string) error {
+	if err := f.inner.SetPausedDetailIf(ctx, id, pausedAt, detail, newDetail); err != nil {
 		return err
 	}
 	return f.save(id) //nolint:contextcheck // saving does not depend on a request

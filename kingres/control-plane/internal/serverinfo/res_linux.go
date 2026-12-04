@@ -83,8 +83,18 @@ func Resources(disks map[string]string, quotaBytes *int64) api.ServerResources {
 			}
 		}
 		if total >= 0 {
+			// K21-C2: under a container or cgroup limit the memory of the server is the
+			// limit, not the memory of the node.
+			limited := false
+			if lim, ok := MemoryLimit(total); ok && lim < total {
+				total, limited = lim, true
+			}
 			r.Memory.TotalBytes = &total
-			if avail >= 0 {
+			if limited {
+				if used, ok := memoryUsed(); ok {
+					r.Memory.UsedBytes = &used
+				}
+			} else if avail >= 0 {
 				used := total - avail
 				r.Memory.UsedBytes = &used
 			}

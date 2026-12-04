@@ -6,6 +6,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"net/http"
 	"strings"
 	"time"
@@ -310,6 +311,8 @@ func (s *Server) taskProblem(r *http.Request, err error) error {
 		var x *task.ExcludedError
 		errors.As(err, &x)
 		return x.Problem()
+	case errors.Is(err, instance.ErrWalMoveInProgress):
+		return problem.New(problem.WalMoveInProgress, "The WAL of the instance is being moved; the operation waits for the end of the move.")
 	case errors.Is(err, task.ErrNotFound):
 		return problem.New(problem.NotFound, "No such task.")
 	case errors.Is(err, task.ErrNotCancellable):
@@ -549,6 +552,15 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 	eng := o.Engine()
 	if eng == nil {
 		return problem.New(problem.NotFound, "No such task.")
+	}
+	// A run of the upgrade ends only through cancelUpgrade (typed confirmation, administrator): the state of the cluster depends on how it ends (contract 0.39.0).
+	// Fail closed: a task that cannot be read is not cancelled here (a store that times out must not let a person with kingres_ops cancel an upgrade run).
+	cur, gerr := s.deps.Store.Task(r.Context(), id)
+	if gerr != nil {
+		return s.storeProblem(r, gerr, "No such task.")
+	}
+	if cur.Kind == "cluster.upgrade" {
+		return problem.New(problem.UseCancelUpgrade, "An upgrade is ended with cancelUpgrade, which asks for the target version to be typed.")
 	}
 	if err := eng.Cancel(r.Context(), id); err != nil {
 		if errors.Is(err, task.ErrNotCancellable) {

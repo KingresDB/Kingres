@@ -1,0 +1,48 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+*/ -}}
+KingresDB {{ .Chart.AppVersion }} on PostgreSQL {{ include "kingres.major" . }}: {{ .Values.servers }} server(s) in the namespace {{ .Release.Namespace }}.
+
+BEFORE YOU LOWER servers: drain and remove the server first (kingres-cli server drain <id> --remove-when-done); this chart does not drain.
+
+THE CLUSTER IS FORMED BY THE JOB {{ include "kingres.name" . }}-formation, which runs after this install:
+  kubectl -n {{ .Release.Namespace }} get job,pods -l app.kubernetes.io/instance={{ .Release.Name }}
+The pods start empty (uninitialized); the Job initialises server 0 and joins the others.
+
+First administrator: the user in the Secret {{ include "kingres.secretPrefix" . }}-admin-bootstrap (key admin-username, default {{ .Values.auth.adminUsername }}).
+Sign in to the console, change the password and delete that Secret.
+
+Console and REST (HTTPS only), from your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "kingres.name" . }}-console 8091:8091
+  https://localhost:8091   (the certificate has the name localhost)
+{{- if .Values.tls.caCert }}
+CA for kingres-cli:  kubectl -n {{ .Release.Namespace }} get configmap {{ include "kingres.name" . }}-ca -o jsonpath='{.data.ca\.crt}' > ca.crt   (KINGRES_CA_FILE)
+{{- end }}
+PostgreSQL clients: the Service {{ include "kingres.name" . }}-client, port 5432.
+
+WHAT THIS CHART ALONE CANNOT DO SAFELY (the operator does it):
+  - Scale down. A StatefulSet removes its highest pod without draining the server.
+    First drain and remove the server:  kingres-cli server drain <id> --remove-when-done
+    wait for the task, then lower "servers" by exactly one with helm upgrade.
+  - Upgrade. A change of the image restarts nothing (updateStrategy OnDelete). Delete the
+    pods one at a time, the manager leader's server last, each only when the previous server
+    is healthy and its standbys are in sync (docs/guide/upgrade.md). The chart never
+    deletes a pod.
+  - Restart after a change of the memory limit: the same manual procedure.
+A snapshot of the volumes is not a backup of a cluster of several groups.
+Volume claims are never deleted by this chart; helm uninstall leaves them and the Secrets.
+{{- if .Values.ingress.console.enabled }}
+The console Ingress is a hook created after the formation; helm uninstall does not remove it: delete it with kubectl.
+{{- else }}
+The console Ingress is off. An Ingress that an earlier install or upgrade of this release made is a hook that Helm does not track; the formation Job of this upgrade removes it (check: kubectl get ingress).
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+WARNING: the network policy is off; only the setup token and TLS guard the pods.
+{{- end }}
+{{- if not .Values.initial.caKeyEscrow }}
+WARNING: the CA key escrow is off: copy pki/ca.key and pki/revoked.json off the cluster (docs/guide/kubernetes.md).
+{{- end }}
+{{- if eq (int .Values.servers) 1 }}
+NOTE: one server has no standby; it is for a trial.
+{{- end }}

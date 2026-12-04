@@ -39,6 +39,8 @@ const form = reactive({
   name: r?.name ?? '',
   password: '',
   canLogin: r?.canLogin ?? true,
+  // A role that logs in with gss, ldap or pam: no password (contract 0.40.0). Only for a new role.
+  externalAuth: r?.externalAuth ?? false,
   canCreateDatabase: r?.canCreateDatabase ?? false,
   canCreateRole: r?.canCreateRole ?? false,
   // An emptied number field reads as '' (not a number); it is refused, never sent.
@@ -62,11 +64,15 @@ const errors = computed(() =>
     ),
     name: editing.value ? undefined : firstError(form.name, identifier('The name')),
     password:
-      form.password === '' && editing.value
-        ? undefined
-        : form.password === '' && !form.canLogin
+      form.externalAuth && !editing.value
+        ? form.password === ''
           ? undefined
-          : firstError(form.password, minLength('The password', 8)),
+          : 'A role that is authenticated outside has no password.'
+        : form.password === '' && editing.value
+          ? undefined
+          : form.password === '' && !form.canLogin
+            ? undefined
+            : firstError(form.password, minLength('The password', 8)),
   }),
 )
 const serverErrors = computed(() => (error.value ? describeProblem(error.value).fieldErrors : {}))
@@ -102,7 +108,8 @@ async function save(): Promise<void> {
       await endpoints.createRole({
         name: form.name,
         ...(form.password ? { password: form.password } : {}),
-        canLogin: form.canLogin,
+        ...(form.externalAuth ? { externalAuth: true } : {}),
+        canLogin: form.externalAuth ? true : form.canLogin,
         canCreateDatabase: form.canCreateDatabase,
         canCreateRole: form.canCreateRole,
         connectionLimit,
@@ -160,10 +167,20 @@ async function save(): Promise<void> {
             v-model="form.password"
             class="input"
             type="password"
+            :disabled="form.externalAuth && !editing"
             autocomplete="new-password"
           />
         </FormField>
         <label class="check"><input v-model="form.canLogin" type="checkbox" /> Can sign in</label>
+        <label v-if="!editing" class="check" data-testid="external-auth"
+          ><input v-model="form.externalAuth" type="checkbox" /> Authenticated by an external method
+          (gss, ldap or pam): no password is stored, and the role cannot sign in to this
+          console</label
+        >
+        <p v-else-if="role?.externalAuth" class="hint muted" data-testid="external-auth-note">
+          Authenticated by an external method. The role has no password and cannot sign in to this
+          console.
+        </p>
         <label class="check"
           ><input v-model="form.canCreateDatabase" type="checkbox" /> Can create databases</label
         >

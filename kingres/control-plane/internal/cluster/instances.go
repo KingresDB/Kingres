@@ -21,6 +21,14 @@ import (
 // never travels over TCP). It is how kingresd looks at a standby instance of
 // this server; ServiceConn is the same for the primary instance.
 func (s *Service) ServiceConnAt(ctx context.Context, id, port int, db string) (*pgx.Conn, error) {
+	return s.ServiceConnAtApp(ctx, id, port, db, "kingresd", nil)
+}
+
+// ServiceConnAtApp is ServiceConnAt with the application name of the session and further startup parameters (Warm-up, phase 20: its sessions are
+// named kingres-warmup and kingres-warmup-read, keep search_path = pg_catalog, are read-only and have timeouts of their own, so that they can be
+// told from the sessions of kingresd). The extra parameters are applied after the safe session of the service; a name that is not a plain setting
+// name is refused. It keeps SafeSession.
+func (s *Service) ServiceConnAtApp(ctx context.Context, id, port int, db, app string, extra map[string]string) (*pgx.Conn, error) {
 	if !s.Enabled() {
 		return nil, ErrDisabled
 	}
@@ -55,8 +63,14 @@ func (s *Service) ServiceConnAt(ctx context.Context, id, port int, db string) (*
 		return nil, errors.New("parsing the service connection string") // never include the DSN
 	}
 	cfg.ConnectTimeout = 5 * time.Second
-	cfg.RuntimeParams["application_name"] = "kingresd"
+	cfg.RuntimeParams["application_name"] = app
 	safeServiceSession(cfg)
+	for k, v := range extra {
+		if !validGUCName(k) {
+			return nil, errors.New("not a setting name")
+		}
+		cfg.RuntimeParams[k] = v
+	}
 	return pgx.ConnectConfig(ctx, cfg)
 }
 
@@ -120,3 +134,16 @@ func (s *Service) ReplicationConninfo(host string, port int, application, dbname
 // PKIFile returns the path of a file of this server's pki directory (for the
 // modification checks that tell a standby supervisor to reload its instances).
 func (s *Service) PKIFile(name string) string { return s.pkiPath(name) }
+
+// validGUCName accepts the plain names of settings (lower case letters, digits, underscore and dot).
+func validGUCName(k string) bool {
+	if k == "" {
+		return false
+	}
+	for _, c := range k {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
