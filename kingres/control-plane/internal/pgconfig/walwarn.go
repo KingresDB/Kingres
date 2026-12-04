@@ -26,6 +26,8 @@ type WalDeviceFacts struct {
 	FreeBytes int64
 	Instances int
 	Standbys  int
+	// AllowanceBytes is the WAL that other features may hold on the device (phase 24: the slots of live transfers), added to the need as the setup check adds it.
+	AllowanceBytes int64
 }
 
 // WalDeviceReader reads the facts of the WAL device of a server; ok is false for a server that has no WAL root (no instance of it keeps its WAL there) or
@@ -74,7 +76,7 @@ func walDeviceWarnings(ctx context.Context, read WalDeviceReader, sn *snapshot, 
 				in[i].Standbys = 1
 			}
 		}
-		need := walcheck.NeedBytes(in, slot, nil)
+		need := walcheck.NeedBytes(in, slot, nil) + f.AllowanceBytes
 		if f.FreeBytes < need {
 			if first == "" {
 				first = fmt.Sprintf("On server %s the WAL device has %d MiB free and the %d instance(s) there would need %d MiB with these values (max_wal_size %d MiB, wal_keep_size %d MiB).",

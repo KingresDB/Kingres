@@ -135,6 +135,41 @@ func walNeed(in []walMoveInstance, hasStandby map[int]bool, allowance walcheck.A
 	return walcheck.NeedBytes(need, config.DefaultHA().SlotLimitBytes, allowance)
 }
 
+// WalAllowanceBytes is the term of the live transfer (phase 24, R8) in the size of the WAL device of one server: the slots that active transfers hold on
+// the instances of the server that keep their WAL below the root, times liveTransfer.maxRetainedWalBytes. The size check of a WAL move, the warning of the
+// Configuration push and the disk alert all add it; the setup does not (a cluster that is being made has no transfer). An error means that the figure was
+// not read, and the caller then neither raises nor clears what it reports.
+func (o *Ops) WalAllowanceBytes(ctx context.Context, server string) (int64, error) {
+	remote, err := o.walRemote()
+	if err != nil {
+		return 0, err
+	}
+	list, listed, err := o.serverPreloadInstances(ctx, server)
+	if err != nil || !listed {
+		return 0, fmt.Errorf("the instances of the server cannot be read")
+	}
+	var in []walMoveInstance
+	for _, p := range list {
+		r, err := remote.WalState(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
+		if err != nil || r.Marker == "" {
+			continue // this instance keeps its WAL in its data directory
+		}
+		in = append(in, walMoveInstance{ID: p.ID})
+	}
+	if len(in) == 0 {
+		return 0, nil
+	}
+	f, err := o.liveWalAllowance(ctx, in)
+	if err != nil {
+		return 0, err
+	}
+	var sum int64
+	for i := range in {
+		sum += f(i)
+	}
+	return sum, nil
+}
+
 // liveWalAllowance is the term of the live transfer (phase 24, R8) for the instances in the order of in: the slots that active transfers hold on each
 // instance times liveTransfer.maxRetainedWalBytes. A read that fails is an error and not a zero: the size check must not pass on a figure it did not read.
 func (o *Ops) liveWalAllowance(ctx context.Context, in []walMoveInstance) (walcheck.AllowanceFunc, error) {
