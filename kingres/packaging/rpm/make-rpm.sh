@@ -153,7 +153,7 @@ install -D -m 0644 "${deb}/kingres-wal.conf" "${root}/usr/lib/tmpfiles.d/kingres
 install -D -m 0644 "${deb}/kingresd.json" "${root}/etc/kingres/kingresd.json"
 install -D -m 0600 "${deb}/kingresd.env" "${root}/etc/kingres/kingresd.env"
 install -D -m 0644 "${deb}/kingres.pam" "${root}/etc/pam.d/kingres"
-mkdir -p "${root}/var/lib/kingres"
+mkdir -p "${root}/var/lib/kingres" "${root}/var/lib/kingres/secrets"
 doc="${root}/usr/share/doc/kingres"
 # The Debian copyright file (machine-readable) says which licence covers which files; it
 # lists README.Debian among the AGPL files, so README.rpm is added next to it.
@@ -228,6 +228,7 @@ fi
 # ---- permissions and times ----------------------------------------------------
 find "${root}" -type d -exec chmod 0755 {} +
 chmod 0750 "${root}/var/lib/kingres"
+chmod 0700 "${root}/var/lib/kingres/secrets"
 find "${root}${prefix}" -type f -perm -u+x -exec chmod 0755 {} +
 find "${root}${prefix}" -type f ! -perm -u+x -exec chmod 0644 {} +
 find "${root}${prefix}/lib" -type f -name '*.so*' -exec chmod 0644 {} +
