@@ -157,7 +157,8 @@ CREATE TABLE kingres_cp.warm_run_relation (
 --   KX004  wal.move is refused while a failover or a restore of the preferred primaries is unfinished for a group that has an instance on the server of the move
 --          (as instance.stop is, migration 0016).
 --   KX005  a failover or a restore of the preferred primaries is refused while a wal.move is pending or running (a PAUSED move refuses none) for a server that has
---          an instance in a group the failover touches (a restore: any move).
+--          an instance in a group the failover touches (a restore: any move). The groups a failover touches are the ones its input names ("groups"); an input
+--          that names none (or a restore) is taken as every group of its server.
 --   KX012  wal.move is refused while an instance task (stop, restart, start) of an instance on the server of the move, or server.remove or server.leave of that
 --          server, is pending or running, and these are refused while a wal.move of that server is pending or running (a paused move refuses none).
 --   KX012  wal.move, memory.apply (stage) and warmup.install are refused while cluster.upgrade is pending, running or paused, and cluster.upgrade is refused
@@ -174,6 +175,8 @@ DECLARE
     other text;
     host  text;
     have_node boolean := to_regclass('kingres.node') IS NOT NULL;
+    -- the groups that a failover names (the input of the task, resolved when the request was made); none means every group of its server
+    fgroups int[];
 BEGIN
     IF NEW.state NOT IN ('pending', 'running', 'paused') THEN
         RETURN NEW;
@@ -274,11 +277,17 @@ BEGIN
         -- KX005: only a pending or running move refuses, and a failover only for a server with an instance in a group it touches
         other := NULL;
         IF have_node AND NEW.kind = 'server.failover' THEN
+            IF jsonb_typeof(NEW.input -> 'groups') = 'array' THEN
+                fgroups := ARRAY(SELECT jsonb_array_elements_text(NEW.input -> 'groups')::int);
+            ELSE
+                fgroups := ARRAY[]::int[];
+            END IF;
             EXECUTE $q$SELECT t.kind FROM kingres_cp.task t
                 WHERE t.kind = 'wal.move' AND t.state IN ('pending', 'running') AND t.id <> $2
                   AND EXISTS (SELECT 1 FROM kingres.node a JOIN kingres.node b ON b.group_id = a.group_id
-                              WHERE a.host = $1 AND b.host = t.subject_id)
-                LIMIT 1$q$ INTO other USING NEW.subject_id, NEW.id;
+                              WHERE a.host = $1 AND b.host = t.subject_id
+                                AND (cardinality($3) = 0 OR a.group_id = ANY($3)))
+                LIMIT 1$q$ INTO other USING NEW.subject_id, NEW.id, fgroups;
         ELSE
             SELECT kind INTO other FROM kingres_cp.task
                 WHERE kind = 'wal.move' AND state IN ('pending', 'running') AND id <> NEW.id LIMIT 1;

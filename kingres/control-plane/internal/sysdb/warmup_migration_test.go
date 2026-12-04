@@ -244,6 +244,30 @@ func TestWarmupExclusionWithTheNodeCatalogue(t *testing.T) {
 	if got := sqlstate(addTask(c, "server.failover", "pending", "server", "s2", "{}")); got != "KX005" {
 		t.Errorf("a failover of s2 against a move of s1 (they share group 0): %q", got)
 	}
+	// A failover that names its groups touches only those: s3 holds groups 1 and 2, and s1 (the move) shares only group 2 with it. The cluster test of the
+	// move found that a failover of group 2 beside the move of a server was refused because the server of the failover also held group 1 (a standby of the
+	// moved server): the trigger looked at every group of the server, not at the groups of the request.
+	failoverNamingGroups := func(groups string) string {
+		t.Helper()
+		clearTasks(t, c)
+		if err := addTask(c, "wal.move", "running", "walmove", "s1", "{}"); err != nil {
+			t.Fatal(err)
+		}
+		return sqlstate(addTask(c, "server.failover", "pending", "server", "s3", groups))
+	}
+	if got := failoverNamingGroups(`{"groups":[1]}`); got != "" {
+		t.Errorf("a failover of group 1 of s3 was refused by a move of s1, which has no instance in group 1: %q", got)
+	}
+	if got := failoverNamingGroups(`{"groups":[2]}`); got != "KX005" {
+		t.Errorf("a failover of group 2 of s3 against a move of s1 (an instance in group 2): %q", got)
+	}
+	if got := failoverNamingGroups(`{"groups":[1,2]}`); got != "KX005" {
+		t.Errorf("a failover of groups 1 and 2 of s3 against a move of s1: %q", got)
+	}
+	clearTasks(t, c)
+	if err := addTask(c, "wal.move", "running", "walmove", "s1", "{}"); err != nil {
+		t.Fatal(err)
+	}
 	// Add a fourth server s4 with a group of its own: no overlap with s1.
 	if _, err := c.Exec(ctx, `INSERT INTO kingres.node VALUES (7, 3, 's4', 5432, 'primary'), (8, 3, 's5', 5432, 'standby')`); err != nil {
 		t.Fatal(err)

@@ -8,6 +8,8 @@ package walserver
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -283,8 +285,14 @@ const probeBytes = 64 << 20
 // probe measures how fast the root takes data: a test file is written, synced and removed. The rate is an estimate for the slot rule (M29), not a
 // promise: the real copy reads a file that the page cache may hold, and writes the same way.
 func (s *Server) probe() (wire.WalMoveResponse, error) {
-	path := filepath.Join(s.root(), ".kingres-rate-probe")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // a fixed name below the root
+	// The file has its own name (walcheck.ProbePrefix and a random suffix) and is made with O_EXCL: two probes never share a file, a check of the root does
+	// not count it as content, and one that a kill left is removed by the next write probe of a check.
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return wire.WalMoveResponse{}, err
+	}
+	path := filepath.Join(s.root(), walcheck.ProbePrefix+".rate."+hex.EncodeToString(rnd[:]))
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a name of its own below the root
 	if err != nil {
 		return wire.WalMoveResponse{}, refuse("wal_root_unusable", "the WAL root cannot be written: %v", err)
 	}

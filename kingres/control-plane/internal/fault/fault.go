@@ -96,6 +96,12 @@ type Spec struct {
 	WalMoveExitPoint string `json:"walMoveExitPoint,omitempty"`
 	// WalMoveExitSkip lets that many reaches of the point pass before the process ends (the second instance of a move reaches the same points as the first).
 	WalMoveExitSkip int `json:"walMoveExitSkip,omitempty"`
+	// WalMoveHoldPoint holds the move of an instance of this server at that point (the same names) for as long as the fault file names it, at most WalMoveHoldMaxMinutes
+	// (default 30): the move then goes on. The tests of the guards of an instance under a move need a move that stands still (tests only).
+	WalMoveHoldPoint      string `json:"walMoveHoldPoint,omitempty"`
+	WalMoveHoldMaxMinutes int    `json:"walMoveHoldMaxMinutes,omitempty"`
+	// WalMoveHoldSkip lets that many reaches of the hold point pass first (the second instance of a move holds while the first one has been moved).
+	WalMoveHoldSkip int `json:"walMoveHoldSkip,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -114,6 +120,9 @@ type Hook struct {
 	walMoveFor       string
 	walMoveSkip      int
 	walMoveSeen      int
+	holdSeen         int
+	holdFor          string
+	holdSkip         int
 	slowStopFired    bool
 	createDelayFired bool
 	// onceKey and onceFired count the firings of FailoverInjectionOnce for the fault that is in force.
@@ -242,12 +251,35 @@ func (h *Hook) TaskPoint(point string, _ int64, step int) {
 	os.Exit(137)
 }
 
+// holdThis counts the reaches of the hold point since the file named it and says whether this one is held (after WalMoveHoldSkip passes).
+func (h *Hook) holdThis(sp Spec) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.holdFor != sp.WalMoveHoldPoint || h.holdSkip != sp.WalMoveHoldSkip {
+		h.holdFor, h.holdSkip, h.holdSeen = sp.WalMoveHoldPoint, sp.WalMoveHoldSkip, 0
+	}
+	h.holdSeen++
+	return h.holdSeen > h.holdSkip
+}
+
 // WalMovePoint is the crash hook of the WAL move: it ends the process when the fault file asks for this point. Only tests write such a file.
 func (h *Hook) WalMovePoint(point string) error {
 	if h == nil {
 		return nil
 	}
 	sp := h.load()
+	if sp.WalMoveHoldPoint != "" && sp.WalMoveHoldPoint == point && h.holdThis(sp) {
+		max := time.Duration(sp.WalMoveHoldMaxMinutes) * time.Minute
+		if max <= 0 {
+			max = 30 * time.Minute
+		}
+		for end := time.Now().Add(max); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			if h.load().WalMoveHoldPoint != point {
+				break
+			}
+		}
+		sp = h.load()
+	}
 	if sp.WalMoveExitPoint == "" || sp.WalMoveExitPoint != point {
 		return nil
 	}

@@ -185,9 +185,14 @@ func (m wmEnv) healthy(t *testing.T) {
 func (m wmEnv) finish(t *testing.T) {
 	t.Helper()
 	acked := m.w.Stop()
+	prim, _ := primaryOf(t, m.leader)
+	hosts := map[string]bool{}
+	for _, h := range prim {
+		hosts[h] = true
+	}
 	for _, n := range m.c.Nodes {
-		if n == m.old {
-			continue // it hosts no primary after the switchover: its entry point forwards (as in the switchover test)
+		if !hosts[n.Host] {
+			continue // it hosts no primary (the victim after the switchover, or a server a test handed its primary away from): its entry point forwards
 		}
 		have := foReadIDs(t, n, m.port, m.e.pool)
 		for id := range acked {

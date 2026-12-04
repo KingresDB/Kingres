@@ -134,3 +134,47 @@ func TestTheWalMoveExitPointEndsTheProcessOnlyAtItsPoint(t *testing.T) {
 		t.Fatalf("a nil hook: exit %d, want 0", got)
 	}
 }
+
+// The hold point stands the move still while the fault file names it and lets it go on when the file changes (the tests of the guards of an instance
+// under a move run on it); a point that is not named passes at once.
+func TestTheWalMoveHoldPointHoldsUntilTheFileChanges(t *testing.T) {
+	dir := t.TempDir()
+	h := New(dir)
+	write := func(s string) {
+		tmp := filepath.Join(dir, ".t")
+		if err := os.WriteFile(tmp, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, FileName)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"walMoveHoldPoint":"copy:1","walMoveHoldSkip":1}`)
+	start := time.Now()
+	if err := h.WalMovePoint("before:stopped"); err != nil || time.Since(start) > time.Second {
+		t.Fatalf("another point was held: %v after %v", err, time.Since(start))
+	}
+	if err := h.WalMovePoint("copy:1"); err != nil || time.Since(start) > time.Second {
+		t.Fatalf("the first reach (skipped) was held: %v after %v", err, time.Since(start))
+	}
+	done := make(chan time.Duration, 1)
+	go func() {
+		s := time.Now()
+		_ = h.WalMovePoint("copy:1")
+		done <- time.Since(s)
+	}()
+	select {
+	case d := <-done:
+		t.Fatalf("the named point passed after %v while the file held it", d)
+	case <-time.After(700 * time.Millisecond):
+	}
+	write(`{}`)
+	select {
+	case d := <-done:
+		if d < 600*time.Millisecond {
+			t.Fatalf("held for only %v", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the move was not let go when the file changed")
+	}
+}

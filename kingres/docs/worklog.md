@@ -8,6 +8,38 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch p20-impl): phase 20, step 3 in Docker: PG19 gaps, the guards of a held and of a paused move on a real cluster, a primary moved and restarted with the device late (two more faults fixed)
+
+Same harness as the entry below (container with a real bind mount per server, `--memory 2g`, objects named `kw-p20-*`, removed by exact name at the end).
+
+### New in the test hooks
+- The fault file has `walMoveHoldPoint` (with `walMoveHoldSkip` and `walMoveHoldMaxMinutes`): the move of an instance stands still at a named point of its state machine until the file is changed (the point is reached with the instance stopped and the state file written), inert without a fault file. Unit test with a mutant (the hold released at once) killed. `walmove_hold_linux_test.go` and `walmove_primary_linux_test.go` use it and `walMoveExitPoint`.
+
+### Faults found and fixed (test, mutant, all killed)
+1. **A failover of an unrelated group was refused while a move ran.** The trigger `task_exclusion_warmup` (migration 0049, KX005) compared the server of the failover with the server of the move over *every* group of the server, not the groups the failover names. A failover of group 2 beside the move of a server was refused with `operation_in_progress (wal.move)` because the server of the failover also held the primary of group 1, whose standby was on the moved server. The trigger now reads the groups from the input of the task (`groups`; none means every group of the server, as before). Test in `internal/sysdb/warmup_migration_test.go` (a failover naming group 1 is accepted, naming group 2 or both is KX005) on PG18 and PG19; mutant (the narrowing removed) killed.
+2. **The probe of the copy rate (review item, medium).** `walserver.probe` used one fixed file name with O_TRUNC: concurrent probes truncated and removed each other's file, and a kill left it in the root. It now has its own name (`walcheck.ProbePrefix` + `.rate.` + random, O_EXCL), so the existing skip and the removal of stale probes apply. Tests: eight-way concurrency with a sampler of the directory (names must carry the prefix, and the probes must not share a name), and a leftover removed once it is old; mutant (fixed name, O_TRUNC) killed; `internal/walserver` 10 tests on PG18 and PG19.
+
+### Results
+| Test | PG18 | PG19 |
+|---|---|---|
+| HappyPath syncApply | pass (earlier entry) | pass |
+| CrashAfterThePointOfNoReturn syncApply | pass | pass (the first run failed during the formation of the cluster, see below; the second passed) |
+| CrashAfterTheStart syncApply | pass | pass |
+| CrashInTheRecovery syncApply | pass | pass |
+| 3.20 (e) off during the move | pass | pass |
+| **W-G1** held move (`TestWalMoveHeldMoveGuardsItsInstanceAndItsGroups`) | pass | pass |
+| **W-S1** paused move (`TestWalMovePausedMoveRefusesNoFailover`) | pass | pass |
+| **W-R1** primary moved, restart with the device late (`TestWalMoveOfAPrimaryRestartedWithTheDeviceLate`) | pass | pass |
+
+- **W-G1** (the second instance of the move held, stopped, at its copy; the first one moved and running): a failover of the group that has a standby on the server of the move is refused (409 `operation_in_progress`, KX005); a switchover of another group is accepted and runs to its end beside the move; when the hold is released the move ends, every instance is below the root, the standbys stream and no acknowledged row is lost. **What it does not prove:** the operations by request on a held standby. The routes of the server (`/this-server/instances/{id}/start|restart|stop`) name a primary by its catalog id and the list does not hold standby instances, so there is no route to try; that guard is covered by the instance tests (every phase) and the failover refusal above.
+- **W-S1** (kingresd of the server ended at `before:copying`, the instance stays stopped, the task pauses): the failover of a group with a standby on that server is not refused by the move (it is refused for its own reason, `group_degraded`: its standby is down), a switchover of another group runs to its end, and when the server is back the local recovery rolls the move back (`wal_move_rolled_back`) and a new move ends. The term hook resumed the paused move by itself.
+- **W-R1** (three servers with `defaultReplicaCount` 0, so every group is without a standby; the primary of group 1 is moved with `acknowledgePrimaryOutage`, kingresd ended at `before:starting`, the point of no return): started again with the device NOT mounted, kingresd ends at once with "the WAL directory is not recognised (the device may not be mounted)" after its local recovery had finished the move; nothing starts on the empty root. Mounted and started again, the primary of the group runs from the new directory (the link is below the root with its marker) and every acknowledged row is read back through every entry point. This is the path of the unit (`RequiresMountsFor` and `Restart=always`: the service waits for the device and starts again), not a start by the lease manager after a hold of kingresd: the local primary of the server is started by kingresd itself.
+- **Formation flake, not the move:** the same test `CrashAfterThePointOfNoReturnSyncApply` (PG18 once, PG19 once) and the held test once failed with "the administrator cannot sign in on node 1" ~80 s after the start, in the join of the second server, before any move. Not investigated.
+- **resumeTask and the move:** `POST /tasks/{id}/resume` answers 422 `unsupported_operation` for a `wal.move` ("Only a paused change of the preload list can be resumed with this request", `internal/ops/ext_preload_resume.go`). The term hook resumes the pauses `serverUnreachable` and `claimedByLoop` by itself (`ResumeWalMoves`), but a move paused with `startedWithWarning` or `stopWaitExceeded` has no resume call although the operator guide and the description of `getWalDirectory` speak of "the resume and the cancel of a move". Left open (not a hazard to data; the move stays paused with its instance running or stopped as recorded): either `ResumeTask` takes `wal.move`, or the text is corrected.
+- **E10:** the 1, 4 and 16 GiB sizes were **not measured** (the container has 2 GB). The pauses of the writers in these runs, on a nearly empty WAL, were 0.6 to 1.3 s for a move and 8 to 16 s for a switchover under writers.
+
+---
+
 ## 2026-12-04 (branch p20-impl): phase 20 after the second merge of kingres-18 (0c1429acdd: phases 16 and 21, the release record of 0.2.3)
 
 Phase 16 (contract 0.40.0, 226 operations) and phase 21 (no contract) are in. Phase 20 stays **0.41.0**, above 0.40.0; the contract holds both: 257 operations and 205 paths (226 + the 31 of phase 20; 180 + the 25 paths). Conflicts were kept on both sides: the handler maps (`ldapSecretHandlers` beside `warmupHandlers`), the task definitions (`secretDefinitions`), the forwarded operations, the internal calls (`POST /peers/refresh`, `/host/facts` and the secret calls of the other side, `/wal/state` and `/host/report` of this one), the alert and audit labels of the console, the problem codes, `check-contract.mjs` (the revision list has 0.40.0 and 0.41.0, the audit events of both), the changelog of the contract (0.41.0 above 0.40.0 above 0.39.0), the integration plan (theirs: it already says 16 is 0.40.0 and 20 is 0.41.0). The operator guide has the chapter 16 of phase 16, so the chapter of Warm-up is now **17**. The counts of the console tests are 68 alert kinds and 60 task kinds. `TestEveryTaskKindIsPlaced` failed for `ldapSecret.stage`, `ldapSecret.activate` and `ldapSecret.delete`: they are placed in `notMatterKinds` (a file and a rewrite of `pg_hba.conf`; no instance and no buffer). Generated files regenerated.
