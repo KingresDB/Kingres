@@ -30,22 +30,22 @@ Every one is a dependency of controller-runtime and client-go (the Kubernetes AP
 | `github.com/evanphx/json-patch/v5` | v5.9.11 | BSD-3-Clause |
 | `github.com/fsnotify/fsnotify` | v1.9.0 | BSD-3-Clause |
 | `github.com/fxamacker/cbor/v2` | v2.9.1 | MIT |
-| `github.com/go-logr/logr` | v1.4.3 | Apache-2.0 |
+| `github.com/go-logr/logr` | v1.4.4 | Apache-2.0 |
 | `github.com/go-logr/zapr` | v1.3.0 | Apache-2.0 |
 | `github.com/go-openapi/jsonpointer` | v1.0.0 | Apache-2.0 |
 | `github.com/go-openapi/jsonreference` | v1.0.0 | Apache-2.0 |
-| `github.com/go-openapi/swag` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/cmdutils` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/conv` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/fileutils` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/jsonutils` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/loading` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/mangling` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/netutils` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/pools` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/stringutils` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/typeutils` | v0.27.1 | Apache-2.0 |
-| `github.com/go-openapi/swag/yamlutils` | v0.27.1 | Apache-2.0 |
+| `github.com/go-openapi/swag` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/cmdutils` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/conv` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/fileutils` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/jsonutils` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/loading` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/mangling` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/netutils` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/pools` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/stringutils` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/typeutils` | v0.28.0 | Apache-2.0 |
+| `github.com/go-openapi/swag/yamlutils` | v0.28.0 | Apache-2.0 |
 | `github.com/google/gnostic-models` | v0.7.1 | Apache-2.0 |
 | `github.com/google/uuid` | v1.6.0 | BSD-3-Clause |
 | `github.com/json-iterator/go` | v1.1.12 | MIT |
@@ -62,7 +62,7 @@ Every one is a dependency of controller-runtime and client-go (the Kubernetes AP
 | `go.uber.org/zap` | v1.27.1 | MIT |
 | `go.yaml.in/yaml/v2` | v2.4.4 | Apache-2.0 |
 | `go.yaml.in/yaml/v3` | v3.0.5 | Apache-2.0 |
-| `golang.org/x/net` | v0.59.0 | BSD-3-Clause |
+| `golang.org/x/net` | v0.60.0 | BSD-3-Clause |
 | `golang.org/x/oauth2` | v0.36.0 | BSD-3-Clause |
 | `golang.org/x/sync` | v0.23.0 | BSD-3-Clause |
 | `golang.org/x/sys` | v0.48.0 | BSD-3-Clause |
@@ -70,7 +70,7 @@ Every one is a dependency of controller-runtime and client-go (the Kubernetes AP
 | `golang.org/x/text` | v0.42.0 | BSD-3-Clause |
 | `golang.org/x/time` | v0.15.0 | BSD-3-Clause |
 | `gomodules.xyz/jsonpatch/v2` | v2.4.0 | Apache-2.0 |
-| `google.golang.org/protobuf` | v1.36.12-0.20260120151049-f2248ac996af | BSD-3-Clause |
+| `google.golang.org/protobuf` | v1.36.12 | BSD-3-Clause |
 | `gopkg.in/evanphx/json-patch.v4` | v4.13.0 | BSD-3-Clause |
 | `gopkg.in/inf.v0` | v0.9.1 | BSD-3-Clause |
 | `k8s.io/api` | v0.37.3 | Apache-2.0 |
@@ -92,29 +92,30 @@ Pulled in by the tests (the fake client, the CRD validation with CEL, the test f
 
 | Module | Version | Licence |
 |---|---|---|
-| `cel.dev/expr` | v0.25.1 | Apache-2.0 |
+| `cel.dev/expr` | v0.25.2 | Apache-2.0 |
 | `github.com/antlr4-go/antlr/v4` | v4.13.1 | BSD-2-Clause |
 | `github.com/blang/semver/v4` | v4.0.0 | MIT |
 | `github.com/cenkalti/backoff/v5` | v5.0.3 | MIT |
-| `github.com/felixge/httpsnoop` | v1.0.4 | MIT |
+| `github.com/felixge/httpsnoop` | v1.1.0 | MIT |
 | `github.com/go-logr/stdr` | v1.2.2 | Apache-2.0 |
 | `github.com/google/cel-go` | v0.29.2 | Apache-2.0 |
-| `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.29.0 | BSD-3-Clause |
+| `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.30.0 | BSD-3-Clause |
 | `github.com/inconshreveable/mousetrap` | v1.1.0 | Apache-2.0 |
 | `github.com/spf13/cobra` | v1.10.2 | Apache-2.0 |
 | `go.opentelemetry.io/auto/sdk` | v1.2.1 | Apache-2.0 |
-| `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` | v0.69.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel` | v1.44.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/exporters/otlp/otlptrace` | v1.44.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc` | v1.44.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/metric` | v1.44.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/sdk` | v1.44.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/trace` | v1.44.0 | Apache-2.0 |
-| `go.opentelemetry.io/proto/otlp` | v1.10.0 | Apache-2.0 |
+| `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` | v0.70.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/exporters/otlp/otlptrace` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/log` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/metric` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/sdk` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/trace` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/proto/otlp` | v1.11.0 | Apache-2.0 |
 | `golang.org/x/exp` | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause |
-| `google.golang.org/genproto/googleapis/api` | v0.0.0-20260526163538-3dc84a4a5aaa | Apache-2.0 |
-| `google.golang.org/genproto/googleapis/rpc` | v0.0.0-20260526163538-3dc84a4a5aaa | Apache-2.0 |
-| `google.golang.org/grpc` | v1.82.1 | Apache-2.0 |
+| `google.golang.org/genproto/googleapis/api` | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 |
+| `google.golang.org/genproto/googleapis/rpc` | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 |
+| `google.golang.org/grpc` | v1.83.2 | Apache-2.0 |
 | `k8s.io/apiserver` | v0.37.3 | Apache-2.0 |
 | `k8s.io/component-base` | v0.37.3 | Apache-2.0 |
 | `sigs.k8s.io/apiserver-network-proxy/konnectivity-client` | v0.36.0 | Apache-2.0 |
@@ -125,4 +126,4 @@ Pulled in by the tests (the fake client, the CRD validation with CEL, the test f
 
 ## Counts (spike S7)
 
-`go list -m all`: 186 modules in the graph; 63 linked into the binary; 89 in the binary and its tests; 52 for the generator.
+`go list -m all`: 203 modules in the graph; 63 linked into the binary; 90 in the binary and its tests; 52 for the generator.

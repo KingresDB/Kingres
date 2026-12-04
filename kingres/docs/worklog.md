@@ -8,6 +8,33 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch deps030): the open Dependabot alerts fixed on the project's own commits
+
+### What was done
+- `operator/go.mod`, `go.sum`: `google.golang.org/grpc` v1.82.1 to v1.83.2, the OpenTelemetry modules v1.44.0 to v1.47.0 (one version across `otel`, `sdk`, `trace`, `metric`, `otlptrace`, `otlptracegrpc`), `golang.org/x/net` v0.59.0 to v0.60.0 and the companions that `go get` and `go mod tidy` pulled in (`otelhttp`, `proto/otlp`, `grpc-gateway`, `genproto`, `swag`, `logr`, `httpsnoop`, `cel.dev/expr`, `protobuf`; new in the graph: `otel/log`). The `go` directive stays at 1.27.4, the Kubernetes libraries stay at v0.37.3 and controller-runtime at v0.25.3. `operator/DEPENDENCIES.md` follows (versions, module counts 203 in the graph, 63 linked, 90 with the tests).
+- `web/package-lock.json`: `cross-spawn` 7.0.6 to 7.1.2 by `npm update`; `glob` 13.0.7 to 14.0.7 needed `"glob": "^14.0.6"` in `overrides` of `web/package.json`, because `js-beautify` (under `@vue/test-utils`) asks for `^13.0.6`; `minimatch` 11 and `path-scurry` 3 follow as glob's own requirements.
+- The Dependabot pull requests 52 and 53 are not merged (every commit carries the project identity); this branch replaces them.
+
+### How it was verified
+- Operator: `go build ./...`, `go vet ./...`, `go test ./...` all exit 0, 8 packages ok. `govulncheck ./...` before: 5 reachable vulnerabilities, all in `golang.org/x/net` v0.59.0; after: none called (2 in required modules that the code does not call).
+- `kingres/control-plane`, `kingres/verifier`, `kingres/deploy/test/chart`: `go list -m all` shows no grpc or OpenTelemetry module; `govulncheck ./...` reports no vulnerabilities in each.
+- Web: `npm ci`, typecheck, lint, vitest, `npm run build`; `npm audit` and `npm audit --omit=dev` both report 0 vulnerabilities (before: 1 critical and 3 moderate). The results of the tests and the build are in the commit message.
+
+### Needs-verification items
+None.
+
+### Decisions and deviations
+- grpc went to v1.83.2, not the fixed version v1.83.1 named by the advisories, because `otlptracegrpc` v1.47.0 requires v1.83.2.
+- `golang.org/x/net` was raised although it was in no alert, because `govulncheck` showed it reachable.
+
+### Still open
+Nothing from the alerts. The operator image and the chart were not rebuilt in this unit (no Docker); the next release build picks the new modules up.
+
+### Core patches
+None.
+
+---
+
 ## 2026-12-04 (branch gate030): the release gate of 0.3.0
 
 The record is [dev/gate-0.3.0.md](dev/gate-0.3.0.md). Run on `kingres-18` at `2f97091dfc`, PostgreSQL 18 and 19, loopback clusters in WSL (private copies of both majors with the five extensions built from this tree, private Go cache, ports 17000 to 17999) and Docker (`kw-gate-*`, one container at a time, `--memory 2g`).
