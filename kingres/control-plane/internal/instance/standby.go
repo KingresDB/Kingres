@@ -51,6 +51,10 @@ type StandbySpec struct {
 	// Edit, when set, is used by RebaseStandby: it is applied after the copy to the settings as they are then (under the lock of the managed settings), instead
 	// of writing Settings, so that a change another writer made during the copy stays. Settings is then only what the request is checked against.
 	Edit func(*ManagedSettings)
+	// Point, when set, is called at the named points of the creation ("dir-made": the directory exists and nothing is written in it; "marked": the marker, the
+	// mark of an unfinished copy and the role are written; "copying": right before pg_basebackup). Tests only (the fault hook of kingresd): it lets a test end the
+	// process in the middle of a creation. Nil in production.
+	Point func(point string)
 }
 
 // IDs lists the ids of the instance directories that carry our marker, ascending.
@@ -136,11 +140,14 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 			_ = os.RemoveAll(sock)
 		}
 	}()
+	if s.Point != nil {
+		s.Point("dir-made")
+	}
 	if err := os.MkdirAll(sock, 0o700); err != nil {
 		return err
 	}
 	mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: s.Settings.Port, CreatedAt: time.Now().UTC(), Magic: markerMagic, WalPath: waldir})
-	if err := os.WriteFile(filepath.Join(dir, MarkerName), mk, 0o600); err != nil {
+	if err := writeAtomic(filepath.Join(dir, MarkerName), mk); err != nil {
 		return err
 	}
 	// The mark comes before anything of the copy; the agent removes it when the standby is complete (F2-08).
@@ -156,12 +163,18 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 	if err := m.SetTrust(s.ID, s.Trust); err != nil {
 		return err
 	}
+	if s.Point != nil {
+		s.Point("marked")
+	}
 	data := filepath.Join(dir, "pgdata")
 	// -X stream: the WAL needed to make the copy consistent travels on a second
 	// connection; -w: never ask for a password (the certificate authenticates).
 	bbArgs := []string{"-D", data, "-d", s.Conninfo, "-X", "stream", "-S", s.Slot, "--checkpoint=fast", "-w", "--no-password"}
 	if waldir != "" {
 		bbArgs = append(bbArgs, "--waldir="+waldir)
+	}
+	if s.Point != nil {
+		s.Point("copying")
 	}
 	out, runErr := m.run(ctx, "pg_basebackup", bbArgs...)
 	if runErr != nil {
