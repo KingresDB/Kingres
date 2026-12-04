@@ -6,10 +6,12 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 )
 
 func TestAnyProbeFails(t *testing.T) {
@@ -37,9 +39,18 @@ func TestCatalogRouteProbeFailsOnAnAddressNobodyListensOn(t *testing.T) {
 	_ = l.Close() // the port is free again: connection refused
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	probe := catalogRouteProbe(func() string {
-		return fmt.Sprintf("host=127.0.0.1 port=%d dbname=kingres_system user=kingresd sslmode=disable connect_timeout=2", port)
-	})
+	dsn, err := pgconninfo.Format(
+		pgconninfo.Pair{Key: "host", Value: "127.0.0.1"},
+		pgconninfo.Pair{Key: "port", Value: strconv.Itoa(port)},
+		pgconninfo.Pair{Key: "dbname", Value: "kingres_system"},
+		pgconninfo.Pair{Key: "user", Value: "kingresd"},
+		pgconninfo.Pair{Key: "sslmode", Value: "disable"},
+		pgconninfo.Pair{Key: "connect_timeout", Value: "2"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := catalogRouteProbe(func() string { return dsn })
 	if err := probe(ctx); err == nil {
 		t.Fatal("a refused connection must fail the probe")
 	}
