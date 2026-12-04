@@ -207,7 +207,7 @@ async function confirm(): Promise<void> {
         v-if="
           started &&
           action.task.value?.state === 'paused' &&
-          action.task.value?.kind === 'preload.update'
+          (action.task.value?.kind === 'preload.update' || action.task.value?.kind === 'wal.move')
         "
         op="resumeTask"
         data-testid="resume-task"

@@ -436,6 +436,7 @@ None.
 - `AuditAction` has the audited operations above and the events `warmupKeeperPass`, `walMoveLocalRecovery`, `warmupExtensionInstalled` and `warmupExtensionRemoved`.
 - `ProblemCode` has thirty codes for Warm-up, listed in the description of the enum (`warmup_disabled` first).
 - `WarmupDatabaseRequest.revokePublic` and `WarmupDatabase.installed[].publicExecute` (the report of PUBLIC EXECUTE on the functions of `pg_prewarm` and the one-click revoke on an existing, trusted installation).
+- `resumeTask` takes a paused `wal.move` as well as a paused `preload.update` (no new operation, no new schema): the move is entered again and the server goes on from the phase in its state file, so a cause that still holds brings the same pause again; a move whose server does not answer is refused with 503. The pauses `startedWithWarning` and `stopWaitExceeded` had no way on but the cancel.
 - The exclusion code `KX012` is raised by the system database when a `wal.move` meets an instance task of its server or an unfinished upgrade; the API answers it as 409 `operation_in_progress`.
 
 #### Documentation

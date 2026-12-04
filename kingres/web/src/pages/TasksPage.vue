@@ -136,7 +136,9 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
                   Report
                 </button>
                 <GateButton
-                  v-if="t.state === 'paused' && t.kind === 'preload.update'"
+                  v-if="
+                    t.state === 'paused' && (t.kind === 'preload.update' || t.kind === 'wal.move')
+                  "
                   op="resumeTask"
                   small
                   data-testid="resume-task"

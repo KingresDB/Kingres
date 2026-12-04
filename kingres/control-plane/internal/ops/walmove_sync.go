@@ -5,10 +5,12 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
@@ -254,12 +256,41 @@ func (o *Ops) ResumeWalMoves(ctx context.Context) error {
 		if err := eng.Resume(ctx, t.ID); err != nil {
 			continue // somebody ran it already
 		}
-		id := t.ID
-		o.Go(func() {
-			if err := eng.RunNow(withDetached(o.bg()), id, nil); err != nil && o.bg().Err() == nil && o.Log != nil {
-				o.Log.Warn("a resumed WAL move ended with an error", "task", id, "error", err)
-			}
-		})
+		o.runResumedWalMove(eng, t.ID)
 	}
 	return nil
+}
+
+// runResumedWalMove runs a move that was just resumed in a goroutine of the phase (the step needs a run that the poll loop of the engine did not start).
+func (o *Ops) runResumedWalMove(eng *task.Engine, id int64) {
+	o.Go(func() {
+		if err := eng.RunNow(withDetached(o.bg()), id, nil); err != nil && o.bg().Err() == nil && o.Log != nil {
+			o.Log.Warn("a resumed WAL move ended with an error", "task", id, "error", err)
+		}
+	})
+}
+
+// resumeWalMove is resumeTask for a paused wal.move (the operator's resume of the pauses startedWithWarning and stopWaitExceeded, which the term hook leaves
+// alone, and a resume by hand of the others). The step is entered again: it prepares (a no-op for its own move), asks the server to run, and the server goes on
+// from the phase in its state file, so a cause that still holds brings the same pause again (a stop that does not end waits its time out and pauses with
+// stopWaitExceeded; nothing is undone). A move whose server does not answer is refused: the step could do nothing, and the hook resumes it when it answers.
+func (o *Ops) resumeWalMove(ctx context.Context, t task.Task) (task.Task, error) {
+	eng := o.Engine()
+	if t.State != task.Paused {
+		return task.Task{}, problem.New(problem.OperationInProgress, "The task is not paused.")
+	}
+	if o.Wal == nil {
+		return task.Task{}, problem.New(problem.UnsupportedOp, "This server cannot reach the WAL directory of a server.")
+	}
+	if _, err := o.Wal.WalCheck(ctx, t.SubjectID, wire.WalCheckRequest{Directory: walcheck.Root}); err != nil {
+		return task.Task{}, problem.New(problem.ServiceUnavailable, "The server of the move does not answer now; the move is resumed by itself when it does.").WithRetryAfter(10)
+	}
+	if err := eng.Resume(ctx, t.ID); err != nil {
+		if errors.Is(err, task.ErrNotPaused) {
+			return task.Task{}, problem.New(problem.OperationInProgress, "The task is not paused.")
+		}
+		return task.Task{}, err
+	}
+	o.runResumedWalMove(eng, t.ID)
+	return eng.Get(ctx, t.ID)
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
@@ -303,4 +304,85 @@ func TestAStepClaimedByThePollLoopPausesItself(t *testing.T) {
 		}
 	}
 	_ = errors.Is
+}
+
+// resumeTask for a move (0.41.0): the operator resumes a move that paused with startedWithWarning (the term hook leaves it alone); the step is entered
+// again, asks the server to run, and the move ends.
+func TestResumeTaskContinuesAMovePausedWithAWarning(t *testing.T) {
+	r := newWalRig(t, []PreloadInstance{{ID: 101, Port: 5501, Role: "standby", Group: 3}}, nil)
+	ctx := context.Background()
+	r.fake.onRun = func(id int) { r.fake.state[id] = "failed"; r.fake.passed[id] = true }
+	tk, err := r.o.MoveWalDirectory(ctx, "admin", "s1", ackReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.wait(tk.ID, task.Paused)
+	if !strings.HasPrefix(got.Detail, walPauseWarning) {
+		t.Fatalf("detail %q", got.Detail)
+	}
+	r.fake.mu.Lock()
+	r.fake.onRun = nil
+	r.fake.passed[101] = false
+	r.fake.mu.Unlock()
+	if _, err := r.o.ResumeTask(ctx, tk.ID); err != nil {
+		t.Fatalf("the resume of a move paused with a warning: %v", err)
+	}
+	r.wait(tk.ID, task.Done)
+	if r.fake.runs[101] != 2 {
+		t.Fatalf("the server was asked to run %d times, want 2 (the first run and the resume)", r.fake.runs[101])
+	}
+}
+
+// A cause that still holds brings the same pause again, with nothing undone: here the server again reports the failed check.
+func TestResumeTaskOfAMoveWhoseCauseHoldsPausesAgain(t *testing.T) {
+	r := newWalRig(t, []PreloadInstance{{ID: 101, Port: 5501, Role: "standby", Group: 3}}, nil)
+	ctx := context.Background()
+	r.fake.onRun = func(id int) { r.fake.state[id] = "failed"; r.fake.passed[id] = true }
+	tk, err := r.o.MoveWalDirectory(ctx, "admin", "s1", ackReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(tk.ID, task.Paused)
+	if _, err := r.o.ResumeTask(ctx, tk.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for r.fake.runs[101] < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := r.wait(tk.ID, task.Paused)
+	if !strings.HasPrefix(got.Detail, walPauseWarning) || r.fake.runs[101] != 2 {
+		t.Fatalf("detail %q after %d runs", got.Detail, r.fake.runs[101])
+	}
+}
+
+// A move whose server does not answer is refused (503 with a retry hint, the task stays paused), and a task that is not paused is refused.
+func TestResumeTaskRefusesAMoveWhoseServerDoesNotAnswerAndAMoveThatIsNotPaused(t *testing.T) {
+	r := newWalRig(t, []PreloadInstance{{ID: 101, Port: 5501, Role: "standby", Group: 3}}, nil)
+	ctx := context.Background()
+	r.fake.onRun = func(int) { r.fake.unreach = true }
+	tk, err := r.o.MoveWalDirectory(ctx, "admin", "s1", ackReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(tk.ID, task.Paused)
+	_, err = r.o.ResumeTask(ctx, tk.ID)
+	var pe *problem.Problem
+	if !errors.As(err, &pe) || pe.Code != problem.ServiceUnavailable {
+		t.Fatalf("the resume of a move whose server does not answer: %v", err)
+	}
+	if g, _ := r.eng.Get(ctx, tk.ID); g.State != task.Paused {
+		t.Fatalf("the refused resume changed the task: %s", g.State)
+	}
+	r.fake.mu.Lock()
+	r.fake.unreach, r.fake.onRun = false, nil
+	r.fake.mu.Unlock()
+	if _, err := r.o.ResumeTask(ctx, tk.ID); err != nil {
+		t.Fatalf("the resume once the server answers: %v", err)
+	}
+	r.wait(tk.ID, task.Done)
+	_, err = r.o.ResumeTask(ctx, tk.ID)
+	if !errors.As(err, &pe) || pe.Code != problem.OperationInProgress {
+		t.Fatalf("the resume of a finished move: %v", err)
+	}
 }
