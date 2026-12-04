@@ -4,7 +4,7 @@
 // Contract 0.7.0, liveness: a server that sends no heartbeat is `suspect` and then `dead` (the view of the server that
 // answers), the time since its last heartbeat is shown wherever a server that is not live is shown, the counts and the
 // list agree, and a follower that has not heard the leader answers 503 `leader_unavailable`.
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import { http, HttpResponse } from 'msw'
 import { mockServer } from '@/mocks/server'
@@ -21,6 +21,16 @@ import {
 import { applySwitches } from '@/mocks/switches'
 import { heartbeatAge } from '@/lib/liveness'
 import { renderApp } from './helpers'
+
+// The suspect window is only failureMs - suspectMs wide (5 s); 30 s keeps the ages in whole seconds. A slow machine that spends longer than that loading a
+// lazy page would see DEAD instead of SUSPECT, so these tests widen it; every age below is relative to the config.
+const realFailureMs = mockConfig.failureMs
+beforeEach(() => {
+  mockConfig.failureMs = mockConfig.suspectMs + 30_000
+})
+afterEach(() => {
+  mockConfig.failureMs = realFailureMs
+})
 
 describe('the mock heartbeats', () => {
   it('a silent server is suspect after the suspect timeout and dead after the failure timeout, and live when heard again', () => {
