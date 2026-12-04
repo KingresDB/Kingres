@@ -8,6 +8,16 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-04 (branch p16-security): SASLprep follows src/common/saslprep.c step for step (third review, L-1 to L-4)
+
+- **L-2 and L-3.** `saslprep` now has the order of `pg_saslprep`: the spaces (table C.1.2) are mapped before B.1 (so U+200B is a space), an empty result is prohibited, the mapped characters are normalised with NFKC, and the prohibited tables and the bidirectional rule are checked on the mapped characters, not on the normalised output. **Table A.1** (unassigned in Unicode 3.2) is checked too: the six tables are generated from `src/common/saslprep.c` of this repository into `internal/scram/saslprep_tables.go` (840 ranges), so they are PostgreSQL's own.
+- **Tests,** with PostgreSQL itself (the private install, `TestPostgresAuthenticateNonASCIIPasswords`, 5 of 5 `PostgresAuthenticate*` tests passed): a password with U+200B (a space), one with an emoji (unassigned in 3.2, so the raw string) and a ligature, and one with U+0340 (prohibited before NFKC would fold it, so the raw string); the check of the console matches the verifier that PostgreSQL made in every case.
+- **Limit found by that run (not fixable here).** The client of pgx applies PRECIS OpaqueString (NFC and a space mapping) to the password it is given, except when the password has a code point unassigned in 3.2. A password whose raw fallback (a prohibited character) is changed by NFC (U+0340 is such a character) cannot make the connection of the console, although the check of the verifier matches. Such passwords are rare; ASCII passwords and all that SASLprep folds are unaffected. The test marks that row `noConn`.
+- **L-4.** The NFKC tables are those of `golang.org/x/text`, a newer Unicode version than the PostgreSQL release: accepted; a code point added later can fold differently.
+- **L-1.** One sentence added to the guide: on an unmanaged PostgreSQL the console sign-in is checked by the connection only.
+
+---
+
 ## 2026-12-04 (branch p16-security): the second review of the fixes of increment 11 (F2, F3, F4, three small items, the PostgreSQL tests)
 
 The re-review of `2e65a7603f` and `483cb03e53` found no hole (the gate holds on every path and cannot be opened at runtime) and four things to do.

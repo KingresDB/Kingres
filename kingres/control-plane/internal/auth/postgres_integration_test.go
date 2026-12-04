@@ -103,13 +103,20 @@ func TestPostgresAuthenticateNonASCIIPasswords(t *testing.T) {
 	p.SetVerifierSource(superVerifierSource(super))
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	for i, c := range []struct{ typed, folded string }{
-		{"café-pass-1", "café-pass-1"},
-		{"café-pass-2", "café-pass-2"},
-		{"ﬁsh-pass-3", "fish-pass-3"},
-		{"pw１２３４-4", "pw1234-4"},
-		{"a b-pass-5", "a b-pass-5"},
-		{"über-päss-6", "über-päss-6"},
+	for i, c := range []struct {
+		typed, folded string
+		// noConn: the raw-password fallback of a prohibited character that the client of pgx then changes with NFC (U+0340): the connection cannot be made, the check can
+		noConn bool
+	}{
+		{"café-pass-1", "café-pass-1", false},
+		{"café-pass-2", "café-pass-2", false},
+		{"ﬁsh-pass-3", "fish-pass-3", false},
+		{"pw１２３４-4", "pw1234-4", false},
+		{"a b-pass-5", "a b-pass-5", false},
+		{"über-päss-6", "über-päss-6", false},
+		{string([]rune{'a', 0x200b, 'b', '-', 'p', 'a', 's', 's', '-', '7'}), "a b-pass-7", false},
+		{string([]rune{0x1F600, 0xfb01, 's', 'h', '-', '8'}), string([]rune{0x1F600, 0xfb01, 's', 'h', '-', '8'}), false},
+		{string([]rune{'e', 0x340, 'x', 0xe9, '-', '9'}), string([]rune{'e', 0x340, 'x', 0xe9, '-', '9'}), true},
 	} {
 		role := fmt.Sprintf("cp_sasl_%d", i)
 		if _, err := super.Exec(ctx, "SET password_encryption = 'scram-sha-256'"); err != nil {
@@ -119,7 +126,7 @@ func TestPostgresAuthenticateNonASCIIPasswords(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, pw := range []string{c.typed, c.folded} {
-			if _, err := p.Authenticate(ctx, role, pw); err != nil {
+			if _, err := p.Authenticate(ctx, role, pw); err != nil && !c.noConn {
 				t.Errorf("%s: %q refused: %v", role, pw, err)
 			}
 			if err := p.checkVerifier(ctx, role, pw); err != nil {
