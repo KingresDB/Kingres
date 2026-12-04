@@ -142,8 +142,13 @@ func (l *Leader) restartSteps(input json.RawMessage) ([]task.Step, error) {
 					}
 					defer restore()
 				}
-				if err := l.callServer(ctx, e.Server, CallRestart, RestartRequest{Instance: e.Instance, IfPending: true}, nil); err != nil {
+				var res RestartResponse
+				if err := l.callServer(ctx, e.Server, CallRestart, RestartRequest{Instance: e.Instance, IfPending: true}, &res); err != nil {
 					return fmt.Errorf("instance %d on server %s: %w", e.Instance, e.Server, err)
+				}
+				if res.Skipped != "" {
+					// Not a failed restart: the instance is under a move of its WAL and keeps what is pending (a staged memory change stays staged).
+					_ = env.SetDetail(ctx, fmt.Sprintf("Instance %d on server %s was not restarted: its WAL is being moved (%s). Restart it when the move has ended.", e.Instance, e.Server, res.Skipped))
 				}
 				return nil
 			}})

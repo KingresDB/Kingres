@@ -118,11 +118,11 @@ func (o *Ops) storageDefinition() task.Definition {
 				{Name: stepStorageAnalyzeP, Run: o.stepStorageAnalyze},
 			}, nil
 		}
-		return []task.Step{
+		return o.withRebind([]task.Step{
 			{Name: stepStorageCheckTable, Run: o.stepStorageCheck},
 			{Name: stepStorageConvert, Interruptible: true, Run: o.stepStorageConvert},
 			{Name: stepStorageAnalyze, Run: o.stepStorageAnalyze},
-		}, nil
+		}, p.Database, p.Schema, p.Table), nil
 	}}
 }
 

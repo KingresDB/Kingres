@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -151,6 +152,18 @@ func (p primaries) Stop(ctx context.Context, _ int) error {
 func (p primaries) Restart(ctx context.Context, _ int) error {
 	var errs []error
 	for _, id := range p.ids() {
+		if a, ok := p.inner.(interface {
+			RestartAdoptStaged(ctx context.Context, id int) (instance.RestartResult, error)
+		}); ok {
+			// The restart of an instance that an operator asks for takes up a staged memory change (phase 20).
+			res, err := a.RestartAdoptStaged(ctx, id)
+			if err != nil {
+				errs = append(errs, err)
+			} else if res.RolledBack {
+				errs = append(errs, instance.RolledBackError(id))
+			}
+			continue
+		}
 		if err := p.inner.Restart(ctx, id); err != nil {
 			errs = append(errs, err)
 		}

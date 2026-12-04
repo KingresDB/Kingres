@@ -203,7 +203,7 @@ func (t catalogTopology) Instances(ctx context.Context) ([]extregistry.Instance,
 // preloadHazardKinds are the tasks that change which instance is a primary, or stop and start instances, while a restart of the preload list goes on: a failover
 // or a restore of the preferred primaries (the catalog role of an instance changes late in them, so checkInstanceRole alone does not see them), and an
 // operator's stop or restart of an instance (the instance record that the other restarts are checked against).
-var preloadHazardKinds = []string{"server.failover", "replication.restorePreferredPrimaries", "instance.stop", "instance.restart"}
+var preloadHazardKinds = []string{"server.failover", "replication.restorePreferredPrimaries", "instance.stop", "instance.restart", "wal.move"}
 
 // unfinishedHazard reads the system database for an unfinished task of preloadHazardKinds and returns its kind, or "". An answer that cannot be read is an error:
 // the caller treats it like a task that is there, because nothing proves that there is none.
@@ -347,6 +347,8 @@ type preloadOp struct {
 	Instance int `json:"instance,omitempty"`
 	// Port is the port of the instance: the server finds the directory of the instance by it.
 	Port int `json:"port,omitempty"`
+	// AddsPrewarm is set by a check of a change that adds pg_prewarm: only then a lack of worker slots is a refusal (phase 20).
+	AddsPrewarm bool `json:"addsPrewarm,omitempty"`
 }
 
 func (o *Ops) preloadManager() (*instance.Manager, error) {
@@ -411,8 +413,12 @@ func (b managerBackend) Restart(ctx context.Context, id int) (err error) {
 		case <-ctx.Done():
 		}
 	}
-	if err = b.m.Restart(ctx, id); err != nil {
+	res, err := b.m.RestartAdoptStaged(ctx, id) // the restart of a preload change takes up a staged memory change too (phase 20)
+	if err != nil {
 		return err
+	}
+	if res.RolledBack && b.o.Log != nil {
+		b.o.Log.Warn("preload restart: the staged memory change did not start and was rolled back; the new preload list runs", "instance", id)
 	}
 	return b.waitStreaming(ctx, id, streams)
 }
@@ -547,6 +553,9 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 				return extErr(problem.ExtensionVersionMismatch, "the library %s on server %s does not have the digest of the registry (SQLSTATE KE003)", l, o.ServerHost)
 			}
 		}
+	}
+	if err := o.preloadSlotRule(ctx, p); err != nil {
+		return err
 	}
 	res, err := b.ScratchStart(ctx, p.Effective)
 	if err != nil {
@@ -781,7 +790,7 @@ func (o *Ops) stepPreloadCheck(ctx context.Context, env *task.Env, server string
 	if err != nil {
 		return err
 	}
-	op := preloadOp{Effective: p.Effective}
+	op := preloadOp{Effective: p.Effective, AddsPrewarm: addsPrewarm(p.Previous, p.Extra)}
 	return o.onEveryServer(ctx, env, []string{server}, "check the preload list",
 		func() error { return o.preloadCheckLocal(ctx, op) },
 		func(s string) error { return o.Fanout.Apply(ctx, s, ApplyPreloadCheck, op) })

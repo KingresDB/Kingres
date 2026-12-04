@@ -24,6 +24,9 @@ Description=KingresDB node (management panel, REST API and instance manager)
 Documentation=file:///usr/share/doc/kingres/README.Debian
 After=network-online.target
 Wants=network-online.target
+# The WAL root of the instances (phase 20): when a device is configured for it, the service starts only when it is mounted.
+# With no device configured the directive adds only the mounts of the parents, which the data path already has.
+RequiresMountsFor=/var/lib/kingres /var/lib/kingres/wal
 
 [Service]
 # kingresd sends READY=1 once its API listens and STOPPING=1 when it stops.
@@ -36,6 +39,9 @@ UMask=0027
 # root-only and read by systemd before privileges are dropped.
 EnvironmentFile=-/etc/kingres/kingresd.env
 Environment=PATH=/opt/kingres/bin:/usr/bin:/bin
+# The ownership rule of the WAL root, applied again at every start (a device mounted after the boot); "+" runs this one constant command
+# with privilege and gives kingresd nothing.
+ExecStartPre=+/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/kingres-wal.conf
 ExecStart=/opt/kingres/bin/kingresd -config /etc/kingres/kingresd.json
 ExecStop=/opt/kingres/bin/kingresd -config /etc/kingres/kingresd.json -stop-instances
 # ExecStop runs while kingresd still runs, so the group lease is renewed during the

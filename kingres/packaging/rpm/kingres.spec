@@ -240,6 +240,7 @@ exit 0
 %defattr(-,root,root,-)
 /opt/kingres
 %{_unitdir}/kingres.service
+%{_tmpfilesdir}/kingres-wal.conf
 %dir %attr(0755,root,root) /etc/kingres
 %config(noreplace) %attr(0644,root,root) /etc/kingres/kingresd.json
 %config(noreplace) %attr(0600,root,root) /etc/kingres/kingresd.env

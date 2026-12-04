@@ -1118,6 +1118,115 @@ export const endpoints = {
   checkPreloadLibraries: async (body: S['PreloadCheckRequest']): Promise<Task> =>
     (await j(api.POST('/cluster/preload/check', { body }))) as Task,
 
+  // --- Warm-up (0.41.0, phase 20): off until an administrator switches it on; a part that is off answers 409 warmup_disabled
+  getWarmup: () => j(api.GET('/warmup')),
+  getWarmupSettings: () => j(api.GET('/warmup/settings')),
+  updateWarmupSettings: (body: S['WarmupSettingsUpdate']) =>
+    j(api.PATCH('/warmup/settings', { body })),
+  pauseAllWarming: (body: S['PauseAllWarmingRequest']) =>
+    j(api.POST('/warmup/pause-all', { body })),
+  setServerWarmupSettings: (serverId: string, body: S['ServerWarmupSettingsRequest']) =>
+    j(api.PUT('/warmup/servers/{serverId}/settings', { params: { path: { serverId } }, body })),
+  getWarmupReport: () => j(api.GET('/warmup/report')),
+  refreshWarmupReport: (body: S['WarmupReportRequest'] = {}) =>
+    j(api.POST('/warmup/report', { body })),
+  listWarmupDatabases: (q: Page = {}) => j(api.GET('/warmup/databases', { params: { query: q } })),
+  /** 200 for `enabled: false`, 202 + task `warmup.install` for `true`. */
+  setWarmupDatabase: (databaseName: string, body: S['WarmupDatabaseRequest']) =>
+    j(api.PUT('/warmup/databases/{databaseName}', { params: { path: { databaseName } }, body })),
+  listWarmTables: (
+    q: Page & {
+      database?: string
+      state?: S['WarmInstanceStateName']
+      binding?: S['WarmBindingState']
+    } = {},
+  ) => j(api.GET('/warmup/tables', { params: { query: q } })),
+  getWarmPolicy: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  putWarmPolicy: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['WarmPolicyRequest'],
+  ) =>
+    j(
+      api.PUT('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy', {
+        params: { path: { databaseName, schemaName, tableName } },
+        body,
+      }),
+    ),
+  deleteWarmPolicy: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.DELETE('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  previewWarmPolicy: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['WarmPolicyRequest'],
+  ) =>
+    j(
+      api.POST(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/preview',
+        {
+          params: { path: { databaseName, schemaName, tableName } },
+          body,
+        },
+      ),
+    ),
+  adoptWarmPolicy: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['AdoptWarmPolicyRequest'],
+  ) =>
+    j(
+      api.POST(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/adopt',
+        {
+          params: { path: { databaseName, schemaName, tableName } },
+          body,
+        },
+      ),
+    ),
+  startWarmupRun: async (body: S['WarmupRunRequest']): Promise<Task> =>
+    (await j(api.POST('/warmup/runs', { body }))) as Task,
+  listWarmupRuns: (q: Page & { state?: S['WarmupRun']['state'] } = {}) =>
+    j(api.GET('/warmup/runs', { params: { query: q } })),
+  getWarmupRun: (runId: number) =>
+    j(api.GET('/warmup/runs/{runId}', { params: { path: { runId } } })),
+  pauseWarmupRun: (runId: number) =>
+    j(api.POST('/warmup/runs/{runId}/pause', { params: { path: { runId } } })),
+  resumeWarmupRun: (runId: number) =>
+    j(api.POST('/warmup/runs/{runId}/resume', { params: { path: { runId } } })),
+  computeMemoryAdvice: (body: S['MemoryAdviceRequest'] = {}) =>
+    j(api.POST('/warmup/advice', { body })),
+  calculateMemory: (body: S['MemoryCalculationRequest'] = {}) =>
+    j(api.POST('/warmup/memory/calculate', { body })),
+  applyMemoryAdvice: async (body: S['ApplyMemoryAdviceRequest']): Promise<Task> =>
+    (await j(api.POST('/warmup/advice/apply', { body }))) as Task,
+  revertStagedMemory: async (body: S['RevertStagedMemoryRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/warmup/memory/revert', { body }))) as Task,
+  getAutoPrewarm: () => j(api.GET('/warmup/autoprewarm')),
+  stopAutoPrewarm: (body: S['StopAutoPrewarmRequest']) =>
+    j(api.POST('/warmup/autoprewarm/stop', { body })),
+  getHostReport: () => j(api.GET('/warmup/hosts')),
+  refreshHostReport: () => j(api.POST('/warmup/hosts')),
+  getWalDirectory: (serverId: string) =>
+    j(api.GET('/servers/{serverId}/wal-directory', { params: { path: { serverId } } })),
+  moveWalDirectory: async (serverId: string, body: S['MoveWalDirectoryRequest']): Promise<Task> =>
+    (await j(
+      api.POST('/servers/{serverId}/wal-directory/move', { params: { path: { serverId } }, body }),
+    )) as Task,
+  checkSetupMemory: (body: S['SetupMemoryCheckRequest']) =>
+    j(api.POST('/setup/memory-check', { body })),
+
   // --- data transfer (0.19.0): table export and import, resumable uploads, downloads
   /** 202 + task `table.export`; when it is done its `detail` is `transfer <id>`, the id of the export file. */
   exportTable: async (

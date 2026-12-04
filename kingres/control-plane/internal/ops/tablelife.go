@@ -178,9 +178,9 @@ func (o *Ops) tableDefinitions() []task.Definition {
 					return nil, err
 				}
 				if p.V < 2 && kind == KindTableDistribute {
-					return []task.Step{{Name: "Distribute the table", Irreversible: true, Run: o.stepDistribute}}, nil
+					return o.withRebind([]task.Step{{Name: "Distribute the table", Irreversible: true, Run: o.stepDistribute}}, p.Database, p.Schema, p.Table), nil
 				}
-				return o.tableSteps(p), nil
+				return o.withRebind(o.tableSteps(p), p.Database, p.Schema, p.Table), nil
 			},
 			OnFail:      o.tableOnFail,
 			Cancellable: tableCancellable,

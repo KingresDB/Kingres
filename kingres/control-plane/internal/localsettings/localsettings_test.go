@@ -4,6 +4,7 @@
 package localsettings
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -100,7 +101,7 @@ func TestUpdateReplacesTheDerivedSettingsOfTheSetup(t *testing.T) {
 	fi := &fakeInst{s: instance.ManagedSettings{Port: 5433, Extra: map[string]string{
 		"shared_buffers": "256MB", "effective_cache_size": "512MB", "maintenance_work_mem": "64MB", "work_mem": "8MB"}}, tok: "5:1"}
 	m, _ := newManager(t, fi, t.TempDir())
-	got, err := m.Update([]byte(`{"memoryQuota":{"totalMegabytes":2048}}`))
+	got, err := m.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":2048}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestUpdateReplacesTheDerivedSettingsOfTheSetup(t *testing.T) {
 	}
 	// The same value again writes nothing.
 	w := fi.writes
-	if _, err := m.Update([]byte(`{"memoryQuota":{"totalMegabytes":2048}}`)); err != nil || fi.writes != w {
+	if _, err := m.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":2048}}`)); err != nil || fi.writes != w {
 		t.Errorf("an equal value must change nothing (writes %d -> %d, %v)", w, fi.writes, err)
 	}
 }
@@ -121,7 +122,7 @@ func TestRestartRequiredIsPersistentAndEndsWithTheRestart(t *testing.T) {
 	dir := t.TempDir()
 	fi := &fakeInst{s: instance.ManagedSettings{MemoryMegabytes: 1024}, tok: "5:1"}
 	m, _ := newManager(t, fi, dir)
-	if _, err := m.Update([]byte(`{"logDirectory":"/var/log/x"}`)); err != nil {
+	if _, err := m.Update(context.Background(), []byte(`{"logDirectory":"/var/log/x"}`)); err != nil {
 		t.Fatal(err)
 	}
 	// A new Manager (kingresd restarted) still knows it.
@@ -135,7 +136,7 @@ func TestRestartRequiredIsPersistentAndEndsWithTheRestart(t *testing.T) {
 	}
 	// A change while the instance is stopped is picked up by the next start.
 	fi.tok = ""
-	if _, err := m2.Update([]byte(`{"memoryQuota":{"totalMegabytes":1500}}`)); err != nil {
+	if _, err := m2.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":1500}}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := m2.Get(); got.RestartRequired {
@@ -147,7 +148,7 @@ func TestLogLevelIsAppliedLiveAndKept(t *testing.T) {
 	dir := t.TempDir()
 	fi := &fakeInst{s: instance.ManagedSettings{MemoryMegabytes: 1024}}
 	m, lv := newManager(t, fi, dir)
-	got, err := m.Update([]byte(`{"logLevel":"debug"}`))
+	got, err := m.Update(context.Background(), []byte(`{"logLevel":"debug"}`))
 	if err != nil || got.LogLevel != "debug" || got.RestartRequired || lv.Level() != slog.LevelDebug {
 		t.Fatalf("%+v %v level %v", got, err, lv.Level())
 	}
@@ -192,7 +193,7 @@ func TestRefusalsChangeNothing(t *testing.T) {
 		{`{"logLevel":"debug","logDirectory":"/missing"}`, 422, "/logDirectory"},
 		{`{"logLevel":"debug","memoryQuota":{"totalMegabytes":1}}`, 400, "/memoryQuota/totalMegabytes"},
 	} {
-		_, err := m.Update([]byte(tc.body))
+		_, err := m.Update(context.Background(), []byte(tc.body))
 		if f := fieldsOf(t, err, tc.status); len(f) == 0 || f[0] != tc.field {
 			t.Errorf("%s: fields %v, want %s", tc.body, f, tc.field)
 		}
@@ -202,7 +203,7 @@ func TestRefusalsChangeNothing(t *testing.T) {
 	}
 	// A failing write is an error (500), not a refusal, and changes nothing else.
 	fi.writeErr = errors.New("disk full")
-	if _, err := m.Update([]byte(`{"logLevel":"debug","memoryQuota":{"totalMegabytes":2048}}`)); err == nil {
+	if _, err := m.Update(context.Background(), []byte(`{"logLevel":"debug","memoryQuota":{"totalMegabytes":2048}}`)); err == nil {
 		t.Fatal("a failed write was accepted")
 	}
 	if lv.Level() != slog.LevelInfo {
@@ -234,6 +235,37 @@ func TestAnswerAlwaysNamesTheOptionalDirectories(t *testing.T) {
 	}
 }
 
+// Phase 20: a quota alone does not change the memory of a server whose instances have shares (the advice divided it) or whose memory change is staged; the
+// answer says why and nothing is written. A staged change makes the restart required.
+func TestAQuotaAloneIsRefusedWhereTheAdviceOrAStageHoldsTheMemory(t *testing.T) {
+	fi := &fakeInst{s: instance.ManagedSettings{Port: 5433, MemoryMegabytes: 4096, MemoryShareMB: 2048}, tok: "5:1"}
+	m, _ := newManager(t, fi, t.TempDir())
+	_, err := m.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":2048}}`))
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.MemorySharesPresent || fi.writes != 0 {
+		t.Fatalf("shares: %v writes=%d", err, fi.writes)
+	}
+	// The same quota is not a change.
+	if _, err := m.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":4096}}`)); err != nil {
+		t.Fatalf("an equal quota: %v", err)
+	}
+	fi.s.MemoryShareMB = 0
+	fi.s.Staged = &instance.StagedMemory{MemoryState: instance.MemoryState{MemoryMegabytes: 8192}}
+	got, gerr := m.Get()
+	if gerr != nil || !got.RestartRequired {
+		t.Fatalf("a staged change makes the restart required: %+v %v", got, gerr)
+	}
+	_, err = m.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":2048}}`))
+	if !errors.As(err, &p) || p.Code != problem.MemoryChangeStaged || fi.writes != 0 {
+		t.Fatalf("staged: %v writes=%d", err, fi.writes)
+	}
+	// A server the phase has not touched behaves as in 0.2.0.
+	fi.s.Staged = nil
+	if _, err := m.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":2048}}`)); err != nil || fi.writes != 1 {
+		t.Fatalf("plain server: %v writes=%d", err, fi.writes)
+	}
+}
+
 func (f *fakeInst) Modify(id int, fn func(*instance.ManagedSettings) error) error {
 	f.mu.Lock()
 	s := f.s
@@ -255,7 +287,7 @@ func TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile(t *testing.T) {
 		f.s.Extra = map[string]string{"work_mem": "4MB", "set_by_another": "1"}
 	}
 	m, _ := newManager(t, fi, t.TempDir())
-	if _, err := m.Update([]byte(`{"memoryQuota":{"totalMegabytes":2048}}`)); err != nil {
+	if _, err := m.Update(context.Background(), []byte(`{"memoryQuota":{"totalMegabytes":2048}}`)); err != nil {
 		t.Fatal(err)
 	}
 	fi.mu.Lock()

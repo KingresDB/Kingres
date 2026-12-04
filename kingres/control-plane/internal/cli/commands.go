@@ -140,7 +140,7 @@ var specs = []Spec{
 		Flags: []FlagSpec{qs("state", "state", "pending, running, paused, failed or done"), qs("kind", "kind", "task kind, for example database.create")}},
 	{Name: "task show", Short: "one task with its progress and error", Op: "getTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
 	{Name: "task cancel", Short: "ask a task to stop", Op: "cancelTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
-	{Name: "task resume", Short: "resume a paused change of the preload list (it goes on from the step where it paused)", Op: "resumeTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
+	{Name: "task resume", Short: "resume a paused change of the preload list or a paused move of the WAL (it goes on from the step where it paused)", Op: "resumeTask", Args: []ArgSpec{taskArg}, Cols: taskCols, Long: "A move of the WAL that paused with startedWithWarning is past its point of no return. Resuming accepts the warning and removes the old WAL directory of the instance. Cancelling does not keep it either: nothing is rolled back, the instance stays on the new directory, and the server removes the old directory after walMove.orphanMinutes (10 by default) or when kingresd starts again. Check the cause first."},
 
 	// Alerts and audit.
 	{Name: "alert list", Short: "alerts of the cluster", Op: "listAlerts", Paged: true,

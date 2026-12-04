@@ -9,6 +9,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 )
 
@@ -22,7 +24,7 @@ const (
 )
 
 // Calls lists the keys, for registration.
-var Calls = []string{CallPlan, CallCreate, CallRemove, CallRebuild, CallStatus, CallRepoint}
+var Calls = []string{CallPlan, CallCreate, CallRemove, CallRebuild, CallStatus, CallRepoint, CallMoveSync}
 
 // HandleCall answers one internal call with the raw JSON body. The caller (the
 // leader) was authorized by the internal API; the same function serves the leader's
@@ -72,6 +74,8 @@ func (a *Agent) HandleCall(ctx context.Context, key string, body []byte) (res an
 		return a.handleRepoint(ctx, body)
 	case CallFreeze, CallUnfreeze, CallStandbysGone:
 		return a.handleFreezeCall(ctx, key, body)
+	case CallMoveSync:
+		return a.handleMoveSync(ctx, body)
 	}
 	return nil, &internalapi.CallError{Status: http.StatusNotFound, Code: "not_found", Message: "No such call."}
 }
@@ -83,6 +87,8 @@ func mapErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, instance.ErrWalMoveInProgress):
+		return &internalapi.CallError{Status: http.StatusConflict, Code: "wal_move_in_progress", Message: "The primary of the group is moving its WAL; the standby is made when the move has ended."}
 	case errors.Is(err, ErrOldPrimaryRunning):
 		return &internalapi.CallError{Status: http.StatusConflict, Code: "old_primary_running", Message: "The old primary of the group runs on this server; it has to be stopped first."}
 	case errors.Is(err, ErrNotFormerPrimary):

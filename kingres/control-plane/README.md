@@ -469,10 +469,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.40.0** of the contract (226 operations, 180
+The server implements revision **0.41.0** of the contract (257 operations, 205
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **226 of 226 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **257 of 257 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -502,6 +502,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
 | Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
+| Warm-up (0.41.0) | `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`, `checkSetupMemory`, `setWarmupDatabase`, `putWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `getWarmupReport`, `refreshWarmupReport`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `moveWalDirectory`, `getWalDirectory`, `getHostReport`, `refreshHostReport` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |
 
@@ -624,8 +625,10 @@ curl -s -X POST http://127.0.0.1:8091/api/v1/setup/init-cluster \
 curl -s http://127.0.0.1:8091/api/v1/setup/state      # follow setupTask until state is done
 ```
 
-`dataPaths.dataDirectory` must be the data directory kingresd was started with; `walDirectory` and
-`logDirectory` must be null (not supported yet; answered with 422 field errors).
+`dataPaths.dataDirectory` must be the data directory kingresd was started with. `walDirectory` is `null` (the WAL stays in
+the data directory of each instance) or `/var/lib/kingres/wal`, the one accepted path (phase 20; a device must be mounted there:
+the request is refused with 409 `wal_directory_unusable` and its reasons otherwise, and `checkSetupMemory` shows the same checks
+before the form is sent). `logDirectory` must be null (not supported yet; answered with 422 field errors).
 
 ### Recovering from an interrupted setup
 
@@ -1912,6 +1915,17 @@ also work on a standalone server and while the leader is down.
   and `restartRequired` is "the token of the running postmaster equals the saved one". Every way of restarting
   (`restartThisServerInstance`, stop and start, an operator, a reboot) ends it, kingresd's own restart does not, and no
   code path that restarts the instance needs a hook.
+* **The memory profile (phase 20, contract 0.41.0; `internal/localsettings/memory.go`).** `memoryQuota` also
+  takes `profile` (`balanced`, `cache`, `analytic`, `custom`) and, for `custom`, `custom` (the ratios; 400 with the field for a missing,
+  unknown or out-of-range ratio). A request with a profile needs the switch `profiles` of Warm-up (409 `warmup_disabled`), reads the
+  bounds of the memory calculator from the system database (503 when it cannot, never a default), is refused by the calculator (409
+  `memory_ceiling_exceeded`, `memory_overcommitted`), and is **staged whole**, its quota included, for every instance of the server
+  (`Manager.Stage`: a record beside the managed settings, no configuration file, no reload). The answer keeps the values in force in
+  `memoryQuota` and shows the waiting change and its settings now and after in `memoryStaged`; `restartRequired` is true while a record
+  waits, and the restart an administrator starts takes it up (a start that fails with the values is rolled back). A quota alone on a
+  server whose profile is not `balanced` is staged the same way and is not behind the switch; on a server the phase has not touched it is
+  written as above. 409 `memory_shares_present` while the instances have shares (the advice of the Warm-up page divided the memory) and 409
+  `memory_change_staged` while another change waits. `kingres-cli this-server memory-set` does it.
 
 ## Fix round for the second review (contract 0.6.0)
 

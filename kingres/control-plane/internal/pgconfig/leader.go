@@ -45,7 +45,9 @@ type Leader struct {
 	StartTask func(ctx context.Context, kind, subjType, subjID string, input any, actor string) (task.Task, error)
 	// IsLeader reports whether this server is the manager leader now.
 	IsLeader func(ctx context.Context) bool
-	Log      *slog.Logger
+	// WalDevice reads the WAL device of a server for the warning of a push of max_wal_size or wal_keep_size (nil: no warning).
+	WalDevice WalDeviceReader
+	Log       *slog.Logger
 	// GatherTimeout is the time each server gets to answer (default 3 s).
 	GatherTimeout time.Duration
 	// ClockEvery is how often the clocks of the other servers are measured for the alert (default 10 s).

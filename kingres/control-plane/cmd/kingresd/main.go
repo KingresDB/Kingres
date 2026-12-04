@@ -38,6 +38,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/httpapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
@@ -55,6 +56,8 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walserver"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/webui"
 )
 
@@ -231,6 +234,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	svc.SetExtensionSkippedHandler(raiseExtensionSkipped(serviceAlertSys(svc), serverHost, log))
 	svc.SetExtensionAppliedHandler(clearExtensionSkipped(serviceAlertSys(svc), serverHost, log))
+	// The WAL root of this server (phase 20): the server side of its internal calls, the local recovery of an interrupted move, and the token an instance under a
+	// move must carry when it starts.
+	var walSrv *walserver.Server
+	walAud := &walAudit{host: serverHost}
+	if svc.Enabled() {
+		walSrv = newWalServer(svc, serverHost, log, faultHook)
+		svc.Manager().SetWalMoveHook(walSrv.Expect)
+	}
 	if svc.Enabled() {
 		// An instance that fenced itself (its group lease was lost) is not started as a
 		// primary again until the lease manager holds a lease (package lease).
@@ -357,6 +368,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		// Local is set whether or not the internal API is on: the steps of a task that run on this server (the preload change, the restart of an
 		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
 		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
+		opsSvc.Audit = auditFn(sink, log)
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
 		opsSvc.HostFacts = hostFactsOf(cfg)
 		opsSvc.SecretStore = secrets
@@ -384,8 +396,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.ExtraMetrics = partitionMetrics(opsSvc)
 	}
 	if svc.Enabled() {
-		deps.LocalSettings, err = localsettings.New(localsettings.Options{
-			DataDir: cfg.DataDir, Instances: svc.Manager(), InstanceID: cluster.NodeID, PGPort: cfg.PGPort, Level: &logLevel, Log: log})
+		lso := localsettings.Options{
+			DataDir: cfg.DataDir, Instances: svc.Manager(), InstanceID: cluster.NodeID, PGPort: cfg.PGPort, Level: &logLevel, Log: log}
+		if opsSvc != nil {
+			// The profile change of this server (phase 20): its instances, and the bounds of the calculator read from the system database.
+			lso.Memory = localMemory{svc: svc}
+			lso.Bounds = func(ctx context.Context, profileChange bool) (instance.CalcParams, error) {
+				return opsSvc.WarmupMemoryBounds(ctx, serverHost, profileChange)
+			}
+		}
+		deps.LocalSettings, err = localsettings.New(lso)
 		if err != nil {
 			return err
 		}
@@ -427,12 +447,26 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				}
 			}}
 		receiver = &membership.Receiver{M: members, Authn: joinAuthn, VerifyToken: svc.VerifyToken}
+		warmSrv := &local.Server{Instances: warmupInstances{svc: svc}, Memory: warmupMemory{svc: svc}, DataDir: func(id int) (string, error) { return svc.Manager().DataDir(id) }}
+		members.Warmup = warmSrv
+		if walSrv != nil {
+			members.Wal = walSrv
+			opsSvc.Wal = walRemote{self: serverHost, local: walSrv, members: members}
+			walAud.emit = members.Audit
+		}
+		wi := warmupInstaller{self: serverHost, local: warmSrv, members: members}
+		opsSvc.WarmInstaller, opsSvc.WarmInspector, opsSvc.WarmSlicer, opsSvc.WarmMemory, opsSvc.WarmAutoPrewarm = wi, wi, wi, wi, wi
 		members.OnCertificateInstalled = func() { pc.ForgetAll(); members.Client.ForgetAll(); certHooks.run() }
 		opsSvc.Fanout, opsSvc.InstanceOwner = members, members.InstanceBelongsTo
 		opsSvc.Remote = members
 		stby, err = newStandbyParts(cfg, svc, serverHost, log, members.Audit, members, opsSvc, haReg)
 		if err != nil {
 			return fmt.Errorf("preparing the standbys: %w", err)
+		}
+		opsSvc.Host = hostRemote{self: serverHost, svc: svc, client: members.Client}
+		haCalls.Register(callHostReport, func(ctx context.Context, _ string, _ []byte) (any, error) { return localHostReport(ctx, svc), nil })
+		if walSrv != nil && stby != nil {
+			opsSvc.WalSync = walMoveSync{self: serverHost, agent: stby.agent, client: members.Client}
 		}
 		deps.Members = members
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout
@@ -470,6 +504,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts
 	if opsSvc != nil && svc.Enabled() {
+		opsSvc.WarmTopology = warmTopology(pg)
 		lgs, err = newLedgerParts(cfg, svc, serverHost, log, members, opsSvc, leaders, auditFn(sink, log), haCalls, faultHook)
 		if err != nil {
 			return fmt.Errorf("preparing the signing keys of the ledger: %w", err)
@@ -567,7 +602,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			opsSvc.SetEngine(eng)
 			run := &monitor.Runner{Src: monSource{svc}, Ring: ring, Host: serverHost, Leases: func() []ha.LeaseInfo { return haReg.Leases().Info() }, DataDir: filepath.Join(cfg.DataDir, "instances"), Log: log, System: "kingres_system",
 				Interval: cfg.MonitorInterval, LedgerPendingMaxAge: cfg.LedgerPendingMaxAge, RenewFraction: cfg.CertificateRenewFraction,
-				Probes: append(probesOf(stby), transferProbe(opsSvc, serverHost)), Extra: transferMetrics(opsSvc),
+				Probes: append(append(probesOf(stby), transferProbe(opsSvc, serverHost)), walProbes(walSrv, opsSvc, serverHost)...), Extra: transferMetrics(opsSvc),
 				Cert: svc.ServerCertificate, CA: func() *x509.Certificate {
 					if ca, err := svc.CA(); err == nil {
 						return ca.Cert()
@@ -646,6 +681,12 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			wg.Wait()
 			return fmt.Errorf("resetting the role mapping: %w", err)
 		}
+	}
+	if walSrv != nil {
+		// The local recovery of an interrupted move of the WAL, before any instance is started: with no leader, no task and no system database.
+		walAud.add(walSrv.RecoverAll(bgCtx))
+		wg.Add(1)
+		go func() { defer wg.Done(); runWalSweep(bgCtx, walSrv, walAud) }()
 	}
 	if every := cfg.PeerRefreshInterval(); every > 0 {
 		rctx, rcancel := context.WithTimeout(bgCtx, 30*time.Second)

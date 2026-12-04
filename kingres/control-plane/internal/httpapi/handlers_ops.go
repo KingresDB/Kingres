@@ -6,6 +6,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"net/http"
 	"strings"
 	"time"
@@ -304,6 +305,8 @@ func (s *Server) taskProblem(r *http.Request, err error) error {
 		var x *task.ExcludedError
 		errors.As(err, &x)
 		return x.Problem()
+	case errors.Is(err, instance.ErrWalMoveInProgress):
+		return problem.New(problem.WalMoveInProgress, "The WAL of the instance is being moved; the operation waits for the end of the move.")
 	case errors.Is(err, task.ErrNotFound):
 		return problem.New(problem.NotFound, "No such task.")
 	case errors.Is(err, task.ErrNotCancellable):

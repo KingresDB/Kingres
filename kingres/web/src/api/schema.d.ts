@@ -462,6 +462,13 @@ export interface paths {
          *     * `memoryQuota` and `logDirectory` are written to the managed configuration and take effect when
          *       the instances of this server are restarted; the response has `restartRequired: true`. A value
          *       equal to the current one changes nothing.
+         *     * A request that carries `memoryQuota.profile` (and `custom` with `custom`) is the memory profile change of phase 20 (0.41.0, placeholder
+         *       number): it needs the profiles switch of Warm-up (409 `warmup_disabled`), reads the bounds of the memory calculator from the system
+         *       database (503 `service_unavailable` when they cannot be read; nothing is staged), is refused by the calculator (409
+         *       `memory_ceiling_exceeded`, `memory_overcommitted`), and is STAGED whole for every instance of this server, its quota included: nothing
+         *       changes in a running instance, `memoryStaged` shows the values, and the restart that an administrator starts takes them up (a start
+         *       that fails with them is rolled back). A quota alone on a server whose profile in force or staged is not `balanced` is staged whole in the
+         *       same way. 409 `memory_shares_present` while the instances have shares; 409 `memory_change_staged` while another change waits.
          *     * A `memoryQuota` the machine cannot hold (more than its physical memory when that is known) and a
          *       `logDirectory` that is not an absolute path to an existing directory the server can write to are
          *       refused with 422 `unprocessable` (`errors[].field` names the member); nothing is changed.
@@ -2496,9 +2503,575 @@ export interface paths {
         put?: never;
         /**
          * Resume a paused task
-         * @description Added in 0.37.0. Resumes a `paused` task of kind `preload.update`: it runs again from the step where it paused (every step of it can be run again). That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated). A paused task can also be ended with `cancelTask` and the same request made again.
+         * @description Added in 0.37.0; `wal.move` since 0.41.0. Resumes a `paused` task of kind `preload.update` or `wal.move`: it runs again from the step where it paused (every step of it can be run again). A paused `wal.move` is entered again: the server goes on from the phase in its state file, so a cause that still holds (a shutdown that has not ended, a check that still fails) brings the same pause again and nothing is undone; the pauses `serverUnreachable` and `claimedByLoop` are also resumed by the leader by itself, the pauses `startedWithWarning` and `stopWaitExceeded` only by this request. A move whose server does not answer is refused with 503 `service_unavailable` and a `Retry-After`. That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated). A paused task can also be ended with `cancelTask` and the same request made again.
          */
         post: operations["resumeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the state of Warm-up
+         * @description Added in 0.41.0 (phase 20). Works while Warm-up is off: it answers `enabled: false`, the switches of the parts and the operations of the phase that were started before and are not finished (WAL moves, memory applies, staged memory); nothing is read from a server (the unfinished operations come from the system database, so that the page can show them while the feature is off).
+         */
+        get: operations["getWarmup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the settings of Warm-up
+         * @description Added in 0.41.0 (phase 20). The document `warmup` of the cluster settings with the per-server overrides. Every part is off in a new cluster and in a cluster upgraded from 0.2.x; a missing document reads as off. Every default is provisional until the measurements of the phase.
+         */
+        get: operations["getWarmupSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the settings of Warm-up
+         * @description Added in 0.41.0 (phase 20). The only way to switch the feature or one of its parts on. Partial: nested objects merge, a member that is absent is not changed. 400 `validation_failed` with the JSON pointer of the member that is out of its range; 422 `warmup_setting_conflict` when members disagree (`limits.chunkStatementTimeoutMs` below `limits.chunkTargetMillis`); 409 `revision_conflict` when `generation` is sent and is not the stored one. A value outside the tested range is accepted and listed in `warnings` of the answer. Switching a part or the master switch off cancels the runs that only read, stops the passes of the keeper of that part, closes the open alerts of that part and reconciles the scheduler; it does not touch a submitted `memory.apply` or `wal.move`, which are brought to their end. Switching on stores the switch and starts nothing by itself. Every write raises `generation`. Audited as `updateWarmupSettings`.
+         */
+        patch: operations["updateWarmupSettings"];
+        trace?: never;
+    };
+    "/warmup/pause-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop all warming for a time
+         * @description Added in 0.41.0 (phase 20). Stops every read of the feature at its next slice (the keeper's passes and every run) for `minutes` (at most `limits.maxPauseMinutes`) and nothing else: the page, the figures, the alerts and an unfinished WAL move or memory apply stay visible and reachable. `minutes: 0` ends the pause. It is the operator's "stop reading now", which the master switch is not. 409 `warmup_disabled` while Warm-up is off.
+         */
+        post: operations["pauseAllWarming"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/servers/{serverId}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the Warm-up overrides of a server
+         * @description Added in 0.41.0 (phase 20). Replaces the per-server overrides: `budgetPercent` (5..90), `readLimitMegabytesPerSecond` (1..1024) and `memoryCeilingPercent` (10..60, the memory ceiling of the server). `null` removes an override. 404 `not_found` for an unknown server; 409 `warmup_disabled` while Warm-up is off.
+         */
+        put: operations["setServerWarmupSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the last size and memory report
+         * @description Added in 0.41.0 (phase 20). The last stored report per server and per instance with its time; a GET never reads a server. 409 `warmup_disabled` (part `manual`).
+         */
+        get: operations["getWarmupReport"];
+        put?: never;
+        /**
+         * Read the servers and make a new report
+         * @description Added in 0.41.0 (phase 20). Reads the servers now, with an exact reading of the buffers when `exact` is true (default false). Single flight (a second request while one runs gets its result); bounded by `timeoutSeconds` (default 30, at most 120) and by the session cap of an instance (503 `warmup_busy` with `Retry-After`). An unreachable server is listed with `reachable: false`. Part `manual`; 409 `warmup_disabled` otherwise.
+         */
+        post: operations["refreshWarmupReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the databases and their Warm-up switch
+         * @description Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read.
+         */
+        get: operations["listWarmupDatabases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/databases/{databaseName}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Switch Warm-up on or off for a database
+         * @description Added in 0.41.0 (phase 20). Body `{enabled}`. `true` starts the task `warmup.install` (subject `warmup`, id `database:<name>`), which installs the extensions `pg_prewarm` and `pg_buffercache` on every node where they are missing (automatic: the switch is the administrator's consent) and switches the database on only when every node succeeded; otherwise it undoes what it created and the database stays off. 409 `extension_untrusted` (an existing installation fails the trust check and is not taken over), 409 `operation_in_progress` (an extension task of the database runs), 409 `warmup_disabled`. `false` answers 200: the database is off for the phase and nothing is removed; it stays reachable while the feature is off.
+         */
+        put: operations["setWarmupDatabase"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the warm tables
+         * @description Added in 0.41.0 (phase 20). All policies with their state per instance. 409 `warmup_disabled` (part `keeper`).
+         */
+        get: operations["listWarmTables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the warm policy of a table
+         * @description Added in 0.41.0 (phase 20). 404 `not_found` when the table has no policy, and the same code when the table does not exist (the `detail` says which). 409 `warmup_disabled` (part `keeper`).
+         */
+        get: operations["getWarmPolicy"];
+        /**
+         * Mark a table warm
+         * @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table; `revision` in the body for a replace. 409 `revision_conflict`; 409 `warm_budget_exceeded` with `instances` (the figures) when the policy does not fit the budget; 409 `table_not_warmable` (a view, a foreign table, a temporary table, an unlogged table, a table of a system schema, a partition on its own, an access method other than heap and columnar); 409 `newest_not_supported` (the table is not range-partitioned on one column); 409 `warmup_database_off` (Warm-up is not switched on for the database); 404 `not_found`; 409 `warmup_disabled` (part `keeper`). The policy is a row of the system database; nothing is created in the user's database. Audited as `putWarmPolicy`.
+         */
+        put: operations["putWarmPolicy"];
+        post?: never;
+        /**
+         * Remove the warm policy of a table
+         * @description Added in 0.41.0 (phase 20). 404 `not_found` when the table has no policy; 409 `warmup_disabled` (part `keeper`).
+         */
+        delete: operations["deleteWarmPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview the size of a warm policy
+         * @description Added in 0.41.0 (phase 20). The relations (counts) and their sizes per instance, the budget check and the room the budget leaves; writes nothing. It reads the servers (no exact reading), single flight per table, under the session cap (503 `warmup_busy`). It needs `kingres_admin` because it makes every server work and only an administrator can save a policy. 409 `warmup_disabled` (part `keeper`).
+         */
+        post: operations["previewWarmPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adopt the table now at the name
+         * @description Added in 0.41.0 (phase 20). Re-binds a policy in state `tableChanged` to the table now at the name; nothing is adopted automatically. The body carries the identity of the table that the page showed; 409 `adopt_stale` when the table at the name has another identity now. The same acceptance as `putWarmPolicy` runs on that table. 409 `policy_binding_ok` when there is nothing to adopt, 409 `table_not_found` for a policy in state `tableMissing`, 404 `not_found`, 409 `warmup_disabled`. Audited with the old and the new identity.
+         */
+        post: operations["adoptWarmPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the warm-up runs
+         * @description Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them.
+         */
+        get: operations["listWarmupRuns"];
+        put?: never;
+        /**
+         * Warm tables now
+         * @description Added in 0.41.0 (phase 20). Starts the task `memory.run` (subject `warmup`, id `run`): the chosen tables are read into the buffers of every instance, in order of priority, within the budget. 409 `warmup_run_in_progress` (the `detail` names it), 409 `warmup_no_target`, 409 `warmup_database_off`, 409 `extension_missing`, 409 `extension_untrusted`, 409 `warm_budget_exceeded`, 409 `warmup_disabled` (part `manual`).
+         */
+        post: operations["startWarmupRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs/{runId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a warm-up run
+         * @description Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`.
+         */
+        get: operations["getWarmupRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs/{runId}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause a warm-up run
+         * @description Added in 0.41.0 (phase 20). Sets `paused`: every instance waits at its next slice; the run ends canceled after `limits.maxPauseMinutes`. 409 `warmup_run_finished`, 409 `warmup_disabled`, 404 `not_found`.
+         */
+        post: operations["pauseWarmupRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/runs/{runId}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume a warm-up run
+         * @description Added in 0.41.0 (phase 20). Clears `paused`. For a run whose task paused itself after the poll loop of the task engine claimed it (`pauseReason: claimedByLoop`) it resumes the task and runs it in a goroutine of the handler, and resumes it again up to three times if the loop takes it once more. 409 `warmup_run_finished`, 409 `warmup_disabled`, 404 `not_found`. A run is ended with `cancelTask`.
+         */
+        post: operations["resumeWarmupRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/advice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Compute the memory advice
+         * @description Added in 0.41.0 (phase 20). A read: it asks every server and changes nothing. Single flight, under the session cap (503 `warmup_busy`). `reset` proposes the removal of the instance shares and keeps the quota. Part `advice`; 409 `warmup_disabled` otherwise.
+         */
+        post: operations["computeMemoryAdvice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/memory/calculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Calculate the memory of the servers
+         * @description Added in 0.41.0 (phase 20). The memory calculator: per server and instance what is taken, what the backends may take, the reserve and what is left, against the ceiling and the physical memory, and what would be refused and why. It works from the figures already collected (the last report); nothing is read from a server and nothing is written, so it is reachable while the feature is off. `fresh: true` first refreshes the report (it opens sessions), so it needs `kingres_ops` and the parts `enabled` and `manual` (409 `warmup_disabled` otherwise; 503 `warmup_busy` under the cap).
+         */
+        post: operations["calculateMemory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/advice/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stage the memory advice
+         * @description Added in 0.41.0 (phase 20). Starts the task `memory.apply` (subject `memory`, id `apply`), which stages the values after the memory calculator accepted them for every server concerned: nothing in a running instance changes and nothing is reloaded; the values are taken up at the next restart that an administrator starts. 409 `memory_lowering_not_acknowledged`, 409 `memory_ceiling_exceeded`, 409 `memory_overcommitted`, 409 `advice_stale`, 409 `advice_cannot_fit`, 409 `memory_override_present`, 409 `warmup_disabled` (part `advice`). 422 with a field error of code `exceeds_memory` per server before anything is written.
+         */
+        post: operations["applyMemoryAdvice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/memory/revert": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take back staged memory settings
+         * @description Added in 0.41.0 (phase 20). Starts the task `memory.apply` in its revert mode: removes the staged record of each instance, so the instance keeps the values it runs. It does not pass the calculator and stays reachable while Warm-up is off. 409 `nothing_staged`.
+         */
+        post: operations["revertStagedMemory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/autoprewarm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the state of the automatic prewarm
+         * @description Added in 0.41.0 (phase 20). Whether the library `pg_prewarm` is in the preload list and loaded per server, the worker slots needed and available, the two settings and their values, `restartPending`, and per instance the state of the load (`loading` or `idle`). From what the last light probe stored, with its time; no server is read. Part `autoPrewarm`; 409 `warmup_disabled` otherwise.
+         */
+        get: operations["getAutoPrewarm"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/autoprewarm/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop the automatic prewarm while it loads
+         * @description Added in 0.41.0 (phase 20). A short, synchronous, idempotent action, not a task: the leader asks the servers to end the autoprewarm leader and its workers of the instances named (all when `instances` is null). The result has one line per instance: `stopped`, `noLoadRunning`, `notLoaded`, `unreachable` or `failed` with the reason. 400 `validation_failed` (no reason, or `confirm` is not true), 409 `autoprewarm_not_available`, 409 `warmup_disabled` (part `autoPrewarm`; no exception while Warm-up is off). A change of the leader during the call fails it with 503; repeating it is safe. Audited as `stopAutoPrewarm`.
+         */
+        post: operations["stopAutoPrewarm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/warmup/hosts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the host memory report
+         * @description Added in 0.41.0 (phase 20). Per server: huge pages and the memory settings of the host. The stored report; no server is read. 409 `warmup_disabled`.
+         */
+        get: operations["getHostReport"];
+        put?: never;
+        /**
+         * Read the host memory settings now
+         * @description Added in 0.41.0 (phase 20). Reads now; single flight; the planned figures start a scratch `postgres -C` on each server. 409 `warmup_disabled`.
+         */
+        post: operations["refreshHostReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/servers/{serverId}/wal-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the WAL directory of a server
+         * @description Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
+         */
+        get: operations["getWalDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/servers/{serverId}/wal-directory/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move the WAL of a server to its own device
+         * @description Added in 0.41.0 (phase 20). Starts the task `wal.move` (subject `walmove`, id the server): the instances of the server are stopped one at a time, their WAL is copied to `/var/lib/kingres/wal` (the one accepted directory; a device must be mounted there) and they are started again. It needs the parts `enabled` and `walMove` (409 `warmup_disabled` naming the part). 400 `validation_failed` (`acknowledgeDowntime` is false); 409 `operation_in_progress` (also the exclusions of other tasks); 409 `wal_directory_unusable` with `reasons`; 409 `wal_move_system_database`; 409 `wal_move_switchover_required`; 422 `unsupported_operation` on a server that has no instance.
+         */
+        post: operations["moveWalDirectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/setup/memory-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check the memory quota and the WAL directory at the setup
+         * @description Added in 0.41.0 (phase 20). The check of the WAL directory (`reasons`, `warnings`) and the huge page figures for this machine, for the setup form. Local, reads only, needs no cluster. Valid only while the node state is `uninitialized`. Rate limited (429).
+         */
+        post: operations["checkSetupMemory"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5181,6 +5754,8 @@ export interface components {
         /**
          * @description Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
          *
+         *     Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
+         *
          *     422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
          *
          *     Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
@@ -5228,7 +5803,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -5269,6 +5844,10 @@ export interface components {
             blockers?: components["schemas"]["TableBlocker"][];
             /** @description Added in 0.19.0, optional. Further reasons in the shape of `blockers`. From 0.29.0: for `export_not_readable` one entry per object the role cannot read (at most 20; `code` is `no_privilege` or `no_usage`, `object` the name), and for `archive_incompatible` the reasons the archive does not fit. From 0.35.0 also the objects behind a refusal of extension management (extension_has_dependents, feature_locked, server_requirement_missing and the other codes that name objects). */
             reasons?: components["schemas"]["TableBlocker"][];
+            /** @description Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits). */
+            instances?: {
+                [key: string]: unknown;
+            }[];
             /** @description Added in 0.12.0, optional. The whole plan of the request (the same body as `dryRun` answers), present only when `code` is `failover_needs_decision`: the console shows the groups, the candidates and the verdict without asking again. */
             plan?: components["schemas"]["FailoverPlan"];
             /** @description Added in 0.9.0, optional. Servers that can be opened instead; set for `leader_unavailable`: the manager leader first when this server knows it, then the other servers of the cluster as this server knows them. Empty or absent when it knows none. */
@@ -5482,10 +6061,51 @@ export interface components {
             /** @description Absolute path for log files; null means the system default. */
             logDirectory?: string | null;
         };
-        /** @description Memory budget of this server. */
+        /**
+         * @description Added in 0.41.0 (phase 20). How an instance derives its memory settings from its share. `balanced` is the values of 0.2.0.
+         *     `cache`, `analytic` and `custom` are provisional until measured.
+         * @enum {string}
+         */
+        MemoryProfile: "balanced" | "cache" | "analytic" | "custom";
+        /** @description Added in 0.41.0 (phase 20). The ratios of the profile `custom`, as fractions of the share of an instance. */
+        MemoryCustomRatios: {
+            /** @description Above 0.25 a page of the console warns of double buffering. The sum with maintenanceWorkMem is at most 0.9. */
+            sharedBuffers: number;
+            /** @description At least sharedBuffers. */
+            effectiveCacheSize: number;
+            maintenanceWorkMem: number;
+            maintenanceWorkMemMaxMB: number;
+            /** @description null leaves work_mem at the default of PostgreSQL. */
+            workMemMB?: number | null;
+        };
+        /**
+         * @description Memory budget of this server. `profile` and `custom` are added in 0.41.0 (phase 20); a request without them
+         *     keeps the profile in force (the setup requests: `balanced`).
+         */
         MemoryQuota: {
-            /** @description Total memory in MiB that KingresDB may use on this server; divided among its instances. */
+            /**
+             * @description Total memory in MiB that KingresDB may use on this server. Every instance of the server derives its memory settings from the whole quota,
+             *     unless the advice of the Warm-up page gave the instances shares of it (`MemoryAdvice`). In an answer this is the quota in force.
+             */
             totalMegabytes: number;
+            profile?: components["schemas"]["MemoryProfile"];
+            /** @description The ratios of the profile `custom`; required with it, refused with any other profile. */
+            custom?: components["schemas"]["MemoryCustomRatios"] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). One memory setting that a staged change will change at the next restart an administrator starts. */
+        StagedMemorySetting: {
+            /** @enum {string} */
+            setting: "shared_buffers" | "effective_cache_size" | "maintenance_work_mem" | "work_mem";
+            current: string;
+            staged: string;
+            restartRequired: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). A memory change that waits for a restart that an administrator starts (it is written beside the settings in force and changes nothing until then). */
+        StagedMemory: {
+            memoryQuota: components["schemas"]["MemoryQuota"];
+            /** Format: date-time */
+            stagedAt: string;
+            settings: components["schemas"]["StagedMemorySetting"][];
         };
         /** @description Optional engine features. Each can be turned on, never off again. */
         FeatureFlags: {
@@ -5514,7 +6134,12 @@ export interface components {
              */
             password: string;
         };
-        /** @description Settings for creating a new cluster on this server. */
+        /**
+         * @description Settings for creating a new cluster on this server. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
+         *     memory profile of this server (balanced when left out); a profile other than `balanced` that the memory calculator refuses for this machine is
+         *     409 `memory_ceiling_exceeded` or `memory_overcommitted` (`checkSetupMemory` shows the figures first). It is an installation option and is not
+         *     behind the switch of Warm-up.
+         */
         InitClusterRequest: {
             /** @description Display name of the cluster. */
             clusterName: string;
@@ -5529,7 +6154,10 @@ export interface components {
             defaultReplicaCount?: number;
             defaultDurability?: components["schemas"]["Durability"];
         };
-        /** @description Settings for joining this server to an existing cluster. */
+        /**
+         * @description Settings for joining this server to an existing cluster. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
+         *     memory profile of this server, checked on this machine as for `initCluster`.
+         */
         JoinClusterRequest: {
             existingNodeAddress: components["schemas"]["NodeAddress"];
             admin: components["schemas"]["AdminCredentials"];
@@ -5767,9 +6395,14 @@ export interface components {
             };
             /** @description True when a saved change needs a restart of this server's instances to take effect. */
             restartRequired: boolean;
+            /**
+             * @description Added in 0.41.0 (phase 20). The memory change (a quota, a profile) that waits for a restart an administrator starts,
+             *     with the value of each setting now and after it; absent or null when none waits. `memoryQuota` shows what is in force.
+             */
+            memoryStaged?: components["schemas"]["StagedMemory"] | null;
         };
         /**
-         * @description Partial update of local settings. Only the three members below exist; any other member (for
+         * @description Partial update of local settings. Only the three members below exist (`memoryQuota` also carries `profile` and `custom` from 0.41.0); any other member (for
          *     example `dataPaths` or `clientPorts`) is refused with 400 `validation_failed`. `memoryQuota` and
          *     `logDirectory` need a restart of this server's instances (`LocalSettings.restartRequired`),
          *     `logLevel` does not.
@@ -8136,12 +8769,1127 @@ export interface components {
             asOf: string;
             actions: components["schemas"]["PartitionAction"][];
         };
+        /** @description Added in 0.41.0 (phase 20). The settings of Warm-up (the cluster setting `warmup`). Every part is off in a new cluster and in a cluster upgraded from 0.2.x. Every default is provisional until the measurements of the phase. `warnings` lists the members that are outside their tested range. */
+        WarmupSettings: {
+            /**
+             * Format: int64
+             * @description Raised by every write of the document.
+             */
+            readonly generation: number;
+            /**
+             * Format: date-time
+             * @description Set by `pauseAllWarming`; `null` when warming is not paused.
+             */
+            readonly pausedUntil: string | null;
+            readonly servers: components["schemas"]["ServerWarmupSettings"][];
+            /** @description The members outside their tested range (the page says: outside the tested range, so the limits of a chunk and of the rate may not hold as stated). */
+            readonly warnings: components["schemas"]["WarmupSettingWarning"][];
+            /** @description The master switch. Off in a new cluster and in a cluster upgraded from 0.2.x; with it off the feature does nothing (no session, no task, no setting changed). Default false. */
+            enabled: boolean;
+            manual: {
+                /** @description Manual runs, the size report, the table list. Default false. */
+                enabled: boolean;
+            };
+            autoPrewarm: {
+                /** @description Offers the preload change and the settings of the library on the page; it starts nothing. Default false. */
+                enabled: boolean;
+                /**
+                 * @description How long the stop action waits for the leader and the workers of an instance to be gone before it answers `failed` for that instance.
+                 * @default 10
+                 */
+                stopWaitSeconds: number;
+            };
+            keeper: {
+                /** @description The policies and the keeper. Default false. */
+                enabled: boolean;
+                /**
+                 * @description The time between two passes of the keeper over one instance.
+                 * @default 300
+                 */
+                intervalSeconds: number;
+                /**
+                 * @description The period of the keeper job, the time between two light probes for events.
+                 * @default 30
+                 */
+                probeSeconds: number;
+                /**
+                 * @description The longest one warming pass of an instance runs.
+                 * @default 60
+                 */
+                maxPassMinutes: number;
+                /**
+                 * @description The keeper does not look at an instance for this long after its start.
+                 * @default 60
+                 */
+                afterStartDelaySeconds: number;
+                /**
+                 * @description The shortest time between two exact readings of the buffers of one instance.
+                 * @default 300
+                 */
+                bufferReadIntervalSeconds: number;
+                /**
+                 * @description The floor of that interval grows with the pool: seconds times GiB of shared buffers.
+                 * @default 60
+                 */
+                bufferReadSecondsPerGiB: number;
+                /**
+                 * @description The statement timeout of the reading session; a reading cut by it is reported as not made, never as a figure.
+                 * @default 60
+                 */
+                bufferReadTimeoutSeconds: number;
+                /**
+                 * @description How often the block-read counters of the warm tables are read; 0 switches that trigger off, otherwise 60 to 3600. The counters only bring the next exact reading forward.
+                 * @default 300
+                 */
+                lossCheckSeconds: number;
+                /**
+                 * @description The share of the expected blocks of a policy read from disk since the baseline that brings the next exact reading forward.
+                 * @default 5
+                 */
+                lossTriggerPercent: number;
+                /**
+                 * @description What the keeper may read in an hour for policies that were already at their target once, per instance; 0 means no re-warming.
+                 * @default 4096
+                 */
+                maxRewarmMegabytesPerHour: number;
+                /** @description Warm the standbys of a group that holds a database with durability `syncApply`, whose commits wait for the replay that a chunk can delay. Default false. */
+                warmSyncApplyStandbys: boolean;
+                events: {
+                    /** @description A pass after the start of an instance. Default true. */
+                    start: boolean;
+                    /** @description A pass after a promotion. Default true. */
+                    promotion: boolean;
+                    /** @description A pass after the end of a bucket move. Default true. */
+                    moveEnd: boolean;
+                    /** @description A pass when a new partition appears. Default true. */
+                    newPartition: boolean;
+                };
+                /** @description Warm the standbys too; a policy can override it. Default true. */
+                warmStandbys: boolean;
+                /**
+                 * @description A policy is warmed again when its share is below its target minus this.
+                 * @default 5
+                 */
+                hysteresisPercent: number;
+                /**
+                 * @description The longest back-off after repeated failures of a pass.
+                 * @default 360
+                 */
+                maxFailureBackoffMinutes: number;
+            };
+            advice: {
+                /** @description The memory advice and its apply. Default false. */
+                enabled: boolean;
+            };
+            profiles: {
+                /** @description Offers the memory profile choice; a profile that is stored stays in force when this is switched off. Default false. */
+                enabled: boolean;
+            };
+            walMove: {
+                /** @description The move of the WAL of an existing server. Separate from the master switch: switching `enabled` on never switches it on, and a move needs both. Default false. */
+                enabled: boolean;
+                /**
+                 * @description How long the stop step waits for a requested shutdown to end before the task pauses.
+                 * @default 30
+                 */
+                stopWaitMinutes: number;
+                /**
+                 * @description How long a server waits for the leader's next call after a phase of a move before it brings the move to a safe end by itself.
+                 * @default 10
+                 */
+                orphanMinutes: number;
+            };
+            limits: {
+                /**
+                 * @description The read rate of one instance. Tested range 1 to 256; a value outside it is accepted with a warning.
+                 * @default 64
+                 */
+                readLimitMegabytesPerSecond: number;
+                /**
+                 * @description The upper bound of the adaptive chunk, in blocks. Tested range 32 to 2048; a value outside it is accepted with a warning.
+                 * @default 1024
+                 */
+                chunkBlocks: number;
+                /**
+                 * @description The time one chunk aims for. Tested range 20 to 150; a value outside it is accepted with a warning.
+                 * @default 100
+                 */
+                chunkTargetMillis: number;
+                /**
+                 * @description The ceiling of one chunk; at least `chunkTargetMillis`. Tested range 100 to 1000; a value outside it is accepted with a warning.
+                 * @default 1000
+                 */
+                chunkStatementTimeoutMs: number;
+                /**
+                 * @description The lock timeout of a chunk. Tested range 10 to 200; a value outside it is accepted with a warning.
+                 * @default 100
+                 */
+                lockTimeoutMs: number;
+                /**
+                 * @description How long a slice runs before the leader decides again whether to give way. Tested range 200 to 1000; a value outside it is accepted with a warning.
+                 * @default 1000
+                 */
+                sliceMillis: number;
+                /**
+                 * Format: int64
+                 * @description The replication lag of a standby above which warming gives way; `null` follows `rebalance.maxStandbyLagBytes`.
+                 */
+                maxStandbyLagBytes: number | null;
+                /**
+                 * @description Give way when the replay of a standby of the group is behind by more than this. Tested range 50 to 1000; a value outside it is accepted with a warning.
+                 * @default 200
+                 */
+                maxReplayDelayMillis: number;
+                /**
+                 * @description A policy with more relations on one instance is refused. Tested range 1000 to 50000; a value outside it is accepted with a warning.
+                 * @default 20000
+                 */
+                maxRelationsPerPolicy: number;
+                /** @description Up to four windows in which warming may run (the type of the rebalance windows); empty means always. */
+                hours: components["schemas"]["RebalanceWindow"][];
+                /**
+                 * @description How long a step waits for a reason to give way to end before it skips.
+                 * @default 30
+                 */
+                maxWaitMinutes: number;
+                /**
+                 * @description A paused run ends canceled after this.
+                 * @default 240
+                 */
+                maxPauseMinutes: number;
+            };
+            budget: {
+                /**
+                 * @description The share of the shared buffers of an instance that the warm tables may take. Tested range 5 to 60; a value outside it is accepted with a warning.
+                 * @default 50
+                 */
+                budgetPercent: number;
+                /**
+                 * @description The memory ceiling: the largest share of the physical memory of a server that the shared buffers of all its instances together may take. Tested range 10 to 50; a value outside it is accepted with a warning.
+                 * @default 50
+                 */
+                serverMemoryCeilingPercent: number;
+                /**
+                 * @description The part of the physical memory kept for the operating system and `kingresd` (at least 1 GiB).
+                 * @default 10
+                 */
+                osReservePercent: number;
+                /**
+                 * @description How many `work_mem` one connection is counted for in the worst case of the calculator.
+                 * @default 2
+                 */
+                backendWorkMemFactor: number;
+                /**
+                 * @description The private memory counted for each connection besides its `work_mem`.
+                 * @default 8
+                 */
+                backendBaseMegabytes: number;
+            };
+            alerts: {
+                /**
+                 * @description How long a warm table stays below its target before the alert is raised.
+                 * @default 15
+                 */
+                belowTargetMinutes: number;
+            };
+            /**
+             * @description Finished runs are removed after this many days.
+             * @default 14
+             */
+            runRetentionDays: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). A partial update of `WarmupSettings`: every member is optional and nested objects merge. An unknown member is refused (400). `generation`, when sent, must be the stored one (409 `revision_conflict`). */
+        WarmupSettingsUpdate: {
+            /**
+             * Format: int64
+             * @description The generation the caller read; the update is refused when it is not the stored one.
+             */
+            generation?: number;
+            /** @description The master switch. Off in a new cluster and in a cluster upgraded from 0.2.x; with it off the feature does nothing (no session, no task, no setting changed). */
+            enabled?: boolean;
+            manual?: {
+                /** @description Manual runs, the size report, the table list. */
+                enabled?: boolean;
+            };
+            autoPrewarm?: {
+                /** @description Offers the preload change and the settings of the library on the page; it starts nothing. */
+                enabled?: boolean;
+                /** @description How long the stop action waits for the leader and the workers of an instance to be gone before it answers `failed` for that instance. */
+                stopWaitSeconds?: number;
+            };
+            keeper?: {
+                /** @description The policies and the keeper. */
+                enabled?: boolean;
+                /** @description The time between two passes of the keeper over one instance. */
+                intervalSeconds?: number;
+                /** @description The period of the keeper job, the time between two light probes for events. */
+                probeSeconds?: number;
+                /** @description The longest one warming pass of an instance runs. */
+                maxPassMinutes?: number;
+                /** @description The keeper does not look at an instance for this long after its start. */
+                afterStartDelaySeconds?: number;
+                /** @description The shortest time between two exact readings of the buffers of one instance. */
+                bufferReadIntervalSeconds?: number;
+                /** @description The floor of that interval grows with the pool: seconds times GiB of shared buffers. */
+                bufferReadSecondsPerGiB?: number;
+                /** @description The statement timeout of the reading session; a reading cut by it is reported as not made, never as a figure. */
+                bufferReadTimeoutSeconds?: number;
+                /** @description How often the block-read counters of the warm tables are read; 0 switches that trigger off, otherwise 60 to 3600. The counters only bring the next exact reading forward. */
+                lossCheckSeconds?: number;
+                /** @description The share of the expected blocks of a policy read from disk since the baseline that brings the next exact reading forward. */
+                lossTriggerPercent?: number;
+                /** @description What the keeper may read in an hour for policies that were already at their target once, per instance; 0 means no re-warming. */
+                maxRewarmMegabytesPerHour?: number;
+                /** @description Warm the standbys of a group that holds a database with durability `syncApply`, whose commits wait for the replay that a chunk can delay. */
+                warmSyncApplyStandbys?: boolean;
+                events?: {
+                    /** @description A pass after the start of an instance. */
+                    start?: boolean;
+                    /** @description A pass after a promotion. */
+                    promotion?: boolean;
+                    /** @description A pass after the end of a bucket move. */
+                    moveEnd?: boolean;
+                    /** @description A pass when a new partition appears. */
+                    newPartition?: boolean;
+                };
+                /** @description Warm the standbys too; a policy can override it. */
+                warmStandbys?: boolean;
+                /** @description A policy is warmed again when its share is below its target minus this. */
+                hysteresisPercent?: number;
+                /** @description The longest back-off after repeated failures of a pass. */
+                maxFailureBackoffMinutes?: number;
+            };
+            advice?: {
+                /** @description The memory advice and its apply. */
+                enabled?: boolean;
+            };
+            profiles?: {
+                /** @description Offers the memory profile choice; a profile that is stored stays in force when this is switched off. */
+                enabled?: boolean;
+            };
+            walMove?: {
+                /** @description The move of the WAL of an existing server. Separate from the master switch: switching `enabled` on never switches it on, and a move needs both. */
+                enabled?: boolean;
+                /** @description How long the stop step waits for a requested shutdown to end before the task pauses. */
+                stopWaitMinutes?: number;
+                /** @description How long a server waits for the leader's next call after a phase of a move before it brings the move to a safe end by itself. */
+                orphanMinutes?: number;
+            };
+            limits?: {
+                /** @description The read rate of one instance. */
+                readLimitMegabytesPerSecond?: number;
+                /** @description The upper bound of the adaptive chunk, in blocks. */
+                chunkBlocks?: number;
+                /** @description The time one chunk aims for. */
+                chunkTargetMillis?: number;
+                /** @description The ceiling of one chunk; at least `chunkTargetMillis`. */
+                chunkStatementTimeoutMs?: number;
+                /** @description The lock timeout of a chunk. */
+                lockTimeoutMs?: number;
+                /** @description How long a slice runs before the leader decides again whether to give way. */
+                sliceMillis?: number;
+                /**
+                 * Format: int64
+                 * @description The replication lag of a standby above which warming gives way; `null` follows `rebalance.maxStandbyLagBytes`.
+                 */
+                maxStandbyLagBytes?: number | null;
+                /** @description Give way when the replay of a standby of the group is behind by more than this. */
+                maxReplayDelayMillis?: number;
+                /** @description A policy with more relations on one instance is refused. */
+                maxRelationsPerPolicy?: number;
+                /** @description Up to four windows in which warming may run (the type of the rebalance windows); empty means always. */
+                hours?: components["schemas"]["RebalanceWindow"][];
+                /** @description How long a step waits for a reason to give way to end before it skips. */
+                maxWaitMinutes?: number;
+                /** @description A paused run ends canceled after this. */
+                maxPauseMinutes?: number;
+            };
+            budget?: {
+                /** @description The share of the shared buffers of an instance that the warm tables may take. */
+                budgetPercent?: number;
+                /** @description The memory ceiling: the largest share of the physical memory of a server that the shared buffers of all its instances together may take. */
+                serverMemoryCeilingPercent?: number;
+                /** @description The part of the physical memory kept for the operating system and `kingresd` (at least 1 GiB). */
+                osReservePercent?: number;
+                /** @description How many `work_mem` one connection is counted for in the worst case of the calculator. */
+                backendWorkMemFactor?: number;
+                /** @description The private memory counted for each connection besides its `work_mem`. */
+                backendBaseMegabytes?: number;
+            };
+            alerts?: {
+                /** @description How long a warm table stays below its target before the alert is raised. */
+                belowTargetMinutes?: number;
+            };
+            /** @description Finished runs are removed after this many days. */
+            runRetentionDays?: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). A setting outside its tested range. */
+        WarmupSettingWarning: {
+            /** @description JSON pointer of the setting. */
+            field: string;
+            message: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). Whether each part of Warm-up works now (the master switch and the switch of the part). */
+        WarmupParts: {
+            manual: boolean;
+            autoPrewarm: boolean;
+            keeper: boolean;
+            advice: boolean;
+            profiles: boolean;
+            walMove: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). The state of Warm-up. It is the answer while the feature is off: the unfinished operations of the phase come from the system database, so that the page can show them without any switch. */
+        WarmupOverview: {
+            /** @description The master switch. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description The generation of the settings document.
+             */
+            generation: number;
+            parts: components["schemas"]["WarmupParts"];
+            /**
+             * Format: date-time
+             * @description Set while `pauseAllWarming` holds the reads of the feature.
+             */
+            pausedUntil: string | null;
+            /** @description What was started before and is not finished. */
+            unfinished: {
+                walMoves: {
+                    /** Format: int64 */
+                    taskId: number;
+                    serverId: components["schemas"]["ServerId"];
+                    state: string;
+                }[];
+                memoryApplies: {
+                    /** Format: int64 */
+                    taskId: number;
+                    state: string;
+                }[];
+                /** @description The instances that hold a staged memory change that no restart has taken up. */
+                stagedMemory: {
+                    serverId: components["schemas"]["ServerId"];
+                    instanceId: number;
+                }[];
+            };
+            /** @description Every paused run with its age (a paused run ends canceled after `limits.maxPauseMinutes`). */
+            pausedRuns: {
+                /** Format: int64 */
+                runId: number;
+                /** Format: date-time */
+                pausedAt: string;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        PauseAllWarmingRequest: {
+            /** @description How long all warming stops, at most `limits.maxPauseMinutes`; 0 ends the pause. */
+            minutes: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). The overrides of one server; `null` means no override. */
+        ServerWarmupSettings: {
+            serverId: components["schemas"]["ServerId"];
+            budgetPercent: number | null;
+            readLimitMegabytesPerSecond: number | null;
+            /** @description The memory ceiling of this server. */
+            memoryCeilingPercent: number | null;
+            /** Format: date-time */
+            updatedAt: string;
+            updatedBy: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). Replaces the overrides of a server; a member that is absent or `null` removes its override. */
+        ServerWarmupSettingsRequest: {
+            budgetPercent?: number | null;
+            readLimitMegabytesPerSecond?: number | null;
+            memoryCeilingPercent?: number | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupReportRequest: {
+            /**
+             * @description Read the buffers exactly (a longer read of `pg_buffercache`).
+             * @default false
+             */
+            exact?: boolean;
+            /** @default 30 */
+            timeoutSeconds?: number;
+            /** @description The servers to read; `null` is every server. */
+            serverIds?: components["schemas"]["ServerId"][] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). The size of the warm set against the memory of every server and instance. A figure that was not read is `null`, never zero, and a resident figure is always read from the buffers. */
+        WarmupReport: {
+            /**
+             * Format: date-time
+             * @description The time the servers were read; null while no report was ever made.
+             */
+            generatedAt: string | null;
+            exact: boolean;
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                name?: string | null;
+                reachable: boolean;
+                /** Format: int64 */
+                physicalMemoryMegabytes: number | null;
+                /** Format: int64 */
+                quotaMegabytes: number | null;
+                profile: string;
+                /** @description The memory settings that the Configuration page overrides. */
+                memoryOverrides: string[];
+                restartPending: boolean;
+                adviceStale: boolean;
+                instances: components["schemas"]["InstanceMemory"][];
+                hugePages?: components["schemas"]["HugePagesInfo"];
+            }[];
+            warmSet: {
+                /** Format: int64 */
+                bytes: number | null;
+                fits: boolean | null;
+            };
+        };
+        /** @description Added in 0.41.0 (phase 20). The memory of one instance and the warm set against it. */
+        InstanceMemory: {
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            shardGroupId: number;
+            /** Format: int64 */
+            sharedBuffersBytes: number | null;
+            /** Format: int64 */
+            effectiveCacheSizeBytes?: number | null;
+            /** Format: int64 */
+            maintenanceWorkMemBytes?: number | null;
+            /** Format: int64 */
+            workMemBytes?: number | null;
+            /** @description max_connections of the instance */
+            maxConnections?: number;
+            shareMegabytes?: number | null;
+            staged?: {
+                setting: string;
+                current: string;
+                staged: string;
+                restartRequired: boolean;
+            }[] | null;
+            /** Format: int64 */
+            budgetBytes: number;
+            /** Format: int64 */
+            warmSetBytes: number;
+            warmSetExact: boolean;
+            fits: boolean;
+            buffers?: {
+                /** Format: int64 */
+                used?: number;
+                /** Format: int64 */
+                unused?: number;
+                /** Format: int64 */
+                dirty?: number;
+                /** Format: int64 */
+                pinned?: number;
+                averageUsage?: number;
+            } | null;
+            /** Format: int64 */
+            residentWarmBytes?: number | null;
+            /** Format: date-time */
+            observedAt?: string | null;
+            /** Format: date-time */
+            postmasterStartedAt?: string | null;
+            autoPrewarm?: {
+                loaded?: boolean;
+                workerRunning?: boolean;
+            };
+        };
+        /** @description Added in 0.41.0 (phase 20). The huge page figures of a server; a figure that was not read is `null`. */
+        HugePagesInfo: {
+            hugePagesSetting?: string;
+            /** @enum {string} */
+            status?: "on" | "off" | "unknown";
+            instances?: {
+                instanceId?: number;
+                /** Format: int64 */
+                neededPages?: number | null;
+                /** Format: int64 */
+                plannedPages?: number | null;
+                /** @enum {string} */
+                plannedSource?: "scratch" | "none";
+            }[];
+            host?: {
+                pageSizeKiB?: number;
+                /** Format: int64 */
+                total?: number;
+                /** Format: int64 */
+                free?: number;
+                /** Format: int64 */
+                reserved?: number;
+                /** Format: int64 */
+                surplus?: number;
+            } | null;
+            thp?: {
+                enabled?: string;
+                defrag?: string;
+            } | null;
+            swappiness?: number | null;
+            overcommitMemory?: number | null;
+            overcommitRatio?: number | null;
+            recommendations?: {
+                key: string;
+                current: string | null;
+                recommended: string;
+                text: string;
+            }[];
+            script?: {
+                present?: boolean;
+            };
+        };
+        /** @description Added in 0.41.0 (phase 20). The host memory settings per server, with the time they were read. */
+        HostReport: {
+            /** Format: date-time */
+            generatedAt: string | null;
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                reachable: boolean;
+                hugePages?: components["schemas"]["HugePagesInfo"];
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupDatabaseRequest: {
+            enabled: boolean;
+            /**
+             * @description With `enabled: true`: also take EXECUTE from PUBLIC on the functions of an existing, trusted installation of `pg_prewarm` (the one-click revoke of the page; audited with the switch). Nothing is revoked from a schema that fails the trust check.
+             * @default false
+             */
+            revokePublic?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). The Warm-up switch of one database and what it installed. */
+        WarmupDatabase: {
+            database: string;
+            enabled: boolean;
+            /** @enum {string} */
+            state: "installing" | "on" | "off" | "failed";
+            /** @description For `failed`: a fixed key and the node it names. */
+            reason: string | null;
+            installed: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                extension: string;
+                schema: string;
+                version: string;
+                createdBySwitch: boolean;
+                /** @description For `pg_prewarm`: whether PUBLIC still has EXECUTE on its functions (a warning of the page, with the revoke); null for another extension or when it was not read. */
+                publicExecute?: boolean | null;
+            }[];
+            /** Format: date-time */
+            changedAt: string;
+            changedBy: string;
+            /** Format: int64 */
+            taskId: number | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupDatabasePage: {
+            items: components["schemas"]["WarmupDatabase"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /**
+         * @description Added in 0.41.0 (phase 20). The state of a policy on one instance.
+         * @enum {string}
+         */
+        WarmInstanceStateName: "unknown" | "off" | "absent" | "warming" | "warm" | "belowTarget" | "overBudget" | "waiting" | "tableMissing" | "tableChanged" | "failed";
+        /**
+         * @description Added in 0.41.0 (phase 20). Whether the policy still means the table it was made for.
+         * @enum {string}
+         */
+        WarmBindingState: "ok" | "tableMissing" | "tableChanged";
+        /** @description Added in 0.41.0 (phase 20). The options of a warm policy. */
+        WarmPolicyOptions: {
+            /**
+             * @description false keeps the policy and warms nothing (a pause of one table).
+             * @default true
+             */
+            enabled: boolean;
+            /** @default true */
+            indexes: boolean;
+            /** @default false */
+            toast: boolean;
+            /** @description Warm only the newest N partitions of a range-partitioned table; `null` is all. */
+            newestPartitions: number | null;
+            /**
+             * @description A higher number is warmed first.
+             * @default 100
+             */
+            priority: number;
+            /** @default 95 */
+            targetPercent: number;
+            /** @description `null` follows `keeper.warmStandbys`. */
+            standbys: boolean | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table. */
+        WarmPolicyRequest: {
+            options?: components["schemas"]["WarmPolicyOptions"];
+            /**
+             * Format: int64
+             * @description The revision the caller read
+             */
+            revision?: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). The identity of the table that the page showed. */
+        AdoptWarmPolicyRequest: {
+            /** Format: int64 */
+            expectedTableOid: number;
+            /** Format: int64 */
+            expectedDatabaseOid: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). What the keeper last saw of a policy on one instance. `residentBytes` is always read from the buffers, never estimated. */
+        WarmInstanceState: {
+            serverId: components["schemas"]["ServerId"];
+            instanceId: number;
+            /** @enum {string} */
+            role: "primary" | "standby";
+            state: components["schemas"]["WarmInstanceStateName"];
+            reason: string | null;
+            relations: number;
+            /** Format: int64 */
+            expectedBytes: number;
+            /** @description false means estimated from the page counts of the catalog. */
+            expectedExact: boolean;
+            /** Format: int64 */
+            residentBytes: number | null;
+            /** Format: date-time */
+            observedAt: string | null;
+            /** @description True when the keeper is dormant, paused or giving way and the reading is older than its interval. */
+            stale: boolean;
+            targetPercent: number;
+            /** Format: date-time */
+            lastPassAt: string | null;
+            lastPassReason: string | null;
+            /** Format: date-time */
+            nextPassNotBefore: string | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). A warm table: a policy in the system database of the control plane (the user's database holds nothing of it). */
+        WarmPolicy: {
+            /** Format: int64 */
+            id: number;
+            database: string;
+            schema: string;
+            table: string;
+            options: components["schemas"]["WarmPolicyOptions"];
+            binding: {
+                state: components["schemas"]["WarmBindingState"];
+                /** Format: int64 */
+                boundOid: number;
+                boundSignature: string;
+                /** Format: int64 */
+                nowOid: number | null;
+                nowSignature: string | null;
+                sameColumns: boolean | null;
+                /** Format: date-time */
+                checkedAt: string | null;
+            };
+            state: components["schemas"]["WarmInstanceStateName"];
+            instances: components["schemas"]["WarmInstanceState"][];
+            /** Format: int64 */
+            revision: number;
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: date-time */
+            updatedAt: string;
+            updatedBy: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmTablePage: {
+            items: components["schemas"]["WarmPolicy"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /** @description Added in 0.41.0 (phase 20). What a policy would cost per instance; nothing is written. */
+        WarmPolicyPreview: {
+            fits: boolean;
+            instances: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                relations: number;
+                /** Format: int64 */
+                bytes: number;
+                exact: boolean;
+                /** Format: int64 */
+                budgetBytes: number;
+                /**
+                 * Format: int64
+                 * @description What the other policies take.
+                 */
+                usedBytes: number;
+                /**
+                 * Format: int64
+                 * @description The room the budget leaves after this policy; negative when it does not fit.
+                 */
+                leftBytes: number;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). A table named in a request. */
+        WarmupRunTable: {
+            database: string;
+            schema: string;
+            table: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). Both lists `null` means every enabled policy; `tables` without a policy warms that table once with the default options (a one-off run), after the same checks as a policy. `force` only skips the hours window and the hysteresis, never a safety rule. */
+        WarmupRunRequest: {
+            policyIds?: number[] | null;
+            tables?: components["schemas"]["WarmupRunTable"][] | null;
+            serverIds?: components["schemas"]["ServerId"][] | null;
+            /** @default false */
+            force?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). One run and what came of it. `pauseReason` is `claimedByLoop` when the task paused itself after the poll loop of the engine claimed it. */
+        WarmupRun: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            taskId: number | null;
+            /** @enum {string} */
+            state: "pending" | "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled";
+            paused: boolean;
+            pauseReason: string | null;
+            startedBy: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+            totals: {
+                /** Format: int64 */
+                relations: number;
+                /** Format: int64 */
+                blocksRead: number;
+                secondsReading: number;
+                /** Format: int64 */
+                chunks: number;
+                /** Format: int64 */
+                chunksLocked: number;
+                /** Format: int64 */
+                chunksTimeout: number;
+                secondsGaveWay: number;
+            };
+            items: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                /** @enum {string} */
+                role?: "primary" | "standby";
+                /** @enum {string} */
+                state: "pending" | "running" | "succeeded" | "skipped" | "failed" | "canceled" | "interrupted";
+                relations: number;
+                /** Format: int64 */
+                blocksRead: number;
+                /** Format: int64 */
+                millis: number;
+                skippedLocked: number;
+                waitingReason: string | null;
+                errorCode: string | null;
+            }[];
+            /** @description At most 2000, the first ones in the order of the plan; `null` in a list of runs. */
+            relations: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                relation: string;
+                /** @enum {string} */
+                kind: "heap" | "index" | "toast" | "columnar";
+                /** Format: int64 */
+                blocksTotal: number;
+                /** Format: int64 */
+                blocksRead: number;
+                /** Format: int64 */
+                millis: number;
+                /** @enum {string} */
+                outcome: "done" | "locked" | "changed" | "timeout" | "conflict" | "failed" | "gaveWay";
+            }[] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        WarmupRunPage: {
+            items: components["schemas"]["WarmupRun"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        MemoryAdviceRequest: {
+            /** @enum {string|null} */
+            profile?: "balanced" | "cache" | "analytic" | "custom" | null;
+            budgetPercent?: number | null;
+            servers?: components["schemas"]["ServerId"][] | null;
+            /**
+             * @description Propose the removal of the instance shares and keep the quota.
+             * @default false
+             */
+            reset?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). What is taken, what the backends may take, the reserve and what is left, in bytes. */
+        MemoryFigures: {
+            /** Format: int64 */
+            takenBytes: number;
+            /** Format: int64 */
+            backendsBytes: number;
+            /** Format: int64 */
+            reserveBytes: number;
+            /** Format: int64 */
+            leftBytes: number;
+        };
+        /** @description Added in 0.41.0 (phase 20). The memory of one server against its ceiling. */
+        ServerMemoryCalculation: {
+            serverId: components["schemas"]["ServerId"];
+            /** Format: int64 */
+            physicalBytes: number | null;
+            ceilingPercent: number;
+            /** Format: int64 */
+            ceilingBytes: number | null;
+            now: components["schemas"]["MemoryFigures"];
+            after: components["schemas"]["MemoryFigures"];
+            aboveCeilingNow: boolean;
+            refused: {
+                /** @enum {string} */
+                reason: "memory_ceiling_exceeded" | "memory_overcommitted";
+                detail: string;
+            }[];
+            instances: {
+                instanceId: number;
+                /** @enum {string} */
+                role: "primary" | "standby";
+                /** Format: int64 */
+                sharedBuffersBytes: number;
+                /** Format: int64 */
+                backendsBytes: number;
+                /** Format: int64 */
+                workMemBytes: number;
+                maxConnections: number;
+                after: {
+                    /** Format: int64 */
+                    sharedBuffersBytes?: number;
+                    /** Format: int64 */
+                    backendsBytes?: number;
+                };
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). The changes to calculate; `fresh` first refreshes the report. */
+        MemoryCalculationRequest: {
+            servers?: components["schemas"]["ServerId"][] | null;
+            changes?: {
+                quotaMegabytes?: number | null;
+                /** @enum {string|null} */
+                profile?: "balanced" | "cache" | "analytic" | "custom" | null;
+                custom?: components["schemas"]["MemoryCustomRatios"] | null;
+                shares?: {
+                    [key: string]: unknown;
+                }[] | null;
+            };
+            /** @default false */
+            fresh?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        MemoryCalculation: {
+            /** Format: date-time */
+            generatedAt: string;
+            /** Format: date-time */
+            figuresObservedAt: string | null;
+            servers: components["schemas"]["ServerMemoryCalculation"][];
+        };
+        /** @description Added in 0.41.0 (phase 20). The proposed memory of every server. `cannotFit.reason` is one of `exceeds_physical_memory`, `exceeds_ceiling`, `overcommitted`, `single_instance_too_large`, `unreachable`, `override_present`, `quota_range`. */
+        MemoryAdvice: {
+            adviceId: string;
+            /** @description A token of every input of the advice; the apply is refused (409 `advice_stale`) when an input changed. */
+            revision: string;
+            /** Format: date-time */
+            generatedAt: string;
+            assumptions: {
+                budgetPercent?: number;
+                serverMemoryCeilingPercent?: number;
+                profile?: string;
+            };
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                current: {
+                    /** Format: int64 */
+                    quotaMegabytes?: number;
+                    profile?: string;
+                };
+                proposed: {
+                    /** Format: int64 */
+                    quotaMegabytes?: number;
+                    profile?: string;
+                    instances?: {
+                        instanceId?: number;
+                        shareMegabytes?: number | null;
+                        /** Format: int64 */
+                        sharedBuffersBytes?: number;
+                        /** Format: int64 */
+                        effectiveCacheSizeBytes?: number;
+                        /** Format: int64 */
+                        maintenanceWorkMemBytes?: number;
+                        /** Format: int64 */
+                        workMemBytes?: number;
+                    }[];
+                };
+                calculation: components["schemas"]["ServerMemoryCalculation"];
+                canFit: boolean;
+                cannotFit: {
+                    reason: string;
+                    detail: string;
+                }[];
+                needsRestart: boolean;
+                changes: string[];
+                /** @description The instances whose shared buffers the advice makes smaller; the apply needs `acknowledgeLowering` when it is not empty. */
+                lowered?: {
+                    instanceId: number;
+                    /** Format: int64 */
+                    currentSharedBuffersBytes: number;
+                    /** Format: int64 */
+                    proposedSharedBuffersBytes: number;
+                }[];
+            }[];
+            summary: string;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        ApplyMemoryAdviceRequest: {
+            adviceId: string;
+            servers?: components["schemas"]["ServerId"][] | null;
+            /** @description Required true when the advice lowers the shared buffers of an instance. */
+            acknowledgeLowering: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        RevertStagedMemoryRequest: {
+            /** @description null is every server. */
+            servers?: components["schemas"]["ServerId"][] | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). The automatic prewarm per server, from what the last probe stored. */
+        AutoPrewarmState: {
+            libraryInList: boolean;
+            /** Format: date-time */
+            observedAt: string | null;
+            servers: {
+                serverId: components["schemas"]["ServerId"];
+                loaded: boolean;
+                workerSlotsNeeded?: number | null;
+                workerSlotsAvailable?: number | null;
+                autoprewarm?: boolean | null;
+                autoprewarmIntervalSeconds?: number | null;
+                restartPending?: boolean;
+                instances: {
+                    instanceId: number;
+                    /** @enum {string} */
+                    state: "loading" | "idle" | "unknown";
+                    /** @description The database being loaded. */
+                    database?: string | null;
+                }[];
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        StopAutoPrewarmRequest: {
+            /** @description null is every instance. */
+            instances?: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+            }[] | null;
+            reason: string;
+            /** @description Must be true. */
+            confirm: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). One line per instance. */
+        AutoPrewarmStopResult: {
+            items: {
+                serverId: components["schemas"]["ServerId"];
+                instanceId: number;
+                /** @enum {string} */
+                outcome: "stopped" | "noLoadRunning" | "notLoaded" | "unreachable" | "failed";
+                workersEnded?: number;
+                reason?: string | null;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        MoveWalDirectoryRequest: {
+            /**
+             * @description The one accepted directory.
+             * @enum {string}
+             */
+            directory: "/var/lib/kingres/wal";
+            acknowledgeDowntime: boolean;
+            /**
+             * @description Required only for a primary without a ready standby.
+             * @default false
+             */
+            acknowledgePrimaryOutage?: boolean;
+        };
+        /** @description Added in 0.41.0 (phase 20). The WAL directory of a server. A figure that was not read is `null`. */
+        WalDirectoryState: {
+            serverId: components["schemas"]["ServerId"];
+            /** @enum {string} */
+            walRoot: "/var/lib/kingres/wal";
+            mounted: boolean;
+            mountSource?: string | null;
+            filesystemType?: string | null;
+            owner?: string | null;
+            /** @description A warning only; the device number differs from the one recorded */
+            deviceChanged?: boolean;
+            instances: {
+                instanceId: number;
+                walPath: string;
+                /** Format: int64 */
+                walBytes: number | null;
+                linkTarget: string | null;
+                /** @enum {string|null} */
+                marker: "ok" | "missing" | "mismatch" | null;
+            }[];
+            /** Format: int64 */
+            freeBytes?: number | null;
+            /** Format: int64 */
+            neededBytes?: number | null;
+            sameDeviceAsData?: boolean | null;
+            move?: {
+                /** Format: int64 */
+                taskId?: number;
+                phase?: string;
+                instanceId?: number | null;
+                state?: string;
+                pointOfNoReturnPassed?: boolean;
+            } | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). */
+        SetupMemoryCheckRequest: {
+            /** @description The quota and the profile the form is about to send; with them the answer has the figures of the memory calculator for the one instance the setup creates. */
+            memoryQuota?: components["schemas"]["MemoryQuota"] | null;
+            walDirectory?: string | null;
+        };
+        /**
+         * @description Added in 0.41.0 (phase 20). The memory calculator for the instance the setup creates on this machine (the provisional
+         *     defaults of the budget: the system database does not exist yet). `refused` lists what `initCluster` or `joinCluster` would refuse for a profile
+         *     other than `balanced` (409 `memory_ceiling_exceeded`, `memory_overcommitted`); `balanced` and a quota alone are accepted as in 0.2.0, and their
+         *     figures are shown. `largestQuotaMegabytes` is the largest quota the profile fits with on this machine.
+         */
+        SetupMemoryFigures: {
+            /** Format: int64 */
+            physicalMegabytes: number | null;
+            ceilingPercent: number;
+            /** Format: int64 */
+            takenBytes: number;
+            /** Format: int64 */
+            backendsBytes: number;
+            /** Format: int64 */
+            reserveBytes: number;
+            /** Format: int64 */
+            leftBytes: number;
+            /** Format: int64 */
+            largestQuotaMegabytes: number | null;
+            refused: {
+                /** @enum {string} */
+                reason: "memory_ceiling_exceeded" | "memory_overcommitted";
+                detail: string;
+            }[];
+        };
+        /** @description Added in 0.41.0 (phase 20). The WAL check and the huge page figures of this machine. */
+        SetupMemoryCheck: {
+            reasons: {
+                code: string;
+                text: string;
+            }[];
+            warnings: string[];
+            hugePages?: components["schemas"]["HugePagesInfo"];
+            /** @description Present when the request carried a memory quota. */
+            memory?: components["schemas"]["SetupMemoryFigures"] | null;
+        };
         /**
          * @description Kind of task. Each kind has one fixed `subject.type`; the table is in the README
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "cluster.upgrade" | "upgrade.fetch";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "cluster.upgrade" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -8732,7 +10480,7 @@ export interface components {
              * @description Resource type.
              * @enum {string}
              */
-            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "ldapSecret";
+            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "ldapSecret" | "warmup" | "memory" | "walmove";
             /**
              * @description Resource identifier: database name; server id (`ServerId`); instance id (`node_id`) as a decimal
              *     string; `database/schema.table` for a table; the verification id; the task id for a rebalance;
@@ -9181,7 +10929,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -9697,7 +11445,7 @@ export interface components {
             /**
              * @description `config_value_unusual` (a memory value more than ten times the parameter's default or below a tenth of it; exactly ten times and exactly a tenth
              *     are not flagged) and `config_reserved_connections` (on some server `max_connections` would not exceed
-             *     `superuser_reserved_connections + reserved_connections`, so PostgreSQL would not start; the warning names the server). Clients must tolerate other values.
+             *     `superuser_reserved_connections + reserved_connections`, so PostgreSQL would not start; the warning names the server) and, added in 0.41.0 (phase 20), `config_wal_device_too_small` (a push of `max_wal_size` or `wal_keep_size` would make the WAL of the instances of a server larger than its WAL device, by the figure of the size check of the setup; the warning names the server and the figures). Clients must tolerate other values.
              */
             code: string;
             /** @description A sentence. */
@@ -11247,7 +12995,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised";
         /** @description An alert. */
         Alert: {
             /**
@@ -12768,6 +14516,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -15212,6 +16961,947 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The switches and the unfinished operations of the phase. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupOverview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings document. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupSettings"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateWarmupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmupSettingsUpdate"];
+            };
+        };
+        responses: {
+            /** @description The settings after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    pauseAllWarming: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseAllWarmingRequest"];
+            };
+        };
+        responses: {
+            /** @description The overview with `pausedUntil` set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupOverview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setServerWarmupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerWarmupSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description The overrides after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerWarmupSettings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmupReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The last stored report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    refreshWarmupReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WarmupReportRequest"];
+            };
+        };
+        responses: {
+            /** @description The new report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupReport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWarmupDatabases: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of databases. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupDatabasePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setWarmupDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmupDatabaseRequest"];
+            };
+        };
+        responses: {
+            /** @description The database is switched off (nothing is removed). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupDatabase"];
+                };
+            };
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWarmTables: {
+        parameters: {
+            query?: {
+                /** @description Only the policies of this database. */
+                database?: string;
+                /** @description Only the policies whose worst instance state is this one. */
+                state?: components["schemas"]["WarmInstanceStateName"];
+                /** @description Only the policies whose binding is in this state. */
+                binding?: components["schemas"]["WarmBindingState"];
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of policies with their state per instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmTablePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicy"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    putWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. Nothing is evicted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    previewWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The sizes and the budget check. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicyPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adoptWarmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+                /** @description Schema name. */
+                schemaName: components["parameters"]["SchemaName"];
+                /** @description Table name. */
+                tableName: components["parameters"]["TableName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptWarmPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy, bound to the table now at the name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmPolicy"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listWarmupRuns: {
+        parameters: {
+            query?: {
+                /** @description Only the runs in this state. */
+                state?: "pending" | "running" | "paused" | "succeeded" | "partial" | "failed" | "canceled";
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of runs, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRunPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WarmupRunRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run with its items and its first relations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    pauseWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run, paused. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resumeWarmupRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of a warm-up run (a positive integer). */
+                runId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run, resumed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmupRun"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    computeMemoryAdvice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryAdviceRequest"];
+            };
+        };
+        responses: {
+            /** @description The advice per server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryAdvice"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    calculateMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryCalculationRequest"];
+            };
+        };
+        responses: {
+            /** @description The figures per server and instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryCalculation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    applyMemoryAdvice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyMemoryAdviceRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    revertStagedMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevertStagedMemoryRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getAutoPrewarm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state per server and instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoPrewarmState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    stopAutoPrewarm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopAutoPrewarmRequest"];
+            };
+        };
+        responses: {
+            /** @description One line per instance. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoPrewarmStopResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getHostReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored report with its time. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    refreshHostReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The new report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getWalDirectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The WAL directory of each instance of the server. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WalDirectoryState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    moveWalDirectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Server identifier, an opaque string (the host of the server's instances, see `ServerId`). Percent-encode it in the path, for example an IPv6 host. */
+                serverId: components["parameters"]["ServerId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveWalDirectoryRequest"];
+            };
+        };
+        responses: {
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    checkSetupMemory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupMemoryCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description The checks of this machine. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupMemoryCheck"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

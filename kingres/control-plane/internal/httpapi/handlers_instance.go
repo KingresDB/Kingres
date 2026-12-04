@@ -230,7 +230,7 @@ func (s *Server) updateThisServerSettings(c *call, w http.ResponseWriter, r *htt
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return problem.New(problem.BadRequest, "The request body is empty.")
 	}
-	out, err := s.deps.LocalSettings.Update(raw)
+	out, err := s.deps.LocalSettings.Update(r.Context(), raw)
 	if err != nil {
 		var p *problem.Problem
 		if errors.As(err, &p) {

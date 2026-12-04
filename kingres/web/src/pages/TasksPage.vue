@@ -19,6 +19,7 @@ import FailoverReportDialog from '@/components/FailoverReportDialog.vue'
 import { isFailoverTaskKind } from '@/lib/failover'
 import { taskKindLabel, taskSubjectText, TASK_STATE } from '@/lib/status'
 import { formatAgo } from '@/lib/format'
+import { WAL_MOVE_WARNING_RESUME, isWalMoveWarningPause } from '@/lib/walmove'
 import type { TaskState } from '@/api/types'
 
 const client = useQueryClient()
@@ -119,6 +120,13 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
               <div v-if="t.detail" class="muted">
                 <SafeName :value="t.detail" kind="text" :max="200" />
               </div>
+              <div
+                v-if="isWalMoveWarningPause(t)"
+                class="muted"
+                data-testid="walmove-resume-warning"
+              >
+                {{ WAL_MOVE_WARNING_RESUME }}
+              </div>
             </td>
             <td class="num">{{ Math.round(t.progress.percent) }}%</td>
             <td>{{ formatAgo(t.updatedAt) }}</td>
@@ -136,7 +144,9 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
                   Report
                 </button>
                 <GateButton
-                  v-if="t.state === 'paused' && t.kind === 'preload.update'"
+                  v-if="
+                    t.state === 'paused' && (t.kind === 'preload.update' || t.kind === 'wal.move')
+                  "
                   op="resumeTask"
                   small
                   data-testid="resume-task"

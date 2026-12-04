@@ -59,6 +59,8 @@ type Marker struct {
 	CreatedAt time.Time `json:"createdAt"`
 	// Magic identifies the file as kingresd's.
 	Magic string `json:"magic"`
+	// WalPath is the directory pg_wal links to below the WAL root (empty: the WAL is in the data directory).
+	WalPath string `json:"walPath,omitempty"`
 }
 
 const markerMagic = "kingresd-instance-v1"
@@ -80,6 +82,8 @@ type Options struct {
 	StartTimeout, StopTimeout time.Duration
 	// AllowRoot disables the refusal to run as root (tests of the refusal only).
 	AllowRoot bool
+	// WalRoot replaces the fixed WAL root (walcheck.Root); tests only.
+	WalRoot string
 }
 
 // Manager manages the instances below Root.
@@ -101,6 +105,11 @@ type Manager struct {
 	buildOptions func() BuildOptions
 	// afterPortStep ends setStandbyPort after a step in a test, as a crash would (nil: never).
 	afterPortStep func(step string) error
+	// The WAL root (phase 20): its path, the reader of a file system type and of the token of an instance under a move, and the starts it refused.
+	walRoot      string
+	walFsType    func(path string) (string, error)
+	walMoveToken WalMoveExpect
+	walRef       walRefused
 }
 
 // New validates the options and returns a Manager.
@@ -138,7 +147,7 @@ func New(o Options) (*Manager, error) {
 			return nil, fmt.Errorf("instance: creating %s: %w", sockBase, err)
 		}
 	}
-	m := &Manager{sockBase: sockBase, root: root, bin: bin, log: log, startTO: o.StartTimeout, stopTO: o.StopTimeout}
+	m := &Manager{sockBase: sockBase, root: root, bin: bin, log: log, startTO: o.StartTimeout, stopTO: o.StopTimeout, walRoot: o.WalRoot}
 	if m.startTO == 0 {
 		m.startTO = 90 * time.Second
 	}
@@ -228,6 +237,22 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 	if err != nil {
 		return err
 	}
+	// The WAL directory below the root (phase 20): the root marker is verified before anything is created, so that a device that is not mounted
+	// leaves nothing on the empty mount point; the instance directory below the root and its marker are made first.
+	var waldir string
+	if s.Settings.WantsWal() {
+		if waldir, err = m.prepareWal(s.ID, &s.Settings); err != nil {
+			return err
+		}
+		walSettings := s.Settings
+		defer func() {
+			if err != nil {
+				if rmErr := m.removeWalDirectory(s.ID, walSettings); rmErr != nil {
+					m.log.Error("removing the WAL directory of a failed instance", "instance", s.ID, "error", rmErr)
+				}
+			}
+		}()
+	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("instance: creating %s: %w", dir, err)
 	}
@@ -249,7 +274,7 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 			}
 		}()
 	}
-	mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: s.Settings.Port, CreatedAt: time.Now().UTC(), Magic: markerMagic})
+	mk, _ := json.Marshal(Marker{NodeID: s.ID, Port: s.Settings.Port, CreatedAt: time.Now().UTC(), Magic: markerMagic, WalPath: waldir})
 	if err := os.WriteFile(filepath.Join(dir, MarkerName), mk, 0o600); err != nil {
 		return err
 	}
@@ -266,6 +291,9 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 		"--auth-local=scram-sha-256", "--auth-host=scram-sha-256", "--data-checksums", "--no-instructions"}
 	if s.Locale != "" {
 		args = append(args, "--locale="+s.Locale)
+	}
+	if waldir != "" {
+		args = append(args, "--waldir="+waldir)
 	}
 	out, runErr := m.run(ctx, "initdb", args...)
 	_ = os.Remove(pw) // the password does not stay on disk
@@ -375,6 +403,9 @@ func (m *Manager) RunningOrUnfinishedCopy(ctx context.Context, id int) (bool, er
 // Start starts the instance and waits until it accepts connections. Starting
 // a running instance is not an error.
 func (m *Manager) Start(ctx context.Context, id int) error {
+	if err := m.moveGuard(ctx, id, opStart); err != nil {
+		return err
+	}
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -417,6 +448,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		if err := m.gate(id); err != nil {
 			return err
 		}
+	}
+	// The WAL directory is recognised again at every start by its marker (phase 20): an instance that has a WalRoot, or a move under way, is not started
+	// when the directory is not the one its settings name (a device that is not mounted); the retry is the caller's, every 30 seconds.
+	if err := m.checkWalAtStart(id); err != nil {
+		return err
 	}
 	// A change of the port of a standby that never ran may have been cut short: the files follow the marker before the start.
 	if err := m.reconcileStandbyPort(id); err != nil {
@@ -501,6 +537,9 @@ func (m *Manager) start(ctx context.Context, id int) error {
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped
 // instance is not an error.
 func (m *Manager) Stop(ctx context.Context, id int) error {
+	if err := m.moveGuard(ctx, id, opStop); err != nil {
+		return err
+	}
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -541,6 +580,15 @@ func (m *Manager) stop(ctx context.Context, id int) error {
 // The lock of the instance is held for the whole of it, so another start, stop or restart of this instance waits behind a long shutdown (its own caller's
 // context ends that wait); the operator's restart task stays "running" for as long as the shutdown takes.
 func (m *Manager) Restart(ctx context.Context, id int) error {
+	if err := m.moveGuard(ctx, id, opStop); err != nil {
+		return err
+	}
+	return m.restart(ctx, id, nil)
+}
+
+// restart is Restart with an optional step between the stop and the start (phase 20: the adoption of a staged memory change). The step may return a
+// function that is called with the error of a failed start: when it returns nil the instance is started once more with what the function restored.
+func (m *Manager) restart(ctx context.Context, id int, before func() (func(error) error, error)) error {
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err
@@ -572,7 +620,23 @@ func (m *Manager) Restart(ctx context.Context, id int) error {
 		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), m.startTO+30*time.Second)
 		defer cancel()
 	}
+	var undo func(error) error
+	if before != nil && stopErr == nil {
+		var berr error
+		if undo, berr = before(); berr != nil {
+			return berr
+		}
+	}
 	if serr := m.start(startCtx, id); serr != nil {
+		if undo != nil {
+			if uerr := undo(serr); uerr != nil {
+				return errors.Join(serr, uerr)
+			}
+			if serr2 := m.start(startCtx, id); serr2 != nil {
+				return errors.Join(serr, serr2)
+			}
+			return ErrStagedRolledBack
+		}
 		return errors.Join(stopErr, serr)
 	}
 	return stopErr // nil for a stop that ended late; the stop error when the instance still runs unchanged
@@ -688,6 +752,11 @@ func (m *Manager) writeManagedLocked(id int, s ManagedSettings) error {
 	}
 	m.markColumnarPreload(id, text)
 	s.Preload = ""
+	// The placement of the WAL is the manager's and the move's: a caller that built the settings from its own copy keeps it (a writer that changes
+	// its own fields and never the WAL fields).
+	if cur, cerr := m.Settings(id); cerr == nil && s.WalRoot == "" {
+		s.WalRoot, s.WalCluster, s.WalServer, s.WalToken, s.WalDevice = cur.WalRoot, cur.WalCluster, cur.WalServer, cur.WalToken, cur.WalDevice
+	}
 	return m.saveSettings(id, s)
 }
 
