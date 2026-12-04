@@ -288,7 +288,7 @@ if x dnf -y install nmap-ncat >"${tmp}/nc.log" 2>&1; then
     echo "info: status answer: ${status_out:0:300}"
     check "the service user gets an answer to status through the socket (ok, with the shipped key)" bash -c 'grep -q "\"ok\":true" <<<"$1" && grep -q "$2" <<<"$1"' _ "${status_out}" "$(basename "$(ls "${here}"/../release-keys/*.key | head -1)" .key)"
     check "another user cannot connect to the socket" sh_ '! runuser -u nobody -s /bin/sh -- -c "ncat -U -i 1 -w 5 /run/kingres-upgrade/helper.sock </dev/null" >/dev/null 2>&1'
-    check "an instance of the helper ran and has ended (no helper process is left)" sh_ '! pgrep -f "kingres-upgrade-helper serve"'
+    check "an instance of the helper ran and has ended (no helper process is left)" sh_ '! pgrep -f "[k]ingres-upgrade-helper serve"'
 else
     echo "NOT RUN  the exchange through the socket (nmap-ncat cannot be installed here)"
 fi

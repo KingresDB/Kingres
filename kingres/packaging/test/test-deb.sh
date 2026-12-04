@@ -241,7 +241,7 @@ if x apt-get install -y --no-install-recommends netcat-openbsd >"${tmp}/nc.log" 
     echo "info: status answer: ${status_out:0:300}"
     check "the service user gets an answer to status through the socket (ok, with the shipped key)" bash -c 'grep -q "\"ok\":true" <<<"$1" && grep -q "$2" <<<"$1"' _ "${status_out}" "$(basename "$(ls "${here}"/../release-keys/*.key | head -1)" .key)"
     check "another user cannot connect to the socket" sh_ '! runuser -u nobody -- nc -U -q 1 -w 5 /run/kingres-upgrade/helper.sock </dev/null >/dev/null 2>&1'
-    check "an instance of the helper ran and has ended (no helper process is left)" sh_ '! pgrep -f "kingres-upgrade-helper serve"'
+    check "an instance of the helper ran and has ended (no helper process is left)" sh_ '! pgrep -f "[k]ingres-upgrade-helper serve"'
 else
     echo "NOT RUN  the exchange through the socket (netcat-openbsd cannot be installed here)"
 fi
@@ -446,7 +446,7 @@ check_eq "service stopped" inactive "$(x systemctl is-active kingres || true)"
 check "no kingresd and no postgres process" sh_ '! pgrep -x kingresd && ! pgrep -x postgres'
 check "installation tree is gone" sh_ '! test -e /opt/kingres && ! test -e /usr/bin/kingres-psql'
 check "unit file is gone" sh_ '! test -e /usr/lib/systemd/system/kingres.service'
-check "the helper's units are gone and its socket is closed" sh_ '! test -e /usr/lib/systemd/system/kingres-upgrade.socket && ! test -e /usr/lib/systemd/system/kingres-upgrade@.service && ! test -e /run/kingres-upgrade/helper.sock'
+check "the helper's units are gone and its socket is closed" sh_ 'for f in /usr/lib/systemd/system/kingres-upgrade.socket /usr/lib/systemd/system/kingres-upgrade@.service /run/kingres-upgrade/helper.sock; do if test -e $f; then echo "still there: $f"; exit 1; fi; done'
 check "the helper's state is kept by a remove" sh_ 'test -d /var/lib/kingres-upgrade'
 if [ "${node_down}" -eq 0 ]; then
     check "data directory (the database) kept" x test -f /var/lib/kingres/instances/1/pgdata/PG_VERSION

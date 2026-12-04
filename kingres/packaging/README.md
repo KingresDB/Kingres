@@ -120,6 +120,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   view answers in `postgres`, and a plpgsql function.
 - `kingresd`: one static Go binary with the web panel embedded, and
   `kingres-watchdog`, the lease watchdog next to it.
+- `kingres-upgrade-helper` (phase 19): the root-owned helper that installs a signed set of packages for the console upgrade. Built by `kingres/verifier/scripts/build-helper.sh` (the reproducible flags of the verifier; `-X main.packageManager=dpkg` for the Debian package, `rpm` for the RPM, chosen by `build.sh` from `KINGRES_SKIP_SHLIBDEPS`), shipped with `kingres-upgrade.socket` and `kingres-upgrade@.service` (`packaging/deb/`, the RPM takes the same files). The image does not carry it (`KINGRES_NO_UPGRADE_HELPER=1` in the Dockerfile).
 - `kingres-verify`: the standalone ledger verifier, when `kingres/verifier/go.mod`
   exists in the source tree (the build has a marked hook and skips it
   otherwise). It is a copy for convenience: `README.Debian` and the manual page say that an
@@ -480,9 +481,10 @@ before the package is looked at.
 
 | Path | Content |
 |---|---|
-| `/opt/kingres/{bin,lib,share}` | the product (server, clients, `kingresd`, `kingres-verify`, extensions, `share/BUILD-INFO`) |
+| `/opt/kingres/{bin,lib,share}` | the product (server, clients, `kingresd`, `kingres-verify`, `kingres-upgrade-helper`, extensions, `share/BUILD-INFO`) |
 | `/usr/bin/kingres-psql`, `kingres-pg_dump`, `kingres-pg_dumpall`, `kingres-pg_restore`, `kingres-pg_basebackup`, `kingres-pg_isready`, `kingres-pg_config`, `kingresd`, `kingres-verify` | symbolic links into `/opt/kingres/bin` |
 | `/usr/lib/systemd/system/kingres.service` | the one service of the node |
+| `/opt/kingres/bin/kingres-upgrade-helper` (root 0755, no link in `/usr/bin`), `/usr/lib/systemd/system/kingres-upgrade.socket` and `kingres-upgrade@.service` (root 0644) | the root-owned helper of the console upgrade (phase 19) and its units: the socket `/run/kingres-upgrade/helper.sock` is `root:kingres` 0660, enabled and started by the package; one helper process per connection; its state is `/var/lib/kingres-upgrade` (root 0755; `apt purge` removes it). Not in the container image. |
 | `/etc/kingres/kingresd.json` | settings (conffile, 0644): listen address, data directory, `pg-bin-dir`, `socket-dir`, `pg-port`, `pg-listen`, log settings |
 | `/etc/kingres/kingresd.env` | environment and secrets such as `KINGRES_METRICS_TOKEN`, TLS file names (conffile, 0600 root) |
 | `/var/lib/kingres/secrets` | the sealed store of the secrets that `kingresd` hands to a server process (the bind password of an LDAP rule, phase 16): mode 0700, owner `kingres`, made empty by the package, outside every instance directory so that no base backup or standby copy carries it; a backup of the data directory by hand must leave it out or protect it as the access files (the key `store.key` and the sealed files stay together or not at all) |
