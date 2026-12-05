@@ -179,7 +179,11 @@ type Journal struct {
 	// Steps are the steps taken, in order.
 	Steps []Step `json:"steps"`
 	// Input is the input of the task (the plan, the repository, the role), so that another server can continue it.
-	Input     json.RawMessage `json:"input,omitempty"`
+	Input json.RawMessage `json:"input,omitempty"`
+	// Repo is the specification of the repository and Primaries the server of the primary of each group, both as they were when the restore stopped the instances. The system
+	// database is one of the stopped instances (the map group), so the steps that follow read them here and not there.
+	Repo      json.RawMessage `json:"repo,omitempty"`
+	Primaries map[int]string  `json:"primaries,omitempty"`
 	UpdatedAt time.Time       `json:"updatedAt"`
 }
 

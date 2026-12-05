@@ -239,9 +239,13 @@ func (r *rcRun) req(g restoreplan.GroupPlan, step string, spec RepoSpec) Restore
 }
 
 func (r *rcRun) servers(ctx context.Context) (map[int]string, error) {
-	prim, err := r.t.Peers.Primaries(ctx)
-	if err != nil {
-		return nil, err
+	prim := r.j.Primaries
+	if len(prim) == 0 {
+		var err error
+		if prim, err = r.t.Peers.Primaries(ctx); err != nil {
+			return nil, err
+		}
+		r.j.Primaries = prim
 	}
 	for _, g := range r.groups {
 		if _, ok := prim[g.GroupID]; !ok {
@@ -252,7 +256,19 @@ func (r *rcRun) servers(ctx context.Context) (map[int]string, error) {
 }
 
 func (r *rcRun) spec(ctx context.Context) (RepoSpec, error) {
+	// After the instances are stopped the system database is gone (the map group is one of them): the specification that was read before is in the journal.
+	if len(r.j.Repo) > 0 {
+		var spec RepoSpec
+		if json.Unmarshal(r.j.Repo, &spec) == nil && spec.ID == r.in.RepositoryID {
+			return spec, nil
+		}
+	}
 	_, spec, err := r.t.loadRepository(ctx, r.in.RepositoryID)
+	if err == nil {
+		if b, merr := json.Marshal(spec); merr == nil {
+			r.j.Repo = b
+		}
+	}
 	return spec, err
 }
 
@@ -424,6 +440,10 @@ func (t *Tasks) rcStop(ctx context.Context, env *task.Env) error {
 	}
 	spec, err := r.spec(ctx)
 	if err != nil {
+		return err
+	}
+	// Both are read now, while the system database answers, and kept in the journal for the steps after the stop.
+	if _, err := r.servers(ctx); err != nil {
 		return err
 	}
 	servers, err := t.Peers.Servers(ctx)
