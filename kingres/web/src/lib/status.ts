@@ -356,6 +356,7 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'ldapSecret.activate': 'Use the new LDAP bind password on every server',
   'ldapSecret.delete': 'Delete a stored LDAP bind password',
   'cluster.upgrade': 'Upgrade the cluster',
+  'cluster.upgrade.image': 'Upgrade the cluster (image run)',
   'upgrade.fetch': 'Fetch a release',
 }
 
