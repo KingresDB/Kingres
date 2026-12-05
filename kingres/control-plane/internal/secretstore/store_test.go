@@ -399,3 +399,50 @@ func TestBadNamesAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// A reader that loses the race for the first key never sees a key that is not whole: many rounds of many first writes at once, all of which
+// must stage and promote, and leave one key of 32 bytes and no temporary file behind.
+func TestFirstWritesAtOnceNeverSeeAHalfWrittenKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hundreds of fresh files at once make the virus scanner of a Windows host hold files, which fails the other tests of the package; the race is the same one that TestStoreFilesAndKey runs once")
+	}
+	for round := 0; round < 10; round++ {
+		dir := filepath.Join(t.TempDir(), "secrets")
+		if _, err := Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		const writers = 8
+		errs := make([]error, writers)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				other, err := Open(dir)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				errs[i] = other.Stage(tup(fmt.Sprintf("r%d", i)), 1, NewPassword("p"))
+			}()
+		}
+		wg.Wait()
+		for i, e := range errs {
+			if e != nil {
+				t.Fatalf("round %d writer %d: %v", round, i, e)
+			}
+		}
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			if strings.Contains(e.Name(), ".tmp-") {
+				t.Fatalf("round %d: a stray file is left: %s", round, e.Name())
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "store.key")); err != nil || len(b) != 32 {
+			t.Fatalf("round %d: the key is %d bytes (%v)", round, len(b), err)
+		}
+	}
+}

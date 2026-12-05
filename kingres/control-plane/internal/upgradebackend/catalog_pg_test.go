@@ -56,7 +56,7 @@ func TestTheSystemCatalogReadsTheTablesOfTheLeader(t *testing.T) {
 	// a group that the sharding catalog knows and the leader has no record of (no standby: the group whose restart is an outage) is listed too; a standby node and an inactive
 	// primary are not groups of their own
 	exec(`CREATE SCHEMA kingres`)
-	exec(`CREATE TABLE kingres.node (group_id integer NOT NULL, role text NOT NULL, is_active boolean NOT NULL)`)
+	exec(`CREATE TABLE kingres.node (group_id integer NOT NULL, role text NOT NULL, is_active boolean NOT NULL, host text, node_id integer)`)
 	exec(`INSERT INTO kingres.node VALUES (1, 'primary', true), (7, 'primary', true), (8, 'standby', true), (9, 'primary', false)`)
 	g, err = c.Groups(ctx)
 	if err != nil || len(g) != 3 || g[2].ID != 7 || g[2].HasSynchronousStandby || g[2].StandbyInSync {
