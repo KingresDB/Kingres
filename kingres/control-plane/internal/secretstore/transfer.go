@@ -136,7 +136,7 @@ func (s *Store) Install(sl Slot) error {
 		return err
 	}
 	if st.StagedGen > 0 && st.StagedGen <= sl.Gen {
-		if err := os.Remove(s.path(id, kindStaged+".sealed")); err != nil && !os.IsNotExist(err) {
+		if err := removeFile(s.path(id, kindStaged+".sealed")); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return syncDir(s.dir)
@@ -163,7 +163,7 @@ func (s *Store) MoveAside(id string) error {
 		if !strings.HasSuffix(n, ".sealed") || (id != "" && !strings.HasPrefix(n, id+".")) {
 			continue
 		}
-		if err := os.Rename(filepath.Join(s.dir, n), filepath.Join(s.dir, n+".unreadable."+stamp+".tmp")); err != nil {
+		if err := renameFile(filepath.Join(s.dir, n), filepath.Join(s.dir, n+".unreadable."+stamp+".tmp")); err != nil {
 			return err
 		}
 	}
