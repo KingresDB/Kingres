@@ -327,7 +327,8 @@ func bkArchiveTimelines(repoDir string) map[string]int {
 // starts the watchdog, so that the cluster is as a failover test expects it. The finding is in the work log.
 func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
 	t.Helper()
-	// The restart is over when the overview says the archive is active (a restart that the API answered with 200 may still be going on).
+	// The restart is over when the overview says the archive is active, and a watchdog that was alive before can still end when its own instance restarts, so the locks are
+	// looked at until every one has been held for 20 seconds in a row.
 	until(t, 10*time.Minute, "the archive to be active", func() bool {
 		st, o := c.Leader().Do("GET", "/backup", nil, nil)
 		if st != 200 {
@@ -336,16 +337,31 @@ func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
 		a, _ := o["archiving"].(map[string]any)
 		return a != nil && a["state"] == "active"
 	})
-	time.Sleep(5 * time.Second)
-	for _, n := range c.Nodes {
-		lock := filepath.Join(n.DataDir, "lease", "watchdog.1.lock")
-		if lease.LockHeld(lock) {
+	stableSince := time.Time{}
+	for deadline := time.Now().Add(10 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+		all := true
+		for _, n := range c.Nodes {
+			lock := filepath.Join(n.DataDir, "lease", "watchdog.1.lock")
+			if lease.LockHeld(lock) {
+				continue
+			}
+			all = false
+			t.Logf("node %d has no watchdog after the restart of its instances; restarting kingresd", n.Index)
+			n.Stop()
+			n.Start()
+			until(t, 2*time.Minute, fmt.Sprintf("node %d to take a sign-in again", n.Index), func() bool { return n.Login(clustertest.AdminUser, clustertest.AdminPass) })
+			until(t, 2*time.Minute, fmt.Sprintf("the watchdog of node %d", n.Index), func() bool { return lease.LockHeld(lock) })
+		}
+		if !all {
+			stableSince = time.Time{}
 			continue
 		}
-		t.Logf("node %d has no watchdog after the restart of its instances; restarting kingresd", n.Index)
-		n.Stop()
-		n.Start()
-		until(t, 2*time.Minute, fmt.Sprintf("node %d to take a sign-in again", n.Index), func() bool { return n.Login(clustertest.AdminUser, clustertest.AdminPass) })
-		until(t, 2*time.Minute, fmt.Sprintf("the watchdog of node %d", n.Index), func() bool { return lease.LockHeld(lock) })
+		if stableSince.IsZero() {
+			stableSince = time.Now()
+		}
+		if time.Since(stableSince) >= 20*time.Second {
+			return
+		}
 	}
+	t.Fatal("the lease watchdogs of the primaries did not settle")
 }

@@ -347,3 +347,25 @@ func TestSimpleBindNamesItsRoles(t *testing.T) {
 		t.Errorf("search and bind for all refused: %v", err)
 	}
 }
+
+// The standby takes the rules of its primary, and when backup is on those have the scram replication rule of the backup connection: on the copy it must be a peer rule,
+// because the copy has the service password of the primary's server. A second round changes nothing.
+func TestSyncedRulesGiveTheCopyAPeerReplicationRule(t *testing.T) {
+	m := buildRig(t, BuildOptions{}, 1, 101)
+	src, _ := m.DataDir(1)
+	rules := "local   all  " + ServiceRole + "  scram-sha-256\n" + backupAccessLine + "\nhost all all 10.0.0.0/8 scram-sha-256\n"
+	if err := os.WriteFile(filepath.Join(src, "pg_hba.conf"), []byte(rules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SyncAccess(context.Background(), 1, 101, "kingres"); err != nil {
+		t.Fatal(err)
+	}
+	dst, _ := m.DataDir(101)
+	b, _ := os.ReadFile(filepath.Join(dst, "pg_hba.conf"))
+	if strings.Contains(string(b), backupAccessLine) || strings.Count(string(b), copyBackupAccessLine) != 1 {
+		t.Fatalf("the copy has no peer replication rule, or still has the scram one:\n%s", b)
+	}
+	if changed, err := m.SyncAccess(context.Background(), 1, 101, "kingres"); err != nil || changed {
+		t.Fatalf("a second round changed the rules: %v %v", changed, err)
+	}
+}
