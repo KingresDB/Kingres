@@ -604,7 +604,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			opsSvc.BG = bgCtx
 			opsSvc.SetEngine(eng)
-			run := &monitor.Runner{Src: monSource{svc}, Ring: ring, Host: serverHost, Leases: func() []ha.LeaseInfo { return haReg.Leases().Info() }, DataDir: filepath.Join(cfg.DataDir, "instances"), Log: log, System: "kingres_system",
+			// the alerts of this server while its system database is a standby (the home instance was demoted): a file beside the other state
+			localAlerts, lerr := monitor.OpenLocal(filepath.Join(cfg.DataDir, "alerts-local.json"), log)
+			if lerr != nil {
+				log.Warn("the local alert store cannot be opened; alerts of a standby system database are not stored", "error", lerr)
+			}
+			monitor.SetLocal(localAlerts)
+			run := &monitor.Runner{Src: monSource{svc}, Ring: ring, Host: serverHost, Local: localAlerts, DiskFault: faultHook.MonitorDiskUsed, Leases: func() []ha.LeaseInfo { return haReg.Leases().Info() }, DataDir: filepath.Join(cfg.DataDir, "instances"), Log: log, System: "kingres_system",
 				Interval: cfg.MonitorInterval, LedgerPendingMaxAge: cfg.LedgerPendingMaxAge, RenewFraction: cfg.CertificateRenewFraction,
 				Probes: append(append(probesOf(stby), transferProbe(opsSvc, serverHost)), walProbes(walSrv, opsSvc, serverHost)...), Extra: transferMetrics(opsSvc),
 				Cert: svc.ServerCertificate, CA: func() *x509.Certificate {

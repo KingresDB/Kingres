@@ -20,7 +20,11 @@ func IsReadOnly(err error) bool {
 
 // readOnlyNote says once, not every round, that the system database of this server is read-only, and once more when it is
 // writable again.
-type readOnlyNote struct{ said bool }
+type readOnlyNote struct {
+	said bool
+	// local says that the alerts of the spell are kept in the local store.
+	local bool
+}
 
 // note handles the result of a write to the system database. For a read-only refusal it logs at the first round only and
 // returns true, so that the caller does not log the error again; for no error it ends the state; for any other error it
@@ -30,13 +34,17 @@ func (n *readOnlyNote) note(log *slog.Logger, err error) bool {
 	case err == nil:
 		if n.said {
 			n.said = false
-			log.Info("the system database of this server is writable again; its alerts are stored")
+			log.Info("the system database of this server is writable again; its alerts are stored there")
 		}
 		return false
 	case IsReadOnly(err):
 		if !n.said {
 			n.said = true
-			log.Warn("the system database of this server is a standby, so its alerts cannot be stored here until it is writable again (the home instance was demoted and this server runs no map group primary)", "error", err)
+			if n.local {
+				log.Warn("the system database of this server is a standby (the home instance was demoted and this server runs no map group primary); its alerts are kept in the local alert store until the database is writable again", "error", err)
+			} else {
+				log.Warn("the system database of this server is a standby, so its alerts cannot be stored here until it is writable again (the home instance was demoted and this server runs no map group primary)", "error", err)
+			}
 		}
 		return true
 	}
