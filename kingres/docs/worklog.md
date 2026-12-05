@@ -8,6 +8,15 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-05 (branch 031-winstore-docs): secret store tests reliable on Windows, an empty key is made again, three documents corrected (0.3.1 work, from kingres-18-0.3)
+
+- Secret store (`control-plane/internal/secretstore`): `go test -count=3` failed in about half of the Windows runs ("used by another process", "TempDir RemoveAll cleanup: The directory is not empty", "the moved file must be a .tmp name"). Cause: the virus scanner holds a new `.sealed.tmp` for a moment. The store now removes and renames through `removeFile` and `renameFile`, which on Windows (`fsretry_windows.go`) try again up to 60 times at 25 ms on ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION and return any other error and any lasting one as it is; on other systems (`fsretry_other.go`) they are the plain calls. The tests use `tempDir` (`tempdir_test.go`), whose cleanup tries again for 5 s on Windows only.
+- A zero-length `store.key` (a first writer that stopped between the O_EXCL create and the write) is treated as absent and made again by a write, only when there is no `.sealed` file in the directory: nothing was sealed under it, so no secret is lost. Beside a sealed file, or when the key is short but not empty, it stays `ErrUnreadable` and is not touched. After the new key is written it is read back, so a writer that was stalled and had its file replaced does not seal under a key that is gone. Open: two processes that both find the empty key at the same moment can remove each other's new file; the read-back makes that an error, not a silent mismatch, and it needs a crash plus two simultaneous first writers.
+- Tests: `TestEmptyKeyWithNoSealedFileIsMadeAgain`, `TestEmptyKeyBesideSealedFilesIsNeverRegenerated`, `TestShortKeyWithNoSealedFileIsNotReplaced`. Mutants: the recreate branch switched off fails the first; the "no sealed file" condition dropped fails the second.
+- Documents: `guide/kubernetes.md` banner (the update run by the operator is not part of 0.3.0; charts not published, installed from the source tree; the OCI address is no longer promised), `dev/releases.md` (the example of the maintenance-branch rule is in the past tense: the 0.2 branches were deleted on 2026-12-05 at the release of 0.3.0, tags kept). CHANGELOG: the `[0.3.0]` section is the text that the release script read and the tags name, so issue 54 is in `[Unreleased]` under Documentation, not in the released section. `guide/upgrade.md` untouched.
+
+---
+
 ## 2026-12-05 (branch gate-triage): five failures of the 0.3.0 gate triaged: one product bug (the first key of the secret store), two test defects (stub tables), two artifacts of the gate's working directory
 
 - **Cause common to two of them:** the gate ran precompiled test binaries and `run-wsl-tests.sh` starts each one from the directory of the binary (`cd "$(dirname "$b")"`), not from its package directory. Tests that read `testdata/` or walk `../..` therefore look in the wrong place. Run from the package directory (`go test`, or the binary started with the package directory as the working directory) both pass.
