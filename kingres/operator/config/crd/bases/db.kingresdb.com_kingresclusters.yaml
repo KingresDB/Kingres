@@ -1035,9 +1035,25 @@ spec:
                 properties:
                   awaitingServer:
                     type: string
+                  imageDigest:
+                    description: |-
+                      ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
+                      meanwhile.
+                    type: string
                   phase:
                     type: string
+                  releasedRevision:
+                    description: ReleasedRevision is the controller-revision-hash
+                      of the StatefulSet template that carries the new image, as the
+                      operator read it back after it released the template.
+                    type: string
                   revision:
+                    format: int64
+                    type: integer
+                  runId:
+                    description: RunID is the id of the task cluster.upgrade.image
+                      that the operator started for this revision; it is written before
+                      anything else is done after the start.
                     format: int64
                     type: integer
                   target:

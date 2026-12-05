@@ -368,7 +368,7 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 		"kingresclusters/status":     {"get", "patch", "update"},
 		"kingresclusters/finalizers": {"update"},
 		"statefulsets":               {"create", "delete", "get", "list", "patch", "update", "watch"},
-		"pods":                       {"get", "list", "watch"},
+		"pods":                       {"delete", "get", "list", "watch"},
 		"persistentvolumeclaims":     {"get", "list", "watch"},
 		"pods/log":                   {"get"},
 		"services":                   {"create", "delete", "get", "list", "patch", "update", "watch"},

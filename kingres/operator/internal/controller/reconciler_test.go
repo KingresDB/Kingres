@@ -305,7 +305,7 @@ func TestUpdateIsStagedAndUnsupportedSaysSo(t *testing.T) {
 }
 
 func TestSupportedDriverClearsTheUnsupportedCondition(t *testing.T) {
-	fake := &upgrade.Fake{SupportedAnswer: true}
+	fake := &upgrade.Fake{CapabilityAnswer: upgrade.Capability{Offered: true}}
 	h := newHarness(t, fake, cluster("kdb", nil))
 	h.reconcile()
 	h.setStatus(func(s *v1.KingresClusterStatus) { s.Formation.Phase = "Complete"; s.Version = "0.3.0" })

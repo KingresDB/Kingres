@@ -8,7 +8,14 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+On the branch `031-k8s-upgrade` (a candidate for 0.4.0, judged not to fit a patch release; see the design [kubernetes-upgrade-image-run.md](docs/design/kubernetes-upgrade-image-run.md)). Numbers marked placeholder are taken by the coordinator at the merge.
+
+### Added
+
+- **Upgrade of a Kubernetes cluster by the operator** (phase 21 and phase 19 together; [ADR NNNN](docs/adr/NNNN-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md), placeholder number). A second task kind `cluster.upgrade.image` of `kingresd`, built by the same code as the package run (the preflight P1 to P14, the pause and the resume, the migration, the extensions, the final check): it has no step to receive files, and `Install on <server>` is `Await image on <server>`, which publishes the server it waits for and the identity of the wait. The operator starts it after a person approved the staged revision (`spec.update.approve` with the confirmations and the digest of the image), lets the template take the new image once the run has set the cluster `mixed`, and deletes only the pod that the run awaits, once, under a guard that holds after any restart of the operator. The console says that the operator starts the run and names the awaited server; `kingres-cli upgrade start` is refused for a cluster of images. **The step into the first version that has it is manual** (the run is a kind of the running version). Not run on a cluster: the kind test `kingres/deploy/test/upgrade/test-operator-upgrade.sh` is owed.
+- **REST contract 0.91.0 (placeholder revision), additive only:** `StartUpgradeRequest.driver`, `approvedBy`, `imageDigest`; `UpgradePreflightRequest.driver`; `UpgradeStatus.imageRun`, `variant`, `awaiting`; `UpgradeServerState.fromImage`, `orchestrator`; `TaskKind` `cluster.upgrade.image`; no operation added (257 operations, 205 paths).
+- **System database:** one migration (placeholder number 0990) that extends the exclusion codes `KX011` and `KX012` of migrations 0048 and 0049 to the new kind; it must be built again from the newest definitions of the two functions at the merge.
+- **Operator chart:** the Role gains `delete` on `pods` (the operator deletes the one pod that the run awaits); the CRD status gains `update.runId`, `update.releasedRevision` and `update.imageDigest`; the conditions `UpdateBlocked` and the phases `Starting`, `Rolling` and `Paused` of an update. The render test and the goldens follow (the goldens were edited by hand for the lack of `helm` and are to be checked by the chart test).
 
 ## [0.3.0] - 2026-12-05
 

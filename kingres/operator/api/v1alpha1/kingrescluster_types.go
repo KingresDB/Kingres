@@ -409,12 +409,14 @@ const (
 
 // Condition types (design 16.2).
 const (
-	ConditionAvailable        = "Available"
-	ConditionFormed           = "Formed"
-	ConditionHealthy          = "Healthy"
-	ConditionProgressing      = "Progressing"
-	ConditionRestartRequired  = "RestartRequired"
-	ConditionUpdatePending    = "UpdatePending"
+	ConditionAvailable       = "Available"
+	ConditionFormed          = "Formed"
+	ConditionHealthy         = "Healthy"
+	ConditionProgressing     = "Progressing"
+	ConditionRestartRequired = "RestartRequired"
+	ConditionUpdatePending   = "UpdatePending"
+	// ConditionUpdateBlocked says why a staged or running update does not go on: the approval lacks something, kingresd's preflight refuses, the run is paused or stopped.
+	ConditionUpdateBlocked    = "UpdateBlocked"
 	ConditionBlocked          = "Blocked"
 	ConditionCaKeyNotEscrowed = "CaKeyNotEscrowed"
 	ConditionPdbOverride      = "PdbOverrideNeeded"
@@ -527,6 +529,13 @@ type UpdateStatus struct {
 	Revision       int64  `json:"revision,omitempty"`
 	Phase          string `json:"phase,omitempty"`
 	AwaitingServer string `json:"awaitingServer,omitempty"`
+	// RunID is the id of the task cluster.upgrade.image that the operator started for this revision; it is written before anything else is done after the start.
+	RunID int64 `json:"runId,omitempty"`
+	// ReleasedRevision is the controller-revision-hash of the StatefulSet template that carries the new image, as the operator read it back after it released the template.
+	ReleasedRevision string `json:"releasedRevision,omitempty"`
+	// ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
+	// meanwhile.
+	ImageDigest string `json:"imageDigest,omitempty"`
 }
 
 // AutoFailoverStatus is the cluster's setting as read from kingresd.

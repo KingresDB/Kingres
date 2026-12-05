@@ -76,6 +76,43 @@ These are procedures for you; the operator will do them.
 
 `helm uninstall` leaves the volume claims and the Secrets. Installing again with the same name in the same namespace adopts the cluster.
 
+## Upgrade by the operator
+
+**Available from the first release that has it (placeholder: written on the branch `031-k8s-upgrade`, not released). The step into that release is the manual procedure above:** the run is a task of the *running* `kingresd`, and a cluster that runs 0.3.0 has none. From that release to the next, the operator does the upgrade; this section is for that.
+
+The design is [design/kubernetes-upgrade-image-run.md](../design/kubernetes-upgrade-image-run.md). `kingresd` stays the authority: it chooses the order of the servers (the manager leader's server last), runs the preflight (the checks P1 to P14 of [upgrade.md](upgrade.md)), waits for every standby to be in sync before the next server, migrates the system database and updates the extensions. The operator only starts the run after you approved it, and deletes the one pod that the run says it waits for. It never pauses, resumes or cancels the run, never rolls back, and never answers a confirmation for you.
+
+**What you need.** Every server runs from the image (`orchestrator: kubernetes`) and runs a version that has the image run; the signed files of the target release (its manifest, not the packages) are in the store of the cluster (fetch them in the console, which needs the setting `fetchEnabled` that only an administrator switches on, or upload them); a backup that you have restored at least once; every pod Ready; the same PostgreSQL major (the tag cannot change it); a target that is newer, from a version the release upgrades from (`min_from` of its signed manifest, the check P4), and a release that does not change the internal API or the preload list (otherwise the preflight says to use the manual procedure with every pod stopped).
+
+**Steps.**
+
+1. Change `spec.version` and `spec.image.digest` (the `sha256:` digest of the image you pulled and checked; a tag alone is refused). Nothing restarts: `status.update` says `Staged` with a revision number, and the condition `UpdatePending` says what to do.
+2. Approve that revision in `spec.update.approve`:
+
+   ```yaml
+   spec:
+     update:
+       approve:
+         revision: 1                      # the number in status.update.revision
+         imageDigest: sha256:...          # the same digest as spec.image.digest
+         typedVersion: 0.4.1              # the target version, typed again
+         backupConfirmed: true            # a backup exists and is restorable (nothing checks it)
+         acceptedOutages: ["2"]           # the groups without a synchronous standby (the condition UpdateBlocked lists them)
+         acceptVisibilityGap: true        # only when a database uses atomic visibility
+   ```
+
+   An approval of another revision is no approval: each staged revision is approved on its own, and an approval of an old one never matches a new one. The operator starts nothing while a confirmation is missing and says which one in the condition `UpdateBlocked`. `kingresd`'s own preflight can still refuse (a failover under way, a server stopped on purpose, a critical alert): the condition lists its checks.
+3. The operator starts the run (`kingres-cli upgrade status` and the Upgrade page show it as an image run and name the server it waits for). The Upgrade page and `kingres-cli upgrade start` never start the run of a cluster of images: they refuse and say to change the resource. Only after the run has set the cluster `mixed` (the routing settings are off) does the template of the StatefulSet take the new image; then, one server at a time, the pod that the run waits for is deleted (a normal delete, never forced) and the run waits for it to come back on the new image and for its standbys to be in sync before it goes on.
+4. At the end the run migrates the system database, updates the extensions in every database, switches the routing settings back and clears `mixed`; the operator clears `status.update` and the conditions, and lets a held scale-up or re-add go on. While the update runs the operator holds every other change that touches pods (a scale, a memory change, a certificate rotation) and keeps the disruption budget at 0; a change of `spec.version` meanwhile waits until the update ends and the template keeps the approved version and digest.
+
+**Who approved.** `kingresd`'s audit event `upgrade.start` carries the digest and the name of the *field manager* that last wrote `spec.update.approve` with the time (for example `kubectl-edit`). A Kubernetes object does not record the user of a write: the record of the user is the audit log of the Kubernetes API server, which you must keep if you need it.
+
+**When it stops.** If the new image cannot be pulled or the new pod does not start, the run waits 30 minutes for that server and then pauses; the condition `UpdateBlocked` says `RunPaused` with the reason, and the cluster stays `mixed`. Fix the cause (pull the image on the node by hand: the guide's `kubectl run` check before the upgrade avoids it) and resume the run in the console; the operator goes on. A run that fails or is cancelled in the console leaves the cluster `mixed` and the pods as they are: finish it with a new run to the same target, or follow the stop-state table of [upgrade.md](upgrade.md). There is no rollback: the way back is the backup. To stop everything, pause or cancel in the console; the operator never does.
+
+**Refusals.** A downgrade (the resource is `Blocked` with `UnsupportedVersion`, and `kingresd` refuses it too); a target below `min_from`, a changed internal API or preload list (P4, P10, P14: use the manual procedure); a cluster that mixes servers from packages and from images (P3 names them); a version that has no image run (`UpgradeUnsupported`, `NoImageRun`); a release that is not in the store (`ReleaseNotInStore`).
+
+**Not proved.** The whole flow is tested with fakes of `kingresd` and of Kubernetes (unit tests of the operator, of the run and of the preflight), not on a cluster: the kind test `deploy/test/upgrade/test-operator-upgrade.sh` (the refusals, the approval, a pod deleted once and only once with the operator killed after each deletion, a pod deleted by hand, an image that cannot be pulled) is written and has not been run, on either PostgreSQL major. The operator's Role gains the verb `delete` on `pods` (a Role cannot name a pod by a pattern).
+
 ## The CA key
 
 The first server holds the key of the certificate authority of the cluster. With the escrow on (the default; `initial.caKeyEscrow`), a sealed copy goes to the servers that can become the manager leader, but only once a standby of the map group is ready; until then the status of the operator says so. With the escrow off, copy `pki/ca.key` and `pki/revoked.json` off the cluster. Without the key a cluster cannot add a server or renew a certificate, and its internal TLS stops at the first expiry.
@@ -115,4 +152,4 @@ OpenShift's restricted user numbers (the image runs as 10001), an ARM server ima
 
 ## What is tested, and what is not
 
-Offline: `helm lint`, the render tests (refusals, security context, probes, no secret in a ConfigMap, the major of every image, the quota, the network objects, the Ingress, the setup-token script) and `kubeconform` against Kubernetes 1.35 to 1.37 (`kingres/deploy/test/chart/run.sh`); for the operator, unit tests with the fake client and the CRD with its CEL rules run through the machinery of the API server. On clusters (kind, k3d; CLUSTER-TEST-RECORD.md): the formation, scaling, an Ingress controller, the pod security admission and the network policy. Not yet: an update (phase 19), storage classes other than the local provisioner, the packaging of PostgreSQL 19.
+Offline: `helm lint`, the render tests (refusals, security context, probes, no secret in a ConfigMap, the major of every image, the quota, the network objects, the Ingress, the setup-token script) and `kubeconform` against Kubernetes 1.35 to 1.37 (`kingres/deploy/test/chart/run.sh`); for the operator, unit tests with the fake client and the CRD with its CEL rules run through the machinery of the API server. On clusters (kind, k3d; CLUSTER-TEST-RECORD.md): the formation, scaling, an Ingress controller, the pod security admission and the network policy. Not yet: an update by the operator on a cluster (the image run is written and tested with fakes, and the kind test is owed: see "Upgrade by the operator"), storage classes other than the local provisioner, the packaging of PostgreSQL 19.
