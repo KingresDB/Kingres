@@ -364,9 +364,17 @@ func (o *Ops) PutPartitionPolicy(ctx context.Context, actor, db, schema, table s
 			qualified(schema, table), a.every, a.ahead, a.retention, a.action, a.columnar, nullableList(a.sortBy), a.options, a.timezone, a.runEvery, a.enabled); err != nil {
 			return policySQLError(err)
 		}
-		// A policy whose first run would leave a range with no partition is refused, and the transaction, with the policy, is rolled back.
-		if err := checkStoredPolicyNoGap(ctx, tx, schema, table, time.Now().UTC()); err != nil {
-			return err
+		// A policy that is switched on and whose first run would leave a range with no partition is refused, and the transaction, with the policy, is rolled back.
+		// A policy that is off is accepted, so that a table can be repaired with a policy in place; the check is made again when it is switched on, and the create
+		// phase of every run makes it too.
+		if a.enabled {
+			var now time.Time
+			if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+				return err
+			}
+			if err := checkStoredPolicyNoGap(ctx, tx, schema, table, now.UTC()); err != nil {
+				return err
+			}
 		}
 		// A new policy is due now; a policy that is replaced is due now too, so that the new settings act at the next tick.
 		if _, err := tx.Exec(ctx, `UPDATE kingres.timepart_policy SET next_run_at = now() WHERE schema_name = $1 AND table_name = $2`, schema, table); err != nil {
