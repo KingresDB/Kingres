@@ -22,7 +22,7 @@ func tup(id string) Tuple {
 
 func newStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "secrets"))
+	s, err := Open(filepath.Join(tempDir(t), "secrets"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestFirstWritesAtOnceNeverSeeAHalfWrittenKey(t *testing.T) {
 		t.Skip("hundreds of fresh files at once make the virus scanner of a Windows host hold files, which fails the other tests of the package; the race is the same one that TestStoreFilesAndKey runs once")
 	}
 	for round := 0; round < 10; round++ {
-		dir := filepath.Join(t.TempDir(), "secrets")
+		dir := filepath.Join(tempDir(t), "secrets")
 		if _, err := Open(dir); err != nil {
 			t.Fatal(err)
 		}
@@ -444,5 +444,58 @@ func TestFirstWritesAtOnceNeverSeeAHalfWrittenKey(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, "store.key")); err != nil || len(b) != 32 {
 			t.Fatalf("round %d: the key is %d bytes (%v)", round, len(b), err)
 		}
+	}
+}
+
+// A first writer that crashed between making the key and writing it leaves an empty key. With no sealed file beside it the key holds nothing, so the next
+// write makes it again; the reader of a key that is not there yet is not changed.
+func TestEmptyKeyWithNoSealedFileIsMadeAgain(t *testing.T) {
+	s := newStore(t)
+	p := filepath.Join(s.dir, "store.key")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stage(tup("d"), 1, NewPassword("p")); err != nil {
+		t.Fatalf("%v", err)
+	}
+	if err := s.Promote("d", 1); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(p); err != nil || len(b) != 32 {
+		t.Fatalf("the key is %d bytes (%v)", len(b), err)
+	}
+	if _, _, pw, err := s.Active("d"); err != nil || pw.Reveal() != "p" {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Beside a sealed file an empty or short key is never replaced: that would make the sealed files unreadable for good.
+func TestEmptyKeyBesideSealedFilesIsNeverRegenerated(t *testing.T) {
+	for _, content := range [][]byte{nil, []byte("short")} {
+		s := newStore(t)
+		_ = s.Stage(tup("d"), 1, NewPassword("p"))
+		_ = s.Promote("d", 1)
+		p := filepath.Join(s.dir, "store.key")
+		if err := os.WriteFile(p, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Stage(tup("e"), 1, NewPassword("q")); !errors.Is(err, ErrUnreadable) {
+			t.Fatalf("%q: %v", content, err)
+		}
+		if b, _ := os.ReadFile(p); !bytes.Equal(b, content) {
+			t.Fatalf("the key file was changed: %q", b)
+		}
+	}
+}
+
+// A short key (not empty) with no sealed file is damaged, not a crashed first write: it is not replaced silently either.
+func TestShortKeyWithNoSealedFileIsNotReplaced(t *testing.T) {
+	s := newStore(t)
+	p := filepath.Join(s.dir, "store.key")
+	if err := os.WriteFile(p, []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stage(tup("d"), 1, NewPassword("p")); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("%v", err)
 	}
 }
