@@ -313,8 +313,10 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 
 // probeLibcLocale asks the instance whether the operating system has the libc locale: CREATE COLLATION makes PostgreSQL call newlocale() on the name, and
 // it is undone at once (the collation is made in the temporary schema, in a savepoint that is rolled back). It returns the text of the refusal for a
-// locale the instance cannot use, "" when it can, and an error for anything else. Without the probe a name that the host lacks (the image has C, C.utf8
-// and POSIX, and en_US.utf8 since 0.3.1) is found only when the task runs CREATE DATABASE, after the request was accepted. The locales that the
+// locale the instance cannot use, "" when it can, and an error for anything else. The probe proves the locale on this server only (another server of the
+// cluster may lack it) and does not compare it with the requested encoding: a name that exists but does not fit the encoding (en_US.ISO-8859-1 with UTF8)
+// is still refused by CREATE DATABASE in the task. Without the probe a name that the host lacks is found only when the task runs CREATE DATABASE, after the
+// request was accepted. The locales that the
 // instance knows are listed by getDatabaseCreateOptions (GET /database-create-options).
 func probeLibcLocale(ctx context.Context, tx pgx.Tx, name string) (string, error) {
 	sp, err := tx.Begin(ctx)

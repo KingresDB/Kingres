@@ -8,6 +8,9 @@ package ops
 import (
 	"context"
 	"errors"
+	"os/exec"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -29,6 +32,16 @@ func TestIntegrationCreateDatabaseChecksTheLibcLocale(t *testing.T) {
 		if _, err := o.PrepareCreateDatabase(ctx, "app", req); err != nil {
 			t.Fatalf("locale %s: %v", ok, err)
 		}
+	}
+
+	// A locale the host has is accepted (skipped where the host lacks en_US.utf8, as a plain Ubuntu does).
+	if out, err := exec.Command("locale", "-a").Output(); err == nil && slices.Contains(strings.Fields(string(out)), "en_US.utf8") {
+		req := api.DatabaseCreateRequest{Name: "usdb", General: &api.DatabaseGeneralInput{Owner: "app", LcCollate: "en_US.UTF-8", LcCtype: "en_US.UTF-8"}}
+		if _, err := o.PrepareCreateDatabase(ctx, "app", req); err != nil {
+			t.Fatalf("en_US.UTF-8 exists on this host: %v", err)
+		}
+	} else {
+		t.Log("the host has no en_US.utf8: the positive case is skipped")
 	}
 
 	req := api.DatabaseCreateRequest{Name: "baddb", General: &api.DatabaseGeneralInput{Owner: "app", LcCollate: "xx_XX.utf8", LcCtype: "C"}}

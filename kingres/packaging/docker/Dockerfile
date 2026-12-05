@@ -118,9 +118,10 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
 RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
  && retry apt-get -o Acquire::Retries=5 update \
  && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends locales \
- && localedef --no-archive -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 \
+ && localedef --no-archive -i en_US -f UTF-8 en_US.UTF-8 \
  && apt-get purge -y locales \
  && rm -rf /var/lib/apt/lists/* \
+ && locale -a | grep -qx en_US.utf8 \
  && LC_ALL=en_US.utf8 locale charmap | grep -qx UTF-8
 
 # A fixed uid/gid so that bind-mounted volumes can be prepared on the host.
