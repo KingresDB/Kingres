@@ -17,9 +17,8 @@ import (
 )
 
 // The helpers of the cluster tests of backup and restore (phase 22, design 26). These tests need the archive helper next to kingresd
-// (KINGRES_BACKUP_HELPER, set by run-wsl-tests.sh when kingres-backup is staged) and a directory that every server of the cluster can reach and
-// that is not on the data disk (KINGRES_TEST_BACKUP_DIR, a directory of the test machine; a temporary directory when it is not set). A test that
-// does not find the helper skips with the reason, never passes.
+// (KINGRES_BACKUP_HELPER, set by run-wsl-tests.sh when kingres-backup is staged, built with the tag kingres_testhooks) and the directory KINGRES_TEST_BACKUP_BASE for the
+// repository. A test that does not find the helper skips with the reason, never passes.
 
 type bkEnv struct {
 	c      *clustertest.Cluster
@@ -54,28 +53,31 @@ func bkCluster(t *testing.T) bkEnv {
 	bkNeedHelper(t)
 	c, port, pool := foClusterWith(t, "-lease-duration", "12s", "-lease-renew", "2s", "-lease-margin", "3s")
 	leader := c.Leader()
-	dir := os.Getenv("KINGRES_TEST_BACKUP_DIR")
-	if dir == "" {
-		dir = t.TempDir()
-	} else {
-		dir = filepath.Join(dir, strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	// The service accepts a directory only below its own data directory (design 8.3, K5), and every server of this test cluster has one of its own. The test builds of
+	// kingresd and kingres-backup also accept the directory KINGRES_TEST_BACKUP_BASE (run-wsl-tests.sh sets it); the file system is the one of the data directories, so the
+	// switch-on acknowledges it (acknowledgePlainDirectory).
+	base := os.Getenv("KINGRES_TEST_BACKUP_BASE")
+	if base == "" {
+		t.Fatal("KINGRES_TEST_BACKUP_BASE is not set (run-wsl-tests.sh sets it)")
 	}
+	dir := filepath.Join(base, strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	st, repo := leader.DoThroughRestart("POST", "/backup/repositories", map[string]any{"name": "bk", "kind": "directory", "directory": dir, "acknowledgePlainDirectory": true}, nil)
 	if st != 201 {
 		t.Fatalf("creating the repository: %d %v", st, repo)
 	}
 	e := bkEnv{c: c, leader: leader, port: port, pool: pool, repo: bkN(repo["id"]), dir: dir}
-	bkWaitTask(t, leader, bkProbe(t, leader, e.repo), 5*time.Minute)
 	st, body := leader.DoThroughRestart("POST", "/backup/enable", map[string]any{"repositoryId": e.repo, "acknowledgeReload": true,
 		"restorePointSchedule": map[string]any{"mode": "aroundBackupsOnly"}}, nil)
 	if st != 202 {
 		t.Fatalf("switching backup on: %d %v", st, body)
 	}
 	bkWaitTask(t, leader, clustertest.TaskID(body), 10*time.Minute)
+	// A repository is probed only while the feature is on (409 backup_disabled before, as the contract says).
+	bkWaitTask(t, leader, bkProbe(t, leader, e.repo), 5*time.Minute)
 	// The one restart that archive_mode needs, offered by the restart card and taken by the administrator.
 	st, body = leader.DoThroughRestart("POST", "/config/restarts", map[string]any{"acknowledgeDowntime": true}, nil)
 	if st != 202 && st != 200 {
