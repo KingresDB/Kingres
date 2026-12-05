@@ -122,6 +122,7 @@ export const keys = {
   failover: ['failover'] as const,
   failoverReport: (id: number) => ['failoverReport', id] as const,
   tasks: ['tasks'] as const,
+  backup: ['backup'] as const,
   task: (id: number) => ['task', id] as const,
   roles: ['roles'] as const,
   clusterRoles: ['clusterRoles'] as const,
@@ -993,6 +994,80 @@ export const usePreloadLibraries = () =>
     queryFn: endpoints.getPreloadLibraries,
     refetchInterval: every(POLL.normal),
   })
+
+// --- backup and restore of phase 22 (0.42.0, placeholder revision). While the feature is off every one of these but the overview and the settings answers 409
+// backup_disabled, so the tabs read the overview first and ask for nothing else until it says `enabled`.
+
+/** The overview: while the feature is off it is `{enabled: false, paused: false}` and nothing else. */
+export const useBackupOverview = () =>
+  useQuery({
+    queryKey: [...keys.backup, 'overview'],
+    queryFn: endpoints.getBackupOverview,
+    refetchInterval: every(POLL.normal),
+  })
+
+export const useBackupSettings = () =>
+  useQuery({
+    queryKey: [...keys.backup, 'settings'],
+    queryFn: endpoints.getBackupSettings,
+    refetchInterval: every(POLL.slow),
+  })
+
+export const useBackupRepositories = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'repositories'],
+    (cursor) => endpoints.listBackupRepositories({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useBackupArchive = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: [...keys.backup, 'archive'],
+    queryFn: endpoints.getBackupArchive,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+export const useBackupList = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'backups'],
+    (cursor) => endpoints.listBackups({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useBackupSchedules = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'schedules'],
+    (cursor) => endpoints.listBackupSchedules({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useRestorePoints = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'points'],
+    (cursor) => endpoints.listRestorePoints({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useRestores = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'restores'],
+    (cursor) => endpoints.listRestores({ limit: 20, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useBackupRuns = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'runs'],
+    (cursor) => endpoints.listBackupRuns({ limit: 20, cursor }),
+    POLL.normal,
+    enabled,
+  )
 
 // --- upgrade of the cluster from the console (0.39.0, phase 19) ---------------------------------
 

@@ -51,7 +51,7 @@ var actsInDatabase = map[string]bool{
 var layoutSet = map[string]bool{
 	"rebalance": true, "server.add": true, "server.remove": true, "server.leave": true, "schema.distribute": true, "schema.move": true, "schema.undistribute": true,
 	"bucket.split": true, "table.distribute": true, "table.undistribute": true, "table.alter": true, "table.partition": true, "database.import": true,
-	"cluster.upgrade": true, "wal.move": true, "backup.run": true, "backup.verify": true, "backup.restore.cluster": true, "backup.restore.instance": true,
+	"cluster.upgrade": true, "wal.move": true, "backup.run": true, "backup.verify": true, "backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true,
 }
 
 // ActsInDatabase says whether a task of the kind acts in a database (D(db)).

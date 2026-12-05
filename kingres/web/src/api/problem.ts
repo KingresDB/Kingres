@@ -492,6 +492,142 @@ const entries: Record<ProblemCode, Entry> = {
       'This database uses a feature that the extension cannot live next to, or the feature is locked by an extension that is on.',
     withDetail: true,
   },
+  backup_disabled: {
+    tone: 'warning',
+    heading: 'Backup is switched off',
+    message:
+      'Backup and restore is not switched on for this cluster, so this operation is not available.',
+  },
+  backup_setting_conflict: {
+    tone: 'danger',
+    heading: 'The stored backup settings are not valid',
+    message:
+      'The stored settings of backup and restore no longer pass their checks. Change them to valid values.',
+    withDetail: true,
+  },
+  repository_belongs_to_another_cluster: {
+    tone: 'danger',
+    heading: 'The repository belongs to another cluster',
+    message:
+      'The identity file of this repository names another cluster. Use an empty directory, or the directory of this cluster.',
+  },
+  repository_unreachable: {
+    tone: 'danger',
+    heading: 'The repository cannot be reached',
+    message: 'A server could not use the repository. Probe it to see which step failed.',
+    withDetail: true,
+  },
+  repository_on_data_disk: {
+    tone: 'warning',
+    heading: 'The repository is on the disk of the instances',
+    message:
+      'A copy beside the original is no protection against the loss of the disk or of the server. Confirm that the directory is a plain directory, or use a mounted disk or share.',
+  },
+  older_generation: {
+    tone: 'warning',
+    heading: 'A server holds newer keys',
+    message:
+      'A server of the cluster already holds the keys of this repository at a later generation. Read the repository again and set the keys once more.',
+  },
+  credentials_missing: {
+    tone: 'warning',
+    heading: 'A server holds no keys of the repository',
+    message:
+      'A server cannot reach the repository until it holds its keys. Set the keys again: the task sends them to every server.',
+    withDetail: true,
+  },
+  key_check_failed: {
+    tone: 'danger',
+    heading: 'The key does not open the repository',
+    message:
+      'The key that was typed does not open the key canary or an object of the archive. Compare it with the recovery sheet, character by character, and check that the sheet is the one of this repository.',
+  },
+  key_sheet_unchecked: {
+    tone: 'warning',
+    heading: 'The recovery sheet was never checked',
+    message:
+      'After the loss of the cluster the printed sheet is the only copy of the key of an encrypted repository. Check it against the key as printed (Backup, Repositories, Check the key sheet), then switch backup on.',
+  },
+  repository_full: {
+    tone: 'warning',
+    heading: 'The repository is full',
+    message:
+      'The repository has less free room than the setting repository.fullPercentFree, so no new backup starts. The archive of the WAL is not refused. Make room (expire old backups, or free the disk), then start the backup again.',
+  },
+  engine_major_mismatch: {
+    tone: 'danger',
+    heading: 'The backup is of another PostgreSQL major',
+    message:
+      'A backup is restored by the PostgreSQL major that made it, and there is no move between majors. Choose a backup that the major of this cluster made, or restore it on a cluster of the major that made it.',
+  },
+  schedule_interval_too_short: {
+    tone: 'warning',
+    heading: 'The schedule runs too often',
+    message:
+      'A restore point may be taken every 5 minutes at the most and a backup or an expiry every 15 minutes. Choose a longer interval.',
+    withDetail: true,
+  },
+  wal_device_choice_required: {
+    tone: 'warning',
+    heading: 'A choice is needed for the shared WAL device',
+    message:
+      'The WAL of a server is on the shared WAL device, which a repository outage can fill. Choose an automatic exit level or acknowledge the risk for each server named.',
+    withDetail: true,
+  },
+  wal_device_too_small: {
+    tone: 'danger',
+    heading: 'The shared WAL device is too small',
+    message:
+      'The WAL device of a server has not the room for the WAL of its instances plus the archive backlog that backup allows (the setting archive.walAllowanceSegments for each instance). The text gives the sizes. Make the device larger, or lower the allowance.',
+    withDetail: true,
+  },
+  target_not_allowed: {
+    tone: 'warning',
+    heading: 'The restore cannot go to that target',
+    message:
+      'A cluster is restored to a restore point, an instance to the end of its archive, and a table or a database to a restore point (or to a time when the cluster has one group). Choose a target the plan allows.',
+    withDetail: true,
+  },
+  archive_gap: {
+    tone: 'danger',
+    heading: 'The archive has a gap',
+    message:
+      'A segment of the WAL that the restore needs is not in the repository. The text names it. A restore to this point is not possible; choose an earlier point or another backup.',
+    withDetail: true,
+  },
+  plan_stale: {
+    tone: 'warning',
+    heading: 'The plan is stale',
+    message:
+      'A backup, a restore point or the topology changed since the plan was made. Plan the restore again and read the new plan.',
+    withDetail: true,
+  },
+  restore_in_progress: {
+    tone: 'warning',
+    heading: 'A restore is under way',
+    message: 'One restore runs at a time. Wait for it to end, or look at it under Restore.',
+    withDetail: true,
+  },
+  new_name_exists: {
+    tone: 'warning',
+    heading: 'The new name is taken',
+    message: 'A restore never overwrites an object. Choose a name that does not exist.',
+    withDetail: true,
+  },
+  scratch_no_room: {
+    tone: 'danger',
+    heading: 'There is no room for the scratch restore',
+    message:
+      'The server has not the disk that the restore needs and the reserve. The text gives the sizes. Free space or restore a smaller object.',
+    withDetail: true,
+  },
+  restore_promoted: {
+    tone: 'danger',
+    heading: 'The restored instance was promoted',
+    message:
+      'The restored instance of the group is already the primary, so the old data is an alternate history and cannot be put back by a rollback. A way back is a new restore.',
+    withDetail: true,
+  },
   warmup_disabled: {
     tone: 'warning',
     heading: 'Warm-up is switched off',
@@ -804,8 +940,9 @@ const entries: Record<ProblemCode, Entry> = {
   },
   topology_changed: {
     tone: 'warning',
-    heading: 'The topology changed since the snapshot',
-    message: 'The number of groups or their servers is not what it was.',
+    heading: 'The servers are not the ones of the snapshot or the restore point',
+    message:
+      'The number of groups or their servers is not what it was, or a group of the restore point has no server now. The text names the group.',
     withDetail: true,
   },
   settings_changed: {

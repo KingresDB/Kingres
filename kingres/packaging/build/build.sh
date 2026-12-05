@@ -403,6 +403,11 @@ go_build "${cp_dir}" "${bin}/kingresd" ./cmd/kingresd
 # The lease watchdog stops the instance when kingresd hangs or dies and the
 # lease of the group runs out; kingresd looks for it next to itself.
 go_build "${cp_dir}" "${bin}/kingres-watchdog" ./cmd/kingres-watchdog
+# The archive helper of backup and restore (phase 22): PostgreSQL runs it as archive_command and restore_command, and
+# kingresd names it by this path in the managed settings (/opt/kingres/bin/kingres-backup). Like the watchdog it has no
+# network code of its own and reads only the files that kingresd writes.
+log "building kingres-backup ${version}"
+go_build "${cp_dir}" "${bin}/kingres-backup" ./cmd/kingres-backup
 # The command-line client of the REST API (a static binary like kingresd; the package links it
 # into /usr/bin as kingres-cli).
 log "building kingres-cli ${version}"
@@ -495,7 +500,9 @@ done
 
 # ----------------------------------------------------------- verification
 log "checking the staged tree"
-for f in postgres initdb pg_ctl psql pg_dump pg_basebackup pg_isready kingresd; do
+# pg_combinebackup, pg_verifybackup and pg_waldump are what backup, verification and restore run (phase 22, design 24a); the
+# meson install stages them with the other programs, and the build fails here if a PostgreSQL major ever stops doing so.
+for f in postgres initdb pg_ctl psql pg_dump pg_basebackup pg_combinebackup pg_verifybackup pg_waldump pg_isready kingresd kingres-backup; do
     [ -x "${bin}/${f}" ] || die "missing staged program ${bin}/${f}"
 done
 ext_share="${stage}${prefix}/share/postgresql/extension"

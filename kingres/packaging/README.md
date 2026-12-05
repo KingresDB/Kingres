@@ -119,7 +119,8 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   makes carries the extension; `flow_check_extensions` checks the preload, that the
   view answers in `postgres`, and a plpgsql function.
 - `kingresd`: one static Go binary with the web panel embedded, and
-  `kingres-watchdog`, the lease watchdog next to it.
+  `kingres-watchdog`, the lease watchdog next to it, and `kingres-backup`, the archive and restore
+  helper of backup and restore (phase 22), in the same directory (`/opt/kingres/bin`).
 - `kingres-upgrade-helper` (phase 19): the root-owned helper that installs a signed set of packages for the console upgrade. Built by `kingres/verifier/scripts/build-helper.sh` (the reproducible flags of the verifier; `-X main.packageManager=dpkg` for the Debian package, `rpm` for the RPM, chosen by `build.sh` from `KINGRES_SKIP_SHLIBDEPS`), shipped with `kingres-upgrade.socket` and `kingres-upgrade@.service` (`packaging/deb/`, the RPM takes the same files). The image does not carry it (`KINGRES_NO_UPGRADE_HELPER=1` in the Dockerfile).
 - `kingres-verify`: the standalone ledger verifier, when `kingres/verifier/go.mod`
   exists in the source tree (the build has a marked hook and skips it

@@ -30,8 +30,9 @@ describe('labels', () => {
     // 0.39.0 added upgradeAvailable, upgradeStopped, releaseKeyPending, upgradeHelperMissing and clusterMixed: 55.
     // 0.40.0 added eight of phase 16: 63.
     // 0.41.0 added warmTableBelowTarget, warmBudgetExceeded, warmupFailing, walMoveIncomplete and walDirectoryUnrecognised: 68.
-    // 0.43.0 (phase 23) added six: 74.
-    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(74)
+    // 0.43.0 (phase 23) added six: 74 without phase 22; with its 18 of 0.42.0 the table holds 92 (the placeholders of both phases are in the tree).
+    // 0.42.0 added archiveBehind, archiveBehindCritical, archiveFailing, archiveWalDiskLow, archiveStuck, summarizerBehind, summarizerBehindCritical, summarizerOnStandby, summarizerStopped, archiveAbandoned and backupRestartPending: 61; restorePointFailing: 62; keySheetUnchecked: 63; backupOverdue, repositoryFull, restoreNeedsAttention, restoreRunning and noVerifiedBackup: 86 (0.42.0 on the 68 of 0.41.0).
+    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(92)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
     // and ledger.upgrade: 31.
@@ -41,8 +42,9 @@ describe('labels', () => {
     // 0.38.0 added cluster.upgrade and upgrade.fetch: 53.
     // 0.40.0 added the three ldapSecret kinds: 56.
     // 0.41.0 added memory.run, memory.apply, warmup.install and wal.move: 60.
-    // 0.43.0 (phase 23) added database.reopen, database.clone and the three database and three table snapshot kinds: 68.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(68)
+    // 0.43.0 (phase 23) added database.reopen, database.clone and the three database and three table snapshot kinds: 68 without phase 22; with the 15 of 0.42.0 the table holds 83.
+    // 0.42.0 added backup.run, backup.expire, backup.repository.probe, backup.verify, backup.restorepoint, backup.catalog.rebuild, backup.enable and backup.disable: 59; backup.restore.table and backup.restore.database: 61; backup.restore.instance, backup.restore.cluster, backup.restore.rollback and backup.restore.cleanup: 65; backup.repository.credentials: 66 (on the 60 of 0.41.0): 75.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(83)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

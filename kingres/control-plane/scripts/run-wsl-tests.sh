@@ -174,6 +174,7 @@ export KINGRES_PG_BIN="$INSTALL/bin"
 export KINGRESD_BIN="$BIN/kingresd"
 export KINGRES_VERIFY_BIN="$BIN/kingres-verify"
 [ -x "$BIN/kingres-watchdog" ] && export KINGRES_WATCHDOG_BIN="$BIN/kingres-watchdog"
+[ -x "$BIN/kingres-backup" ] && export KINGRES_BACKUP_HELPER="$BIN/kingres-backup"
 # The helper of the upgrade as a test binary (kingres/verifier/cmd/kingres-upgrade-helper-teststub), for the cluster tests of phase 19.
 [ -x "$BIN/kingres-upgrade-helper-teststub" ] && export KINGRES_UPGRADE_STUB="$BIN/kingres-upgrade-helper-teststub"
 [ -x "$BIN/kingres-release-tool" ] && export KINGRES_RELEASE_TOOL="$BIN/kingres-release-tool"

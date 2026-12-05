@@ -34,6 +34,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
@@ -73,6 +74,11 @@ type Manager struct {
 	// LedgerRetire ends the publication of the ledger chains of the groups that a server runs, before the server is removed: a final read, the
 	// chain-retired events and one aggregate leaf in which the members are retired (nil: the ledger is not published).
 	LedgerRetire func(ctx context.Context, server string) error
+	// BackupJoin gives a server that joins the settings of the backup of the cluster before its first instance is made, and refuses the join for a server that cannot take
+	// them (nil: backup is not wired). It returns an error that carries the code server_requirement_missing for a refusal.
+	BackupJoin func(ctx context.Context, server string) error
+	// WalAllowance reads the WAL allowance of other features per instance (backup, live transfer), sent to the new server so that the size check of its WAL root counts it; nil: none.
+	WalAllowance func(ctx context.Context) walcheck.AllowanceFunc
 	// Standbys removes the standbys that go with a server that is removed or leaves
 	// (nil: none are managed).
 	Standbys interface {
@@ -655,8 +661,13 @@ func (m *Manager) stepAddPrepare(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return fmt.Errorf("reading the preload libraries of the cluster: %w", err)
 	}
+	if m.BackupJoin != nil {
+		if err := m.BackupJoin(ctx, in.ServerID); err != nil {
+			return err
+		}
+	}
 	if err := m.do(ctx, in.ServerID, "POST", "/instance/create", wire.CreateInstanceRequest{ClusterName: name, MemoryMegabytes: in.MemoryMB, MemoryProfile: in.MemoryProfile, MemoryCustom: in.MemoryCustom,
-		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra, WalDirectory: in.WalDirectory, ClusterID: clusterID}, nil); err != nil {
+		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra, WalDirectory: in.WalDirectory, ClusterID: clusterID, WalAllowanceBytes: m.walAllowanceBytes(ctx, in.WalDirectory)}, nil); err != nil {
 		return fmt.Errorf("creating the instance on the new server: %w", err)
 	}
 	return m.do(ctx, in.ServerID, "POST", "/peers", wire.PeersRequest{Peers: infos}, nil)
@@ -962,4 +973,15 @@ func (m *Manager) ensurePeer(in addInput) {
 	}
 	m.log().Warn("the address of a server that is being added was missing from the directory; recorded again", "server", in.ServerID)
 	_ = m.Peers.Put(peers.Peer{ServerID: in.ServerID, InternalAddr: in.InternalAddress})
+}
+
+// walAllowanceBytes is the allowance of other features for the one instance that the join creates; zero when the server keeps no WAL below the root.
+func (m *Manager) walAllowanceBytes(ctx context.Context, walDirectory string) int64 {
+	if walDirectory == "" || m.WalAllowance == nil {
+		return 0
+	}
+	if f := m.WalAllowance(ctx); f != nil {
+		return f(0)
+	}
+	return 0
 }

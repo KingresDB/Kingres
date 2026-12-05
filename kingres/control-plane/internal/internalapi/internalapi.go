@@ -239,6 +239,31 @@ var Calls = map[string]Policy{
 	"POST /ledger/read":            LeaderOnly,
 	"POST /ledger/publication/get": ToLeader,
 
+	// The backup tasks (internal-api.md, "Backup and restore"): the leader asks the server that runs a primary to probe a repository, to back it up and to say how the
+	// backup goes.
+	"POST /backup/probe":              LeaderOnly,
+	"POST /backup/instance/run":       LeaderOnly,
+	"POST /backup/instance/status":    LeaderOnly,
+	"POST /backup/control/run":        LeaderOnly,
+	"POST /backup/instance/switchwal": LeaderOnly,
+	// The switch-on and the switch-off of the feature: the leader asks every server to check what it needs, to stage the archive on its instances or to switch it off.
+	"POST /backup/instance/enable-check": LeaderOnly,
+	"POST /backup/instance/enable":       LeaderOnly,
+	"POST /backup/instance/disable":      LeaderOnly,
+	// The restore of an instance: the marker and the mirror of the journal, and the steps that act on the instances of a group. Both carry the fence header of the task run.
+	"POST /backup/restore/fence":    LeaderOnly,
+	"POST /backup/restore/instance": LeaderOnly,
+	// The file of the archive of the cluster for a server that joins after the switch-on (internal-api.md).
+	"POST /backup/state/put": LeaderOnly,
+	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
+	// The restore of a cluster: the sequences of a primary, and the exit of a kingresd (step 10). Both carry the fence header of the task run.
+	"POST /backup/restore/sequences":      LeaderOnly,
+	"POST /backup/restore/exit":           LeaderOnly,
+	"POST /backup/credentials/put":        LeaderOnly,
+	"POST /backup/credentials/generation": LeaderOnly,
+	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
+	"POST /backup/report": ToLeader,
+
 	"POST /config/state":   LeaderOnly,
 	"POST /config/apply":   LeaderOnly,
 	"POST /config/check":   LeaderOnly,
@@ -278,6 +303,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
+	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/control/run": true, "POST /backup/instance/switchwal": true, "POST /backup/report": true, "POST /backup/instance/enable-check": true, "POST /backup/instance/enable": true, "POST /backup/instance/disable": true, "POST /backup/restore/fence": true, "POST /backup/restore/instance": true, "POST /backup/state/put": true, "POST /backup/credentials/put": true, "POST /backup/credentials/generation": true, "POST /backup/restore/sequences": true, "POST /backup/restore/exit": true,
 	"POST /upgrade/verify": true, "GET /upgrade/status": true, "POST /upgrade/install": true, "POST /upgrade/keys": true, "POST /upgrade/clean": true,
 }
 
@@ -288,6 +314,8 @@ var fenceRequired = map[string]bool{"POST /failover/demote": true, "POST /failov
 	// is not a live run of the task cannot make them. The undo calls (unquiesce, resume) are not fenced: the repair of a switchover that a task left
 	// behind has no run to show.
 	"POST /failover/quiesce": true, "POST /failover/mark": true, "POST /failover/verify": true,
+	// The marker and the steps of a restore stop, swap and promote an instance: only a live run of the restore task may make them.
+	"POST /backup/restore/fence": true, "POST /backup/restore/instance": true, "POST /backup/restore/sequences": true, "POST /backup/restore/exit": true,
 	// The freeze blocks every commit of a group that has a dead synchronous standby: a leader whose run was superseded must not set it (phase 5 review L5).
 	// Every caller is a step of a task run; the lifting of a freeze is an undo call and stays unfenced.
 	"POST /failover/freeze": true,

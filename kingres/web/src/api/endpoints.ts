@@ -1583,4 +1583,154 @@ export const endpoints = {
     databaseName?: string
     groupBy?: 'server' | 'database'
   }) => j(api.GET('/metrics/query', { params: { query: q } })),
+  // --- backup and restore of phase 22 (0.42.0, placeholder revision)
+  getBackupOverview: () => j(api.GET('/backup')),
+  getBackupSettings: () => j(api.GET('/backup/settings')),
+  updateBackupSettings: (body: S['BackupSettings'] | Record<string, unknown>) =>
+    j(api.PATCH('/backup/settings', { body: body as never })),
+  listBackupRepositories: (q: Page = {}) =>
+    j(api.GET('/backup/repositories', { params: { query: q } })),
+  createBackupRepository: (body: S['BackupRepositoryCreateRequest']) =>
+    j(api.POST('/backup/repositories', { body })),
+  /** 202 + task `backup.repository.credentials`: write-only keys, sealed on the server and sent to every server; nothing of them comes back. */
+  setBackupRepositoryCredentials: async (
+    repositoryId: number,
+    body: S['BackupCredentialsRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.PUT('/backup/repositories/{repositoryId}/credentials', {
+        params: { path: { repositoryId } },
+        body,
+      }),
+    )) as Task,
+  /** The key as written on the recovery sheet opens the canary and one object of the archive (200), or is 422 `key_check_failed`. */
+  checkBackupKey: (repositoryId: number, key: string) =>
+    j(
+      api.POST('/backup/repositories/{repositoryId}/check-key', {
+        params: { path: { repositoryId } },
+        body: { key },
+      }),
+    ),
+  /** The retention policy of a repository: the five numbers it owns and the two cluster settings that are shown beside them (contract 0.42.0). */
+  getBackupRetention: (repositoryId: number): Promise<S['BackupRetention']> =>
+    j(
+      api.GET('/backup/repositories/{repositoryId}/retention', {
+        params: { path: { repositoryId } },
+      }),
+    ) as Promise<S['BackupRetention']>,
+  /** Replaces the five numbers (all of them); nothing is deleted until the next expiry. */
+  setBackupRetention: (
+    repositoryId: number,
+    body: S['BackupRetentionRequest'],
+  ): Promise<S['BackupRetention']> =>
+    j(
+      api.PUT('/backup/repositories/{repositoryId}/retention', {
+        params: { path: { repositoryId } },
+        body,
+      }),
+    ) as Promise<S['BackupRetention']>,
+  /** The overrides that one server has of the backup settings and the values it runs with (contract 0.42.0). */
+  getServerBackupSettings: (serverId: string): Promise<S['BackupServerSettings']> =>
+    j(
+      api.GET('/backup/servers/{serverId}/settings', { params: { path: { serverId } } }),
+    ) as Promise<S['BackupServerSettings']>,
+  /** A number sets a value for the server, null removes it; a name that is left out stays. */
+  setServerBackupSettings: (
+    serverId: string,
+    body: S['BackupServerSettingsRequest'],
+  ): Promise<S['BackupServerSettings']> =>
+    j(
+      api.PUT('/backup/servers/{serverId}/settings', { params: { path: { serverId } }, body }),
+    ) as Promise<S['BackupServerSettings']>,
+  /** 202 + task `backup.repository.probe`. */
+  probeBackupRepository: async (repositoryId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/probe', { params: { path: { repositoryId } } }),
+    )) as Task,
+  /** The plan of the retention policy (200); a real expiry is `expireBackups`. */
+  expireBackupsDryRun: async (repositoryId: number): Promise<S['BackupExpirePlan']> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/expire', {
+        params: { path: { repositoryId }, query: { dryRun: true } },
+      }),
+    )) as S['BackupExpirePlan'],
+  /** 202 + task `backup.expire`. */
+  expireBackups: async (repositoryId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/expire', {
+        params: { path: { repositoryId } },
+      }),
+    )) as Task,
+  getBackupArchive: () => j(api.GET('/backup/archive')),
+  listBackups: (
+    q: Page & { lineageId?: number; kind?: S['BackupKind']; state?: S['BackupState'] } = {},
+  ) => j(api.GET('/backup/backups', { params: { query: q } })),
+  /** 202 + task `backup.enable`: stages the archive on every server; the restart it needs is offered, not taken. */
+  enableBackup: async (body: S['BackupEnableRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/enable', { body }))) as Task,
+  /** 202 + task `backup.disable`. */
+  disableBackup: async (body: S['BackupDisableRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/disable', { body }))) as Task,
+  /** 202 + task `backup.run`. */
+  startBackupRun: async (body: S['BackupRunRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/runs', { body }))) as Task,
+  listBackupRuns: (q: Page = {}) => j(api.GET('/backup/runs', { params: { query: q } })),
+  /** 202 + task `backup.verify`. */
+  verifyBackup: async (backupId: number, level: S['BackupVerifyRequest']['level']): Promise<Task> =>
+    (await j(
+      api.POST('/backup/backups/{backupId}/verify', {
+        params: { path: { backupId } },
+        body: { level },
+      }),
+    )) as Task,
+  listBackupSchedules: (q: Page = {}) => j(api.GET('/backup/schedules', { params: { query: q } })),
+  createBackupSchedule: (body: S['BackupScheduleRequest']) =>
+    j(api.POST('/backup/schedules', { body })),
+  updateBackupSchedule: (scheduleId: number, body: S['BackupScheduleRequest']) =>
+    j(api.PUT('/backup/schedules/{scheduleId}', { params: { path: { scheduleId } }, body })),
+  deleteBackupSchedule: (scheduleId: number) =>
+    j(api.DELETE('/backup/schedules/{scheduleId}', { params: { path: { scheduleId } } })),
+  listRestorePoints: (q: Page = {}) =>
+    j(api.GET('/backup/restore-points', { params: { query: q } })),
+  /** 202 + task `backup.restorepoint`. */
+  createRestorePoint: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/backup/restore-points', { body }))) as Task,
+  /** A read: the plan of a restore, with its digest. */
+  planRestore: (body: S['BackupRestoreRequest']) => j(api.POST('/backup/restores/plan', { body })),
+  /** 202 + task `backup.restore.table` or `backup.restore.database`. */
+  startRestore: async (body: S['BackupRestoreStartRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/restores', { body }))) as Task,
+  listRestores: (q: Page = {}) => j(api.GET('/backup/restores', { params: { query: q } })),
+  /** 202 + the paused task of the restore, resumed. */
+  resumeRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/resume', { params: { path: { restoreId } } }),
+    )) as Task,
+  /** 202 + task `backup.restore.rollback`: the old data directories come back (valid until the restored instance was promoted). */
+  rollbackRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/rollback', {
+        params: { path: { restoreId } },
+        body: { confirm: 'rollback' },
+      }),
+    )) as Task,
+  /** 202 + the task of the restore, continued on the server that answers. */
+  takeOverRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/takeover', {
+        params: { path: { restoreId } },
+        body: { confirm: 'takeover' },
+      }),
+    )) as Task,
+  /** 202 + task `backup.restore.cleanup`: the old data directories of a finished restore are removed. */
+  cleanupRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/cleanup', {
+        params: { path: { restoreId } },
+        body: { confirm: 'cleanup' },
+      }),
+    )) as Task,
+  /** 202 + task `backup.catalog.rebuild`. */
+  rebuildBackupCatalog: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/backup/catalog/rebuild', { body }))) as Task,
 } as const

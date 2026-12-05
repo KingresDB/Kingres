@@ -22,6 +22,7 @@ func TestEveryWriterOfTheSettingsHoldsTheSettingsLock(t *testing.T) {
 	allowed := map[string]string{
 		"manager.go|Manager|Init":               "creates the instance: nothing else knows it yet",
 		"standby.go|Manager|InitStandby":        "creates the instance: nothing else knows it yet",
+		"adopt.go|Manager|Adopt":                "makes the instance again in a directory that is gone (a restore): nothing else knows it yet",
 		"trust.go|Manager|saveSettings":         "the primitive itself",
 		"manager.go|Manager|writeManagedLocked": "its callers hold the lock; the guard checks each of them",
 	}

@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package clustertest_test
+
+import (
+	"context"
+	"crypto/x509"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+)
+
+// The helpers of the cluster tests of backup and restore (phase 22, design 26). These tests need the archive helper next to kingresd
+// (KINGRES_BACKUP_HELPER, set by run-wsl-tests.sh when kingres-backup is staged) and a directory that every server of the cluster can reach and
+// that is not on the data disk (KINGRES_TEST_BACKUP_DIR, a directory of the test machine; a temporary directory when it is not set). A test that
+// does not find the helper skips with the reason, never passes.
+
+type bkEnv struct {
+	c      *clustertest.Cluster
+	leader *clustertest.Node
+	port   int
+	pool   *x509.CertPool
+	repo   int64
+	dir    string
+}
+
+// bkN reads a JSON number.
+func bkN(v any) int64 {
+	f, _ := v.(float64)
+	return int64(f)
+}
+
+func bkNeedHelper(t *testing.T) {
+	t.Helper()
+	h := os.Getenv("KINGRES_BACKUP_HELPER")
+	if h == "" {
+		t.Skip("KINGRES_BACKUP_HELPER is not set: kingres-backup is not staged next to kingresd")
+	}
+	if _, err := os.Stat(h); err != nil {
+		t.Skipf("the archive helper %s is not there: %v", h, err)
+	}
+}
+
+// bkCluster forms the three-server cluster of the failover tests (database fo with the distributed table items), makes a directory repository, switches
+// backup on, takes the one restart and waits until the archive of every group has a first segment.
+func bkCluster(t *testing.T) bkEnv {
+	t.Helper()
+	bkNeedHelper(t)
+	c, port, pool := foClusterWith(t, "-lease-duration", "12s", "-lease-renew", "2s", "-lease-margin", "3s")
+	leader := c.Leader()
+	dir := os.Getenv("KINGRES_TEST_BACKUP_DIR")
+	if dir == "" {
+		dir = t.TempDir()
+	} else {
+		dir = filepath.Join(dir, strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	st, repo := leader.DoThroughRestart("POST", "/backup/repositories", map[string]any{"name": "bk", "kind": "directory", "directory": dir, "acknowledgePlainDirectory": true}, nil)
+	if st != 201 {
+		t.Fatalf("creating the repository: %d %v", st, repo)
+	}
+	e := bkEnv{c: c, leader: leader, port: port, pool: pool, repo: bkN(repo["id"]), dir: dir}
+	bkWaitTask(t, leader, bkProbe(t, leader, e.repo), 5*time.Minute)
+	st, body := leader.DoThroughRestart("POST", "/backup/enable", map[string]any{"repositoryId": e.repo, "acknowledgeReload": true,
+		"restorePointSchedule": map[string]any{"mode": "aroundBackupsOnly"}}, nil)
+	if st != 202 {
+		t.Fatalf("switching backup on: %d %v", st, body)
+	}
+	bkWaitTask(t, leader, clustertest.TaskID(body), 10*time.Minute)
+	// The one restart that archive_mode needs, offered by the restart card and taken by the administrator.
+	st, body = leader.DoThroughRestart("POST", "/config/restarts", map[string]any{"acknowledgeDowntime": true}, nil)
+	if st != 202 && st != 200 {
+		t.Fatalf("the restart of the instances: %d %v", st, body)
+	}
+	if st == 202 {
+		bkWaitTask(t, leader, clustertest.TaskID(body), 15*time.Minute)
+	}
+	until(t, 5*time.Minute, "the archive of every group to have a segment", func() bool {
+		st, a := leader.Do("GET", "/backup/archive", nil, nil)
+		if st != 200 {
+			return false
+		}
+		ls, _ := a["lineages"].([]any)
+		if len(ls) < len(c.Nodes) {
+			return false
+		}
+		for _, l := range ls {
+			if m, _ := l.(map[string]any); m["lastArchived"] == nil || m["lastArchived"] == "" {
+				return false
+			}
+		}
+		return true
+	})
+	return e
+}
+
+func bkProbe(t *testing.T, n *clustertest.Node, repo int64) any {
+	t.Helper()
+	st, body := n.DoThroughRestart("POST", fmt.Sprintf("/backup/repositories/%d/probe", repo), nil, nil)
+	if st != 202 {
+		t.Fatalf("the probe of the repository: %d %v", st, body)
+	}
+	return clustertest.TaskID(body)
+}
+
+// bkWaitTask waits for a task to be done and fails with its error when it ends otherwise.
+func bkWaitTask(t *testing.T, n *clustertest.Node, id any, d time.Duration) map[string]any {
+	t.Helper()
+	return n.WaitTaskDone(id, d)
+}
+
+// bkTask reads a task.
+func bkTask(n *clustertest.Node, id any) map[string]any {
+	_, b := n.Do("GET", fmt.Sprintf("/tasks/%v", id), nil, nil)
+	return b
+}
+
+// bkWaitState waits until the task is in one of the states.
+func bkWaitState(t *testing.T, n *clustertest.Node, id any, d time.Duration, states ...string) map[string]any {
+	t.Helper()
+	var last map[string]any
+	until(t, d, fmt.Sprintf("task %v to be %v", id, states), func() bool {
+		last = bkTask(n, id)
+		s, _ := last["state"].(string)
+		for _, w := range states {
+			if s == w {
+				return true
+			}
+		}
+		return false
+	})
+	return last
+}
+
+// bkStep says the state of the step of a task whose name starts with the prefix ("" when there is none).
+func bkStep(task map[string]any, prefix string) string {
+	steps, _ := task["steps"].([]any)
+	for _, s := range steps {
+		m, _ := s.(map[string]any)
+		if name, _ := m["name"].(string); strings.HasPrefix(name, prefix) {
+			st, _ := m["state"].(string)
+			return st
+		}
+	}
+	return ""
+}
+
+// bkRun starts a backup run of the kind and waits for it; it returns the label of the newest backup.
+func bkRun(t *testing.T, e bkEnv, kind string) string {
+	t.Helper()
+	st, body := e.leader.DoThroughRestart("POST", "/backup/runs", map[string]any{"kind": kind, "repositoryId": e.repo}, nil)
+	if st != 202 {
+		t.Fatalf("the %s backup: %d %v", kind, st, body)
+	}
+	bkWaitTask(t, e.leader, clustertest.TaskID(body), 20*time.Minute)
+	bs := bkBackups(t, e.leader)
+	if len(bs) == 0 {
+		t.Fatal("no backup is listed after the run")
+	}
+	label, _ := bs[0]["label"].(string)
+	return label
+}
+
+// bkBackups lists the backups, the newest first as the API gives them.
+func bkBackups(t *testing.T, n *clustertest.Node) []map[string]any {
+	t.Helper()
+	b := n.Expect(200, "GET", "/backup/backups", nil)
+	return bkItems(b)
+}
+
+func bkItems(b map[string]any) []map[string]any {
+	var out []map[string]any
+	items, _ := b["items"].([]any)
+	for _, i := range items {
+		if m, ok := i.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// bkPoint takes a restore point and returns its id and name.
+func bkPoint(t *testing.T, e bkEnv) (int64, string) {
+	t.Helper()
+	st, body := e.leader.DoThroughRestart("POST", "/backup/restore-points", map[string]any{"repositoryId": e.repo}, nil)
+	if st != 202 {
+		t.Fatalf("the restore point: %d %v", st, body)
+	}
+	bkWaitTask(t, e.leader, clustertest.TaskID(body), 5*time.Minute)
+	pts := bkItems(e.leader.Expect(200, "GET", "/backup/restore-points", nil))
+	var id int64
+	var name string
+	for _, p := range pts {
+		if p["state"] == "taken" && bkN(p["id"]) > id {
+			id, name = bkN(p["id"]), p["name"].(string)
+		}
+	}
+	if id == 0 {
+		t.Fatalf("no restore point was taken: %v", pts)
+	}
+	return id, name
+}
+
+// bkRows counts the rows of fo.items as the service sees them.
+func bkRows(t *testing.T, n *clustertest.Node, table string) int {
+	t.Helper()
+	ctx := context.Background()
+	c := n.ServicePG("fo")
+	defer func() { _ = c.Close(ctx) }()
+	var k int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&k); err != nil {
+		t.Fatalf("counting %s: %v", table, err)
+	}
+	return k
+}
+
+// bkInsert adds the rows from..to-1 to items through the service connection.
+func bkInsert(t *testing.T, n *clustertest.Node, from, to int64) {
+	t.Helper()
+	ctx := context.Background()
+	c := n.ServicePG("fo")
+	defer func() { _ = c.Close(ctx) }()
+	if _, err := c.Exec(ctx, `INSERT INTO items SELECT g, 'bk' FROM generate_series($1::bigint, $2::bigint) g`, from, to-1); err != nil {
+		t.Fatalf("inserting rows: %v", err)
+	}
+}
+
+// bkPlan plans a restore and returns the plan.
+func bkPlan(t *testing.T, n *clustertest.Node, req map[string]any) map[string]any {
+	t.Helper()
+	st, plan := n.DoThroughRestart("POST", "/backup/restores/plan", req, nil)
+	if st != 200 {
+		t.Fatalf("the plan of %v: %d %v", req, st, plan)
+	}
+	return plan
+}
+
+// bkStart starts a restore from its plan with every acknowledgement and the typed confirmation, and returns the status and the answer.
+func bkStart(n *clustertest.Node, req map[string]any, plan map[string]any, confirm map[string]any) (int, map[string]any) {
+	body := map[string]any{"planDigest": plan["digest"], "confirm": confirm, "acknowledgeDataLoss": true, "acknowledgeDowntime": true,
+		"acknowledgeLedger": true, "acknowledgeSequences": true, "acknowledgeStandbys": true}
+	for k, v := range req {
+		body[k] = v
+	}
+	return n.DoThroughRestart("POST", "/backup/restores", body, nil)
+}
+
+// bkClusterRestore plans and starts the restore of the cluster to a restore point and returns the task and the plan.
+func bkClusterRestore(t *testing.T, e bkEnv, point int64) (any, map[string]any) {
+	t.Helper()
+	req := map[string]any{"kind": "cluster", "target": map[string]any{"type": "restorePoint", "restorePointId": point}, "repositoryId": e.repo}
+	plan := bkPlan(t, e.leader, req)
+	name, _ := plan["restorePoint"].(string)
+	st, body := bkStart(e.leader, req, plan, map[string]any{"word": "restore", "clusterName": "multi", "restorePoint": name})
+	if st != 202 {
+		t.Fatalf("starting the restore of the cluster: %d %v", st, body)
+	}
+	return clustertest.TaskID(body), plan
+}
+
+// bkRestoreOf finds the restore that the task belongs to.
+func bkRestoreOf(t *testing.T, n *clustertest.Node, task any) map[string]any {
+	t.Helper()
+	var found map[string]any
+	until(t, time.Minute, "the restore of the task", func() bool {
+		st, b := n.Do("GET", "/backup/restores", nil, nil)
+		if st != 200 {
+			return false
+		}
+		for _, r := range bkItems(b) {
+			if fmt.Sprint(r["taskId"]) == fmt.Sprint(task) {
+				found = r
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// bkRelogin signs the administrator in on every server again: the restored system database holds the sessions of the restore point.
+func bkRelogin(t *testing.T, c *clustertest.Cluster) {
+	t.Helper()
+	for _, n := range c.Nodes {
+		until(t, 3*time.Minute, fmt.Sprintf("the administrator to sign in on node %d", n.Index), func() bool {
+			return n.Login(clustertest.AdminUser, clustertest.AdminPass)
+		})
+	}
+}
+
+// bkAsRole runs f with the session of an ordinary role on the node and puts the administrator's session back.
+func bkAsRole(t *testing.T, n *clustertest.Node, user, pass string, f func()) {
+	t.Helper()
+	admin := n.Token
+	if !n.Login(user, pass) {
+		t.Fatalf("the role %s cannot sign in", user)
+	}
+	defer func() { n.Token = admin }()
+	f()
+}

@@ -16,6 +16,7 @@ import { tableSnapshotHandlers, withTableSnapshotGuards } from './tablesnaps'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
+import { backupHandlers } from './backup'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
 import { ldapSecretHandlers } from './ldapsecrets'
@@ -1436,6 +1437,7 @@ export function createHandlers(): HttpHandler[] {
     ...cloneSnapshotHandlers(),
     ...snapshotHandlers(),
     ...tableSnapshotHandlers(),
+    ...backupHandlers(),
     ...warmupHandlers(),
     ...ldapSecretHandlers(),
     ...upgradeHandlers(),

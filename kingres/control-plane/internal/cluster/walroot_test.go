@@ -129,3 +129,13 @@ func TestTheSetupChecksTheRootAndPreparesItOnce(t *testing.T) {
 		t.Fatal("a root that holds something that is not ours was prepared")
 	}
 }
+
+// The join counts the allowance of other features that the leader sends for the one instance it creates.
+func TestSetupWalNeedWithCountsTheAllowance(t *testing.T) {
+	if got, want := SetupWalNeedWith(1, 1<<30), SetupWalNeed(1)+1<<30; got != want {
+		t.Fatalf("%d want %d", got, want)
+	}
+	if SetupWalNeedWith(1, 0) != SetupWalNeed(1) {
+		t.Fatal("no allowance: the same")
+	}
+}

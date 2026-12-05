@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package enable_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+)
+
+// fakeInstances records what is done to the instances; no PostgreSQL is involved.
+type fakeInstances struct {
+	blocks   map[int]*instance.BackupBlock
+	access   map[int]bool
+	reloads  int
+	updateFn error
+}
+
+func newFake() *fakeInstances {
+	return &fakeInstances{blocks: map[int]*instance.BackupBlock{}, access: map[int]bool{}}
+}
+
+func (f *fakeInstances) UpdateManaged(_ context.Context, id int, fn func(*instance.ManagedSettings) error) error {
+	if f.updateFn != nil {
+		return f.updateFn
+	}
+	var s instance.ManagedSettings
+	s.Backup = f.blocks[id]
+	if err := fn(&s); err != nil {
+		return err
+	}
+	f.blocks[id] = s.Backup
+	return nil
+}
+func (f *fakeInstances) SetBackupAccess(id int, on bool) error { f.access[id] = on; return nil }
+func (f *fakeInstances) Reload(context.Context, int) error {
+	f.reloads++
+	return instance.ErrNotRunning
+}
+
+func config(t *testing.T) (enable.Config, repo.Lineage) {
+	t.Helper()
+	dir := t.TempDir()
+	return enable.Config{Helper: "/opt/kingres/bin/kingres-backup", DataDir: dir, Repository: archive.RepoRef{Kind: "directory", Path: dir + "/r"}, ClusterID: "c1", Settings: settings.Defaults()},
+		repo.Lineage{GroupID: 2, SystemIdentifier: "7714"}
+}
+
+// An instance made after the switch-on is staged from the file of the server (design 9.3), exactly once, and a primary and a standby differ only in the summarizer.
+func TestProvisionStagesAnInstanceFromTheFileOfTheServer(t *testing.T) {
+	cfg, lin := config(t)
+	ctx := context.Background()
+	m := newFake()
+	prov := func(id int, primary bool) (bool, error) {
+		return enable.Provision(ctx, m, cfg.DataDir, enable.Instance{ID: id, Primary: primary, Lineage: lin})
+	}
+
+	// a server that is switched off stages nothing
+	if ok, err := prov(5, true); ok || err != nil || len(m.blocks) != 0 {
+		t.Fatalf("a server without the file: %v %v %v", ok, err, m.blocks)
+	}
+	// the switch-on of a server with no instance writes the file and nothing else
+	if res, err := enable.Enable(ctx, m, cfg, nil, nil); err != nil || len(res) != 0 || len(m.blocks) != 0 {
+		t.Fatalf("%v %v %v", res, err, m.blocks)
+	}
+	if ok, err := prov(5, true); !ok || err != nil {
+		t.Fatalf("the primary: %v %v", ok, err)
+	}
+	if ok, err := prov(6, false); !ok || err != nil {
+		t.Fatalf("the standby: %v %v", ok, err)
+	}
+	for id, summarize := range map[int]bool{5: true, 6: false} {
+		b := m.blocks[id]
+		if b == nil || b.Instance != id || b.Helper != cfg.Helper || b.DataDir != cfg.DataDir || b.Summarize != summarize || !m.access[id] {
+			t.Errorf("instance %d: %+v access %v", id, b, m.access[id])
+		}
+		st, err := archive.ReadState(archive.StatePath(cfg.DataDir, false, id))
+		if err != nil || st.State != archive.StateActive || st.Lineage != lin || st.ClusterID != "c1" || st.Compression != "gzip" || st.Repository.Path != cfg.Repository.Path {
+			t.Errorf("instance %d: %+v %v", id, st, err)
+		}
+	}
+	if m.reloads != 0 {
+		t.Errorf("a provision reloaded an instance %d times: it is about to start", m.reloads)
+	}
+
+	// a second start writes nothing: the block is what it was, even when the file of the server has changed
+	before := *m.blocks[5]
+	cfg.Settings.Archive.TimeoutSeconds = 99
+	if _, err := enable.Enable(ctx, m, cfg, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := prov(5, true); ok || err != nil || *m.blocks[5] != before {
+		t.Fatalf("a repeated start: %v %v %+v", ok, err, m.blocks[5])
+	}
+
+	// an abandoned instance is not staged again
+	st, _ := archive.ReadState(archive.StatePath(cfg.DataDir, false, 6))
+	st.State, st.Abandoned = archive.StateOff, true
+	if err := archive.WriteState(archive.StatePath(cfg.DataDir, false, 6), st); err != nil {
+		t.Fatal(err)
+	}
+	m.blocks[6] = nil
+	if ok, err := prov(6, false); ok || err != nil || m.blocks[6] != nil {
+		t.Fatalf("an abandoned instance: %v %v %+v", ok, err, m.blocks[6])
+	}
+
+	// after the switch-off an instance made later is not staged
+	if _, err := enable.Disable(ctx, m, cfg.DataDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(enable.ConfigPath(cfg.DataDir)); err == nil {
+		t.Fatal("the switch-off left the file of the server")
+	}
+	if ok, err := prov(7, true); ok || err != nil || m.blocks[7] != nil {
+		t.Fatalf("after the switch-off: %v %v %+v", ok, err, m.blocks[7])
+	}
+}
+
+// A failure is an error, never a silent start without the archive; a lineage that is not valid is refused before anything is written.
+func TestProvisionRefusesWhatItCannotStage(t *testing.T) {
+	cfg, lin := config(t)
+	ctx := context.Background()
+	m := newFake()
+	if _, err := enable.Enable(ctx, m, cfg, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := enable.Provision(ctx, m, cfg.DataDir, enable.Instance{ID: 5, Lineage: repo.Lineage{GroupID: 1, SystemIdentifier: "not a number"}}); ok || err == nil {
+		t.Fatalf("a bad lineage: %v %v", ok, err)
+	}
+	if _, err := os.Stat(archive.StatePath(cfg.DataDir, false, 5)); err == nil {
+		t.Fatal("a refused instance has a state file")
+	}
+	m.updateFn = errors.New("the managed settings cannot be written")
+	if ok, err := enable.Provision(ctx, m, cfg.DataDir, enable.Instance{ID: 5, Lineage: lin}); ok || err == nil {
+		t.Fatalf("a failing write: %v %v", ok, err)
+	}
+	// a file of the server that cannot be read is an error and not "the feature is off"
+	if err := os.WriteFile(enable.ConfigPath(cfg.DataDir), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enable.Provision(ctx, newFake(), cfg.DataDir, enable.Instance{ID: 9, Lineage: lin}); err == nil {
+		t.Fatal("a broken file of the server was taken for a server that is switched off")
+	}
+}

@@ -15,6 +15,31 @@ type InstanceNeed struct {
 // and refuses to switch itself on when the term does not fit the device.
 type AllowanceFunc func(instance int) int64
 
+// SumAllowances composes the terms of the features that keep WAL (backup, live transfer, ...) into one AllowanceFunc: the allowances of an instance are added, never replaced
+// (design section 17). A nil term adds nothing, and no term at all gives nil. This is the one place where the terms of the phases meet; a phase adds its term to the list that
+// kingresd passes to ops.SumWalAllowances, and does not set the allowance of the size check itself.
+func SumAllowances(terms ...AllowanceFunc) AllowanceFunc {
+	var live []AllowanceFunc
+	for _, t := range terms {
+		if t != nil {
+			live = append(live, t)
+		}
+	}
+	switch len(live) {
+	case 0:
+		return nil
+	case 1:
+		return live[0]
+	}
+	return func(instance int) int64 {
+		var n int64
+		for _, t := range live {
+			n += t(instance)
+		}
+		return n
+	}
+}
+
 // NeedBytes is the size the WAL device of a server needs: the sum over its instances of max_wal_size, wal_keep_size, the slot retention of the
 // standbys of the group and the allowance of other features, plus one max_wal_size as the margin for the logical slot of a bucket move.
 func NeedBytes(instances []InstanceNeed, slotLimitBytes int64, allowance AllowanceFunc) int64 {

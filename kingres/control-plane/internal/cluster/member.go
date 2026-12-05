@@ -333,7 +333,7 @@ func (s *Service) ApplyTrust(ctx context.Context, req wire.TrustRequest) error {
 		}
 	}
 	for _, id := range s.ruleIDs() {
-		// The managed settings of an instance hold its own port and its own recovery settings: only the certificate paths and the ones the cluster sets are
+		// The managed settings of an instance hold its own port and its own recovery settings (and, while backup is on, its archive block): only the certificate paths and the ones the cluster sets are
 		// written, on the settings as they are now, under the lock of the managed settings.
 		withTLS := func(m *instance.ManagedSettings) error {
 			w, err := s.withTLS(*m)
@@ -394,7 +394,7 @@ func (s *Service) CreateInstance(ctx context.Context, req wire.CreateInstanceReq
 			if req.WalDirectory != walcheck.Root || req.ClusterID == "" {
 				return errors.New("the WAL directory of the join is not the WAL root or the cluster is not named")
 			}
-			if _, err := s.prepareWalRoot(req.ClusterID, 1); err != nil {
+			if _, err := s.prepareWalRootWith(req.ClusterID, 1, req.WalAllowanceBytes); err != nil {
 				return err
 			}
 		}

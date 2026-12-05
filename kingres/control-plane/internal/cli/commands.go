@@ -356,6 +356,8 @@ func Commands() []*Command {
 	out = append(out, upgradeUploadCommand())
 	out = append(out, configCommands()...)
 	out = append(out, ledgerProofCommand(), queryCommand())
+	out = append(out, backupLocalCommands()...)
+	withLocalStatus(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

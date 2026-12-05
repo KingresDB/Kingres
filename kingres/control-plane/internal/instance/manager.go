@@ -96,6 +96,8 @@ type Manager struct {
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
+	// beforeStart runs before every start of an instance that is not running, after the gate (SetBeforeStart).
+	beforeStart func(ctx context.Context, id int) error
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
@@ -373,6 +375,10 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 		return false, err
 	}
 	data, _ := m.DataDir(id)
+	if _, err := os.Stat(data); errors.Is(err, os.ErrNotExist) {
+		// an instance directory that was made for a restore (Adopt) has no data directory until the restore puts it there; nothing can run from a directory that is not there
+		return false, nil
+	}
 	_, err := m.run(ctx, "pg_ctl", "status", "-D", data)
 	if err == nil {
 		return true, nil
@@ -422,6 +428,9 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
+	if _, held := m.Restoring(id); held && !startedByRestore(ctx) {
+		return ErrRestoring
+	}
 	up, err := m.Running(ctx, id)
 	if err != nil {
 		return err
@@ -457,6 +466,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	// when the directory is not the one its settings name (a device that is not mounted); the retry is the caller's, every 30 seconds.
 	if err := m.checkWalAtStart(id); err != nil {
 		return err
+	}
+	if m.beforeStart != nil {
+		if err := m.beforeStart(ctx, id); err != nil {
+			return fmt.Errorf("instance %d: before the start: %w", id, err)
+		}
 	}
 	// A change of the port of a standby that never ran may have been cut short: the files follow the marker before the start.
 	if err := m.reconcileStandbyPort(id); err != nil {
@@ -496,7 +510,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
 			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
 			var err error
-			out, err = m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
+			args := []string{"start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath}
+			if o := startOptionsOf(ctx); o != "" {
+				args = append(args, "-o", o)
+			}
+			out, err = m.run(sctx, "pg_ctl", args...)
 			cancel()
 			if err != nil || !m.lostListenAddress(id, logPath, logFrom, logDir, logDirBefore) {
 				return out, err
@@ -571,6 +589,28 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		}
 	}
 	return nil
+}
+
+type startOptionsKey struct{}
+
+func startOptionsOf(ctx context.Context) string {
+	s, _ := ctx.Value(startOptionsKey{}).(string)
+	return s
+}
+
+// StartWithOptions is the start that the restore of an instance makes (it is the only one that a restoring mark lets through), with settings given on the command line of the postmaster (pg_ctl -o, each as -c name=value): they act for this run only and are
+// written to no file. The restore of an instance (design 13.2 step 6) starts the restored directory this way, so that the target of the recovery never survives in a file. The
+// names and values are the caller's own constants; a value is quoted for the shell that pg_ctl hands the options to.
+func (m *Manager) StartWithOptions(ctx context.Context, id int, options []string) error {
+	var parts []string
+	for _, o := range options {
+		if strings.ContainsAny(o, "\x00\r\n") || !strings.Contains(o, "=") {
+			return invalid("start option %q", trunc(o))
+		}
+		parts = append(parts, "-c '"+strings.ReplaceAll(o, "'", `'\''`)+"'")
+	}
+	ctx = context.WithValue(context.WithValue(ctx, startOptionsKey{}, strings.Join(parts, " ")), restoreStartKey{}, true)
+	return m.Start(ctx, id)
 }
 
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped
@@ -747,6 +787,8 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	// A promoted standby is a copy of another server's data: its service role has that server's password, so kingresd reaches it over
 	// its private socket by peer authentication (StandbyIdentMap). The rule must survive the rewrite of the rules that a primary gets.
 	text = withStandbyAccessRule(text, m.IsCopy(id))
+	cur, _ := m.Settings(id)
+	text = withBackupAccessRule(text, cur.Backup != nil && !cur.Backup.Off)
 	data, _ := m.DataDir(id)
 	removeStaleHBATemps(data)
 	if !m.IsWritable(id) {
@@ -967,6 +1009,11 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 // start. The lease manager uses it so that an instance that fenced itself is not
 // started as a primary again without a lease. Call it before the first Start.
 func (m *Manager) SetStartGate(f func(id int) error) { m.gate = f }
+
+// SetBeforeStart installs a step that runs before every start of an instance that is not running, after the gate: the backup feature stages the archive of an instance
+// that was made after the switch-on (design 9.3). It runs with the lifecycle lock of the instance held, so it may change the managed settings (UpdateManaged) but must not
+// start, stop or restart an instance. An error refuses the start. Call it before the first Start.
+func (m *Manager) SetBeforeStart(f func(ctx context.Context, id int) error) { m.beforeStart = f }
 
 // StopImmediate stops the instance with an immediate shutdown (no checkpoint,
 // recovery on the next start) and waits. It is the fence of the lease protocol:

@@ -79,6 +79,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			f := newFake(t, nil)
 			e := newEnv(t, f)
 			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
+			e.vars["KINGRES_BACKUP_KEY"] = "sheet-secret"
 			e.vars["KINGRES_LDAP_BIND_PASSWORD"] = "bind-secret-value"
 			words := strings.Fields(s.Name)
 			args := append(append(append([]string{}, words...), dummyArgs(s)...), requiredFlags(s)...)
@@ -98,7 +99,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			if !op.Public() && r.Header.Get("Authorization") != "Bearer tok-123" {
 				t.Errorf("authorization %q", r.Header.Get("Authorization"))
 			}
-			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") || strings.Contains(out+errs, "bind-secret-value") {
+			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") || strings.Contains(out+errs, "bind-secret-value") || strings.Contains(out+errs, "sheet-secret") {
 				t.Errorf("a secret is in the output:\n%s\n%s", out, errs)
 			}
 		})
@@ -184,6 +185,74 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"query from stdin", []string{"query", "--database", "sales", "--file", "-"}, "/api/v1/query", `{"database":"sales","sql":"SELECT 2"}`, "SELECT 2\n"},
 		{"ledger proof", []string{"ledger", "proof", "sales", "--schema", "public", "--table", "t", "--key", "id=42", "--key", "code=\"007\"", "--key", "name=bob"},
 			"/api/v1/databases/sales/ledger/inclusion-proofs", `{"schema":"public","table":"t","primaryKey":{"id":42,"code":"007","name":"bob"}}`, ""},
+		{"backup status", []string{"backup", "status"}, "/api/v1/backup", "", ""},
+		{"backup settings show", []string{"backup", "settings", "show"}, "/api/v1/backup/settings", "", ""},
+		{"backup settings set", []string{"backup", "settings", "set", "--archive", `{"timeoutSeconds":600}`, "--barrier", `{"capSecondsPerMinute":20}`}, "/api/v1/backup/settings", `{"archive":{"timeoutSeconds":600},"barrier":{"capSecondsPerMinute":20}}`, ""},
+		{"backup settings set refuses a flag that is no group", []string{"backup", "settings", "set", "--timeout", "5"}, "", "", ""},
+		{"backup repository list", []string{"backup", "repository", "list"}, "/api/v1/backup/repositories", "", ""},
+		{"backup repository show", []string{"backup", "repository", "show", "3"}, "/api/v1/backup/repositories/3", "", ""},
+		{"backup repository create", []string{"backup", "repository", "create", "main", "--directory", "/var/lib/kingres/repositories/main", "--acknowledge-plain-directory"}, "/api/v1/backup/repositories", `{"name":"main","kind":"directory","directory":"/var/lib/kingres/repositories/main","acknowledgePlainDirectory":true}`, ""},
+		{"backup repository create needs the directory", []string{"backup", "repository", "create", "main"}, "", "", ""},
+		{"backup repository create encrypted", []string{"backup", "repository", "create", "main", "--directory", "/var/lib/kingres/repositories/main", "--encryption", "public-key", "--public-key", "kingres-public-key-v1:AAAAA"},
+			"/api/v1/backup/repositories", `{"name":"main","kind":"directory","directory":"/var/lib/kingres/repositories/main","encryption":"public-key","publicKey":"kingres-public-key-v1:AAAAA"}`, ""},
+		{"backup repository create-s3", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.eu-west-1.amazonaws.com", "--region", "eu-west-1", "--bucket", "kingres-backups", "--prefix", "prod", "--path-style", "--encryption", "shared-key"},
+			"/api/v1/backup/repositories", `{"name":"offsite","kind":"s3","s3":{"endpoint":"https://s3.eu-west-1.amazonaws.com","region":"eu-west-1","bucket":"kingres-backups","prefix":"prod","pathStyle":true},"encryption":"shared-key"}`, ""},
+		{"backup repository create-s3 insecure", []string{"backup", "repository", "create-s3", "lab", "--endpoint", "http://10.0.0.5:9000", "--region", "us-east-1", "--bucket", "lab-bucket", "--acknowledge-insecure-transport"},
+			"/api/v1/backup/repositories", `{"name":"lab","kind":"s3","s3":{"endpoint":"http://10.0.0.5:9000","region":"us-east-1","bucket":"lab-bucket"},"acknowledgeInsecureTransport":true}`, ""},
+		{"backup repository create-s3 needs the bucket", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.example", "--region", "r"}, "", "", ""},
+		{"backup repository credentials from stdin", []string{"backup", "repository", "credentials", "3", "--data", "@-"}, "/api/v1/backup/repositories/3/credentials", `{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`,
+			`{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`},
+		{"backup repository check-key from stdin", []string{"backup", "repository", "check-key", "3", "--key-file", "-"}, "/api/v1/backup/repositories/3/check-key", `{"key":"kingres-shared-key-v1:AAAAA-BBBBB"}`, "kingres-shared-key-v1:AAAAA-BBBBB\n"},
+		{"backup repository probe", []string{"backup", "repository", "probe", "3"}, "/api/v1/backup/repositories/3/probe", "", ""},
+		{"backup archive status", []string{"backup", "archive", "status"}, "/api/v1/backup/archive", "", ""},
+		{"backup lineage list", []string{"backup", "lineage", "list"}, "/api/v1/backup/lineages", "", ""},
+		{"backup list", []string{"backup", "list", "--lineage", "2", "--kind", "full"}, "/api/v1/backup/backups?kind=full&lineageId=2", "", ""},
+		{"backup show", []string{"backup", "show", "9"}, "/api/v1/backup/backups/9", "", ""},
+		{"backup server-settings show", []string{"backup", "server-settings", "show", "s2"}, "/api/v1/backup/servers/s2/settings", "", ""},
+		{"backup server-settings set", []string{"backup", "server-settings", "set", "s2", "--rate-limit", "20", "--push-parallelism", "null"}, "/api/v1/backup/servers/s2/settings", `{"pushParallelism":null,"rateLimitMegabytesPerSecond":20}`, ""},
+		{"backup retention show", []string{"backup", "retention", "show", "3"}, "/api/v1/backup/repositories/3/retention", "", ""},
+		{"backup retention set", []string{"backup", "retention", "set", "3", "--full-count", "4", "--full-days", "30", "--incremental-per-full", "6", "--archive-days", "0", "--keep-restore-points", "10"}, "/api/v1/backup/repositories/3/retention", `{"archiveDays":0,"fullCount":4,"fullDays":30,"incrementalPerFull":6,"keepRestorePoints":10}`, ""},
+		{"backup retention set needs every number", []string{"backup", "retention", "set", "3", "--full-count", "4"}, "", "", ""},
+		{"backup run", []string{"backup", "run", "--kind", "incremental", "--groups", "0,1", "--fallback-to-full"}, "/api/v1/backup/runs", `{"kind":"incremental","groups":[0,1],"fallbackToFull":true}`, ""},
+		{"backup enable", []string{"backup", "enable", "--restore-points", "interval", "--every-minutes", "30", "--repository", "2", "--acknowledge-reload", "--wal-device", "[{\"serverId\":\"s1\",\"autoAbandonPercent\":80}]"}, "/api/v1/backup/enable", `{"acknowledgeReload":true,"repositoryId":2,"restorePointSchedule":{"everyMinutes":30,"mode":"interval"},"walDevicePolicy":[{"autoAbandonPercent":80,"serverId":"s1"}]}`, ""},
+		{"backup enable needs the restore point choice", []string{"backup", "enable", "--acknowledge-reload"}, "", "", ""},
+		{"backup enable needs the acknowledgement", []string{"backup", "enable", "--restore-points", "aroundBackupsOnly"}, "", "", ""},
+		{"backup disable", []string{"backup", "disable", "--confirm", "disable", "--acknowledge-chain-break"}, "/api/v1/backup/disable", `{"acknowledgeChainBreak":true,"confirm":"disable"}`, ""},
+		{"backup disable needs the word", []string{"backup", "disable", "--acknowledge-chain-break"}, "", "", ""},
+		{"backup run needs the kind", []string{"backup", "run"}, "", "", ""},
+		{"backup expire dry run", []string{"backup", "expire", "3", "--dry-run"}, "/api/v1/backup/repositories/3/expire?dryRun=true", "", ""},
+		{"backup run list", []string{"backup", "run", "list"}, "/api/v1/backup/runs", "", ""},
+		{"backup run show", []string{"backup", "run", "show", "5"}, "/api/v1/backup/runs/5", "", ""},
+		{"backup restore-point list", []string{"backup", "restore-point", "list"}, "/api/v1/backup/restore-points", "", ""},
+		{"backup restore-point show", []string{"backup", "restore-point", "show", "3"}, "/api/v1/backup/restore-points/3", "", ""},
+		{"backup restore-point create", []string{"backup", "restore-point", "create", "--repository", "2"}, "/api/v1/backup/restore-points", `{"repositoryId":2}`, ""},
+		{"backup restore-point create without a repository", []string{"backup", "restore-point", "create"}, "/api/v1/backup/restore-points", `{}`, ""},
+		{"backup catalog rebuild", []string{"backup", "catalog", "rebuild"}, "/api/v1/backup/catalog/rebuild", `{}`, ""},
+		{"backup verify", []string{"backup", "verify", "9", "--level", "restore"}, "/api/v1/backup/backups/9/verify", `{"level":"restore"}`, ""},
+		{"backup verify needs the level", []string{"backup", "verify", "9"}, "", "", ""},
+		{"backup restore plan", []string{"backup", "restore", "plan", "--kind", "table", "--target", "restorePoint", "--restore-point", "3", "--database", "shop", "--table", "public.orders", "--new-name", "orders_old"}, "/api/v1/backup/restores/plan", `{"database":"shop","kind":"table","newName":"orders_old","table":"public.orders","target":{"restorePointId":3,"type":"restorePoint"}}`, ""},
+		{"backup restore plan to a time", []string{"backup", "restore", "plan", "--kind", "database", "--target", "time", "--time", "2026-12-01T10:30:00Z", "--database", "shop", "--new-name", "shop_old", "--group", "0"}, "/api/v1/backup/restores/plan", `{"database":"shop","groupId":0,"kind":"database","newName":"shop_old","target":{"time":"2026-12-01T10:30:00Z","type":"time"}}`, ""},
+		{"backup restore plan needs the kind", []string{"backup", "restore", "plan", "--target", "latest"}, "", "", ""},
+		{"backup restore table", []string{"backup", "restore", "table", "--target", "restorePoint", "--restore-point", "3", "--database", "shop", "--table", "orders", "--new-name", "orders_old", "--plan-digest", "abc"}, "/api/v1/backup/restores", `{"database":"shop","kind":"table","newName":"orders_old","planDigest":"abc","table":"orders","target":{"restorePointId":3,"type":"restorePoint"}}`, ""},
+		{"backup restore table needs the plan digest", []string{"backup", "restore", "table", "--target", "latest", "--database", "shop", "--table", "orders", "--new-name", "o2"}, "", "", ""},
+		{"backup restore database", []string{"backup", "restore", "database", "--target", "restorePoint", "--restore-point", "3", "--database", "shop", "--new-name", "shop_old", "--plan-digest", "abc"}, "/api/v1/backup/restores", `{"database":"shop","kind":"database","newName":"shop_old","planDigest":"abc","target":{"restorePointId":3,"type":"restorePoint"}}`, ""},
+		{"backup restore instance", []string{"backup", "restore", "instance", "--group", "2", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-group", "2", "--last-archived-time", "2026-12-01T10:00:00Z", "--acknowledge-data-loss"}, "/api/v1/backup/restores", `{"acknowledgeDataLoss":true,"confirm":{"groupId":2,"lastArchivedTime":"2026-12-01T10:00:00Z","word":"restore"},"groupId":2,"kind":"instance","planDigest":"abc","target":{"type":"latest"}}`, ""},
+		{"backup restore instance needs the typed word", []string{"backup", "restore", "instance", "--group", "2", "--plan-digest", "abc", "--confirm-group", "2", "--last-archived-time", "2026-12-01T10:00:00Z", "--acknowledge-data-loss"}, "", "", ""},
+		{"backup restore instance needs the acknowledgement", []string{"backup", "restore", "instance", "--group", "2", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-group", "2", "--last-archived-time", "2026-12-01T10:00:00Z"}, "", "", ""},
+		{"backup restore cluster", []string{"backup", "restore", "cluster", "--restore-point", "4", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-cluster", "prod", "--confirm-restore-point", "rp1", "--acknowledge-data-loss", "--acknowledge-downtime", "--acknowledge-ledger", "--acknowledge-sequences", "--acknowledge-standbys"}, "/api/v1/backup/restores", `{"acknowledgeDataLoss":true,"acknowledgeDowntime":true,"acknowledgeLedger":true,"acknowledgeSequences":true,"acknowledgeStandbys":true,"confirm":{"clusterName":"prod","restorePoint":"rp1","word":"restore"},"kind":"cluster","planDigest":"abc","target":{"restorePointId":4,"type":"restorePoint"}}`, ""},
+		{"backup restore cluster needs every acknowledgement", []string{"backup", "restore", "cluster", "--restore-point", "4", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-cluster", "prod", "--confirm-restore-point", "rp1", "--acknowledge-data-loss"}, "", "", ""},
+		{"backup restore resume", []string{"backup", "restore", "resume", "5"}, "/api/v1/backup/restores/5/resume", "", ""},
+		{"backup restore rollback", []string{"backup", "restore", "rollback", "5", "--yes"}, "/api/v1/backup/restores/5/rollback", `{"confirm":"rollback"}`, ""},
+		{"backup restore takeover", []string{"backup", "restore", "takeover", "5", "--yes"}, "/api/v1/backup/restores/5/takeover", `{"confirm":"takeover"}`, ""},
+		{"backup restore cleanup", []string{"backup", "restore", "cleanup", "5", "--yes"}, "/api/v1/backup/restores/5/cleanup", `{"confirm":"cleanup"}`, ""},
+		{"backup restore list", []string{"backup", "restore", "list"}, "/api/v1/backup/restores", "", ""},
+		{"backup restore show", []string{"backup", "restore", "show", "5"}, "/api/v1/backup/restores/5", "", ""},
+		{"backup schedule list", []string{"backup", "schedule", "list"}, "/api/v1/backup/schedules", "", ""},
+		{"backup schedule show", []string{"backup", "schedule", "show", "4"}, "/api/v1/backup/schedules/4", "", ""},
+		{"backup schedule create", []string{"backup", "schedule", "create", "nightly", "--kind", "incremental", "--cron", "0 2 * * *", "--timezone", "Europe/Berlin", "--fallback-to-full"}, "/api/v1/backup/schedules", `{"name":"nightly","kind":"incremental","cron":"0 2 * * *","timezone":"Europe/Berlin","options":{"fallbackToFull":true}}`, ""},
+		{"backup schedule create needs the cron", []string{"backup", "schedule", "create", "nightly", "--kind", "full"}, "", "", ""},
+		{"backup schedule update", []string{"backup", "schedule", "update", "4", "nightly", "--kind", "full", "--cron", "0 3 * * 0", "--enabled=false"}, "/api/v1/backup/schedules/4", `{"name":"nightly","kind":"full","cron":"0 3 * * 0","enabled":false}`, ""},
+		{"backup schedule delete", []string{"backup", "schedule", "delete", "4", "--yes"}, "/api/v1/backup/schedules/4", "", ""},
 		{"extension show", []string{"extension", "show", "pg_trgm"}, "/api/v1/extensions/pg_trgm", "", ""},
 		{"extension catalog", []string{"extension", "catalog"}, "/api/v1/extensions", "", ""},
 		{"extension packages", []string{"extension", "packages"}, "/api/v1/extensions/packages", "", ""},
