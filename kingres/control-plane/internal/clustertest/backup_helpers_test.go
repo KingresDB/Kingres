@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 )
 
 // The helpers of the cluster tests of backup and restore (phase 22, design 26). These tests need the archive helper next to kingresd
@@ -86,22 +87,12 @@ func bkCluster(t *testing.T) bkEnv {
 	if st == 202 {
 		bkWaitTask(t, leader, clustertest.TaskID(body), 15*time.Minute)
 	}
+	// A lineage row of the catalogue exists only after the first backup or a rebuild (design 6.1), so the archive is looked at in the repository itself: a segment of
+	// every group (one lineage for each server of the cluster, the group of the map included).
 	until(t, 5*time.Minute, "the archive of every group to have a segment", func() bool {
-		st, a := leader.Do("GET", "/backup/archive", nil, nil)
-		if st != 200 {
-			return false
-		}
-		ls, _ := a["lineages"].([]any)
-		if len(ls) < len(c.Nodes) {
-			return false
-		}
-		for _, l := range ls {
-			if m, _ := l.(map[string]any); m["lastArchived"] == nil || m["lastArchived"] == "" {
-				return false
-			}
-		}
-		return true
+		return len(bkArchiveTimelines(e.dir)) >= len(c.Nodes)
 	})
+	bkReviveWatchdogs(t, c)
 	return e
 }
 
@@ -308,4 +299,53 @@ func bkAsRole(t *testing.T, n *clustertest.Node, user, pass string, f func()) {
 	}
 	defer func() { n.Token = admin }()
 	f()
+}
+
+// bkArchiveTimelines reads the layout of a directory repository (design 8.1, archive/<group>-<system identifier>/<timeline>/<name>) and gives, for each lineage
+// that holds at least one segment, the number of timelines that do.
+func bkArchiveTimelines(repoDir string) map[string]int {
+	out := map[string]int{}
+	lins, _ := os.ReadDir(filepath.Join(repoDir, "archive"))
+	for _, l := range lins {
+		tls, _ := os.ReadDir(filepath.Join(repoDir, "archive", l.Name()))
+		for _, tl := range tls {
+			files, _ := os.ReadDir(filepath.Join(repoDir, "archive", l.Name(), tl.Name()))
+			for _, f := range files {
+				if !strings.HasSuffix(f.Name(), ".history") && !strings.HasSuffix(f.Name(), ".tmp") {
+					out[l.Name()]++
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// bkReviveWatchdogs: the lease watchdog of a primary ends when its instance is stopped (cmd/kingres-watchdog), and the manager starts one again only when it
+// acquires the lease (internal/lease, afterAcquired), so after the restart that archive_mode needs a primary has none and a failover or switchover is refused
+// (cluster_inconsistent, no watchdog). The same holds for any planned restart of a primary (0.3.0 too); the test restarts kingresd, which adopts the lease and
+// starts the watchdog, so that the cluster is as a failover test expects it. The finding is in the work log.
+func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
+	t.Helper()
+	// The restart is over when the overview says the archive is active (a restart that the API answered with 200 may still be going on).
+	until(t, 10*time.Minute, "the archive to be active", func() bool {
+		st, o := c.Leader().Do("GET", "/backup", nil, nil)
+		if st != 200 {
+			return false
+		}
+		a, _ := o["archiving"].(map[string]any)
+		return a != nil && a["state"] == "active"
+	})
+	time.Sleep(5 * time.Second)
+	for _, n := range c.Nodes {
+		lock := filepath.Join(n.DataDir, "lease", "watchdog.1.lock")
+		if lease.LockHeld(lock) {
+			continue
+		}
+		t.Logf("node %d has no watchdog after the restart of its instances; restarting kingresd", n.Index)
+		n.Stop()
+		n.Start()
+		until(t, 2*time.Minute, fmt.Sprintf("node %d to take a sign-in again", n.Index), func() bool { return n.Login(clustertest.AdminUser, clustertest.AdminPass) })
+		until(t, 2*time.Minute, fmt.Sprintf("the watchdog of node %d", n.Index), func() bool { return lease.LockHeld(lock) })
+	}
 }
