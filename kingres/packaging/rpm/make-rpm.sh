@@ -168,7 +168,7 @@ case "${platform}" in
     el9)  readme_label="the RHEL 9 family (AlmaLinux 9, Rocky Linux 9)"; readme_policy="AlmaLinux 9 (selinux-policy-targeted 38.1.86)" ;;
     el10) readme_label="the RHEL 10 family (AlmaLinux 10, Rocky Linux 10)"; readme_policy="AlmaLinux 10 (selinux-policy-targeted 42.1.27)" ;;
     fc44) readme_label="Fedora 44"; readme_policy="Fedora 44 (selinux-policy-targeted 44.12)" ;;
-    fc45) readme_label="Fedora 45"; readme_policy="Fedora 45 (selinux-policy-targeted 45.26)" ;;
+    fc45) readme_label="Fedora 45"; readme_policy="Fedora 45 (selinux-policy-targeted 45.27)" ;;
     *)    readme_label="this system (${platform})"; readme_policy="this system (its selinux-policy-targeted)" ;;
 esac
 if [ "${platform}" = el9 ]; then
