@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -70,19 +71,26 @@ func associated(id, kind string, gen int64, tuple string) []byte {
 	return []byte(hkdfInfo + "\x00" + id + "\x00" + kind + "\x00" + strconv.FormatInt(gen, 10) + "\x00" + tuple)
 }
 
-// key reads the key; with create it makes it (written whole, 0600, fsynced, then linked to its name) when there is none and no sealed file exists. A missing key beside sealed files is ErrKeyLost:
+// key reads the key; with create it makes it (O_EXCL, 0600, fsynced) when there is none and no sealed file exists. A missing key beside sealed files is ErrKeyLost:
 // the key is never regenerated silently over files that it would make unreadable.
 func (s *Store) key(create bool) ([]byte, error) {
 	p := filepath.Join(s.dir, keyFile)
+	// A key that another first writer has created (O_EXCL) and not yet written is seen empty: it is read again for a short while before it is called
+	// the wrong size (a key that stays short is damaged for good).
 	read := func() ([]byte, error) {
-		b, err := os.ReadFile(p) //nolint:gosec // a fixed name in the store directory
-		if err != nil {
-			return nil, err
+		var b []byte
+		for i := 0; i < 25; i++ {
+			var err error
+			b, err = os.ReadFile(p) //nolint:gosec // a fixed name in the store directory
+			if err != nil {
+				return nil, err
+			}
+			if len(b) == 32 {
+				return b, nil
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-		if len(b) != 32 {
-			return nil, fmt.Errorf("%w: the key has the wrong size", ErrUnreadable)
-		}
-		return b, nil
+		return nil, fmt.Errorf("%w: the key has the wrong size", ErrUnreadable)
 	}
 	b, err := read()
 	if err == nil || !os.IsNotExist(err) {
@@ -98,33 +106,23 @@ func (s *Store) key(create bool) ([]byte, error) {
 	if _, err := io.ReadFull(rand.Reader, k); err != nil {
 		return nil, err
 	}
-	// The key is written whole to a file of its own and then linked to its name: link fails when the name exists, so the first writer
-	// wins and the loser reads a complete key (a key made with O_EXCL on the final name is seen empty by a reader between the create and the write).
-	tmp, err := os.CreateTemp(s.dir, keyFile+".tmp-*")
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a fixed name in the store directory
 	if err != nil {
-		return nil, err
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return nil, err
-	}
-	if _, err := tmp.Write(k); err != nil {
-		_ = tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
-		return nil, err
-	}
-	if err := os.Link(tmpName, p); err != nil {
 		if os.IsExist(err) {
 			return read() // two first writes at once: the loser reads the winner's key
 		}
+		return nil, err
+	}
+	if _, err := f.Write(k); err != nil {
+		_ = f.Close()
+		_ = os.Remove(p)
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
 		return nil, err
 	}
 	if err := syncDir(s.dir); err != nil {
