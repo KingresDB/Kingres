@@ -181,7 +181,7 @@ running a system in enforcing mode):
 | el9 | `selinux-policy-targeted` 38.1.86-1.el9, `setools-console` 4.4.4 | 27 checks passed, 0 failed |
 | el10 | `selinux-policy-targeted` 42.1.27-2.el10_3.2, `setools-console` 4.7.1 | 27 passed, 0 failed |
 | fc44 | `selinux-policy-targeted` 44.12-1.fc44, `setools-console` 4.6.0 | 27 passed, 0 failed |
-| fc45 | `selinux-policy-targeted` 45.26-1.fc45, `setools-console` 4.7.1 | 27 passed, 0 failed |
+| fc45 | `selinux-policy-targeted` 45.27-1.fc45, `setools-console` 4.7.1 | 27 passed, 0 failed |
 
 The same rules, the same labels and the same result on all four (run on 2026-11-28 on the packages of both majors of each target); there is
 no target-specific file context, port rule or module.
