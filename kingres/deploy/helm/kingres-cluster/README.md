@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-cluster: a KingresDB cluster on Kubernetes
 
-**Not released; planned for 0.3.0.** Phase 21 of the roadmap. The design is [docs/design/kubernetes-phase21.md](../../../docs/design/kubernetes-phase21.md) and the decisions are in [ADR 0053](../../../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md). The chart is rendered, linted and schema-checked offline (`kingres/deploy/test/chart/`) and has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18 (CLUSTER-TEST-RECORD.md there); not proved: the packaging of PostgreSQL 19, storage classes other than the local provisioner, an upgrade.
+**Released in 0.3.0 (2026-12-05).** Phase 21 of the roadmap. The design is [docs/design/kubernetes-phase21.md](../../../docs/design/kubernetes-phase21.md) and the decisions are in [ADR 0053](../../../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md). The chart is rendered, linted and schema-checked offline (`kingres/deploy/test/chart/`) and has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18 (CLUSTER-TEST-RECORD.md there); not proved: the packaging of PostgreSQL 19, storage classes other than the local provisioner, an upgrade.
 
 One pod is one KingresDB server (its primary and the standbys of other groups live inside it). The chart creates Kubernetes objects and nothing else: failover, fencing, standby building, membership and the settings of PostgreSQL stay in `kingresd` (ADR 0021). The chart never promotes, never restarts an instance and never deletes a pod or a volume claim.
 

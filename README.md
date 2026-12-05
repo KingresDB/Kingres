@@ -17,20 +17,22 @@ directory; the rest of this tree is the PostgreSQL source it is based on.  It
 is built for PostgreSQL 18 (this branch) and for PostgreSQL 19 (branch
 `kingres-19`), from one source of each extension.
 
-**Status.**  The current release is 0.2.3 (2026-12-04), tagged
-`kingres-0.2.3-pg18` and `kingres-0.2.3-pg19`; the GitHub releases
-[kingres-0.2.3-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.3-pg18)
+**Status.**  The current release is 0.3.0 (2026-12-05), tagged
+`kingres-0.3.0-pg18` and `kingres-0.3.0-pg19`; the GitHub releases
+[kingres-0.3.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.0-pg18)
 and
-[kingres-0.2.3-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.3-pg19)
+[kingres-0.3.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.0-pg19)
 carry the Debian packages, the RPM packages, the container images and the signed
 checksums; the images are also on
 [Docker Hub](https://hub.docker.com/r/kingres/kingres) (how to
 check and install them: [kingres/docs/guide/install.md](kingres/docs/guide/install.md#download-a-release)).
-The releases 0.1.0, 0.1.1 (both 2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02) are superseded; 0.1.0 has a wrong
-answer of the pushdown of some outer joins, which 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 fix.
+The releases 0.1.0, 0.1.1 (both 2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02) and 0.2.3 (2026-12-04) are superseded; 0.1.0 has a wrong
+answer of the pushdown of some outer joins, which 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3 and 0.3.0 fix.
 The release contains every phase of the roadmap except phase 8 (atomic visibility
 of distributed transactions and a multi-node ledger), which is in design and not
-built, and the phases 16 to 19, which are planned (the check `anchors` of a ledger
+built, and the phases 17, 18 (task 2), 22, 23 and 24, which are planned or not finished (phase 16 in its minimal
+scope, phase 19 (the upgrade of a cluster from the console), phase 20 (memory warm-up) and phase 21 (a Helm chart and an
+operator for Kubernetes) are part of 0.3.0; the check `anchors` of a ledger
 verification and the scheduled audit of the publication, task 1 of phase 18, are part of
 0.2.1).  Management of third-party
 extensions (phase 15, with pgvector, pg_cron and pgaudit bundled; pg_cron was out of 0.2.0 and is back, off until switched on) and the
@@ -41,7 +43,7 @@ plane and the console, analytics, configuration from the console and the export
 and import of tables and databases are built.  The README of the project states
 the exact state of every phase, and
 [kingres/docs/guide/limitations.md](kingres/docs/guide/limitations.md) lists what
-KingresDB does not do.  Failover is new in this release: test your recovery
+KingresDB does not do.  Failover came with 0.2.0: test your recovery
 procedure before you rely on it.
 
 **Web console.**  Every server serves a web console on its REST port:
