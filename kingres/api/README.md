@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.91.0, a placeholder revision) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -174,6 +174,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `memory.run`, `memory.apply`, `warmup.install` (0.41.0) | `warmup` (`memory.run`: id `run`, one manual run at a time; `warmup.install`: id `database:<name>`), `memory` (`memory.apply`: id `apply`) | Warm-up (phase 20). `memory.run` steps: `Plan the run`, `Warm` (every server of the scope at once, inside a server its instances one after the other), `Record the run`; it only reads, so it takes part in no exclusion and a switch that is turned off ends it canceled. `memory.apply` steps: `Check the plan on server <id>`, `Stage the memory settings on server <id>`, `Record`; its input has `mode` `stage` or `revert`; it stages values that no running instance reads. `warmup.install` installs the two extensions on every node of a database and switches the database on only when every node succeeded, otherwise it undoes what it created |
 | `wal.move` (0.41.0) | `walmove` | the `ServerId` whose instances move their WAL to `/var/lib/kingres/wal`: one move per server (not `server`, which is the subject of a failover of the server). The instances of the server are stopped one at a time, their WAL is copied, and they are started again; after the first stop the task is committed and is brought to its end or to its rollback, never left half-done |
 | `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
+| `cluster.upgrade.image` (0.91.0, placeholder) | `cluster` | `upgrade`, shared with `cluster.upgrade`: the run of a cluster whose servers all run from the container image, started only by the Kubernetes operator. The step list is frozen: `Preflight`, `Take a restore point`, `Switch the routing settings off`, `Await image on server <id>` and `Wait for server <id>` for every server, `Migrate the system database`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store` |
 | `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
@@ -419,6 +420,27 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.91.0
+
+**PLACEHOLDER REVISION NUMBER.** The upgrade of a Kubernetes cluster by the operator (the image run of the upgrade): this number is taken at the merge by the coordinator, and every place that says 0.91.0 follows it. Summary for the panel:
+0 operations added (257 operations, 205 paths): the Upgrade tag gets the variant of a cluster whose servers all run from the container image. Nothing is removed and nothing that was required becomes more strict.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- All members are additive and optional. `StartUpgradeRequest` has the optional `driver` (`console`, the default, or `operator`), `approvedBy` and `imageDigest` (the last two only with `driver: operator`, and required with it); `UpgradePreflightRequest` has the optional `driver`. A cluster whose servers all run from the container image is started only by the Kubernetes operator (`driver: operator`); every other start of it is 409 `upgrade_blocked` with the check P3.
+- `UpgradeStatus` has `imageRun`, `variant` (`packages`, `image`) and `awaiting` (`UpgradeAwaiting`: `serverId` and `since`; present only while the image run waits for a server to run the new image); `UpgradeServerState` has `fromImage` and `orchestrator`.
+- `TaskKind` has `cluster.upgrade.image` (subject `cluster`/`upgrade`, one unfinished upgrade of either kind at a time). Its step list is frozen like the other's: `Preflight`, `Take a restore point`, `Switch the routing settings off`, then `Await image on server <id>` and `Wait for server <id>` for every server, and the same tail. `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade` and `declareUpgradeConsistent` serve a run of either kind; `cancelTask` refuses both kinds (422 `use_cancel_upgrade`).
+- The audit event `upgrade.start` has `variant`, `driver`, `approvedBy` and `imageDigest` in its details for an image run.
+- The system database has a migration for the exclusion codes `KX011` and `KX012` of the new kind (a placeholder number, no contract effect).
+
+#### Documentation
+
+The design is `kingres/docs/design/kubernetes-upgrade-image-run.md`. The operations of the tag are the same 20; a client that does not know the new members ignores them.
 
 ### 0.41.0
 

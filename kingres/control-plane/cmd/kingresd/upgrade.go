@@ -242,7 +242,7 @@ func (u *upgradeStart) RecordStart(ctx context.Context, id int64, in clusterupgr
 	}
 	tid := id
 	u.audit(ctx, audit.Event{Actor: "system", Source: "system", Action: "upgrade.start", ResourceType: "cluster", ResourceID: "upgrade", Outcome: audit.OutcomeSuccess, TaskID: &tid,
-		Details: map[string]any{"version": in.Version, "servers": servers, "taskId": id}})
+		Details: upgradeStartDetails(in, servers, id)})
 	return nil
 }
 
@@ -345,7 +345,7 @@ func fromImage() bool {
 }
 
 // newUpgradeParts builds the upgrade of this server. It returns nil where the feature has no backend: no internal API, or a platform without Unix sockets.
-func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.Logger, svc *cluster.Service, members *membership.Manager, leaders *leader.Resolver, o *ops.Ops, cfgLeader *pgconfig.Leader, fo *failover.Service, auditEvent func(context.Context, audit.Event), calls *callTable) *upgradeParts {
+func newUpgradeParts(configFile, dataDir, serverHost, version, orchestrator string, log *slog.Logger, svc *cluster.Service, members *membership.Manager, leaders *leader.Resolver, o *ops.Ops, cfgLeader *pgconfig.Leader, fo *failover.Service, auditEvent func(context.Context, audit.Event), calls *callTable) *upgradeParts {
 	if members == nil || o == nil || runtime.GOOS != "linux" {
 		return nil
 	}
@@ -357,7 +357,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version string, log *slog.
 	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve, Free: upgradeFreeSource(dataDir)}
 	_ = os.MkdirAll(store.Root, 0o700) // the store exists from the start: the status of a server that has received nothing can say how much room it has
 	installUpgradeStepHook(serverHost)
-	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(), Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile)}
+	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(), Orchestrator: orchestrator, Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
 	}
@@ -485,4 +485,14 @@ func cfgLeaderOf(p *configParts) *pgconfig.Leader {
 		return nil
 	}
 	return p.leader
+}
+
+// upgradeStartDetails are the details of the audit event of the start. An image run adds who started it, who approved it and the digest of the image that was approved.
+func upgradeStartDetails(in clusterupgrade.Input, servers []string, id int64) map[string]any {
+	d := map[string]any{"version": in.Version, "servers": servers, "taskId": id}
+	if in.IsImage() {
+		d["variant"] = clusterupgrade.VariantImage
+		d["driver"], d["approvedBy"], d["imageDigest"] = in.Driver, in.ApprovedBy, in.ImageDigest
+	}
+	return d
 }

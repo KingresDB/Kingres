@@ -525,7 +525,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// internal API, or without Unix sockets, keeps the backend that says it is not built.
 	var upg *upgradeParts
 	if opsSvc != nil && svc.Enabled() {
-		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
+		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, cfg.Orchestrator, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
 			deps.Upgrade = upg.svc
 			opsSvc.UpgradeCluster, opsSvc.UpgradeFetch = upg.cluster, upg.fetch
 		}

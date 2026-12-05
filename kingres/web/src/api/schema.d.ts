@@ -5373,6 +5373,7 @@ export interface paths {
          * @description Added in 0.39.0 (phase 19). What the Upgrade page shows: the cluster state (`none`, or `mixed` while the servers run
          *     different versions after an upgrade was started and until the versions agree again), the target version of the run that is on or stopped, the installed version, platform, package
          *     set and helper of every server, the newest release that the cluster may be upgraded to (when the check found one), and the run (a task of kind `cluster.upgrade`) when there is one.
+         *     Since 0.91.0 (placeholder revision) it also says whether every server has the image run (`imageRun`), the variant of the run (`variant`: `packages` for a task of kind `cluster.upgrade`, `image` for `cluster.upgrade.image`), and, only while an image run waits for a server to run the new image, which server and the identity of the wait (`awaiting`); every server says `fromImage` and `orchestrator`.
          *     While the state is `mixed` the operations that the state refuses (rebalance, table operations, bucket moves, export and import, `config.restart`, `preload.*`, `extension.*`)
          *     answer 409 `cluster_upgrade_in_progress`; the allow-list is in `design/cluster-upgrade-phase19.md`, section 9.
          */
@@ -5490,6 +5491,7 @@ export interface paths {
          * @description Added in 0.39.0 (phase 19). Runs the checks P1 to P14 of the design against the cluster and the release of `version` and changes nothing. Every check is `ok`, `warning` or `blocked`
          *     with a reason; a `blocked` check refuses the start. Also lists, for every group, the expected pause of writes when its primary's server restarts (from the measured numbers, when there are
          *     any), and the databases in an atomic visibility mode above `off`.
+         *     Since 0.91.0 (placeholder revision) the optional `driver` (`console`, the default, or `operator`) says who would start the run; for a cluster whose servers all run from the container image the check P3 passes only for `operator`, and P2 and P8 do not need a helper or a store (an image run copies no file).
          */
         post: operations["getUpgradePreflight"];
         delete?: never;
@@ -5514,6 +5516,7 @@ export interface paths {
          *     and `version` is not the target of the run). `confirm` must be the target version (the console and the CLI ask for it to be typed); `confirmBackup` must be true (the task does not
          *     check that a backup exists and is restorable); `acceptOutageGroups` names the groups whose outage is accepted (a group without a synchronous standby); `acceptVisibilityGap` must be
          *     true when a database is in an atomic visibility mode above `off`. The audit event `upgrade.start` is written before the first install.
+         *     Since 0.91.0 (placeholder revision): a cluster whose servers all run from the container image (and report `orchestrator: kubernetes`) is upgraded by the task `cluster.upgrade.image` (subject `cluster`/`upgrade`, one run at a time with `cluster.upgrade`), which has no step to receive files and waits, for each server in turn, until the Kubernetes operator has replaced its pod and its own `kingresd` reports the target (`UpgradeStatus.awaiting`). Only the operator starts it: the body then carries `driver: operator`, `approvedBy` and `imageDigest`; a start without `driver: operator` is 409 `upgrade_blocked` with the check P3, and a cluster that mixes servers from images and from packages is refused with the servers named. `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade` and `declareUpgradeConsistent` serve a run of either kind.
          */
         post: operations["startUpgrade"];
         delete?: never;
@@ -9889,7 +9892,7 @@ export interface components {
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "cluster.upgrade" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "cluster.upgrade" | "cluster.upgrade.image" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -13563,6 +13566,13 @@ export interface components {
             storeVerified?: boolean;
             /** @description The fingerprints of the keys the helper of this server trusts. */
             keys?: string[];
+            /** @description Added in 0.91.0 (placeholder revision). The server runs from the container image: it has no helper and its pod is replaced, not upgraded. */
+            fromImage?: boolean;
+            /**
+             * @description Added in 0.91.0. The setting `orchestrator` of the server: `kubernetes` when a Kubernetes controller restarts and reschedules its pod.
+             * @enum {string}
+             */
+            orchestrator?: "none" | "kubernetes";
         };
         /** @description A release that the cluster may be upgraded to (added in 0.39.0). */
         UpgradeRelease: {
@@ -13606,9 +13616,28 @@ export interface components {
             taskId?: number;
             /** @description The run passed the first `ALTER EXTENSION ... UPDATE`. */
             pointOfNoReturn?: boolean;
+            /** @description Added in 0.91.0 (placeholder revision). Every server has the image run (the task kind `cluster.upgrade.image`). A server of an older version does not report it, which reads as false. */
+            imageRun?: boolean;
+            /**
+             * @description Added in 0.91.0. The variant of the run that is on or stopped: `packages` (kind `cluster.upgrade`) or `image` (kind `cluster.upgrade.image`). Absent when there is none.
+             * @enum {string}
+             */
+            variant?: "packages" | "image";
+            awaiting?: components["schemas"]["UpgradeAwaiting"];
+        };
+        /** @description Added in 0.91.0. The server that a run of the image variant waits for to run the new image. Present only while the step `Await image on server <id>` waits and the run is running: it is absent while the run is paused, cancelled, failed or done, so a controller may delete the pod of `serverId` only when it is present. `since` is the identity of this wait: it changes with every pause and every resume. */
+        UpgradeAwaiting: {
+            serverId: components["schemas"]["ServerId"];
+            /** Format: date-time */
+            since: string;
         };
         UpgradePreflightRequest: {
             version: string;
+            /**
+             * @description Added in 0.91.0 (placeholder revision). Who would start the run: `console` (default; the console and the command line) or `operator` (the Kubernetes operator). The check P3 of a cluster that runs from the container image passes only for `operator`.
+             * @enum {string}
+             */
+            driver?: "console" | "operator";
         };
         /** @description One check of the preflight (P1 to P14 of the design). */
         UpgradeCheck: {
@@ -13645,6 +13674,15 @@ export interface components {
             /** @description Groups whose outage is accepted. */
             acceptOutageGroups?: number[];
             acceptVisibilityGap?: boolean;
+            /**
+             * @description Added in 0.91.0 (placeholder revision). `console` (default) or `operator`. A cluster whose servers all run from the container image is started only by `operator` (the Kubernetes operator, which runs the task `cluster.upgrade.image`); every other start of it is 409 `upgrade_blocked` with the check P3.
+             * @enum {string}
+             */
+            driver?: "console" | "operator";
+            /** @description Added in 0.91.0. With `driver: operator` only, and required with it: the Kubernetes user that approved the run in the resource. Kept in the audit event `upgrade.start`. */
+            approvedBy?: string;
+            /** @description Added in 0.91.0. With `driver: operator` only, and required with it: the digest of the image that the person approved. Kept in the audit event `upgrade.start`; `kingresd` does not pull or compare it. */
+            imageDigest?: string;
         };
         CancelUpgradeRequest: {
             /** @description Must equal the target version of the run. */

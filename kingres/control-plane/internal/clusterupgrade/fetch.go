@@ -32,6 +32,9 @@ type FetchInput struct {
 	Major int `json:"major"`
 	// Servers are the servers with the platform of each; the set of files of a server is read from the manifest by its platform.
 	Servers []Server `json:"servers"`
+	// Variant is VariantImage for a cluster whose servers run from the image: the fetch then brings the signed sums, the note and the manifest only (an image has no package files), the
+	// servers need no platform, and there is no per-server verify.
+	Variant string `json:"variant,omitempty"`
 }
 
 // Validate checks the input.
@@ -47,6 +50,10 @@ func (in FetchInput) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, s := range in.Servers {
+		if in.Variant == VariantImage && s.ID != "" && !seen[s.ID] && s.Platform == "" {
+			seen[s.ID] = true
+			continue
+		}
 		if s.ID == "" || seen[s.ID] || s.Platform == "" {
 			return fmt.Errorf("server %q is empty, listed twice, or has no platform", s.ID)
 		}
@@ -83,6 +90,9 @@ func FetchDefinition(f Fetcher) task.Definition {
 				}
 				return nil
 			}}}
+			if in.Variant == VariantImage {
+				return steps, nil // an image has no files to verify on a server
+			}
 			for _, s := range in.Servers {
 				s := s
 				steps = append(steps, task.Step{Name: StepVerifyOn + s.ID, Run: func(ctx context.Context, _ *task.Env) error {

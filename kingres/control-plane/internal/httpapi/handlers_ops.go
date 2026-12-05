@@ -553,7 +553,7 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 	if gerr != nil {
 		return s.storeProblem(r, gerr, "No such task.")
 	}
-	if cur.Kind == "cluster.upgrade" {
+	if cur.Kind == "cluster.upgrade" || cur.Kind == "cluster.upgrade.image" {
 		return problem.New(problem.UseCancelUpgrade, "An upgrade is ended with cancelUpgrade, which asks for the target version to be typed.")
 	}
 	if err := eng.Cancel(r.Context(), id); err != nil {

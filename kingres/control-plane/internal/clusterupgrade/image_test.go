@@ -342,3 +342,25 @@ func TestWaitStillGuardsTheNextServer(t *testing.T) {
 		t.Errorf("the next server was touched while the first was not back: %v", f.calls())
 	}
 }
+
+// The fetch of an image cluster brings the signed files only: no platform is needed and no server verifies anything.
+func TestTheFetchOfAnImageClusterHasOneStep(t *testing.T) {
+	in := FetchInput{Version: "0.4.0", Major: 18, Servers: []Server{{ID: "a"}, {ID: "b"}}, Variant: VariantImage}
+	if err := in.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(in)
+	steps, err := FetchDefinition(&fakeFetcher{}).Dynamic(raw)
+	if err != nil || len(steps) != 1 || steps[0].Name != StepFetch {
+		t.Fatalf("%d steps %v", len(steps), err)
+	}
+	// without the variant the platform is still required
+	pkg := FetchInput{Version: "0.4.0", Major: 18, Servers: []Server{{ID: "a"}}}
+	if err := pkg.Validate(); err == nil {
+		t.Error("a package fetch without a platform was accepted")
+	}
+	dup := FetchInput{Version: "0.4.0", Major: 18, Servers: []Server{{ID: "a"}, {ID: "a"}}, Variant: VariantImage}
+	if err := dup.Validate(); err == nil {
+		t.Error("a server listed twice was accepted")
+	}
+}

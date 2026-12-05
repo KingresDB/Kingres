@@ -75,7 +75,7 @@ func (s *Service) Tick(ctx context.Context) ([]string, error) {
 
 // nextToFetch is the newest release that is known and not stored, when no fetch and no run is unfinished.
 func (s *Service) nextToFetch(ctx context.Context) (string, bool, error) {
-	for _, kind := range []string{clusterupgrade.KindFetch, clusterupgrade.Kind} {
+	for _, kind := range []string{clusterupgrade.KindFetch, clusterupgrade.Kind, clusterupgrade.KindImage} {
 		if t, err := s.Tasks.Unfinished(ctx, kind); err != nil {
 			return "", false, err
 		} else if t != nil {
@@ -131,7 +131,7 @@ func (s *Service) keeper(ctx context.Context) (func(version string, major int) b
 		}
 	}
 	used := map[string]bool{}
-	for _, kind := range []string{clusterupgrade.KindFetch, clusterupgrade.Kind} {
+	for _, kind := range []string{clusterupgrade.KindFetch, clusterupgrade.Kind, clusterupgrade.KindImage} {
 		t, err := s.Tasks.Unfinished(ctx, kind)
 		if err != nil {
 			return nil, err

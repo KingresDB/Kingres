@@ -64,6 +64,11 @@ type Input struct {
 	AcceptVisibilityGap bool `json:"acceptVisibilityGap,omitempty"`
 	// Variant is VariantImage for a run of the kind KindImage and empty for the package run. An image run has no platform and no files for its servers.
 	Variant string `json:"variant,omitempty"`
+	// Driver, ApprovedBy and ImageDigest come with the start of an image run: who starts it (operator), the Kubernetes user that approved it and the digest of the image that was approved. They are kept
+	// in the audit event of the start and are not used by any step.
+	Driver      string `json:"driver,omitempty"`
+	ApprovedBy  string `json:"approvedBy,omitempty"`
+	ImageDigest string `json:"imageDigest,omitempty"`
 }
 
 // IsImage says that the input is the one of an image run.

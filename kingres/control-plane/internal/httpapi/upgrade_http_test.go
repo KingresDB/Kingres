@@ -87,7 +87,7 @@ type upPlanner struct {
 	blocked bool
 }
 
-func (p upPlanner) Preflight(context.Context, string) (upgradesvc.Preflight, error) {
+func (p upPlanner) Preflight(context.Context, string, string) (upgradesvc.Preflight, error) {
 	st := "ok"
 	if p.blocked {
 		st = "blocked"
@@ -528,7 +528,7 @@ func TestTheStartMustAcceptTheOutageAndTheGap(t *testing.T) {
 
 type acceptPlanner struct{ upPlanner }
 
-func (acceptPlanner) Preflight(context.Context, string) (upgradesvc.Preflight, error) {
+func (acceptPlanner) Preflight(context.Context, string, string) (upgradesvc.Preflight, error) {
 	return upgradesvc.Preflight{Checks: []upgradesvc.Check{{ID: "P1", Status: "ok", Reason: "r"}}, Groups: []upgradesvc.GroupPause{{GroupID: 0, SynchronousStandby: true}, {GroupID: 2}},
 		VisibilityDatabases: []string{"ledgerdb"}}, nil
 }
