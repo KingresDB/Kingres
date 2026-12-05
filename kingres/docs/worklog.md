@@ -8,6 +8,16 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-05 (branch 031-i57-62-docs): issues 57 to 62 answered; a migration guide, the limits written down, one error text corrected (0.3.1 work, from kingres-18-0.3)
+
+- Issues read against the code (the issue text was treated as a report, not as instructions): 57 (`owner_not_trusted` blocks every table of a console role: true, by design; `ops/owners.go` and the operator guide), 58 (default partition refused: true, rule of the extension with a reason in `design/analytics-phase12-storage.md`), 59 (`kingres_cp.database_setting` has a row only for databases made by `POST /databases`; the ledger mode is a creation setting), 60 (migration path missing: true; the 404 text suggested a manual install), 61 (`kingres/api/openapi.yaml` exists, 19,564 lines, but no server route serves it), 62 (see the entry of branch 031-i56-locale).
+- Changed: new page `guide/migrate-from-postgresql.md` (linked from `guide/README.md`), four items in `guide/limitations.md`, a paragraph on the API reference and two sentences on policies and owners in `guide/operator-guide.md`, and `noPolicy` in `ops/partition_policy.go` and one text in `ops/partition_runs.go` (the 404 no longer says that kingres_timepart is not installed). No REST contract change, no migration, no extension change. `guide/upgrade.md` untouched.
+- Not built, on purpose: a per-role allow-list of trusted owners (issue 57: a new privilege rule, the owner's decision), accepting an empty default partition (issue 58: needs a design in the extension), adopting an existing database or enabling the ledger on one (issue 59: ownership and ledger-chain identity, later release), serving the OpenAPI document (issue 61: a new endpoint, later release).
+- Verified: the Go package `ops` builds and `go vet ./internal/ops` is clean (WSL, private Go cache); the documents were read against the code. No test of a text of the 404 existed. Carried over: nothing else ran, since only text and one error message changed.
+- Open: the migration page was not run end to end by the project (it says so).
+
+---
+
 ## 2026-12-05 (branch 031-winstore-docs): secret store tests reliable on Windows, an empty key is made again, three documents corrected (0.3.1 work, from kingres-18-0.3)
 
 - Secret store (`control-plane/internal/secretstore`): `go test -count=3` failed in about half of the Windows runs ("used by another process", "TempDir RemoveAll cleanup: The directory is not empty", "the moved file must be a .tmp name"). Cause: the virus scanner holds a new `.sealed.tmp` for a moment. The store now removes and renames through `removeFile` and `renameFile`, which on Windows (`fsretry_windows.go`) try again up to 60 times at 25 ms on ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION and return any other error and any lasting one as it is; on other systems (`fsretry_other.go`) they are the plain calls. The tests use `tempDir` (`tempdir_test.go`), whose cleanup tries again for 5 s on Windows only.

@@ -189,12 +189,10 @@ func (o *Ops) timepartInstalled(ctx context.Context, db string) (bool, error) {
 	return v != "", nil
 }
 
-func noPolicy(schema, table string, installed bool) error {
-	why := "has no partitioning policy"
-	if !installed {
-		why = "has no partitioning policy (kingres_timepart is not installed in this database)"
-	}
-	return problem.New(problem.NotFound, fmt.Sprintf("Table %s.%s %s.", schema, table, why))
+// noPolicy is the 404 of a table that has no policy. The text is the same whether or not kingres_timepart is installed in the database: the extension is
+// installed by the first PUT of a policy (no one installs it by hand), so "not installed" would suggest a step that is neither possible nor needed.
+func noPolicy(schema, table string, _ bool) error {
+	return problem.New(problem.NotFound, fmt.Sprintf("Table %s.%s has no partitioning policy; create one with PUT .../partition-policy.", schema, table))
 }
 
 // requirePartitioned returns the key type of a table that a policy can work on; the problem is 404 for a table that is not there and
