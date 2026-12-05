@@ -89,10 +89,10 @@ extensions (`-std=gnu17` in `extbuild/abi.go`: the debug information names `bool
 | Provides | `kingres`, `kingres-pg-major = 18` | `kingres`, `kingres-pg-major = 19` |
 | Conflicts with | `kingres-pg19` | `kingres-pg18` |
 
-`<version>` is `kingres_version` of `meson.build` (`0.2.3`; a `-` in it becomes `~`, so `0.2.3-rc1` is
-`0.2.3~rc1` and sorts before `0.2.3`); `<revision>` is the RPM release number (1 for the first build of a
+`<version>` is `kingres_version` of `meson.build` (`0.3.0`; a `-` in it becomes `~`, so `0.3.0-rc1` is
+`0.3.0~rc1` and sorts before `0.3.0`); `<revision>` is the RPM release number (1 for the first build of a
 version, `--revision N`), followed by the dist tag of the target (`.el9`, `.el10`, `.fc44`, `.fc45`). The package of one target is
-not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.2.3-1.el9` and `kingres-pg18-0.2.3-1.fc45` are
+not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.3.0-1.el9` and `kingres-pg18-0.3.0-1.fc45` are
 the same version of the same name, and a machine takes the file made for its own system.
 
 **Why the major is in the name and not in the version.** The Debian package is one name with `+pg18` or
@@ -111,7 +111,7 @@ the packages).
 ## Building
 
 ```
-kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.2.3-1.el9.x86_64.rpm
+kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.3.0-1.el9.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --target el10 --out ~/out18-el10   # ...-1.el10.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-19 --target fc45 --out ~/out19-fc45 --revision 2
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --list-targets                     # el9 el10 fc44 fc45
@@ -181,7 +181,7 @@ running a system in enforcing mode):
 | el9 | `selinux-policy-targeted` 38.1.86-1.el9, `setools-console` 4.4.4 | 27 checks passed, 0 failed |
 | el10 | `selinux-policy-targeted` 42.1.27-2.el10_3.2, `setools-console` 4.7.1 | 27 passed, 0 failed |
 | fc44 | `selinux-policy-targeted` 44.12-1.fc44, `setools-console` 4.6.0 | 27 passed, 0 failed |
-| fc45 | `selinux-policy-targeted` 45.26-1.fc45, `setools-console` 4.7.1 | 27 passed, 0 failed |
+| fc45 | `selinux-policy-targeted` 45.27-1.fc45, `setools-console` 4.7.1 | 27 passed, 0 failed |
 
 The same rules, the same labels and the same result on all four (run on 2026-11-28 on the packages of both majors of each target); there is
 no target-specific file context, port rule or module.
@@ -221,7 +221,7 @@ messages and why:
 |---|---|
 | `dir-or-file-in-opt` (error) | The product is one self-contained tree under `/opt/kingres`, next to the distribution's PostgreSQL (the lintian override of the Debian package) |
 | `binary-or-shlib-defines-rpath` (error), `postin-without-ldconfig`, `postun-without-ldconfig` (errors) | The programs and modules find the private `libpq` through their RUNPATH `/opt/kingres/lib`, so it never shadows the distribution's `libpq`; the directory is not on the ldconfig path on purpose |
-| `statically-linked-binary` (error) | `kingresd`, `kingres-watchdog` and `kingres-verify` are static Go programs on purpose |
+| `statically-linked-binary` (error) | `kingresd`, `kingres-watchdog`, `kingres-verify` and `kingres-upgrade-helper` are static Go programs on purpose |
 | `shared-lib-without-dependency-information` (error), `library-not-linked-against-libc` (warning) | PostgreSQL loadable modules are not linked against libc; the server that loads them provides it (rpmlint 1.11) |
 | `non-readable /etc/kingres/kingresd.env` (error) | The file may hold secrets: root only, 0600 |
 | `non-standard-dir-perm /var/lib/kingres` (error) | The directory holds the setup token, the CA key and the databases: 0750 |
@@ -303,6 +303,12 @@ The spec and `make-rpm.sh` take in two further parts of the product.
   `build/man-pages.sh` writes its manual page `kingres-cli(1)`; `make-rpm.sh` links the binary into `/usr/bin` and lists the binary
   and the page ("HOOK: kingres-cli" in `make-rpm.sh`), as the Debian package does. If the project prefers a package of its own,
   the same place says how to take it out.
+- **The upgrade helper** (phase 19, `kingres-upgrade-helper`). `build.sh` builds it for `rpm` (it sees `KINGRES_SKIP_SHLIBDEPS`) at
+  `/opt/kingres/bin/kingres-upgrade-helper`; `make-rpm.sh` refuses a staged tree whose helper is not the `rpm` build, installs the units
+  `kingres-upgrade.socket` and `kingres-upgrade@.service` (the files of `packaging/deb`, with `README.rpm` named in `Documentation=`) and
+  the spec lists them. `%post` writes down the shipped keys (`keys record-shipped`), enables the socket on a first installation and on an
+  upgrade from a version that had none, and starts it; it never restarts it (the helper can be the process that runs the upgrade). The socket
+  is `root:kingres` 0660; `/var/lib/kingres-upgrade` is made by the unit and kept by an erase.
 - **Third-party extensions** (pgvector, pg_cron, pgaudit) are part of this package, not packages of their own (ADR 0029; the Debian
   package and the image carry them the same way). `build.sh` builds them against the staged `pg_config` of the target, in the builder
   of that target, as the unprivileged user `kingres-ext`; the files are in `/opt/kingres/extensions/<project>/` with links in

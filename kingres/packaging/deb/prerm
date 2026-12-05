@@ -11,6 +11,8 @@ case "$1" in
     remove | deconfigure)
         if [ -d /run/systemd/system ]; then
             deb-systemd-invoke stop 'kingres.service' >/dev/null || true
+            # The socket of the upgrade helper goes with the package (only on removal: an upgrade never stops it, the helper may be running it).
+            deb-systemd-invoke stop 'kingres-upgrade.socket' >/dev/null || true
         fi
         ;;
     upgrade | failed-upgrade) ;;

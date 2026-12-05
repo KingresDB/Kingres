@@ -102,7 +102,7 @@ tags:
   - name: Backup
     description: Backup and restore (0.42.0, phase 22). The settings, the repositories, the WAL archive, the backups and their retention.
   - name: Upgrade
-    description: The upgrade of the cluster from the console (0.39.0, phase 19; not released). The check for a newer release, the preflight, the run that upgrades every server and then the extensions, the stop state, and the release keys that the servers trust. Every operation that changes anything needs `kingres_admin`; the state and the keys are readable by `kingres_readonly`. A request that is not valid is 400 `validation_failed` (as everywhere in this API); 422 is `unsupported_operation` (a server without the upgrade backend), `statement_invalid` and `use_cancel_upgrade`.
+    description: The upgrade of the cluster from the console (0.39.0, phase 19; released in 0.3.0). The check for a newer release, the preflight, the run that upgrades every server and then the extensions, the stop state, and the release keys that the servers trust. Every operation that changes anything needs `kingres_admin`; the state and the keys are readable by `kingres_readonly`. A request that is not valid is 400 `validation_failed` (as everywhere in this API); 422 is `unsupported_operation` (a server without the upgrade backend), `statement_invalid` and `use_cancel_upgrade`.
   - name: Warm-up
     description: Keep chosen tables in memory by warming them, the memory advice and the memory profiles, the automatic prewarm and the WAL on its own device (0.41.0, phase 20). Everything is off until an administrator switches it on; every part has its own switch.
 paths:

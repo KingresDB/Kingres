@@ -18,10 +18,10 @@ func OpenAudit(path string, maxBytes int64, keep int, lock func() (func(), error
 		if unlock, err := lock(); err == nil {
 			defer unlock()
 		} else {
-			return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+			return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 		}
 		if fi, err = os.Lstat(path); err != nil || fi.Size() <= maxBytes {
-			return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+			return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 		}
 		for i := keep; i >= 1; i-- {
 			from := path
@@ -39,7 +39,7 @@ func OpenAudit(path string, maxBytes int64, keep int, lock func() (func(), error
 			}
 		}
 	}
-	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 }
 
 // ReopenWriter opens the file again for every write and closes it: a helper that lives for an install of many minutes writes its end line into the file that

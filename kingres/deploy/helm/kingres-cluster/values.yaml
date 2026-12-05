@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# Values of the kingres-cluster chart (phase 21; not released, planned for
+# Values of the kingres-cluster chart (phase 21; released in
 # 0.3.0). A key without a default is REQUIRED: the chart refuses to render
 # without it. Every default is the safe one. See README.md for what each value
 # means and docs/design/kubernetes-phase21.md for why.

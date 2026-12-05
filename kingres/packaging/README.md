@@ -46,7 +46,7 @@ either from **the source it is given**; the major is never typed a second time:
 
 `kingres:<version>` without a suffix is not produced.
 
-`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.2.3 was set on the maintenance branches `kingres-18-0.2` and `kingres-19-0.2`; the main branches carry the version of their last release line until the next release sets it; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
+`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.3.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches `kingres-18-0.3` and `kingres-19-0.3` are at the tag commits; 0.2.3 was set on the 0.2 maintenance branches; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
 
 ### Checking the files of a release
 
@@ -121,6 +121,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
 - `kingresd`: one static Go binary with the web panel embedded, and
   `kingres-watchdog`, the lease watchdog next to it, and `kingres-backup`, the archive and restore
   helper of backup and restore (phase 22), in the same directory (`/opt/kingres/bin`).
+- `kingres-upgrade-helper` (phase 19): the root-owned helper that installs a signed set of packages for the console upgrade. Built by `kingres/verifier/scripts/build-helper.sh` (the reproducible flags of the verifier; `-X main.packageManager=dpkg` for the Debian package, `rpm` for the RPM, chosen by `build.sh` from `KINGRES_SKIP_SHLIBDEPS`), shipped with `kingres-upgrade.socket` and `kingres-upgrade@.service` (`packaging/deb/`, the RPM takes the same files). The image does not carry it (`KINGRES_NO_UPGRADE_HELPER=1` in the Dockerfile).
 - `kingres-verify`: the standalone ledger verifier, when `kingres/verifier/go.mod`
   exists in the source tree (the build has a marked hook and skips it
   otherwise). It is a copy for convenience: `README.Debian` and the manual page say that an
@@ -481,9 +482,10 @@ before the package is looked at.
 
 | Path | Content |
 |---|---|
-| `/opt/kingres/{bin,lib,share}` | the product (server, clients, `kingresd`, `kingres-verify`, extensions, `share/BUILD-INFO`) |
+| `/opt/kingres/{bin,lib,share}` | the product (server, clients, `kingresd`, `kingres-verify`, `kingres-upgrade-helper`, extensions, `share/BUILD-INFO`) |
 | `/usr/bin/kingres-psql`, `kingres-pg_dump`, `kingres-pg_dumpall`, `kingres-pg_restore`, `kingres-pg_basebackup`, `kingres-pg_isready`, `kingres-pg_config`, `kingresd`, `kingres-verify` | symbolic links into `/opt/kingres/bin` |
 | `/usr/lib/systemd/system/kingres.service` | the one service of the node |
+| `/opt/kingres/bin/kingres-upgrade-helper` (root 0755, no link in `/usr/bin`), `/usr/lib/systemd/system/kingres-upgrade.socket` and `kingres-upgrade@.service` (root 0644) | the root-owned helper of the console upgrade (phase 19) and its units: the socket `/run/kingres-upgrade/helper.sock` is `root:kingres` 0660, enabled and started by the package; one helper process per connection; its state is `/var/lib/kingres-upgrade` (root 0755; `apt purge` removes it). Not in the container image. |
 | `/etc/kingres/kingresd.json` | settings (conffile, 0644): listen address, data directory, `pg-bin-dir`, `socket-dir`, `pg-port`, `pg-listen`, log settings |
 | `/etc/kingres/kingresd.env` | environment and secrets such as `KINGRES_METRICS_TOKEN`, TLS file names (conffile, 0600 root) |
 | `/var/lib/kingres/secrets` | the sealed store of the secrets that `kingresd` hands to a server process (the bind password of an LDAP rule, phase 16): mode 0700, owner `kingres`, made empty by the package, outside every instance directory so that no base backup or standby copy carries it; a backup of the data directory by hand must leave it out or protect it as the access files (the key `store.key` and the sealed files stay together or not at all) |

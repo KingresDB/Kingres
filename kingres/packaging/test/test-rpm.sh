@@ -68,6 +68,7 @@ rpm_file=""
 other_rpm=""
 no_other=0
 upgrade_rpm=""
+helper_rpms=""
 keep=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -75,6 +76,7 @@ while [ "$#" -gt 0 ]; do
         --other-rpm) other_rpm="$2"; shift 2 ;;
         --without-other-major) no_other=1; shift ;;
         --upgrade-rpm) upgrade_rpm="$2"; shift 2 ;;
+        --helper-rpms) helper_rpms="$2"; shift 2 ;;
         --keep) keep=1; shift ;;
         *) echo "test-rpm.sh: unknown argument '$1'" >&2; exit 2 ;;
     esac
@@ -258,6 +260,30 @@ check "kingres-verify is the file of /opt/kingres/bin, linked from /usr/bin" sh_
     '[ "$(readlink /usr/bin/kingres-verify)" = /opt/kingres/bin/kingres-verify ] && [ -x /opt/kingres/bin/kingres-verify ]'
 check "BUILD-INFO has the SHA-256 of the installed kingres-verify" sh_ \
     '[ "$(sed -n "s/^kingres-verify sha256: \([0-9a-f]*\) .*/\1/p" /opt/kingres/share/BUILD-INFO)" = "$(sha256sum /opt/kingres/bin/kingres-verify | cut -d" " -f1)" ]'
+# The upgrade helper (phase 19, ADR 0036 to 0039): the root-owned program, its socket and its instance unit, enabled as the design says, and the socket that only
+# the service user may use.
+note "the upgrade helper, its units and its socket"
+helper_version="${rpm_vr%-*}"; helper_version="${helper_version//\~/-}"
+check_eq "the helper: root, 0755, in /opt/kingres/bin" "root:root 755" "$(x stat -c '%U:%G %a' /opt/kingres/bin/kingres-upgrade-helper)"
+check "the package owns the helper and both units" sh_ \
+    'for f in /opt/kingres/bin/kingres-upgrade-helper /usr/lib/systemd/system/kingres-upgrade.socket /usr/lib/systemd/system/kingres-upgrade@.service; do [ "$(rpm -qf $f)" = "$(rpm -q --qf "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}" '"${pkg}"')" ] || { echo "not owned: $f"; exit 1; }; done'
+check "the helper is not linked into /usr/bin (the socket unit starts it by its full path)" sh_ '! test -e /usr/bin/kingres-upgrade-helper'
+check_eq "the helper runs and says it is the rpm build of this version" "kingres-upgrade-helper ${helper_version} (rpm)" "$(x /opt/kingres/bin/kingres-upgrade-helper version)"
+check_eq "--version says the same" "kingres-upgrade-helper ${helper_version} (rpm)" "$(x /opt/kingres/bin/kingres-upgrade-helper --version)"
+check_eq "the socket unit and the instance unit: root, 0644" "root:644 root:644" \
+    "$(x stat -c '%U:%a' /usr/lib/systemd/system/kingres-upgrade.socket) $(x stat -c '%U:%a' /usr/lib/systemd/system/kingres-upgrade@.service)"
+check_eq "the socket unit is enabled" enabled "$(x systemctl is-enabled kingres-upgrade.socket)"
+check_eq "the socket is listening" active "$(x systemctl is-active kingres-upgrade.socket)"
+check "the units name README.rpm, not README.Debian" sh_ '! grep -q README.Debian /usr/lib/systemd/system/kingres-upgrade.socket /usr/lib/systemd/system/kingres-upgrade@.service'
+check "the helper's state directory is root's, 0755" sh_ \
+    '[ "$(stat -c %U:%a /var/lib/kingres-upgrade)" = root:755 ] || { systemctl start kingres-upgrade.socket; [ "$(stat -c %U:%a /var/lib/kingres-upgrade)" = root:755 ]; }'
+check_eq "the socket file: a socket, root:kingres, 0660" "socket root:kingres 660" \
+    "$(sh_ 'f=/run/kingres-upgrade/helper.sock; t=other; [ -S $f ] && t=socket; echo "$t $(stat -c "%U:%G %a" $f)"')"
+check_eq "the socket directory: root, 0755" "root:755" "$(x stat -c '%U:%a' /run/kingres-upgrade)"
+check "the instance unit keeps its hardening (no new privileges, no network, private /tmp, only AF_UNIX)" sh_ \
+    'u=/usr/lib/systemd/system/kingres-upgrade@.service; for l in NoNewPrivileges=yes PrivateNetwork=yes PrivateTmp=yes RestrictAddressFamilies=AF_UNIX LimitCORE=0 ProtectHome=yes; do grep -qx "$l" $u || { echo "missing $l"; exit 1; }; done'
+check "kingres.service is not tied to the helper (a restart of one never stops the other)" sh_ \
+    '! grep -Eq "kingres-upgrade" /usr/lib/systemd/system/kingres.service'
 # The ledger signing key can be in the memory of kingresd: no core file may be written.
 check_eq "the unit says LimitCORE=0" 0 "$(x systemctl show -p LimitCORE --value kingres)"
 check "the manager runs with a zero core file limit" sh_ \
@@ -489,7 +515,14 @@ if [ -n "${upgrade_rpm}" ] && [ "${node_down}" -eq 0 ]; then
     # A service that was stopped on purpose stays stopped over an upgrade (try-restart).
     x systemctl stop kingres
     check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
+    # An upgrade from a build WITHOUT the socket (a package of before 0.3.0): the units and the enablement are taken away as that package never had them (the rpm database
+    # still lists them, as the old one would not), so that %pre sees no socket unit and %post enables and starts it.
+    x systemctl disable --now kingres-upgrade.socket >/dev/null 2>&1 || true
+    sh_ 'rm -f /usr/lib/systemd/system/kingres-upgrade.socket /usr/lib/systemd/system/kingres-upgrade@.service /run/kingres-upgrade-had-socket; systemctl daemon-reload'
+    check "no socket of the helper before the upgrade" sh_ '! systemctl is-enabled kingres-upgrade.socket 2>/dev/null'
     check "dnf install of the next release" x dnf -y install /var/tmp/kingres2.rpm
+    check_eq "the upgrade from a build without the socket brings the units, enables and starts the socket (the had-socket marker path)" "enabled active" "$(x systemctl is-enabled kingres-upgrade.socket) $(x systemctl is-active kingres-upgrade.socket)"
+    check "... and the marker of the scriptlets is gone" sh_ '! test -e /run/kingres-upgrade-had-socket'
     check_eq "version after upgrade" "${up_vr}" "$(rpm_state "${pkg}")"
     check_eq "only one release of the package is installed" 1 "$(x rpm -q "${pkg}" | wc -l)"
     check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
@@ -511,9 +544,62 @@ if [ -n "${upgrade_rpm}" ] && [ "${node_down}" -eq 0 ]; then
     check "no .rpmnew or .rpmsave file was made (the default files did not change)" sh_ '! ls /etc/kingres/*.rpmnew /etc/kingres/*.rpmsave 2>/dev/null | grep -q .'
     check_eq "environment file still 0600" "600 root root" "$(x stat -c '%a %U %G' /etc/kingres/kingresd.env)"
     check_eq "service still enabled" enabled "$(x systemctl is-enabled kingres)"
+    check_eq "the socket of the upgrade helper is still enabled and listening after the upgrade" "enabled active" "$(x systemctl is-enabled kingres-upgrade.socket) $(x systemctl is-active kingres-upgrade.socket)"
     check_eq "data directory still 0750 kingres" "750 kingres kingres" "$(x stat -c '%a %U %G' /var/lib/kingres)"
 else
     echo "NOT RUN  upgrade to the next release (no --upgrade-rpm, or no cluster)"
+fi
+
+# ----------------------------------------------- the helper installs through its socket
+# H1 and M5: a real install through the socket as the user kingres (helper-flow.sh), then the rules of the scriptlets about the socket (H2, M1, M6).  The files of the later
+# releases (3, 5 and 6) come from --helper-rpms DIR (build-rpm.sh --revision N for each).
+if [ -n "${helper_rpms}" ] && [ -n "${upgrade_rpm}" ] && [ "${node_down:-0}" -eq 0 ]; then
+    # shellcheck source=helper-flow.sh
+    . "${here}/helper-flow.sh"
+    hp_installed() { rpm_state "${pkg}"; }
+    hp_service_pid() { x systemctl show -p MainPID --value kingres; }
+    r3="$(ls "${helper_rpms}"/kingres-pg*-*-3.*.x86_64.rpm | head -1)"; r5="$(ls "${helper_rpms}"/kingres-pg*-*-5.*.x86_64.rpm | head -1)"; r6="$(ls "${helper_rpms}"/kingres-pg*-*-6.*.x86_64.rpm | head -1)"
+    read -r _ r3_vr <<<"$(parse_name "${r3}")"
+    # revision 4 is a package of the same name with a dependency that nothing provides, made in the container (the same file name pattern, so that only the dependency
+    # check can refuse it)
+    base_ver="${rpm_vr%%-*}"; dist="${rpm_vr#*-}"; dist="${dist#*.}"
+    if x dnf -y install rpm-build >"${tmp}/rpmbuild-install.log" 2>&1 && sh_ "mkdir -p /root/rb && cat >/root/rb/bad.spec <<EOF2
+%global debug_package %{nil}
+Name: ${pkg}
+Version: ${base_ver}
+Release: 4.${dist}
+Summary: test package with an unmet dependency
+License: AGPL-3.0-only
+BuildArch: x86_64
+Requires: kw-nonexistent-package
+%description
+a package that the dependency check must refuse
+%files
+EOF2
+rpmbuild -bb --define '_topdir /root/rb' /root/rb/bad.spec >/root/rb/build.log 2>&1" ; then
+        mkdir -p "${tmp}/r4" && docker cp "${name}:/root/rb/RPMS/x86_64/${pkg}-${base_ver}-4.${dist}.x86_64.rpm" "${tmp}/r4/" || true
+    else
+        printf 'FAIL  the package with an unmet dependency could not be made in the container\n'; failed=$((failed + 1))
+    fi
+    hp_run_install_flow "${upgrade_rpm}" "${r3}" "${tmp}/r4/${pkg}-${base_ver}-4.${dist}.x86_64.rpm" "${r3_vr}"
+    wait_for "database is back after the install through the helper" 120 db_up
+    flow_check_api "after the install through the helper"
+
+    note "the socket during scriptlets (H2, M1, M6)"
+    since0="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
+    docker cp "${r5}" "${name}:/var/tmp/kingres5.rpm"; docker cp "${r6}" "${name}:/var/tmp/kingres6.rpm"
+    check "a direct upgrade (no helper instance is active)" x dnf -y install /var/tmp/kingres5.rpm
+    check "... restarted the socket, so that a changed unit reaches the running system" test "${since0}" != "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
+    check "... and left no note" sh_ '! test -e /run/kingres-upgrade-socket-restart-pending'
+    check_eq "the socket listens again" active "$(x systemctl is-active kingres-upgrade.socket)"
+    x systemctl disable --now kingres-upgrade.socket >/dev/null 2>&1 || true
+    check "an upgrade while the administrator disabled the socket" x dnf -y install /var/tmp/kingres6.rpm
+    check_eq "... leaves the socket disabled and stopped (M1)" "disabled inactive" "$(x systemctl is-enabled kingres-upgrade.socket || true) $(x systemctl is-active kingres-upgrade.socket || true)"
+    x systemctl enable --now kingres-upgrade.socket >/dev/null 2>&1 || true
+    hp_socket_stop_experiment
+    wait_ready
+elif [ -z "${helper_rpms}" ]; then
+    echo "NOT RUN  the install through the socket of the helper (no --helper-rpms DIR)"
 fi
 
 # ------------------------------------------------------------ other major
@@ -564,6 +650,8 @@ check_eq "service stopped" inactive "$(x systemctl is-active kingres || true)"
 check "no kingresd and no postgres process" sh_ '! pgrep -x kingresd && ! pgrep -x postgres'
 check "installation tree is gone" sh_ '! test -e /opt/kingres && ! test -e /usr/bin/kingres-psql'
 check "unit file is gone" sh_ '! test -e /usr/lib/systemd/system/kingres.service'
+check "the helper's units are gone, its socket is closed and no link of it is left" sh_ '! test -e /usr/lib/systemd/system/kingres-upgrade.socket && ! test -e /usr/lib/systemd/system/kingres-upgrade@.service && ! test -e /run/kingres-upgrade/helper.sock && ! test -e /etc/systemd/system/sockets.target.wants/kingres-upgrade.socket'
+check "the state of the helper is kept by an erase, like the data" sh_ 'test -d /var/lib/kingres-upgrade'
 check "the unit is no longer enabled (no link left)" sh_ '! test -e /etc/systemd/system/multi-user.target.wants/kingres.service'
 if [ "${node_down}" -eq 0 ]; then
     check "data directory (the database) kept" x test -f /var/lib/kingres/instances/1/pgdata/PG_VERSION
@@ -611,7 +699,7 @@ fi
 # ------------------------------------------------- removal of everything
 note "remove everything (RPM has no purge: the commands of README.rpm)"
 x dnf -y remove "${pkg}" >"${tmp}/remove2.log" 2>&1 || cat "${tmp}/remove2.log"
-sh_ 'rm -rf /var/lib/kingres /etc/kingres && userdel kingres && systemctl daemon-reload'
+sh_ 'rm -rf /var/lib/kingres /var/lib/kingres-upgrade /etc/kingres && userdel kingres && systemctl daemon-reload'
 check "no kingresd and no postgres process" sh_ '! pgrep -x kingresd && ! pgrep -x postgres'
 check "data directory deleted" sh_ '! test -e /var/lib/kingres'
 check "settings deleted" sh_ '! test -e /etc/kingres'

@@ -15,7 +15,7 @@ addFilter("binary-or-shlib-defines-rpath")
 # That library is not on the system's ldconfig path on purpose, so no ldconfig scriptlet.
 addFilter("postin-without-ldconfig")
 addFilter("postun-without-ldconfig")
-# kingresd, kingres-watchdog and kingres-verify are static Go programs, built so on purpose to run
+# kingresd, kingres-watchdog, kingres-verify and kingres-upgrade-helper are static Go programs, built so on purpose to run
 # on any distribution (lintian: statically-linked-binary, shared-library-lacks-prerequisites).
 addFilter("statically-linked-binary")
 # PostgreSQL loadable modules are not linked against libc or other libraries: the server that

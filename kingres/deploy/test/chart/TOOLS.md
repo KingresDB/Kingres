@@ -19,7 +19,7 @@ Check: `sha256sum -c` with the lines
 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform-linux-amd64.tar.gz
 ```
 
-The Kubernetes range of the checks (1.35 to 1.37) is the assumption "the three newest minor versions" of decision K-d while 0.3.0 is not released; the chart's `kubeVersion` is `>=1.35.0-0`. Change the range in `Chart.yaml`, `check-schemas.sh` and `fetch-schemas.sh` together when the release date is fixed.
+The Kubernetes range of the checks (1.35 to 1.37) is the assumption "the three newest minor versions" of decision K-d, fixed at the release of 0.3.0; the chart's `kubeVersion` is `>=1.35.0-0`. Change the range in `Chart.yaml`, `check-schemas.sh` and `fetch-schemas.sh` together when a later release moves the range.
 
 ## The mirror, and what to do next time
 
