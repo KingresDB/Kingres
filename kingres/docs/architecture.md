@@ -1122,6 +1122,51 @@ The owner's words: a transfer in both directions. **In**: KingresDB connects to 
 
 **Dependencies of the four phases.** All four touch the control plane, the console, the REST contract and `kingres-cli`, so they take turns with each other and with phases 19 and 20 on the revisions of the contract and the migrations of the system database. Phase 22 builds on the coordinated restore point; phase 23 on the same barrier; phase 24 on what bucket moves know about logical replication; phase 21 on the image and on phase 19's upgrade run. **Order decided on 2026-11-30:** release 0.2.1 carries phase 18 task 1; release 0.3.0 carries phases 16, 19, 20 and 21; release 0.4.0 carries phases 22, 23, 24 and 17 (owner, 2026-11-30, [ADR 0058](adr/0058-release-0-4-0-carries-phases-22-23-24-and-17.md)): phase 22 first, phase 23, phase 24 after phase 22 with both directions (the outgoing one alone if the incoming one is held up), and phase 17 last, when the others are done and before 0.4.0 is released.
 
+### Phase 25: change data capture from other databases (added 2026-12-05)
+
+**Design:** [design/cdc-phase25.md](design/cdc-phase25.md), written on 2026-12-05 after the owner's request and decisions of the same day; nothing of it is built. It builds on phase 24 and cannot come before it.
+
+The owner's words (translated): KingresDB is to be used as a CDC target. When it has a driver for another database such as Oracle, another PostgreSQL, DB2, MySQL (and, added the same day, SQL Server), it can connect and stream the data live into KingresDB; it brings the old data over completely and mirrors every change made on the other side online.
+
+**Decided (2026-12-05, by the project owner).**
+
+| Id | Decision |
+|---|---|
+| D1 | **Architecture.** A common change-event format between "source adapters" and one applier in `kingresd`. The applier is the incoming applier of phase 24 (method M2: `kingresd` reads the change stream and writes through ordinary sessions, so the router routes; exactly once by writing the source position in the same transaction as the changes, with the fence of rule R9), generalised to take the common format and to run as a **permanent mirror** |
+| D2 | **PostgreSQL as a source stays native**: phase 24's logical-decoding reader in `kingresd`, with no Java |
+| D3 | **MySQL and MariaDB, SQL Server, Oracle and DB2 come through Debezium** (Apache 2.0), in an **optional package** separate from the main package (it brings a JVM). One adapter for the four; the JVM only in the optional package; Oracle's and DB2's JDBC drivers cannot be shipped and are added by the user; the SQL Server driver is MIT; MySQL's driver licence against AGPL must be checked; a native MySQL connector can replace Debezium for MySQL later because the event format is common |
+| D4 | **Nothing in PostgreSQL's core**: everything is in `kingresd` and the optional package; no core patch (and the design changes no extension) |
+
+**Today.** Nothing in KingresDB connects to a database that is not PostgreSQL, and the live transfer of phase 24 (designed, not built) is one-way and ends at a cutover. The credential store exists (phase 16 increment 9b) but its stored-password gate is closed in 0.3.0 ([ADR 0062](adr/0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md)); the package split is not built (phase 16 moved it to a later release); `postgres_fdw` and `dblink` stay refused and this phase does not reopen them.
+
+**The facts that shape the phase.**
+
+- **The applier must take a position that is not always one number.** MySQL and MariaDB GTID sets, Oracle commit numbers that can be equal, and the LSNs of SQL Server, DB2 and PostgreSQL are each different. The common format defines a position per source kind with a "covered" test, so a replay after a crash is skipped exactly once, and the applier is built against it together with phase 24's.
+- **Debezium is at-least-once and its own offsets are not trusted.** The position the applier commits in the same transaction as the changes is the only truth; the runner is started from it each time and forbidden every option that would snapshot by itself.
+- **Only PostgreSQL has a slot that holds the log for the reader.** For the other four the source purges its log by its own rules. The design measures the headroom, warns, and stops loudly with an offer of a new snapshot; it cannot prevent the loss.
+- **A mirror target must be durable.** An acknowledged transaction that a failover of another group loses would leave a position that claims rows that are gone, so a target database with durability `async` is refused (`sync` or `syncApply` only; question P25-12).
+- **A read-only mirror cannot bind a database superuser** without a patch of the core. Privileges bind every other role, a guard trigger stops accidents, and a bypass is detected; the design says so before a mirror starts.
+- **The Java runner is started without a new privilege**: a socket-activated systemd unit of its own, as its own user, where `kingresd` starts it by connecting to the socket and stops it by closing the connection, with the drivers in a root-owned directory (no upload through the console).
+- **Two connectors cannot see every structure change** (SQL Server's capture instance, Oracle's online catalog), so `kingresd` also polls the live structure of the source.
+
+**Tasks.**
+
+1. The design review and the trials that settle the needs-verification points first: phase 24's V4 and S1 on the common format; the connector trials per source kind; the property names, Java baseline and offsets of the pinned Debezium line; the licences; the sandbox with a real JVM.
+2. **The common change-event format and the generalised applier**, built together with phase 24's applier: positions per kind, the fence, the restore epoch, the shape checks, the type mapper as one table per source.
+3. **The permanent mirror**: records, states, the read-only guard and its audit, pause, resume, stop (keep or drop the tables), re-snapshot, the release of an orphan guard, the retention headroom and the loud stop. **PostgreSQL native comes first and needs no Java.**
+4. **Snapshots without gaps or duplicates**: an initial snapshot, and the incremental (watermark) snapshot for large tables, with the signal channel that writes nothing to the source wherever one exists.
+5. **The optional package**: the first optional package (so the package split of phase 16 is a prerequisite), the units, the user, the launcher, the driver script, the licence notices and SBOM, the image variant; the helper installs it as a set.
+6. **The Debezium runner** (Java) with MySQL and MariaDB first, then **SQL Server**, **Oracle** (LogMiner; large-object columns only if the trial allows them) and **DB2** (SQL Replication), each with its preflight, its mapping and its trials.
+7. **Type mapping** per source with the cases that can change a value refused or acknowledged one by one (Oracle NUMBER and DATE, MySQL zero dates and unsigned integers, SQL Server datetime and money, DB2 DECFLOAT and graphic strings), and the character set and time zone rules.
+8. **Console, REST and `kingres-cli`**: sources, a guided set-up with the preflight report, progress, lag, alerts, pause, resume, stop, re-snapshot; a switch that is off until an administrator turns it on; roles; audit.
+9. Interplay with failovers, bucket moves and rebalances (not excluded; the applier gives way), backups and the restore epoch, clones and snapshots (refused while a mirror runs), the warm-up, upgrades of both products, and Kubernetes (not in the first release).
+10. Tests: per source kind a full flow compared row by row, exactly-once under kills of the runner, the leader and a group primary, the incremental snapshot at every chunk boundary, retention loss, structure change, mapping edge values, the guard against every role kind; both majors; the package as the service user.
+11. Documentation: the guide (setting up each source, the limits), the wiki.
+
+**Open decisions (questions for the owner).** **P25-1** the release and the staging of the sources (recommended: staged, after phase 24: PostgreSQL mirror and MySQL/MariaDB first); **P25-2** the order of the other connectors and Oracle without large-object columns; **P25-3** the licence route for MySQL's driver (recommended: user-supplied until a legal check); **P25-4** the Java runtime from the distribution or bundled; **P25-5** what "read-only for everyone" means for a superuser; **P25-6** whether a source truncate is applied by default; **P25-7** whether a cutover is in the first release; **P25-8** what a re-snapshot costs readers of a table; **P25-9** self-managed sources only or also cloud-managed ones; **P25-10** whether the product may ever write to a source (conservative default: only by named acknowledgement); **P25-11** a blocked table: pause the whole mirror or skip (default: pause); **P25-12** durability of the target (default: refuse `async`); **P25-13** a source that does not report truncates (default: refuse unless acknowledged); **P25-14** a promise of security updates for the Java path.
+
+**Dependencies.** Phase 24's gating trials (V4, S1) and its applier; phase 16 (the credential store open for another secret kind, the optional-package split); phase 19 (the helper installs a set; the allow-list; a warning in its preflight); phase 20 (`giveWayKinds`); phase 21 (the setting that says a cluster was formed by the chart); phase 22 (the restore epoch and the refusal of a restore under a mirror); phase 23 (the refusal of a clone, snapshot or revert while a mirror runs). The contract revision, the migration, the exclusion codes and the ADR number are taken at the merge from the allocation table of the integration plan.
+
 ### Risks
 
 | Risk | Evidence | Mitigation (recommendation) |

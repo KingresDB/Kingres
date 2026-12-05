@@ -85,6 +85,38 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-05 (branch p25-design): phase 25 added and designed, change data capture from other databases
+
+### What was done
+
+- The project owner asked on 2026-12-05 for KingresDB to be usable as a change-data-capture target: connect to another database (PostgreSQL, MySQL or MariaDB, SQL Server, Oracle, DB2), copy its existing data completely and mirror every later change online. The owner decided the same day: one common change-event format between source adapters and one applier in `kingresd` (the incoming applier of phase 24, generalised and able to run as a permanent mirror); PostgreSQL as a source stays native; the four other sources come through Debezium, in an optional package that brings the JVM; nothing goes into PostgreSQL's core.
+- [design/cdc-phase25.md](design/cdc-phase25.md): the common event format with a position per source kind; exactly-once with the fence of phase 24 and three checks against a source that goes back (`order_regressed`, `source_regressed`, `txn_incomplete`); the permanent read-only mirror (an owner role without login, revoked rights, a guard trigger, an optional drift check, and what a superuser can still do); Debezium Engine in a small runner behind a local socket under its own sandboxed unit, with Debezium's offsets never trusted; the watermark snapshot; per-source prerequisites, privileges, type mappings and their refusals; source log retention with a loud stop; licences (what ships, what the user supplies); packaging; interplay with failovers, bucket moves, backups, clones, warm-up, upgrades and Kubernetes; tests, measurements and a build order.
+- The roadmap has a section for phase 25 and the status table a row.
+- `design/live-transfer-phase24.md`: a merged run of updates, deletes or inserts is split at the first repeated key, and the rows affected must equal the distinct keys (a run with the same key twice let PostgreSQL apply an unpredictable one of them), with a test.
+
+### How it was verified
+
+Documents only; nothing was built or run. Every fact about the repository and PostgreSQL is cited with file and line; everything about Debezium, the source databases, the drivers, Java and the licences is marked as needing verification with the trial that settles it. The design was reviewed independently (6 blocking, 10 major and 11 minor findings, among them the repeated key inherited from phase 24, a regressed source position counted as covered, the target's durability, a heartbeat moving past an open transaction, drivers under a directory the runner owns, and an applier role the router could not use), corrected, and checked for consistency. The changed files hold only ASCII with LF line endings, contain no machine-local path, and their relative links resolve.
+
+### Needs-verification items
+
+Phase 24's gating trials V4 and S1; the per-connector trials; the guard on distributed tables across bucket moves and new servers; the sandbox of the runner; the Debezium trials; the licence checks (among them whether the MySQL driver may ship with an AGPL product).
+
+### Decisions and deviations
+
+- Fourteen points are put to the owner (P25-1 to P25-14), among them the release, the order of the connectors, writing to a source database at all, the durability of mirror targets, unreported truncates, and what read-only means for superusers. Until answered, the design keeps conservative defaults: a mirror pauses when a table is blocked, any write to a source needs an acknowledgement, a target with `async` durability is refused, and a source that does not report truncates is refused unless acknowledged.
+- Numbers (migrations, contract revisions, exclusion codes) are placeholders under the allocation rule of the integration plan.
+
+### Still open
+
+- The owner's answers; the release of the phase, which follows phase 24.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-12-04 (branch p16-security): the second review of the fixes of increment 11 (F2, F3, F4, three small items, the PostgreSQL tests)
 
 The re-review of `2e65a7603f` and `483cb03e53` found no hole (the gate holds on every path and cannot be opened at runtime) and four things to do.
