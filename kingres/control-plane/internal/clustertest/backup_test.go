@@ -6,6 +6,7 @@ package clustertest_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -205,6 +206,10 @@ func TestARestoreOfATableOrDatabaseNeedsTheRightToReadWhatIsRestored(t *testing.
 	ctx := context.Background()
 	sc := leader.ServicePG("fo")
 	defer func() { _ = sc.Close(ctx) }()
+	// The role also needs the right to create in the target (the restore loads under the right of the person who asked): the public schema of PostgreSQL 15 and later does not give it.
+	if _, err := sc.Exec(ctx, `GRANT USAGE, CREATE ON SCHEMA public TO bkops`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := sc.Exec(ctx, `GRANT SELECT ON loc TO bkops`); err != nil {
 		t.Fatal(err)
 	}
@@ -456,6 +461,9 @@ func TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups(t *testing.T
 	e := bkCluster(t)
 	_, pub, err := crypt.KeyPairText()
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.dir+"-pk", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	st, repo := e.leader.DoThroughRestart("POST", "/backup/repositories", map[string]any{"name": "pk", "kind": "directory", "directory": e.dir + "-pk",
