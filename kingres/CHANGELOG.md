@@ -8,7 +8,14 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Documentation
+
+- **Known issue of 0.3.0 and earlier: `SERIALIZABLE` does not detect write skew across shard groups** ([issue 54](https://github.com/KingresDB/Kingres/issues/54); found in 0.2.3, the limit exists since 0.1.0). Two `SERIALIZABLE` transactions that read rows on two groups and each write a different one of them can both commit. Nothing warns or refuses in 0.3.0. [docs/guide/limitations.md](docs/guide/limitations.md) has the example and the two workarounds (keep the rows in one group, or make every such transaction write one common row). The released section `[0.3.0]` is not changed, because the release script takes its notes from it and the tags name that text.
+- The Kubernetes page says what 0.3.0 is: the charts are in the source tree and are not published, and upgrades on Kubernetes are manual.
+
+### Fixed
+
+- **Secret store: a key file that stayed empty is made again when no sealed file is beside it.** A first writer that stopped between making `store.key` and writing it left an empty key for good (every later read said unreadable after half a second). With no sealed file in the directory nothing was sealed under that key, so the next write makes the key again; beside a sealed file an empty or short key stays an error and is never replaced. Removals and renames of the store retry for a bounded time on the Windows sharing errors (the tests of the package are now reliable on Windows; production runs on Linux and is unchanged).
 
 ## [0.3.0] - 2026-12-05
 
