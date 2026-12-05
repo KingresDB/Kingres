@@ -788,7 +788,7 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	// its private socket by peer authentication (StandbyIdentMap). The rule must survive the rewrite of the rules that a primary gets.
 	text = withStandbyAccessRule(text, m.IsCopy(id))
 	cur, _ := m.Settings(id)
-	text = withBackupAccessRule(text, cur.Backup != nil && !cur.Backup.Off)
+	text = withBackupAccessRule(text, cur.Backup != nil && !cur.Backup.Off, m.IsCopy(id))
 	data, _ := m.DataDir(id)
 	removeStaleHBATemps(data)
 	if !m.IsWritable(id) {

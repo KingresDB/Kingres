@@ -31,13 +31,9 @@ func TestBackupEnableArchivesAcrossAFailover(t *testing.T) {
 	id := swRequest(t, leader, old, nw, g)
 	leader.WaitTaskDone(id, 10*time.Minute)
 	until(t, 5*time.Minute, "a segment of the new timeline in the archive", func() bool {
-		a := leader.Expect(200, "GET", "/backup/archive", nil)
-		ls, _ := a["lineages"].([]any)
-		for _, l := range ls {
-			m, _ := l.(map[string]any)
-			if int(bkN(m["groupId"])) == g {
-				tl, _ := m["timelines"].([]any)
-				return len(tl) >= 2 && m["hasGap"] == false
+		for lin, n := range bkArchiveTimelines(e.dir) {
+			if strings.HasPrefix(lin, fmt.Sprintf("%d-", g)) {
+				return n >= 2
 			}
 		}
 		return false
@@ -46,6 +42,17 @@ func TestBackupEnableArchivesAcrossAFailover(t *testing.T) {
 	for _, b := range bkBackups(t, leader) {
 		if b["state"] != "complete" {
 			t.Fatalf("a backup is not complete after the run: %v", b)
+		}
+	}
+	// After the first backup the catalogue knows the lineages, and the archive of the group has no gap across the switchover.
+	a := leader.Expect(200, "GET", "/backup/archive", nil)
+	ls, _ := a["lineages"].([]any)
+	if len(ls) < len(e.c.Nodes) {
+		t.Fatalf("the archive lists %d lineages, want at least %d: %v", len(ls), len(e.c.Nodes), a)
+	}
+	for _, l := range ls {
+		if m, _ := l.(map[string]any); m["hasGap"] != false {
+			t.Fatalf("a lineage of the archive has a gap: %v", m)
 		}
 	}
 }

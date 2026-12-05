@@ -130,17 +130,45 @@ func TestTheReplicationRuleIsThereOnlyWhileTheFeatureIsOn(t *testing.T) {
 	if strings.Contains(hba, "replication") {
 		t.Fatalf("a replication rule of the service role is in the rules of a cluster without backup:\n%s", hba)
 	}
-	on := withBackupAccessRule(hba, true)
+	on := withBackupAccessRule(hba, true, false)
 	if strings.Count(on, backupAccessLine) != 1 {
 		t.Fatalf("the rule is not there once:\n%s", on)
 	}
-	if withBackupAccessRule(on, true) != on {
+	if withBackupAccessRule(on, true, false) != on {
 		t.Fatal("adding the rule twice changes the rules")
 	}
 	if i, j := strings.Index(on, "local   all  "+ServiceRole+"  scram-sha-256"), strings.Index(on, backupAccessLine); j < i || i < 0 {
 		t.Fatalf("the rule is not after the service role's local line:\n%s", on)
 	}
-	if withBackupAccessRule(on, false) != hba {
+	if withBackupAccessRule(on, false, false) != hba {
 		t.Fatal("taking the rule out does not give the rules back")
+	}
+}
+
+// A copy of another server's data (a standby, or a promoted standby) has the service password of that server, so the replication connection of pg_basebackup is
+// reached by peer authentication, as every other connection of kingresd to it; the scram line of the source is taken out of its rules. Found by the first cluster
+// run of the backup after a switchover: pg_basebackup on the promoted standby answered "no password supplied".
+func TestTheReplicationRuleOfACopyIsPeerAndNotScram(t *testing.T) {
+	hba, err := RenderHBA(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := withBackupAccessRule(hba, true, false)
+	copyRules := withBackupAccessRule(withStandbyAccessRule(source, true), true, true)
+	if strings.Contains(copyRules, backupAccessLine) {
+		t.Fatalf("the scram replication line of the source is still in the rules of the copy:\n%s", copyRules)
+	}
+	if strings.Count(copyRules, copyBackupAccessLine) != 1 {
+		t.Fatalf("the peer replication line is not there once:\n%s", copyRules)
+	}
+	peerAll, peerRepl := strings.Index(copyRules, "local   all  "+ServiceRole+"  peer map="+StandbyIdentMap), strings.Index(copyRules, copyBackupAccessLine)
+	if peerAll < 0 || peerRepl < peerAll {
+		t.Fatalf("the peer replication line is not after the peer line of the service role:\n%s", copyRules)
+	}
+	if withBackupAccessRule(copyRules, true, true) != copyRules {
+		t.Fatal("adding the rule twice changes the rules of a copy")
+	}
+	if strings.Contains(withBackupAccessRule(copyRules, false, true), "replication") {
+		t.Fatal("a replication rule is left after the feature was switched off")
 	}
 }

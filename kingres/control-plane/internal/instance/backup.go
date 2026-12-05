@@ -69,16 +69,28 @@ func backupSettings(b *BackupBlock) ([]kv, error) {
 // pseudo-database "replication", so without this line no backup can be taken (design 9.1, K3).
 var backupAccessLine = "local   replication  " + ServiceRole + "  scram-sha-256"
 
-// withBackupAccessRule returns the rules with the backup line present (on) or absent (off), after the service role's own local line. It is idempotent.
-func withBackupAccessRule(hba string, on bool) string {
+// copyBackupAccessLine is the same rule for an instance that is a copy of another server's data (a standby, or a promoted standby): its service password is the
+// password of the server it was copied from, not this server's, so kingresd reaches it by peer authentication (StandbyIdentMap), also for the replication connection.
+var copyBackupAccessLine = "local   replication  " + ServiceRole + "  peer map=" + StandbyIdentMap
+
+// withBackupAccessRule returns the rules with the backup line present (on) or absent (off), after the service role's own local line. It is idempotent. A copy gets
+// the peer line (after its own peer line for the service role), a primary the scram line; the other kind of line is taken out, because a copy carries the scram line of the
+// server it was made from and a standby that is promoted keeps what it had.
+func withBackupAccessRule(hba string, on, isCopy bool) string {
+	own, anchor := backupAccessLine, "local   all  "+ServiceRole+"  scram-sha-256"
+	if isCopy {
+		own, anchor = copyBackupAccessLine, "local   all  "+ServiceRole+"  peer map="+StandbyIdentMap
+	}
 	var out []string
+	placed := false
 	for _, l := range strings.Split(hba, "\n") {
-		if l == backupAccessLine {
+		if l == backupAccessLine || l == copyBackupAccessLine {
 			continue
 		}
 		out = append(out, l)
-		if on && l == "local   all  "+ServiceRole+"  scram-sha-256" {
-			out = append(out, backupAccessLine)
+		if on && !placed && l == anchor {
+			out = append(out, own)
+			placed = true
 		}
 	}
 	return strings.Join(out, "\n")
@@ -99,5 +111,5 @@ func (m *Manager) SetBackupAccess(id int, on bool) error {
 	if err != nil {
 		return fmt.Errorf("instance: reading the access rules: %w", err)
 	}
-	return writeRulesAt(data, withBackupAccessRule(string(b), on))
+	return writeRulesAt(data, withBackupAccessRule(string(b), on, m.IsCopy(id)))
 }

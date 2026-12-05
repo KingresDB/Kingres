@@ -283,6 +283,8 @@ func (m *Manager) SyncAccess(ctx context.Context, from, to int, osUser string) (
 			if !strings.Contains(want, "peer map="+StandbyIdentMap) {
 				want = "local   all  " + ServiceRole + "  peer map=" + StandbyIdentMap + "\n" + want
 			}
+			// A copy has the service password of its source, so the replication rule of the backup connection (scram on the source) is a peer rule here.
+			want = withBackupAccessRule(want, strings.Contains(want, backupAccessLine) || strings.Contains(want, copyBackupAccessLine), true)
 		} else if line := StandbyIdentMap + " " + q + " " + ServiceRole + "\n"; !strings.Contains(want, line) {
 			want += line
 		}
