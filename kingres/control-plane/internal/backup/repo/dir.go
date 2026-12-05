@@ -60,7 +60,7 @@ func NewDirStore(path string, o DirOptions) (*DirStore, error) {
 			return nil, fmt.Errorf("the base of the repositories: %w", err)
 		}
 		rel, err := filepath.Rel(base, resolved)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if (err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) && !UnderExtraBase(resolved) {
 			return nil, fmt.Errorf("%w: %s resolves to %s", ErrOutsideBase, path, resolved)
 		}
 	}

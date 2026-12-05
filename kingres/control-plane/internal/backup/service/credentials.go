@@ -277,7 +277,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 			return nil, &ValidationError{"directory", "the directory is not an absolute path without .."}
 		}
 		rel, rerr := filepath.Rel(filepath.Clean(s.DataDir), dir)
-		if rerr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		if (rerr != nil || rel == "." || strings.HasPrefix(rel, "..")) && !repo.UnderExtraBase(dir) {
 			return nil, &ValidationError{"directory", "the directory must lie below the data directory of kingresd, the only place the service may write"}
 		}
 		rep, cerr := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: filepath.Clean(s.DataDir), DataPaths: []string{filepath.Join(s.DataDir, "instances")}, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory})
