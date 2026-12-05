@@ -22,6 +22,9 @@ import (
 	"time"
 )
 
+// errEmptyKey is a key file that stayed empty after the short wait.
+var errEmptyKey = fmt.Errorf("%w: the key file is empty", ErrUnreadable)
+
 const (
 	keyFile  = "store.key"
 	hkdfInfo = "kingres-secret-v1"
@@ -90,9 +93,20 @@ func (s *Store) key(create bool) ([]byte, error) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+		if len(b) == 0 {
+			return nil, errEmptyKey
+		}
 		return nil, fmt.Errorf("%w: the key has the wrong size", ErrUnreadable)
 	}
 	b, err := read()
+	if create && errors.Is(err, errEmptyKey) && !s.hasSealed() {
+		// A first writer that crashed between making the key (O_EXCL) and writing it left an empty file for good. With no sealed file beside it nothing was ever
+		// sealed under it, so it holds no secret and is made again; beside a sealed file it stays an error (the key is never regenerated silently).
+		if rerr := removeFile(p); rerr != nil && !os.IsNotExist(rerr) {
+			return nil, rerr
+		}
+		err = os.ErrNotExist
+	}
 	if err == nil || !os.IsNotExist(err) {
 		return b, err
 	}
@@ -115,7 +129,7 @@ func (s *Store) key(create bool) ([]byte, error) {
 	}
 	if _, err := f.Write(k); err != nil {
 		_ = f.Close()
-		_ = os.Remove(p)
+		_ = removeFile(p)
 		return nil, err
 	}
 	if err := f.Sync(); err != nil {
@@ -127,6 +141,10 @@ func (s *Store) key(create bool) ([]byte, error) {
 	}
 	if err := syncDir(s.dir); err != nil {
 		return nil, err
+	}
+	// A writer that was stalled for long may find its file taken away by a second first writer that made the key again: it then does not seal under a key that is gone.
+	if cur, err := os.ReadFile(p); err != nil || string(cur) != string(k) { //nolint:gosec // a fixed name in the store directory
+		return nil, fmt.Errorf("%w: the key was replaced while it was made", ErrUnreadable)
 	}
 	return k, nil
 }
@@ -172,7 +190,7 @@ func syncDir(dir string) error {
 // 0600, written, fsynced and renamed, and the directory is fsynced. The caller holds the lock.
 func (s *Store) writeAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+	if err := removeFile(tmp); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // inside the store directory
@@ -181,20 +199,20 @@ func (s *Store) writeAtomic(path string, data []byte) error {
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmp)
+		_ = removeFile(tmp)
 		return err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmp)
+		_ = removeFile(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
+		_ = removeFile(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := renameFile(tmp, path); err != nil {
+		_ = removeFile(tmp)
 		return err
 	}
 	return syncDir(s.dir)
@@ -210,7 +228,7 @@ func (s *Store) RemoveStaleTemps() error {
 	}
 	for _, e := range ents {
 		if strings.HasSuffix(e.Name(), ".tmp") {
-			if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil && !os.IsNotExist(err) {
+			if err := removeFile(filepath.Join(s.dir, e.Name())); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 		}
@@ -388,7 +406,7 @@ func (s *Store) Promote(id string, gen int64) error {
 	}
 	if st.ActiveGen == gen && gen > 0 {
 		if st.StagedGen == gen {
-			_ = os.Remove(s.path(id, kindStaged+".sealed"))
+			_ = removeFile(s.path(id, kindStaged+".sealed"))
 		}
 		return nil
 	}
@@ -413,7 +431,7 @@ func (s *Store) Promote(id string, gen int64) error {
 	if err := s.writeAtomic(s.path(id, kindActive+".sealed"), b); err != nil {
 		return err
 	}
-	if err := os.Remove(s.path(id, kindStaged+".sealed")); err != nil && !os.IsNotExist(err) {
+	if err := removeFile(s.path(id, kindStaged+".sealed")); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return syncDir(s.dir)
@@ -455,9 +473,16 @@ func (s *Store) Delete(id string, gen int64) error {
 		return err
 	}
 	for _, k := range []string{kindActive, kindStaged} {
-		if err := os.Remove(s.path(id, k+".sealed")); err != nil && !os.IsNotExist(err) {
+		if err := removeFile(s.path(id, k+".sealed")); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
 	return syncDir(s.dir)
+}
+
+// removeFile and renameFile are os.Remove and os.Rename, tried again for a short bounded time on the Windows sharing errors (see fsretry_windows.go).
+func removeFile(p string) error { return retryBusy(func() error { return os.Remove(p) }) }
+
+func renameFile(from, to string) error {
+	return retryBusy(func() error { return os.Rename(from, to) })
 }
