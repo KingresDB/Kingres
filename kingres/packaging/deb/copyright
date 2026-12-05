@@ -21,6 +21,7 @@ License: PostgreSQL
 Files: opt/kingres/bin/kingres-watchdog
        opt/kingres/lib/postgresql/kingres_columnar.so
        opt/kingres/lib/postgresql/kingres_ledger.so
+       opt/kingres/lib/postgresql/kingres_ldap_password.so
        opt/kingres/lib/postgresql/kingres_sketch.so
        opt/kingres/share/postgresql/extension/kingres_*
        opt/kingres/share/BUILD-INFO

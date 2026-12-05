@@ -249,8 +249,8 @@ const confirmChanged = useMutation({
         </label>
         <label class="field row"
           ><input v-model="acknowledged" type="checkbox" data-testid="ldap-secret-ack" /><span
-            >I have read this: the password stands in clear text in the access file of every
-            server.</span
+            >I have read this: the password is sealed in the store of every server and read from
+            there at login, and code that runs as the server user can still read it.</span
           >
         </label>
         <p v-if="localProblem" class="notice tone-bad" role="alert" data-testid="ldap-secret-local">

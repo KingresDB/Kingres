@@ -68,7 +68,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0059](0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) | The server checks its own anchors and audits its own publication, and says what that does not prove | Proposed | 2026-11-29 | - |
 | [0060](0060-a-vanished-server-is-failed-over-like-a-crashed-one-and-the-fix-ships-in-0-2-2.md) | A vanished server is failed over like a crashed one, and the fix ships in a patch release 0.2.2 | Accepted | 2026-12-02 | - |
 | [0061](0061-a-failover-that-paused-for-a-connection-is-repeated-by-the-leader.md) | A failover that paused only because a node could not be reached is repeated by the leader | Accepted | 2026-12-04 | - |
-| [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 | Accepted | 2026-12-04 | - |
+| [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 (lifted in 0.3.1 by the hook library) | Accepted | 2026-12-04 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

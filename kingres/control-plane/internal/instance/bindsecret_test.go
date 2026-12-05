@@ -67,17 +67,14 @@ func TestMissingStaleOrUnreadableSecretRendersReject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := strings.Split(strings.TrimSpace(text), "\n"); !strings.Contains(l[len(l)-2], `ldapbindpasswd="pa55 word#"`) {
-		t.Fatalf("the password of the active slot is rendered:\n%s", text)
+	if l := strings.Split(strings.TrimSpace(text), "\n"); !strings.Contains(l[len(l)-2], `ldapbindpasswd="`+secretstore.HookMarker("dirpw", canon(t, "dirpw"))+`"`) || strings.Contains(text, "pa55") {
+		t.Fatalf("the reference of the active slot is rendered, never its password:\n%s", text)
 	}
 	cases := map[string]SecretResolver{
 		"no active slot":    func(string) (string, string, error) { return "", "", errors.New("not found") },
 		"unreadable":        func(string) (string, string, error) { return "", "", errors.New("unreadable") },
 		"another tuple":     func(string) (string, string, error) { return canon(t, "other"), "x", nil },
 		"an empty password": func(string) (string, string, error) { return canon(t, "dirpw"), "", nil },
-		"a quote in it":     func(string) (string, string, error) { return canon(t, "dirpw"), `a"b`, nil },
-		"a backslash in it": func(string) (string, string, error) { return canon(t, "dirpw"), `a\b`, nil },
-		"a newline in it":   func(string) (string, string, error) { return canon(t, "dirpw"), "a\nhost all all 0.0.0.0/0 trust", nil },
 	}
 	for name, res := range cases {
 		out, err := RenderHBAForBuildSecrets(rules, true, NodeTrust{}, nil, res)

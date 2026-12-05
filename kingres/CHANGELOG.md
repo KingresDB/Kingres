@@ -8,7 +8,22 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+Release 0.3.1 (not yet made). The entries below are for it.
+
+### Added
+
+- **The stored LDAP bind password of LDAP search and bind is available** (phase 16, increment 9b; [ADR 0062](docs/adr/0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md), [design](docs/design/ldap-password-hook-0.3.1.md)). It was held out of 0.3.0 because PostgreSQL writes the matched line of `pg_hba.conf`, `ldapbindpasswd` included, to its log when a login fails. Now `pg_hba.conf` carries a reference (`ldapbindpasswd="kingres-ldap-ref:1:<name>:<digits>"`, the name of the sealed secret and a digest of the destination it may be sent to) and never the password, and the new preload library **`kingres_ldap_password`** (`contrib/kingres_ldap_password`; one source for PostgreSQL 18 and 19; no core patch) sets `ldap_password_hook`, opens the active slot of the sealed store that `kingresd` already keeps (`/var/lib/kingres/secrets`) and gives the password to the server at login, from a buffer that is wiped when the authentication ends. No instance directory, base backup, standby copy, `pg_hba_file_rules` row, log line or process title holds the password. A password that cannot be used ends the login with a fixed reason in the log (never the password) and never binds with an empty password. What stays exposed is code that runs as the service user (the key of the store is on the same disk); the console, the guide and the command-line help say so before a password is stored. A rotation does not change `pg_hba.conf`.
+- **A new library in the Debian package, the RPMs and the image:** `/opt/kingres/lib/postgresql/kingres_ldap_password.so` (AGPL-3.0-only, built with OpenSSL, not for Windows), listed in `share/BUILD-INFO` ("kingres preload libraries").
+
+### Changed
+
+- **The preload list changes:** `instance.PreloadLibraries` is now `kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password`. The new entry is optional like `pg_stat_statements` (an installation without the file leaves it out) and takes effect at the restart of each instance. The release script reads the constant and records `preloadChanges: true` in the upgrade manifest, so **the step from 0.3.0 to 0.3.1 is the manual procedure** ([docs/guide/upgrade.md](docs/guide/upgrade.md), "From 0.3.0 to 0.3.1"), not the rolling upgrade of the console.
+- `secretstore.StoredPasswordAvailable()` is true: the six operations of the stored password work, a rule may name `bindPasswordRef`, the console panel shows the form, and the commands of `kingres-cli ldap-secret` no longer say "held out". The renderer writes the reference, never the password, and refuses (end-of-render guard, and the start of every instance) any `ldapbindpasswd` that is not a reference. A server whose installation lacks the library renders such a rule as `reject`.
+- The text of the exposure (console, `kingres-cli ldap-secret set --acknowledge-clear-password`, the messages of the server) says that the password is sealed and that code that runs as the service user can still read it. The REST contract is not changed by this branch; the description texts of `acknowledgeClearPassword` in `api/openapi.yaml` still carry the old wording and are for the contract's own revision.
+
+### Fixed
+
+- **`secretstore`:** a first writer that crashed between the exclusive creation of `store.key` and its write left an empty key for good (every later read failed). When no sealed file exists, an empty key older than 30 seconds is now removed and made again; a key that is only a moment old (a writer at work) is left alone, and an empty key beside sealed files is still a lost key.
 
 ## [0.3.0] - 2026-12-05
 

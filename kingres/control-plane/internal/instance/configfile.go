@@ -217,6 +217,7 @@ type optionalLibrary struct {
 var optionalLibraries = []optionalLibrary{
 	{name: columnarLibrary, marker: columnarMarker, sticky: true, lack: "columnar storage"},
 	{name: statStatementsLibrary, lack: "pg_stat_statements"},
+	{name: HookLibrary, lack: "a stored LDAP bind password"},
 }
 
 func optionalOf(lib string) (optionalLibrary, bool) {

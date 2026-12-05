@@ -93,6 +93,13 @@ func (s *Store) key(create bool) ([]byte, error) {
 		return nil, fmt.Errorf("%w: the key has the wrong size", ErrUnreadable)
 	}
 	b, err := read()
+	if errors.Is(err, ErrUnreadable) && create && !s.hasSealed() && staleEmptyKey(p) {
+		// A first writer that crashed between the exclusive create and the write left an empty key for good: nothing was ever sealed under it (no sealed file
+		// exists), so it is removed and made again. A key that is only a moment old is a writer that is still at work and is not touched.
+		if rerr := os.Remove(p); rerr == nil || os.IsNotExist(rerr) {
+			b, err = read()
+		}
+	}
 	if err == nil || !os.IsNotExist(err) {
 		return b, err
 	}
@@ -460,4 +467,13 @@ func (s *Store) Delete(id string, gen int64) error {
 		}
 	}
 	return syncDir(s.dir)
+}
+
+// staleKeyAge is how old an empty key file must be before it is taken for the leftover of a crashed first writer.
+const staleKeyAge = 30 * time.Second
+
+// staleEmptyKey says whether the file is empty and older than staleKeyAge.
+func staleEmptyKey(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Size() == 0 && time.Since(st.ModTime()) > staleKeyAge
 }

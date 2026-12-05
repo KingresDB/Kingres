@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func tup(id string) Tuple {
@@ -444,5 +445,49 @@ func TestFirstWritesAtOnceNeverSeeAHalfWrittenKey(t *testing.T) {
 		if b, err := os.ReadFile(filepath.Join(dir, "store.key")); err != nil || len(b) != 32 {
 			t.Fatalf("round %d: the key is %d bytes (%v)", round, len(b), err)
 		}
+	}
+}
+
+// A first writer that crashed after the exclusive create and before the write leaves an empty key. Nothing was sealed under it, so the next write makes a key
+// again; a key that is only a moment old (a writer still at work) is left alone and the write fails as before.
+func TestEmptyKeyOfACrashedFirstWriterIsMadeAgain(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp := filepath.Join(dir, keyFile)
+	if err := os.WriteFile(kp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tup := Tuple{SecretID: "dir", Servers: []string{"ldap.example.org"}, Scheme: "ldaps", BindDN: "cn=svc,dc=example,dc=org"}
+	if err := s.Stage(tup, 1, NewPassword("pw-1")); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("a young empty key: %v, want ErrUnreadable", err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(kp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stage(tup, 1, NewPassword("pw-1")); err != nil {
+		t.Fatalf("an old empty key: %v", err)
+	}
+	if err := s.Promote("dir", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, pw, err := s.Active("dir"); err != nil || pw.Reveal() != "pw-1" {
+		t.Fatalf("%v", err)
+	}
+	// with a sealed file present an empty key is a lost key, never replaced
+	if err := os.WriteFile(kp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(kp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.Active("dir"); err == nil {
+		t.Fatal("an empty key beside sealed files must not open")
+	}
+	if err := s.Stage(tup, 2, NewPassword("pw-2")); err == nil {
+		t.Fatal("an empty key beside sealed files was replaced")
 	}
 }
