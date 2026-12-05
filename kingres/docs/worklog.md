@@ -8,6 +8,46 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-05 (branch 031-serializable): kingres_shard.serializable_across_groups, issue 54 (0.3.1)
+
+### What was done
+
+- **Owner decision (2026-12-05):** a setting for a `SERIALIZABLE` transaction that touches more than one shard group, with the values `allow`, `warn` and `refuse`; the default is `warn`, so existing applications keep working and an operator can switch to `refuse`. Design first: [ADR 00XX](adr/00XX-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) (placeholder number; the coordinator numbers it at the merge).
+- `contrib/kingres_shard/src/ser_guard.c` and `.h` (new, one source for PostgreSQL 18 and 19; nothing in `pg_compat.h` was needed): the setting (`PGC_SUSET`, so an application cannot lower what the operator set), the state of the transaction (the first group, whether the warning was given; reset at commit, prepare and abort), the warning and the refusal (SQLSTATE `0A000`), and a hook at the end of the executor that notes the local group when the statement opened a table of the user on a node that holds a shard group (not a reference table, not the `kingres` schema, not a catalog table).
+- The remote side is noted where the remote transaction of a statement of a user is opened: `remote_scan.c` (routed statements), `fragment_scan.c` (scans and pushed fragments), `batch_sender.c` (batched inserts and `COPY`) and `fanout.c` (writes to several groups, not for a reference table). Not noted: the lock of a reference table write, DDL propagation, bucket moves, table operations and every control call (`control_active`).
+- The setting is defined before `MarkGUCPrefixReserved("kingres_shard")`: a setting defined after it is removed from `postgresql.conf` at start ("invalid configuration parameter name ... removing it"), which the first test of the server configuration showed (`t/037`).
+- `t/284_serializable_across_groups.pl` (new, 65 checks), `t/037_move_transactions.pl` (its `SERIALIZABLE` transactions read every group on purpose; the nodes start with `allow`), `expected/catalog.out` (the new setting in the list, 57 rows), `internal/clustertest/serializable_across_groups_test.go` (issue 54 exactly: two sessions, two wallets on different groups, both count the wallets with balance 1000, each updates one, both commit).
+- Docs: `docs/guide/limitations.md` (the item of issue 54), the settings table of `contrib/kingres_shard/README.md`, `CHANGELOG.md` `[Unreleased]`, the ADR and its row in `docs/adr/README.md`.
+- No SQL install or update script, migration, REST contract or `kingres-cli` change.
+
+### How it was verified
+
+- Private installs in WSL (`~/kw-3ser/pg18`, `~/kw-3ser/pg19`, copies of the complete installs of the 0.3.0 gate), built with `EXT_WERROR=1` on both majors.
+- `t/284` 65 of 65 on PostgreSQL 18 and on 19. Mutant: the local detection switched off, 5 checks of `t/284` fail (the local group, then a remote one, and the reverse, with warn and with refuse); restored.
+- pg_regress: 26 of 26 on 18 and on 19 (after the new setting was added to `expected/catalog.out`).
+- Related TAP tests on both majors (the six files that name `SERIALIZABLE`, the one that sets `default_transaction_isolation`, and the routing, two-phase and write tests): `t/037`, `t/104`, `t/124`, `t/150`, `t/197`, `t/198`, `t/305`, `t/022`, `t/008`, `t/002`, `t/014`, all pass on both majors. The whole TAP suite of `kingres_shard` was not run (heavy); the tests that run `SERIALIZABLE` statements were found by search.
+- Cluster test `TestSerializableAcrossGroupsIssue54` (default lane of `run-integration.ps1`, three servers, a distributed `wallets` table, two sessions as in issue 54): passes on PostgreSQL 18 (27 s) and on 19 (31 s). With `warn` both sessions commit and each got one WARNING; with `refuse` the statement that reaches the second group fails with SQLSTATE 0A000 and no wallet is changed; with `allow` nothing is said; `READ COMMITTED` and `REPEATABLE READ` are untouched even with `refuse`. Run alone (`-Run`), as the rules say.
+- `go vet` and `gofmt` of `internal/clustertest` on Windows: clean.
+
+### Needs-verification items
+
+- None of `architecture.md`.
+
+### Decisions and deviations
+
+- `warn` is given once per transaction, at the moment the second group is reached; `refuse` fails every statement that reaches another group (also after a caught error).
+- Writes to reference tables and reads of them are not a "second group". Counted conservatively otherwise: a transaction that only reads two groups warns too.
+- An existing test that runs `SERIALIZABLE` on several groups gets the warning on its stderr, which `BackgroundPsql` treats as a failure: that is the visible effect of the default for an application that checks its stderr.
+- Found, not changed, not tested (read from the code): `kingres_shard_count_distinct_init` and `kingres_shard_dist_scan_init` run after `MarkGUCPrefixReserved("kingres_shard")`, so `kingres_shard.count_distinct_mode` and `kingres_shard.scan_fetch_size` are probably removed from `postgresql.conf` at start (the way of the `ALTER DATABASE` is not affected). This is older than this branch.
+
+### Still open
+
+- Number of the ADR; contract and extension versions are unchanged. The wiki page of the settings and the release notes of 0.3.1 are for the coordinator.
+
+### Core patches
+
+- None.
+
 ## 2026-12-05 (branch gate-triage): five failures of the 0.3.0 gate triaged: one product bug (the first key of the secret store), two test defects (stub tables), two artifacts of the gate's working directory
 
 - **Cause common to two of them:** the gate ran precompiled test binaries and `run-wsl-tests.sh` starts each one from the directory of the binary (`cd "$(dirname "$b")"`), not from its package directory. Tests that read `testdata/` or walk `../..` therefore look in the wrong place. Run from the package directory (`go test`, or the binary started with the package directory as the working directory) both pass.

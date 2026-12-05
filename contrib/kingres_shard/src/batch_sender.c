@@ -65,6 +65,7 @@
 #include "hashing.h"
 #include "kingres_shard.h"
 #include "node_conn.h"
+#include "ser_guard.h"
 #include "placement_check.h"
 
 /* The destination of a group of rows: one node. */
@@ -663,6 +664,7 @@ start_dest(KsBatchSender *s, KsBatchDest *d)
 	if (d->started)
 		return;
 	d->kc = kingres_shard_get_conn(d->host, d->port, false, NULL);
+	kingres_shard_ser_note_conn(d->kc);
 	kingres_shard_begin_write_xact(d->kc);
 	if (s->search_path != NULL)
 	{

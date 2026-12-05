@@ -8,7 +8,9 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **`kingres_shard.serializable_across_groups` (issue 54, ADR 00XX, 0.3.1).** PostgreSQL finds a serialization anomaly from what one node sees, so two `SERIALIZABLE` transactions that each read rows on two shard groups and write different rows can both commit (write skew across groups). The new setting (`allow`, `warn` or `refuse`; superuser only, so an application cannot lower what the operator set) acts when the work of a `SERIALIZABLE` transaction reaches a second shard group, reads and writes alike, the local group counted: `warn`, the default, gives one `WARNING` for the transaction and lets it go on; `refuse` fails the statement with SQLSTATE `0A000` (`feature_not_supported`), with a hint that names the setting and the two workarounds; `allow` does nothing. `REPEATABLE READ`, `READ COMMITTED`, reference tables and the control calls are not counted. **Behaviour change:** an application that runs `SERIALIZABLE` across groups now gets the `WARNING`; set `allow` for the database to silence it. The anomaly itself is still not detected. No SQL, migration or REST contract change: the library of `kingres_shard` is rebuilt, no extension has a new version. See [docs/guide/limitations.md](docs/guide/limitations.md).
 
 ## [0.3.0] - 2026-12-05
 

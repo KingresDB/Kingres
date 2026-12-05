@@ -65,6 +65,7 @@
 #include "shippable.h"
 #include "remote_scan.h"
 #include "row_router.h"
+#include "ser_guard.h"
 #include "schema_ddl.h"
 #include "utility.h"
 
@@ -510,6 +511,7 @@ _PG_init(void)
 	kingres_shard_repartition_init();
 	kingres_shard_merge_init();
 	kingres_shard_write_from_init();
+	kingres_shard_ser_guard_init();
 	MarkGUCPrefixReserved("kingres_shard");
 
 	/* Two-phase commit needs prepared transactions on every node. */
