@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,6 +37,8 @@ type querier interface {
 // "before" (the horizon of the partitions that a run creates ahead: what lies beyond it is the work of later runs). Ranges that end at
 // or before it (history that retention removed, cells that are too old to create) are not a problem of the partitions ahead.
 func firstGap(spans []span, after, before time.Time) (span, bool) {
+	// A range before the first span is not a hole of the partitions: the plan always creates the cell of "now", and the cells from the first partition on, so
+	// nothing is missing there that the policy would leave out; only the ranges between spans are looked at.
 	s := append([]span(nil), spans...)
 	sort.Slice(s, func(i, j int) bool { return s[i].Lo.Before(s[j].Lo) })
 	var top time.Time
@@ -139,7 +142,7 @@ func checkNoGap(ctx context.Context, q querier, schema, table, every, ahead, tz 
 }
 
 func gapProblem(schema, table, tz string, g span, off []string) error {
-	msg := fmt.Sprintf("The policy would leave table %s.%s with no partition for %s to %s, so an insert of a row in that range would fail.",
+	msg := fmt.Sprintf("The policy would leave table %s.%s with no partition for %s to %s, so an insert of a row in that range would fail (or, with a default partition, land in it).",
 		schema, table, g.Lo.UTC().Format(time.RFC3339), g.Hi.UTC().Format(time.RFC3339))
 	if len(off) > 0 {
 		msg += " The bounds of these partitions are not on the grid of the policy (time zone " + tz + "): " + strings.Join(off, ", ") + "."
@@ -171,6 +174,11 @@ func checkStoredPolicyNoGap(ctx context.Context, q querier, schema, table string
 	var every, ahead, tz string
 	if err := q.QueryRow(ctx, `SELECT p.partition_every::text, p.create_ahead::text, p.timezone FROM kingres.timepart_policy p WHERE p.schema_name = $1 AND p.table_name = $2`,
 		schema, table).Scan(&every, &ahead, &tz); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The policy was removed between the start of the run and now (the put and the delete are refused while a run goes, so this is a narrow race):
+			// nothing to check, and the run refuses a table without a policy itself.
+			return nil
+		}
 		return err
 	}
 	cs, err := createSpans(ctx, q, schema, table, asOf)
@@ -195,6 +203,10 @@ func partitionsAhead(ctx context.Context, q querier, schema, table, tz string) (
 	end, ok := coveredUntil(have, eff)
 	if !ok {
 		return "PT0S", nil
+	}
+	// An unbounded upper bound (MAXVALUE) is read as the year 9999: show a hundred years at most.
+	if limit := eff.AddDate(100, 0, 0); end.After(limit) {
+		end = limit
 	}
 	var s string
 	err = q.QueryRow(ctx, `SELECT greatest($1::timestamptz - $2::timestamptz, interval '0')::text`, end, eff).Scan(&s)

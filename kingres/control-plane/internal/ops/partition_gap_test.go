@@ -41,6 +41,13 @@ func TestFirstGap(t *testing.T) {
 	}
 }
 
+func TestFirstGapOnlyFarSpans(t *testing.T) {
+	// nothing before the first span counts, and a table whose only span lies beyond the horizon has no gap
+	if _, ok := firstGap([]span{{ts(20), ts(25)}}, ts(1), ts(10)); ok {
+		t.Error("one span is not a hole")
+	}
+}
+
 func TestCoveredUntil(t *testing.T) {
 	s := []span{{ts(1), ts(10)}, {ts(10), ts(20)}, {ts(25), ts(30)}}
 	if e, ok := coveredUntil(s, ts(5)); !ok || !e.Equal(ts(20)) {
@@ -69,13 +76,15 @@ func TestIntegrationPolicyThatLeavesAGapIsRefused(t *testing.T) {
 		   EXECUTE format('CREATE TABLE public.rl_cur PARTITION OF public.rl FOR VALUES FROM (%L) TO (%L)', m, m + interval '1 month');
 		   EXECUTE format('CREATE TABLE public.rl_far PARTITION OF public.rl FOR VALUES FROM (%L) TO (%L)', m + interval '5 months', m + interval '6 months');
 		 END $$`)
-	before := scalar(t, c, `SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_inherits i JOIN pg_class x ON x.oid = i.inhrelid WHERE i.inhparent = 'public.rl'::regclass`)
-	tehran := api.PartitionPolicyRequest{PartitionEvery: "P1M", CreateAhead: "P2M", Timezone: "Asia/Tehran"}
-	utc := api.PartitionPolicyRequest{PartitionEvery: "P1M", CreateAhead: "P2M", Timezone: "UTC"}
-	disabled := false
-	tehran.Enabled, utc.Enabled = &disabled, &disabled
+	list := func() string {
+		return scalar(t, c, `SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_inherits i JOIN pg_class x ON x.oid = i.inhrelid WHERE i.inhparent = 'public.rl'::regclass`)
+	}
+	before := list()
+	on, off := true, false
+	tehran := api.PartitionPolicyRequest{PartitionEvery: "P1M", CreateAhead: "P2M", Timezone: "Asia/Tehran", Enabled: &on}
+	utc := api.PartitionPolicyRequest{PartitionEvery: "P1M", CreateAhead: "P2M", Timezone: "UTC", Enabled: &on}
 
-	// the put is refused and leaves no policy
+	// switched on, the policy is refused, and the refusal leaves no policy
 	_, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "rl", tehran)
 	p := wantCode(t, err, problem.PartitionPolicyConflict)
 	if !strings.Contains(p.Detail, "no partition for") || !strings.Contains(p.Detail, "rl_prev") {
@@ -84,28 +93,22 @@ func TestIntegrationPolicyThatLeavesAGapIsRefused(t *testing.T) {
 	if n := scalar(t, c, `SELECT count(*) FROM kingres.timepart_policy WHERE table_name = 'rl'`); n != "0" {
 		t.Errorf("a refused put left %s policies", n)
 	}
-	// the UTC grid matches the bounds
-	if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "rl", utc); err != nil {
-		t.Fatalf("UTC: %v", err)
+	// switched off, it is accepted: a table is repaired with a policy in place
+	tehran.Enabled = &off
+	if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "rl", tehran); err != nil {
+		t.Fatalf("a policy that is off: %v", err)
 	}
-	if _, err := o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{}); err != nil {
-		t.Fatalf("plan of the UTC policy: %v", err)
-	}
-	// a plan with the policy of the request is refused the same way
-	_, err = o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{Policy: &tehran})
-	wantCode(t, err, problem.PartitionPolicyConflict)
-
-	// a policy that was stored before the check existed (here written in SQL): the plan, the health and the run
-	execAll(t, c, `SELECT kingres.timepart_set_policy('public.rl'::regclass, interval '1 month', interval '2 months', NULL, 'drop', NULL, NULL, NULL, 'Asia/Tehran', interval '1 hour', false)`)
+	// the plan, the health and the run of the stored policy
 	_, err = o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{})
 	wantCode(t, err, problem.PartitionPolicyConflict)
 	pol, err := o.GetPartitionPolicy(ctx, "postgres", "public", "rl")
 	if err != nil || pol.Health.PartitionsAhead == nil {
 		t.Fatalf("policy %+v %v", pol, err)
 	}
-	// the partition far ahead does not count: the count ends at the end of the current month
-	if scalar(t, c, `SELECT '`+*pol.Health.PartitionsAhead+`'::interval > interval '32 days'`) != "false" {
-		t.Errorf("partitionsAhead %s counts the partitions after the hole", *pol.Health.PartitionsAhead)
+	// the count ends where the unbroken run of partitions ends (the end of this month), not at rl_far
+	if scalar(t, c, `SELECT abs(extract(epoch FROM ('`+*pol.Health.PartitionsAhead+`'::interval
+		- (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '1 month' - now())))) < 120`) != "true" {
+		t.Errorf("partitionsAhead %s is not the time to the end of this month", *pol.Health.PartitionsAhead)
 	}
 	at := time.Now()
 	in, err := o.PrepareMaintain(ctx, "admin", "postgres", "public", "rl", &at, "manual")
@@ -124,10 +127,61 @@ func TestIntegrationPolicyThatLeavesAGapIsRefused(t *testing.T) {
 	if got.State != task.Failed {
 		t.Fatalf("the run of a policy that leaves a gap ended %s", got.State)
 	}
-	if after := scalar(t, c, `SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_inherits i JOIN pg_class x ON x.oid = i.inhrelid WHERE i.inhparent = 'public.rl'::regclass`); after != before {
+	if after := list(); after != before {
 		t.Errorf("the run created partitions: %s, before %s", after, before)
 	}
 	if st := scalar(t, c, `SELECT state FROM kingres.timepart_run WHERE table_name = 'rl' ORDER BY run_id DESC LIMIT 1`); st != "failed" {
 		t.Errorf("run state %s", st)
+	}
+	// switching it on is checked again
+	tehran.Enabled = &on
+	_, err = o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "rl", tehran)
+	wantCode(t, err, problem.PartitionPolicyConflict)
+	// the UTC grid matches the bounds; a plan with the policy of the request is refused the same way
+	if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "rl", utc); err != nil {
+		t.Fatalf("UTC: %v", err)
+	}
+	if _, err := o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{}); err != nil {
+		t.Fatalf("plan of the UTC policy: %v", err)
+	}
+	_, err = o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{Policy: &tehran})
+	wantCode(t, err, problem.PartitionPolicyConflict)
+}
+
+// Tables that the check must not refuse: no partition at all, a hand-made partition wider than a cell on the grid, only a partition far ahead, and a key
+// without a time zone (its grid is in UTC whatever the zone of the policy says).
+func TestIntegrationPolicyOnTablesWithoutAGapIsAccepted(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	ctx := context.Background()
+	mk := func(name, keytype string) {
+		execAll(t, c, `CREATE TABLE public.`+name+` (id bigserial, created_at `+keytype+` NOT NULL, PRIMARY KEY (id, created_at)) PARTITION BY RANGE (created_at)`)
+	}
+	part := func(name, child, from, to string) {
+		execAll(t, c, `DO $$ DECLARE m timestamp := date_trunc('month', now() AT TIME ZONE 'UTC'); BEGIN
+		   EXECUTE format('CREATE TABLE public.`+child+` PARTITION OF public.`+name+` FOR VALUES FROM (%L) TO (%L)', `+from+`, `+to+`);
+		 END $$`)
+	}
+	mk("ge_empty", "timestamptz")
+	mk("ge_wide", "timestamptz")
+	part("ge_wide", "ge_wide_p", "m - interval '1 month'", "m + interval '3 months'")
+	mk("ge_far", "timestamptz")
+	part("ge_far", "ge_far_p", "m + interval '9 months'", "m + interval '10 months'")
+	mk("ge_naive", "timestamp")
+	part("ge_naive", "ge_naive_prev", "m - interval '1 month'", "m")
+	part("ge_naive", "ge_naive_cur", "m", "m + interval '1 month'")
+	for _, tc := range []struct{ table, tz string }{
+		{"ge_empty", "Asia/Tehran"}, {"ge_wide", "UTC"}, {"ge_far", "Asia/Tehran"}, {"ge_naive", "Asia/Tehran"},
+	} {
+		req := api.PartitionPolicyRequest{PartitionEvery: "P1M", CreateAhead: "P2M", Timezone: tc.tz}
+		if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", tc.table, req); err != nil {
+			t.Errorf("%s: put: %v", tc.table, err)
+			continue
+		}
+		if _, err := o.PlanPartitionPolicy(ctx, "postgres", "public", tc.table, api.PlanPartitionPolicyRequest{}); err != nil {
+			t.Errorf("%s: plan: %v", tc.table, err)
+		}
+		if pol, err := o.GetPartitionPolicy(ctx, "postgres", "public", tc.table); err != nil || pol.Health.PartitionsAhead == nil {
+			t.Errorf("%s: get: %+v %v", tc.table, pol, err)
+		}
 	}
 }

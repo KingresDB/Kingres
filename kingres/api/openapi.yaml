@@ -13175,7 +13175,7 @@ components:
       description: Added in 0.17.0.
       required: [partitionsAhead, ok, problems]
       properties:
-        partitionsAhead: { type: [string, 'null'], description: 'ISO 8601 duration from now to the end of the last partition.' }
+        partitionsAhead: { type: [string, 'null'], description: 'ISO 8601 duration from now to the end of the unbroken run of partitions that holds now; the count stops at the first range that no partition holds, and is PT0S when no partition holds now. Servers that answer with this text never send null (the type stays nullable for older servers).' }
         ok: { type: boolean }
         problems:
           type: array
