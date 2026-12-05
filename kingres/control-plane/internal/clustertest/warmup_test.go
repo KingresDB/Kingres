@@ -186,7 +186,9 @@ func TestWarmupKeeperReadsAnEvictedPolicyTableBack(t *testing.T) {
 	n.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
 	admin := n.MustPG(clustertest.AdminUser, clustertest.AdminPass, "wdb")
 	for _, q := range []string{
-		"CREATE TABLE big (id int PRIMARY KEY, pad text)",
+		// Autovacuum is off for this table: its first autovacuum and autoanalyze (the naptime is one minute, so they fall at a random moment of
+		// the test) read a sample of 260 blocks through the normal buffers, which is not the keeper and must not count as the keeper reading.
+		"CREATE TABLE big (id int PRIMARY KEY, pad text) WITH (autovacuum_enabled = false)",
 		"INSERT INTO big SELECT g, repeat('x', 200) FROM generate_series(1, 40000) g",
 	} {
 		if _, err := admin.Exec(ctx, q); err != nil {
