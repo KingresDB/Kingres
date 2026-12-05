@@ -34,6 +34,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
@@ -292,11 +293,11 @@ func (p *backupParts) startResumer(ctx context.Context, wg *sync.WaitGroup, isLe
 	go func() { defer wg.Done(); r.Run(ctx) }()
 }
 
-// mapSession opens the session of a restore point: a connection of the service role to the database postgres of the map group primary, with the schema of the sharding
+// mapSession opens the session of a restore point: a connection of the service role to the system database of the map group primary (the one database that every sharded cluster has the sharding extension in; the database postgres has none, and the restore point of the upgrade, phase 19, is taken here too), with the schema of the sharding
 // extension checked (K29: the schema kingres of a database can be a tenant's until it is proved the extension's). A cluster without the extension has no coordinated
 // point to take.
 func mapSession(ctx context.Context, svc *cluster.Service) (*pgx.Conn, error) {
-	c, err := svc.ServiceConn(ctx, "postgres")
+	c, err := svc.ServiceConn(ctx, sysdb.Database)
 	if err != nil {
 		return nil, err
 	}

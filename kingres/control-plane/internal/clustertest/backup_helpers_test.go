@@ -365,3 +365,31 @@ func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
 	}
 	t.Fatal("the lease watchdogs of the primaries did not settle")
 }
+
+// bkLocal adds the rows from..to-1 to the local table t of a database (made when it is not there) through the service connection of the node: a local table lives on
+// the group of the instance the connection reaches, the group of the leader.
+func bkLocal(t *testing.T, n *clustertest.Node, db, table string, from, to int64) {
+	t.Helper()
+	ctx := context.Background()
+	c := n.ServicePG(db)
+	defer func() { _ = c.Close(ctx) }()
+	if _, err := c.Exec(ctx, `CREATE TABLE IF NOT EXISTS `+table+` (id bigint PRIMARY KEY, v text)`); err != nil {
+		t.Fatalf("making %s: %v", table, err)
+	}
+	if _, err := c.Exec(ctx, `INSERT INTO `+table+` SELECT g, 'bk' FROM generate_series($1::bigint, $2::bigint) g`, from, to-1); err != nil {
+		t.Fatalf("inserting rows: %v", err)
+	}
+}
+
+// bkRowsIn counts the rows of a table of a database.
+func bkRowsIn(t *testing.T, n *clustertest.Node, db, table string) int {
+	t.Helper()
+	ctx := context.Background()
+	c := n.ServicePG(db)
+	defer func() { _ = c.Close(ctx) }()
+	var k int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&k); err != nil {
+		t.Fatalf("counting %s.%s: %v", db, table, err)
+	}
+	return k
+}
