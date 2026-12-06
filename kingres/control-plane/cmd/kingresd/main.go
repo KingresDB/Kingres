@@ -828,6 +828,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		wg.Wait()
 		return fmt.Errorf("starting high availability: %w", err)
 	}
+	if bkp != nil {
+		bkp.continueRestore(bgCtx, &wg, log)
+	}
 	if hd.MapFailover != nil {
 		hd.MapFailover.ResumeOnStart()
 		wg.Add(1)

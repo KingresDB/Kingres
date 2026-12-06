@@ -360,3 +360,28 @@ func (p *backupParts) walAllowance(ctx context.Context) walcheck.AllowanceFunc {
 	}
 	return walallowance.Func(on, segments)
 }
+
+// continueRestore goes on with the part of a cluster restore in which the system database is stopped, from the journal of this server, when kingresd was started again in the
+// middle of it (design 13.3). The task engine cannot: its store is one of the stopped instances. It tries again every ten seconds while the part is unfinished and ends when
+// there is nothing to go on with.
+func (p *backupParts) continueRestore(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			ran, err := p.tasks.ContinueWindow(jobs.WithHeld(ctx))
+			if err == nil {
+				if ran {
+					log.Info("a cluster restore was continued from its journal")
+				}
+				return
+			}
+			log.Error("continuing a cluster restore from its journal", "error", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Second):
+			}
+		}
+	}()
+}

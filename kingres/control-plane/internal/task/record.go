@@ -266,3 +266,8 @@ func Cancellable(t Task) bool {
 	}
 	return true
 }
+
+// NewDetachedEnv is the environment of a run that no engine holds: a task that is continued from a journal on the disk while the task store is stopped (the restore of a
+// cluster after kingresd was started again in the middle of it). It has no store: marks, details and lease extensions do nothing or say so, and the lease is the one that is
+// handed in (the row that the run writes for the task, once the store is back, carries it).
+func NewDetachedEnv(t Task, l Lease) *Env { return &Env{Task: t, lease: l} }

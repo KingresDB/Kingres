@@ -20,7 +20,15 @@ const hbaBackupName = "pg_hba.conf.kingres-quiesced"
 // HoldRules is the text of pg_hba.conf while an instance is quiesced: only the connections that a switchover needs are kept, the
 // replication connections of the standbys and the connections of kingresd itself (its private socket and its loopback address). No client
 // and no other node of the extension can open a new session.
-func HoldRules(hba string) string {
+func HoldRules(hba string) string { return holdRules(hba, false) }
+
+// HoldRulesKeepingNodes is HoldRules for the instances that a cluster restore holds (design 13.2 step 7): the rules that let another node of the extension in
+// with its certificate (hostssl, method cert, the map of the nodes) stay, because the map group promotes itself by reaching the primary of every other group
+// (kingres.promote_node, the check of a minority), and those groups are held until the cluster is opened. A client has no certificate that the map of the nodes
+// knows, so no client gets in.
+func HoldRulesKeepingNodes(hba string) string { return holdRules(hba, true) }
+
+func holdRules(hba string, keepNodes bool) string {
 	var sb strings.Builder
 	sb.WriteString("# Held by kingresd for a planned switchover: only replication and kingresd itself are let in.\n")
 	for _, line := range strings.Split(hba, "\n") {
@@ -40,6 +48,8 @@ func HoldRules(hba string) string {
 			keep = true
 		case f[2] == ServiceRole && len(f) > 3 && (strings.HasPrefix(f[3], "127.0.0.1/") || strings.HasPrefix(f[3], "::1/")):
 			keep = true
+		case keepNodes && isNodeCertRule(f):
+			keep = true
 		}
 		if keep {
 			sb.WriteString(line)
@@ -47,6 +57,11 @@ func HoldRules(hba string) string {
 		}
 	}
 	return sb.String()
+}
+
+// isNodeCertRule says that a rule lets the other nodes in with their certificates: hostssl, any database, method cert, the map of the nodes.
+func isNodeCertRule(f []string) bool {
+	return f[0] == "hostssl" && len(f) >= 6 && f[1] == "all" && f[4] == "cert" && f[5] == "map=kingres_nodes"
 }
 
 // isReplicationField says that the database field of a rule is the replication keyword (alone or in a comma list), not a database whose
@@ -77,7 +92,16 @@ func writeRulesAt(data, text string) error {
 		if err := writeAtomic(backup, []byte(text)); err != nil {
 			return err
 		}
-		return writeAtomic(hba, []byte(HoldRules(text)))
+		// a hold that keeps the other nodes in (the restored instances of a cluster restore) keeps them in when the rules are written again
+		keep := false
+		if cur, err := os.ReadFile(hba); err == nil { //nolint:gosec // a fixed name below the manager root
+			for _, line := range strings.Split(string(cur), "\n") {
+				if f := strings.Fields(line); len(f) >= 6 && isNodeCertRule(f) {
+					keep = true
+				}
+			}
+		}
+		return writeAtomic(hba, []byte(holdRules(text, keep)))
 	}
 	return writeAtomic(hba, []byte(text))
 }
@@ -90,7 +114,14 @@ func dropHold(data string) {
 
 // Quiesce replaces the access rules of the instance by the hold rules and reloads it; the rules in force are kept for Unquiesce. It is
 // idempotent: a second call leaves the first backup alone.
-func (m *Manager) Quiesce(ctx context.Context, id int) error {
+func (m *Manager) Quiesce(ctx context.Context, id int) error { return m.quiesce(ctx, id, false) }
+
+// QuiesceKeepingNodes is Quiesce with HoldRulesKeepingNodes: the hold of an instance that a cluster restore has restored.
+func (m *Manager) QuiesceKeepingNodes(ctx context.Context, id int) error {
+	return m.quiesce(ctx, id, true)
+}
+
+func (m *Manager) quiesce(ctx context.Context, id int, keepNodes bool) error {
 	data, err := m.DataDir(id)
 	if err != nil {
 		return err
@@ -105,7 +136,7 @@ func (m *Manager) Quiesce(ctx context.Context, id int) error {
 		if err := writeAtomic(backup, cur); err != nil {
 			return err
 		}
-		if err := writeAtomic(hba, []byte(HoldRules(string(cur)))); err != nil {
+		if err := writeAtomic(hba, []byte(holdRules(string(cur), keepNodes))); err != nil {
 			return err
 		}
 	} else if err != nil {
