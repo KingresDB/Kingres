@@ -25,6 +25,17 @@
 set -eu
 
 data_dir="${KINGRES_DATA_DIR:-/var/lib/kingres}"
+
+# The Unix sockets of the instances and their lock files live in the volume (<socket dir>/<id>/.s.PGSQL.<port> and .lock), but the processes that wrote them do
+# not: this script runs in a new process id namespace, where nothing of an earlier life of the container is alive, and process ids start again from 1.  PostgreSQL
+# refuses to start when the lock file of its socket names a process that is alive, and an id of a dead postmaster is now the id of some new process (issue 65).
+# The sockets and their locks are therefore removed here, before anything starts: they are runtime files, not data.  kingresd does the same check for the lock of
+# the data directory (postmaster.pid), which is data-adjacent and which it only removes when it has proved the process is not the postmaster of that directory.
+sock_dir="${KINGRES_SOCKET_DIR:-${data_dir}/run}"
+if [ -d "${sock_dir}" ]; then
+    find "${sock_dir}" -mindepth 2 -maxdepth 2 -name '.s.PGSQL.*' \( -type s -o -type f \) -exec rm -f -- {} + 2>/dev/null || true
+fi
+
 cat >&2 <<EOF
 KingresDB node starting.  Panel and API: port ${KINGRES_LISTEN##*:}.
 If this node is uninitialized, the one-time setup token is written to

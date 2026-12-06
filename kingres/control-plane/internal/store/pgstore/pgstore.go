@@ -75,6 +75,10 @@ type Store struct {
 	pools  map[string]*pgxpool.Pool
 	closed bool
 	ext    extState
+	// probe replaces the connection of the health probe of the primaries in a test (nil: connect); probed holds the latest answers (primaryprobe.go).
+	probe   func(ctx context.Context, host string, port int) error
+	probeMu sync.Mutex
+	probed  map[string]probeAnswer
 }
 
 var _ store.Store = (*Store)(nil)

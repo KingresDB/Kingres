@@ -121,6 +121,8 @@ func TestIntegrationServers(t *testing.T) {
 
 func TestIntegrationClusterSummaryAndSettings(t *testing.T) {
 	s := newTestStore(t)
+	// What the catalog says, with every primary taken to be up (the fixture has primaries at addresses nothing listens on; the next test looks at those).
+	s.probe = func(context.Context, string, int) error { return nil }
 	sum, err := s.ClusterSummary(ctx(t))
 	if err != nil {
 		t.Fatal(err)
@@ -870,5 +872,18 @@ func TestIntegrationExternalAuthRole(t *testing.T) {
 		if r.ExternalAuth {
 			t.Errorf("%s is marked by a store that cannot read pg_authid", name)
 		}
+	}
+}
+
+// The fixture catalog calls the primary of group 1 (127.0.0.3:5999) active, and nothing listens there: the group's bucket is unavailable and the cluster is critical,
+// where the catalog alone said "degraded" (issue 65: a shard primary that was down left the overall status "healthy").
+func TestIntegrationClusterSummarySeesAnUnreachablePrimary(t *testing.T) {
+	s := newTestStore(t)
+	sum, err := s.ClusterSummary(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Buckets.Unavailable != 1 || sum.Buckets.UnderReplicated != 0 || sum.Health != "critical" || !sum.MapGroupAvailable {
+		t.Errorf("buckets = %+v, health = %s, mapGroupAvailable = %v", sum.Buckets, sum.Health, sum.MapGroupAvailable)
 	}
 }

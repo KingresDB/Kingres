@@ -224,3 +224,31 @@ For hacking on KingresDB, not for running a cluster: [../dev/getting-started.md]
 - Check the version: `kingresd -version`, and `SELECT version();` in `kingres-psql` (the answer ends with `(KingresDB <version>)`).
 - The extensions of a database: `\dx` in `kingres-psql`. The five extensions are `kingres_shard`, `kingres_ledger`, `kingres_columnar`, `kingres_sketch` and `kingres_timepart`. When a database is created, `kingresd` creates `kingres_shard` or `kingres_ledger` in it when sharding or the ledger is on, and also `kingres_columnar` and `kingres_timepart` (and the same on a server that is added later). `kingres_sketch` is installed by the task `database.approximateAggregates` ([operator-guide.md](operator-guide.md), section 11) or with `CREATE EXTENSION`. A database made by an earlier version gets `kingres_columnar` and `kingres_timepart` at the first storage or policy operation.
 - `kingresd` writes `shared_preload_libraries = 'kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements'`; a library that the installation has no file for is left out (`kingres_columnar` and `pg_stat_statements` are the optional ones; an instance that has had `kingres_columnar` in its list keeps it, and does not start until the package that has the file is installed). The list takes effect at a restart of the instance; the console's restart of pending instances orders standbys before primaries ([../../packaging/README.md](../../packaging/README.md), "The preload of `kingres_columnar`"). A conversion to columnar storage is refused until every instance of every server has loaded the library.
+
+## If an instance does not start after a restart: "lock file already exists"
+
+**What you see.** After a container was killed or the host restarted (a power cut, `docker kill`, the out-of-memory killer), the container stays unhealthy, the readiness endpoint does not answer, the group shows as degraded and the Query API answers 503. The log of the instance says one of
+
+```
+FATAL: lock file "/var/lib/kingres/run/1/.s.PGSQL.5432.lock" already exists
+HINT:  Is another postmaster (PID 48) using socket file "/var/lib/kingres/run/1/.s.PGSQL.5432"?
+FATAL: lock file "postmaster.pid" already exists
+```
+
+**Cause.** PostgreSQL keeps a lock file for its data directory (`postmaster.pid`) and one for its Unix socket (`.s.PGSQL.<port>.lock`). Each holds the process id of the postmaster, and PostgreSQL refuses to start when that id belongs to a process that is alive. After a hard stop the files stay, and where process ids start again from 1 (a container, a rebooted host) the old id can belong to any new process, often one of PostgreSQL's own helpers or of `kingresd`, so the instance never starts although nothing else runs. No data or WAL is damaged.
+
+**What 0.3.1 does.** Before it starts an instance, and before it believes that one is running, `kingresd` reads both lock files and removes one only when it has proved that its process cannot be the postmaster of that data directory: the process started after the lock file was written, or it is a zombie, or it runs another program, or it works in another directory than the lock names. A lock of a live postmaster is never touched, and a file that is not a complete lock is left alone; each removal is logged as a warning ("removed a stale lock file of PostgreSQL"). The image removes the sockets and their locks when the container starts, because nothing of an earlier life of the container can still run. The Debian and RPM packages keep the sockets in `/run/kingres`, which the system empties at a reboot.
+
+**Recovery on 0.3.0 and earlier.** Make sure that no process of the instance runs, move the stale files away (do not delete them until the instance is up), and start again:
+
+- **Image.** Stop the container (`docker stop <container>`; a stopped container runs nothing). Move the files with a throwaway container on the same volume, the same image and the service user:
+
+  ```
+  docker run --rm --user 10001:10001 --entrypoint sh --volume <volume>:/var/lib/kingres <image> -c \
+    'mkdir -p /var/lib/kingres/stale-locks && mv /var/lib/kingres/run/1/.s.PGSQL.* /var/lib/kingres/stale-locks/'
+  ```
+
+  Then `docker start <container>`. If the log names `postmaster.pid` instead, move that file from `/var/lib/kingres/instances/1/pgdata/` the same way. Never move either file while a process of the instance is running.
+- **Debian package and RPM.** `systemctl stop kingres`, check with `ps -u kingres -o pid,args` that no `postgres` process is left, move `/run/kingres/1/.s.PGSQL.*` (and, if named in the log, `postmaster.pid` of the data directory) to another directory, then `systemctl start kingres`.
+
+**The status of the cluster.** Until 0.3.1 the overall health looked only at the catalog: a primary that the catalog calls active counted as available even when its instance did not accept connections, so a group could be down while the cluster said `healthy`. From 0.3.1 `getClusterOverview` tries the active primary of every group (a connection, at most every few seconds); a primary that does not answer makes the cluster `degraded`, and `critical` when the group holds buckets (they are unavailable).
