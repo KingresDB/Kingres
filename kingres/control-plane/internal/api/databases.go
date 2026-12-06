@@ -104,6 +104,10 @@ type Database struct {
 	RebalanceRequired bool `json:"rebalanceRequired"`
 	// ApproximateAggregates is the approximate-aggregates setting (contract 0.17.0, optional).
 	ApproximateAggregates *DatabaseApproximate `json:"approximateAggregates,omitempty"`
+	// Managed tells whether the database has a row of the control plane (false: it was made by SQL and can be adopted; contract 0.46.0).
+	Managed bool `json:"managed"`
+	// Adoption says how the database came under the control plane; null when it was made by it or is not managed (contract 0.46.0).
+	Adoption *DatabaseAdoptionRecord `json:"adoption"`
 	// CreatedBy is the role that created the database.
 	CreatedBy *string `json:"createdBy"`
 	// CreatedAt is the creation time.

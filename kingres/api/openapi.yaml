@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.45.0
+  version: 0.46.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -1653,6 +1653,97 @@ paths:
           required: true
           description: Must equal the database name.
           schema: { type: string }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /unmanaged-databases:
+    get:
+      operationId: listUnmanagedDatabases
+      summary: List the databases that the control plane does not manage
+      description: |
+        Added in 0.46.0 (issue 59). The databases that exist on the answering server (the primary of the map group), accept
+        connections, are no template and no private database of a task, and have no row in the registry of the control plane (they were made by SQL `CREATE DATABASE`, which is how a migrated
+        or restored database arrives). Each carries whether it can be adopted and the number of refusals; at most 25 databases are checked in one answer (the answer is kept for 30 seconds), the others are listed unchecked (`adoptable` false, no refusal counted) and are checked one by one with `getDatabaseAdoption`; `GET /databases/{databaseName}/adoption` has the checks. It is a top-level path
+        because `/databases/unmanaged` would be shadowed by a database of that name. Not audited (a read).
+      tags: [Databases]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The databases without a row.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnmanagedDatabaseList' }
+              examples:
+                one:
+                  value:
+                    items:
+                      - { name: kexp, owner: app, encoding: UTF8, sizeBytes: 52428800, adoptable: true, refusalCount: 0 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /databases/{databaseName}/adoption:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    get:
+      operationId: getDatabaseAdoption
+      summary: Check whether a database can be adopted
+      description: |
+        Added in 0.46.0 (issue 59; placeholder revision). The read-only preflight of an adoption: the checks of the design with a code, a severity (`refuse`: the adoption cannot go on; `warn`: it
+        can, when the request lists the code in `acknowledge`; `info`: stated) and a text that says what to do, and what was detected. The leader reads every server (the internal call
+        `POST /internal/v1/database/inspect`); nothing is changed and nothing is created anywhere. `adoptable` is true when no check refuses. The task runs the checks again at its first step: the
+        answer is a statement about a moment. 404 `not_found` when the database exists on no server. 409 `adoption_refused` for a database that is already managed (the check `already_managed`).
+        Not audited (a read).
+      tags: [Databases]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The preflight.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DatabaseAdoptionPreflight' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /databases/{databaseName}/adopt:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    post:
+      operationId: adoptDatabase
+      summary: Adopt an existing database into the control plane
+      description: |
+        Added in 0.46.0 (issue 59; placeholder revision). Registers a database that SQL made, so that the operations that read its row (the approximate aggregates, the table ledger, the settings of
+        durability and the later phases) work on it. Starts the task `database.adopt` (subject `database`, the name). It writes the registry row (`kingres_cp.database_setting`) and a record of how the
+        database came under control (`kingres_cp.database_adoption`, shown as `Database.adoption`); it moves, copies, rewrites and drops no data and **creates no database on any server** (a database that
+        is missing on some server stays missing; the check `missing_on`). Only on request does it install `kingres_ledger` (the chain starts then, with a new identity; a ledger that is there keeps its
+        chain and needs `ledger.mode: optIn`), change the owner or set the durability. It never enables sharding and never installs the analytics extensions. `confirm` must be the name of the database
+        (422 `validation_failed` otherwise); every warning of the preflight must be listed in `acknowledge` (422, field `/acknowledge`, code `not_acknowledged`). 409 `adoption_refused` with
+        `checks` when a check refuses (the database is unchanged); 409 `operation_in_progress` while a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of the same database is
+        unfinished (the adoption gives way; a failover is never refused for an adoption, and a failover or a move of the primary of a group that holds the database while the task runs fails the task at its next step, so that it can be started again). There is no way back in 0.4.0: the row is removed only by dropping the database through the control plane.
+        Audited as `adoptDatabase`, also when refused.
+      tags: [Databases]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdoptDatabaseRequest' }
+            examples:
+              plain: { value: { confirm: kexp } }
+              withLedger: { value: { confirm: kexp, ledger: { mode: optIn, digestIntervalSeconds: 3600 }, acknowledge: [search_path_objects] } }
       responses:
         '202': { $ref: '#/components/responses/AcceptedTask' }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -8984,6 +9075,8 @@ components:
       description: |
         Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
 
+        Added in 0.46.0 (issue 59; placeholder revision): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
+
         Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
 
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
@@ -9180,6 +9273,7 @@ components:
         - memory_ceiling_exceeded
         - memory_overcommitted
         - autoprewarm_not_available
+        - adoption_refused
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -9247,6 +9341,10 @@ components:
           type: array
           description: 'Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits).'
           items: { type: object, additionalProperties: true }
+        checks:
+          type: array
+          description: 'Added in 0.46.0 (issue 59; placeholder revision). For `adoption_refused`: the checks that refuse, with their codes, texts and servers.'
+          items: { $ref: '#/components/schemas/AdoptionCheck' }
         plan:
           $ref: '#/components/schemas/FailoverPlan'
           description: 'Added in 0.12.0, optional. The whole plan of the request (the same body as `dryRun` answers), present only when `code` is `failover_needs_decision`: the console shows the groups, the candidates and the verdict without asking again.'
@@ -11284,7 +11382,7 @@ components:
     Database:
       type: object
       description: A database with its four settings groups and live statistics.
-      required: [name, status, general, sharding, replication, ledger, stats, health, ledgerSummary, rebalanceRequired, createdBy, createdAt]
+      required: [name, status, general, sharding, replication, ledger, stats, health, ledgerSummary, rebalanceRequired, managed, adoption, createdBy, createdAt]
       properties:
         name:
           type: string
@@ -11337,6 +11435,14 @@ components:
         rebalanceRequired:
           type: boolean
           description: Whether this database's buckets need rebalancing.
+        managed:
+          type: boolean
+          description: 'Added in 0.46.0 (issue 59; placeholder revision). True when the database has a row of the control plane; false for a database that SQL made and that can be adopted (`POST /databases/{databaseName}/adopt`).'
+        adoption:
+          description: 'Added in 0.46.0 (issue 59; placeholder revision). How the database came under the control plane; null when it was made by the control plane or is not managed.'
+          oneOf:
+            - $ref: '#/components/schemas/DatabaseAdoption'
+            - type: 'null'
         createdBy:
           type:
             - string
@@ -11348,6 +11454,124 @@ components:
             - 'null'
           format: date-time
           description: Creation time; null when not recorded (databases created outside the control plane).
+    AdoptionCheck:
+      type: object
+      description: Added in 0.46.0 (issue 59; placeholder revision). One check of the preflight of an adoption.
+      required: [code, severity, message]
+      properties:
+        code:
+          type: string
+          description: 'The check: `name_unsupported`, `private_database`, `already_managed`, `connections_not_allowed`, `server_unreachable`, `not_here_or_elsewhere`, `owner_missing`, `owner_superuser`, `locale`, `missing_on`, `shard_extension_present`, `schema_kingres_foreign`, `extension_refused`, `extension_unlisted`, `ledger_present`, `ledger_stale`, `ledger_chain_shared`, `ledger_verify_failed`, `ledger_requires_optin`, `ledger_incomplete`, `ledger_differs`, `event_trigger_unsafe`, `event_trigger_present`, `ledger_adds_event_triggers`, `ledger_blocks_clone`, `durability_custom`, `cluster_busy`, `search_path_objects`, `connections`, `size`.'
+        severity:
+          type: string
+          enum: [refuse, warn, info]
+        message:
+          type: string
+          description: What the check found and what to do.
+        object:
+          type: string
+          description: What the check is about (a role, an extension, a schema); absent when it is the database.
+        servers:
+          type: array
+          description: The servers the check concerns; absent when it concerns the cluster.
+          items: { $ref: '#/components/schemas/ServerId' }
+    AdoptionDetected:
+      type: object
+      description: What the preflight read from the database. Added in 0.46.0 (issue 59; placeholder revision).
+      required: [owner, encoding, lcCollate, lcCtype, localeProvider, durability, ledger, extensions, existsOn, missingOn]
+      properties:
+        owner: { type: string }
+        encoding: { type: string }
+        lcCollate: { type: string }
+        lcCtype: { type: string }
+        localeProvider: { type: string, enum: [libc, icu, builtin] }
+        durability:
+          oneOf:
+            - { $ref: '#/components/schemas/Durability' }
+            - { type: 'null' }
+          description: Null when synchronous_commit of the database has a value that is none of the three levels.
+        ledger:
+          type: object
+          required: [present, version, chainId]
+          properties:
+            present: { type: boolean }
+            version: { type: [string, 'null'] }
+            chainId: { type: [string, 'null'], description: The identity of the chain in hex. }
+        extensions:
+          type: array
+          description: The installed extensions with their versions, `name version`.
+          items: { type: string }
+        existsOn:
+          type: array
+          items: { $ref: '#/components/schemas/ServerId' }
+        missingOn:
+          type: array
+          description: The servers where the database does not exist. Adoption creates no database on any server.
+          items: { $ref: '#/components/schemas/ServerId' }
+    DatabaseAdoptionPreflight:
+      type: object
+      description: The answer of `getDatabaseAdoption`. Added in 0.46.0 (issue 59; placeholder revision).
+      required: [adoptable, checks, detected]
+      properties:
+        adoptable: { type: boolean, description: True when no check refuses. }
+        checks:
+          type: array
+          description: The refusals first, then the warnings, then the information.
+          items: { $ref: '#/components/schemas/AdoptionCheck' }
+        detected: { $ref: '#/components/schemas/AdoptionDetected' }
+    AdoptDatabaseRequest:
+      type: object
+      description: The body of `adoptDatabase`. Added in 0.46.0 (issue 59; placeholder revision).
+      required: [confirm]
+      additionalProperties: false
+      properties:
+        confirm: { type: string, description: The name of the database, typed again. }
+        general:
+          type: object
+          additionalProperties: false
+          properties:
+            owner: { type: string, description: The new owner role; absent keeps the owner. The role must exist on every server. }
+        ledger:
+          type: object
+          additionalProperties: false
+          properties:
+            mode: { type: string, enum: [off, optIn], description: A database that already has the ledger extension needs optIn. }
+            digestIntervalSeconds: { type: integer, minimum: 60, maximum: 86400, default: 3600 }
+        replication:
+          type: object
+          additionalProperties: false
+          properties:
+            durability: { $ref: '#/components/schemas/Durability' }
+        acknowledge:
+          type: array
+          description: The codes of the warnings that the administrator accepts.
+          items: { type: string }
+    UnmanagedDatabase:
+      type: object
+      description: A database that exists and has no row of the control plane. Added in 0.46.0 (issue 59; placeholder revision).
+      required: [name, owner, encoding, sizeBytes, adoptable, refusalCount]
+      properties:
+        name: { type: string }
+        owner: { type: string }
+        encoding: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        adoptable: { type: boolean }
+        refusalCount: { type: integer, minimum: 0 }
+    UnmanagedDatabaseList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/UnmanagedDatabase' }
+    DatabaseAdoption:
+      type: object
+      description: How a database came under the control plane. Added in 0.46.0 (issue 59; placeholder revision).
+      required: [adoptedAt, adoptedBy, taskId]
+      properties:
+        adoptedAt: { type: string, format: date-time }
+        adoptedBy: { type: string }
+        taskId: { type: [integer, 'null'], format: int64 }
     DatabaseList:
       type: object
       description: All databases.
@@ -14457,6 +14681,7 @@ components:
         - database.create
         - database.update
         - database.drop
+        - database.adopt
         - table.distribute
         - rebalance
         - bucket.split
@@ -16128,6 +16353,7 @@ components:
         - createDatabase
         - updateDatabase
         - dropDatabase
+        - adoptDatabase
         - distributeTable
         - enableTableLedger
         - restorePreferredPrimaries

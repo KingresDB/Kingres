@@ -122,6 +122,11 @@ function storageBlocked(t: Table): string {
     </template>
   </PageHeader>
   <p><RouterLink :to="{ name: 'databases' }">&larr; All databases</RouterLink></p>
+  <p v-if="db && !db.managed" class="notice tone-info" data-testid="db-not-managed">
+    This database is not managed by the control plane, so its settings, the approximate aggregates
+    and the table ledger cannot be changed here.
+    <RouterLink :to="{ name: 'databases' }">Adopt it from the Databases page.</RouterLink>
+  </p>
 
   <QueryBoundary
     :loading="database.isPending.value"

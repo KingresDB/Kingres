@@ -71,6 +71,8 @@ type Ops struct {
 	ImportServerWait time.Duration
 	// failed remembers when a partition.maintain task of a table last failed (the back-off of a failure before any run exists).
 	failed failedTasks
+	// adoptList is the last answer of listUnmanagedDatabases (issue 59): every database in it is checked on every server, so it is kept for a short time.
+	adoptList adoptListCache
 	// Service opens service connections; Roles opens role connections.
 	Service ServiceConnector
 	Roles   RoleConnector

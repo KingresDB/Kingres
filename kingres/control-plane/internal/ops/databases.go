@@ -100,6 +100,7 @@ func (o *Ops) baseDefinitions() []task.Definition {
 		o.archiveValidateDefinition(),
 		o.importDefinition(),
 		o.dbImportDefinition(),
+		o.adoptDefinition(),
 		{Kind: KindDatabaseCreate, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[createParams](in)
 			if err != nil {
@@ -666,7 +667,7 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 		err := tx.QueryRow(ctx, "SELECT sharding_enabled, ledger_mode FROM kingres_cp.database_setting WHERE database_name = $1", name).Scan(&sharding, &ledger)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return problem.New(problem.Conflict, "This database was not created by the control plane; its settings cannot be changed here.")
+				return problem.New(problem.Conflict, textNotManaged(name))
 			}
 			return err
 		}

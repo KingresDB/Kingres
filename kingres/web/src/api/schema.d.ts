@@ -1162,6 +1162,87 @@ export interface paths {
         patch: operations["updateDatabase"];
         trace?: never;
     };
+    "/unmanaged-databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the databases that the control plane does not manage
+         * @description Added in 0.46.0 (issue 59). The databases that exist on the answering server (the primary of the map group), accept
+         *     connections, are no template and no private database of a task, and have no row in the registry of the control plane (they were made by SQL `CREATE DATABASE`, which is how a migrated
+         *     or restored database arrives). Each carries whether it can be adopted and the number of refusals; at most 25 databases are checked in one answer (the answer is kept for 30 seconds), the others are listed unchecked (`adoptable` false, no refusal counted) and are checked one by one with `getDatabaseAdoption`; `GET /databases/{databaseName}/adoption` has the checks. It is a top-level path
+         *     because `/databases/unmanaged` would be shadowed by a database of that name. Not audited (a read).
+         */
+        get: operations["listUnmanagedDatabases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/adoption": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Check whether a database can be adopted
+         * @description Added in 0.46.0 (issue 59; placeholder revision). The read-only preflight of an adoption: the checks of the design with a code, a severity (`refuse`: the adoption cannot go on; `warn`: it
+         *     can, when the request lists the code in `acknowledge`; `info`: stated) and a text that says what to do, and what was detected. The leader reads every server (the internal call
+         *     `POST /internal/v1/database/inspect`); nothing is changed and nothing is created anywhere. `adoptable` is true when no check refuses. The task runs the checks again at its first step: the
+         *     answer is a statement about a moment. 404 `not_found` when the database exists on no server. 409 `adoption_refused` for a database that is already managed (the check `already_managed`).
+         *     Not audited (a read).
+         */
+        get: operations["getDatabaseAdoption"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/databases/{databaseName}/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adopt an existing database into the control plane
+         * @description Added in 0.46.0 (issue 59; placeholder revision). Registers a database that SQL made, so that the operations that read its row (the approximate aggregates, the table ledger, the settings of
+         *     durability and the later phases) work on it. Starts the task `database.adopt` (subject `database`, the name). It writes the registry row (`kingres_cp.database_setting`) and a record of how the
+         *     database came under control (`kingres_cp.database_adoption`, shown as `Database.adoption`); it moves, copies, rewrites and drops no data and **creates no database on any server** (a database that
+         *     is missing on some server stays missing; the check `missing_on`). Only on request does it install `kingres_ledger` (the chain starts then, with a new identity; a ledger that is there keeps its
+         *     chain and needs `ledger.mode: optIn`), change the owner or set the durability. It never enables sharding and never installs the analytics extensions. `confirm` must be the name of the database
+         *     (422 `validation_failed` otherwise); every warning of the preflight must be listed in `acknowledge` (422, field `/acknowledge`, code `not_acknowledged`). 409 `adoption_refused` with
+         *     `checks` when a check refuses (the database is unchanged); 409 `operation_in_progress` while a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of the same database is
+         *     unfinished (the adoption gives way; a failover is never refused for an adoption, and a failover or a move of the primary of a group that holds the database while the task runs fails the task at its next step, so that it can be started again). There is no way back in 0.4.0: the row is removed only by dropping the database through the control plane.
+         *     Audited as `adoptDatabase`, also when refused.
+         */
+        post: operations["adoptDatabase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/databases/{databaseName}/approximate-aggregates": {
         parameters: {
             query?: never;
@@ -5869,6 +5950,8 @@ export interface components {
         /**
          * @description Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
          *
+         *     Added in 0.46.0 (issue 59; placeholder revision): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
+         *
          *     Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
          *
          *     422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
@@ -5918,7 +6001,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -5963,6 +6046,8 @@ export interface components {
             instances?: {
                 [key: string]: unknown;
             }[];
+            /** @description Added in 0.46.0 (issue 59; placeholder revision). For `adoption_refused`: the checks that refuse, with their codes, texts and servers. */
+            checks?: components["schemas"]["AdoptionCheck"][];
             /** @description Added in 0.12.0, optional. The whole plan of the request (the same body as `dryRun` answers), present only when `code` is `failover_needs_decision`: the console shows the groups, the candidates and the verdict without asking again. */
             plan?: components["schemas"]["FailoverPlan"];
             /** @description Added in 0.9.0, optional. Servers that can be opened instead; set for `leader_unavailable`: the manager leader first when this server knows it, then the other servers of the cluster as this server knows them. Empty or absent when it knows none. */
@@ -7413,6 +7498,10 @@ export interface components {
             };
             /** @description Whether this database's buckets need rebalancing. */
             rebalanceRequired: boolean;
+            /** @description Added in 0.46.0 (issue 59; placeholder revision). True when the database has a row of the control plane; false for a database that SQL made and that can be adopted (`POST /databases/{databaseName}/adopt`). */
+            managed: boolean;
+            /** @description Added in 0.46.0 (issue 59; placeholder revision). How the database came under the control plane; null when it was made by the control plane or is not managed. */
+            adoption: components["schemas"]["DatabaseAdoption"] | null;
             /** @description Role that created the database; null when not recorded (databases created outside the control plane). */
             createdBy: string | null;
             /**
@@ -7420,6 +7509,93 @@ export interface components {
              * @description Creation time; null when not recorded (databases created outside the control plane).
              */
             createdAt: string | null;
+        };
+        /** @description Added in 0.46.0 (issue 59; placeholder revision). One check of the preflight of an adoption. */
+        AdoptionCheck: {
+            /** @description The check: `name_unsupported`, `private_database`, `already_managed`, `connections_not_allowed`, `server_unreachable`, `not_here_or_elsewhere`, `owner_missing`, `owner_superuser`, `locale`, `missing_on`, `shard_extension_present`, `schema_kingres_foreign`, `extension_refused`, `extension_unlisted`, `ledger_present`, `ledger_stale`, `ledger_chain_shared`, `ledger_verify_failed`, `ledger_requires_optin`, `ledger_incomplete`, `ledger_differs`, `event_trigger_unsafe`, `event_trigger_present`, `ledger_adds_event_triggers`, `ledger_blocks_clone`, `durability_custom`, `cluster_busy`, `search_path_objects`, `connections`, `size`. */
+            code: string;
+            /** @enum {string} */
+            severity: "refuse" | "warn" | "info";
+            /** @description What the check found and what to do. */
+            message: string;
+            /** @description What the check is about (a role, an extension, a schema); absent when it is the database. */
+            object?: string;
+            /** @description The servers the check concerns; absent when it concerns the cluster. */
+            servers?: components["schemas"]["ServerId"][];
+        };
+        /** @description What the preflight read from the database. Added in 0.46.0 (issue 59; placeholder revision). */
+        AdoptionDetected: {
+            owner: string;
+            encoding: string;
+            lcCollate: string;
+            lcCtype: string;
+            /** @enum {string} */
+            localeProvider: "libc" | "icu" | "builtin";
+            /** @description Null when synchronous_commit of the database has a value that is none of the three levels. */
+            durability: components["schemas"]["Durability"] | null;
+            ledger: {
+                present: boolean;
+                version: string | null;
+                /** @description The identity of the chain in hex. */
+                chainId: string | null;
+            };
+            /** @description The installed extensions with their versions, `name version`. */
+            extensions: string[];
+            existsOn: components["schemas"]["ServerId"][];
+            /** @description The servers where the database does not exist. Adoption creates no database on any server. */
+            missingOn: components["schemas"]["ServerId"][];
+        };
+        /** @description The answer of `getDatabaseAdoption`. Added in 0.46.0 (issue 59; placeholder revision). */
+        DatabaseAdoptionPreflight: {
+            /** @description True when no check refuses. */
+            adoptable: boolean;
+            /** @description The refusals first, then the warnings, then the information. */
+            checks: components["schemas"]["AdoptionCheck"][];
+            detected: components["schemas"]["AdoptionDetected"];
+        };
+        /** @description The body of `adoptDatabase`. Added in 0.46.0 (issue 59; placeholder revision). */
+        AdoptDatabaseRequest: {
+            /** @description The name of the database */
+            confirm: string;
+            general?: {
+                /** @description The new owner role; absent keeps the owner. The role must exist on every server. */
+                owner?: string;
+            };
+            ledger?: {
+                /**
+                 * @description A database that already has the ledger extension needs optIn.
+                 * @enum {string}
+                 */
+                mode?: "off" | "optIn";
+                /** @default 3600 */
+                digestIntervalSeconds?: number;
+            };
+            replication?: {
+                durability?: components["schemas"]["Durability"];
+            };
+            /** @description The codes of the warnings that the administrator accepts. */
+            acknowledge?: string[];
+        };
+        /** @description A database that exists and has no row of the control plane. Added in 0.46.0 (issue 59; placeholder revision). */
+        UnmanagedDatabase: {
+            name: string;
+            owner: string;
+            encoding: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            adoptable: boolean;
+            refusalCount: number;
+        };
+        UnmanagedDatabaseList: {
+            items: components["schemas"]["UnmanagedDatabase"][];
+        };
+        /** @description How a database came under the control plane. Added in 0.46.0 (issue 59; placeholder revision). */
+        DatabaseAdoption: {
+            /** Format: date-time */
+            adoptedAt: string;
+            adoptedBy: string;
+            /** Format: int64 */
+            taskId: number | null;
         };
         /** @description All databases. */
         DatabaseList: {
@@ -10034,7 +10210,7 @@ export interface components {
          *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "secret.rekey" | "cluster.upgrade" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "database.adopt" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "secret.rekey" | "cluster.upgrade" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -11143,7 +11319,7 @@ export interface components {
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
         /** @description The escrow of the key of the cluster certificate authority (0.26.0). */
         CaEscrowStatus: {
             /** @description Whether the leader keeps sealed copies of the CA key on the servers that can become leader. */
@@ -15483,6 +15659,88 @@ export interface operations {
                     "application/json": components["schemas"]["Database"];
                 };
             };
+            202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listUnmanagedDatabases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The databases without a row. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnmanagedDatabaseList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getDatabaseAdoption: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The preflight. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseAdoptionPreflight"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adoptDatabase: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptDatabaseRequest"];
+            };
+        };
+        responses: {
             202: components["responses"]["AcceptedTask"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];

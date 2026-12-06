@@ -42,7 +42,8 @@ describe('labels', () => {
     // 0.40.0 added the three ldapSecret kinds: 56.
     // 0.41.0 added memory.run, memory.apply, warmup.install and wal.move: 60.
     // 0.43.0 added secret.rekey: 61.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(61)
+    // 0.46.0 added database.adopt: 62.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(62)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

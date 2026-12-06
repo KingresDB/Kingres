@@ -50,6 +50,8 @@ var notMatterKinds = map[string]bool{
 	"upgrade.fetch": true,
 	// Phase 16: the stored LDAP bind password is a small file on each server and a rewrite of pg_hba.conf; it touches no instance and no buffer.
 	"ldapSecret.stage": true, "ldapSecret.activate": true, "ldapSecret.delete": true,
+	// Issue 59: the adoption of a database registers a row of the control plane and reads the servers; it moves no data and restarts no instance.
+	"database.adopt": true,
 }
 
 // futureKinds are the kinds that giveWayKinds names before the contract has them.

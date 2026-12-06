@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -78,5 +79,24 @@ func TestOptionalFieldsAreOmitted(t *testing.T) {
 		if _, ok := m[k]; ok {
 			t.Errorf("%s should be omitted when empty", k)
 		}
+	}
+}
+
+// An adoption refusal carries the refusing checks (contract 0.46.0), and a problem without them has no member.
+func TestAdoptionRefusedCarriesItsChecks(t *testing.T) {
+	w := httptest.NewRecorder()
+	Write(w, "/api/v1/databases/kexp/adopt", "r", New(AdoptionRefused, "no").WithChecks([]map[string]string{{"code": "ledger_stale", "severity": "refuse", "message": "m"}}))
+	var m map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	checks, _ := m["checks"].([]any)
+	if w.Code != 409 || m["code"] != "adoption_refused" || len(checks) != 1 || checks[0].(map[string]any)["code"] != "ledger_stale" {
+		t.Fatalf("%d %v", w.Code, m)
+	}
+	w = httptest.NewRecorder()
+	Write(w, "/x", "r", New(Conflict, "c"))
+	if strings.Contains(w.Body.String(), "checks") {
+		t.Error("a member checks without checks")
 	}
 }

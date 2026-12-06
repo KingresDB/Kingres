@@ -64,6 +64,9 @@ func (s *Server) opsHandlers() map[string]handlerFunc {
 	for id, h := range s.transferHandlers() {
 		m[id] = h
 	}
+	for id, h := range s.adoptHandlers() {
+		m[id] = h
+	}
 	return m
 }
 

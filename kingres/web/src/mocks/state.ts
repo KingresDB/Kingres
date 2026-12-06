@@ -521,6 +521,8 @@ function seedDatabases(): DbRec[] {
     health: { underReplicatedBuckets: 0, unavailableBuckets: 0 },
     ledgerSummary: { verificationState: 'never', lastVerifiedBlockHeight: null },
     rebalanceRequired: false,
+    managed: true,
+    adoption: null,
     createdBy: 'admin',
     createdAt: ago(86400 * 40),
     ...overrides,
