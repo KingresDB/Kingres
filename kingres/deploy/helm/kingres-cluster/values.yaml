@@ -60,6 +60,8 @@ initial:
   # Networks whose clients may connect to PostgreSQL (TLS, password): [{source: 10.244.0.0/16, description: pods}].
   # Added to the default rules (loopback only) when the cluster is made; at least /8 (IPv4) or /32 (IPv6); the
   # console owns the rules afterwards. networkPolicy.clientSelectors below is a second gate that must admit the same clients.
+  # WARNING: a listed network can reach EVERY role over TLS with a password, the administrator accounts (root_admin, k8s_operator)
+  # and the service role included: list only narrow networks of trusted pods, and use strong passwords. No host bits (10.244.0.0/16, not 10.244.1.5/16).
   networkRules: []
 
 # The administrator and the Secrets of the cluster (design 13.3). The Secrets

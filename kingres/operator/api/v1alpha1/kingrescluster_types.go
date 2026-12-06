@@ -168,6 +168,9 @@ type InitialSpec struct {
 	// setup request of the first server); a cluster that is already formed keeps its rules, and the network access
 	// page of the console owns them afterwards. The network must be of at least /8 (IPv4) or /32 (IPv6). The
 	// NetworkPolicy (networkPolicy.clientSelectors) is a second gate that must admit the same clients.
+	// WARNING: a listed network can reach EVERY role over TLS with a password, the administrator accounts (root_admin,
+	// k8s_operator) and the service role included: list only narrow networks of trusted pods, with no host bits, and use
+	// strong passwords. Public ranges pass the limits and should be avoided.
 	// +kubebuilder:validation:MaxItems=16
 	// +optional
 	NetworkRules []NetworkRule `json:"networkRules,omitempty"`
@@ -188,7 +191,9 @@ type NetworkRule struct {
 type AuthSpec struct {
 	// SecretPrefix is the prefix of <prefix>-admin-bootstrap, -operator,
 	// -formation and -metrics; the default is the name of the resource. The
-	// operator makes the Secrets that are absent.
+	// operator makes the Secrets that are absent. The first-administrator Secret holds a kingres_admin password in
+	// clear text (base64) in etcd, and the operator keeps it: delete it once the first sign-in works and the
+	// password is changed.
 	// +optional
 	SecretPrefix string `json:"secretPrefix,omitempty"`
 	// RotateOperatorPassword is a counter: raising it rotates the password of

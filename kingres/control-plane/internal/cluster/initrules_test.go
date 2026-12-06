@@ -96,3 +96,23 @@ func TestInitRulesOrderAndHBA(t *testing.T) {
 		t.Errorf("hba:\n%s", hba)
 	}
 }
+
+// L3, L4, L6: the IPv6 space of ::/8, host bits and a long comment are refused.
+func TestInitNetworkRulesMoreRefusals(t *testing.T) {
+	for name, addr := range map[string]string{"loopback": "::1/128", "mapped slash 96": "::ffff:0:0/96", "low v6": "::/32", "zero block": "0000:1::/32", "host bits v4": "10.1.2.3/16", "host bits v6": "fd00:1::1/48"} {
+		if len(initReqWith(t, initRule("hostssl", addr, "scram-sha-256"))) == 0 {
+			t.Errorf("%s (%s) accepted", name, addr)
+		}
+	}
+	long := strings.Repeat("x", 201)
+	r := initRule("hostssl", "10.0.0.0/16", "scram-sha-256")
+	r.Comment = &long
+	if len(initReqWith(t, r)) == 0 {
+		t.Error("a 201 character comment is accepted")
+	}
+	ok := strings.Repeat("x", 200)
+	r.Comment = &ok
+	if errs := initReqWith(t, r); len(errs) != 0 {
+		t.Errorf("200 characters refused: %v", errs)
+	}
+}

@@ -57,8 +57,10 @@ func TestValidateRefusals(t *testing.T) {
 		{"initial.networkRules not a network", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "all"}} }, "CIDR"},
 		{"initial.networkRules the whole internet", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "0.0.0.0/0"}} }, "too wide"},
 		{"initial.networkRules slash 7", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.0.0.0/7"}} }, "at least /8"},
-		{"initial.networkRules IPv6 whole", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::/0"}} }, "at least /32"},
-		{"initial.networkRules mapped", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::ffff:10.0.0.0/104"}} }, "IPv4 address in IPv6 form"},
+		{"initial.networkRules IPv6 whole", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::/0"}} }, "overlaps ::/8"},
+		{"initial.networkRules mapped", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::ffff:10.0.0.0/104"}} }, "overlaps ::/8"},
+		{"initial.networkRules loopback v6", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::1/128"}} }, "overlaps ::/8"},
+		{"initial.networkRules host bits", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.1.2.3/16"}} }, "host bits"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

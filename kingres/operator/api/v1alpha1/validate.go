@@ -218,12 +218,14 @@ func checkNetworkRuleSource(src string) string {
 	switch {
 	case err != nil:
 		return "must be a network in CIDR notation, for example 10.244.0.0/16"
-	case p.Addr().Is4In6():
-		return "an IPv4 address in IPv6 form is not accepted; write the IPv4 network"
+	case p.Addr().Is6() && p.Addr().As16()[0] == 0:
+		return "an IPv6 network that overlaps ::/8 is not accepted (it holds ::1 and the IPv4 addresses in IPv6 form); write the IPv4 network"
 	case p.Addr().Is4() && p.Bits() < 8:
 		return "too wide: the network must be at least /8"
 	case p.Addr().Is6() && p.Bits() < 32:
 		return "too wide: the network must be at least /32"
+	case p != p.Masked():
+		return "has host bits set: write the network (" + p.Masked().String() + ")"
 	}
 	return ""
 }

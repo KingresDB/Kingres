@@ -277,6 +277,9 @@ func TestRefusals(t *testing.T) {
 		{"initial.networkRules wider than /8", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.0.0.0/7"}]`}, "at least /8"},
 		{"initial.networkRules IPv6 wider than /32", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"fd00::/16"}]`}, "networkRules"},
 		{"initial.networkRules an unknown key", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.0.0.0/8","method":"trust"}]`}, "networkRules"},
+		{"initial.networkRules octet above 255", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"999.1.1.1/16"}]`}, "networkRules"},
+		{"initial.networkRules IPv6 loopback", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::1/128"}]`}, "overlaps ::/8"},
+		{"initial.networkRules IPv4-mapped", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::ffff:0:0/96"}]`}, "overlaps ::/8"},
 	}
 	long := strings.Repeat("n", 50) // a namespace that makes the id exceed 63 characters
 	for _, c := range cases {

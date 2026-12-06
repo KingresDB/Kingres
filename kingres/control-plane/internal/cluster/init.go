@@ -628,6 +628,9 @@ func validateInitNetworkRules(rules []api.NetworkAccessRule) []FieldError {
 		if r.Method != "scram-sha-256" && r.Method != "cert" {
 			bad("/method", "only scram-sha-256 and cert are accepted at setup; use the console for the other methods", "unsupported")
 		}
+		if r.Comment != nil && utf8.RuneCountInString(*r.Comment) > 200 {
+			bad("/comment", "at most 200 characters", "out_of_range")
+		}
 		if r.Options != nil {
 			bad("/options", "options are not accepted at setup", "unsupported")
 		}
@@ -635,8 +638,12 @@ func validateInitNetworkRules(rules []api.NetworkAccessRule) []FieldError {
 		switch {
 		case err != nil:
 			bad("/address", "must be a network in CIDR notation (not all)", "pattern")
-		case p.Addr().Is4() && p.Bits() < 8, p.Addr().Is6() && !p.Addr().Is4In6() && p.Bits() < 32, p.Addr().Is4In6():
-			bad("/address", "too wide: at least /8 for IPv4 and /32 for IPv6 (and no IPv4-mapped IPv6 form)", "out_of_range")
+		case p.Addr().Is6() && p.Addr().As16()[0] == 0:
+			bad("/address", "an IPv6 network that overlaps ::/8 is not accepted (it holds ::1 and the IPv4-mapped addresses); write the IPv4 network", "out_of_range")
+		case p.Addr().Is4() && p.Bits() < 8, p.Addr().Is6() && p.Bits() < 32:
+			bad("/address", "too wide: at least /8 for IPv4 and /32 for IPv6", "out_of_range")
+		case p != p.Masked():
+			bad("/address", "has host bits set: write the network ("+p.Masked().String()+")", "pattern")
 		}
 	}
 	if len(errs) == 0 && len(rules) > 0 {

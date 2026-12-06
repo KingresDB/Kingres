@@ -91,9 +91,10 @@ kingres/deploy/test/chart/render_test.go.
 {{- range $i, $r := .Values.initial.networkRules -}}
 {{- if not (kindIs "map" $r) -}}{{- fail (printf "initial.networkRules[%d] must be an object with the key source" $i) -}}{{- end -}}
 {{- $src := toString (default "" $r.source) -}}
-{{- if not (or (regexMatch "^([0-9]{1,3}[.]){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])$" $src) (regexMatch "^[0-9a-fA-F:]+/(3[2-9]|[4-9][0-9]|1[01][0-9]|12[0-8])$" $src)) -}}
+{{- if not (or (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([89]|[12][0-9]|3[0-2])$" $src) (regexMatch "^[0-9a-fA-F:]+/(3[2-9]|[4-9][0-9]|1[01][0-9]|12[0-8])$" $src)) -}}
 {{- fail (printf "initial.networkRules[%d].source %q must be a network in CIDR notation of at least /8 (IPv4) or /32 (IPv6), for example 10.244.0.0/16; every address is not accepted" $i $src) -}}
 {{- end -}}
+{{- if regexMatch "^(:|0{1,4}:)" $src -}}{{- fail (printf "initial.networkRules[%d].source %q: an IPv6 network that overlaps ::/8 (::1, the IPv4-mapped addresses) is not accepted" $i $src) -}}{{- end -}}
 {{- range $k, $_ := $r -}}{{- if not (has $k (list "source" "description")) -}}{{- fail (printf "initial.networkRules[%d]: the key %s is not known (source, description)" $i $k) -}}{{- end -}}{{- end -}}
 {{- end -}}
 
