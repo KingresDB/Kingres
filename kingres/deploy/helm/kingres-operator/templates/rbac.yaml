@@ -102,6 +102,13 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete"]
+  {{- if $.Values.imageCheck.enabled }}
+  # update.imageCheck: Pod (docs/design/kubernetes-upgrade-image-run.md, section 14): the operator makes the short-lived check pod of each node before an update starts. Only with imageCheck.enabled,
+  # and then together with the ValidatingAdmissionPolicy kingres-operator-image-check, which lets its account create nothing but that pod.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]

@@ -452,6 +452,7 @@ const (
 	ReasonServerLost              = "ServerLost"
 	ReasonUnsupportedVersion      = "UnsupportedVersion"
 	ReasonImageCheckFailed        = "ImageCheckFailed"
+	ReasonImageCheckNotAllowed    = "ImageCheckNotAllowed"
 	ReasonFormationFailed         = "FormationFailed"
 )
 
@@ -536,6 +537,33 @@ type UpdateStatus struct {
 	// ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
 	// meanwhile.
 	ImageDigest string `json:"imageDigest,omitempty"`
+	// ImageCheck is the result of the image check that update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md, section 14).
+	// +optional
+	ImageCheck *ImageCheckStatus `json:"imageCheck,omitempty"`
+}
+
+// The phases of the image check.
+const (
+	ImageCheckRunning = "Running"
+	ImageCheckPassed  = "Passed"
+	ImageCheckFailed  = "Failed"
+)
+
+// ImageCheckStatus is what the operator remembers of the image check of the staged revision: it is repeated when the revision or the approved digest changes, a failed check no
+// sooner than two minutes after it ended, and a passed one after an hour.
+type ImageCheckStatus struct {
+	// +kubebuilder:validation:Enum=Running;Passed;Failed
+	Phase string `json:"phase,omitempty"`
+	// Revision is the staged revision that was checked.
+	Revision int64 `json:"revision,omitempty"`
+	// ImageDigest is the digest that was checked.
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// Message names each node that failed and why (the registry's own answer), or the nodes that passed. It holds no secret and no log line.
+	Message string `json:"message,omitempty"`
 }
 
 // AutoFailoverStatus is the cluster's setting as read from kingresd.

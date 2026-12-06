@@ -168,6 +168,11 @@ func (r *Reconciler) updateStaged(ctx context.Context, kc *v1.KingresCluster, d 
 		return r.updateWait(kc, "every pod must be Ready before the run starts; not Ready: "+strings.Join(bad, ", ")), nil
 	}
 
+	// update.imageCheck: Pod: every node that hosts a server must be able to run the image, before anything is started (design section 14)
+	if ok, delay, err := r.imageCheck(ctx, kc); err != nil || !ok {
+		return delay, err
+	}
+
 	// start: the phase and the digest first (the budget and the hold of every other change follow from the phase), then the start; a run whose id is lost is found again by CurrentRun
 	u.Phase, u.ImageDigest, u.RunID, u.ReleasedRevision, u.AwaitingServer = UpdateStarting, a.ImageDigest, 0, "", ""
 	id, err := d.Start(ctx, req)

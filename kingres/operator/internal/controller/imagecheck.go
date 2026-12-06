@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/builder"
+)
+
+// The image check of an update (update.imageCheck: Pod; design kubernetes-upgrade-image-run.md, section 14). Before the run is started the operator makes one short-lived pod per node that
+// hosts a server of the cluster, pinned to the node, that runs `kingresd -version` of the image the template will get (the approved digest). A node that cannot pull or run it stops the
+// update while nothing was touched: failure means no start. The result is kept in status.update.imageCheck.
+const (
+	// ImageCheckTimeout is how long the check pods may take; the same as the deadline of the pod, which the kubelet enforces.
+	ImageCheckTimeout = time.Duration(builder.ImageCheckDeadlineSeconds) * time.Second
+	// ImageCheckRetryAfter is the wait after a failed check before it is made again (the person may have fixed the registry or the pull secret).
+	ImageCheckRetryAfter = 2 * time.Minute
+	// ImageCheckValidity is how long a passed check counts for the staged revision and the digest.
+	ImageCheckValidity = time.Hour
+)
+
+// imagePullFailures are the reasons of a waiting container that mean the node cannot get or start the image.
+var imagePullFailures = map[string]bool{
+	"ErrImagePull": true, "ImagePullBackOff": true, "InvalidImageName": true, "CreateContainerConfigError": true,
+	"ErrImageNeverPull": true, "CreateContainerError": true, "RunContainerError": true,
+}
+
+// imageCheck says whether the update may go on to its start. It returns true when the check is not asked for or has passed; otherwise the delay of the next pass (the condition says
+// why) and false. An error is for the caller to return.
+func (r *Reconciler) imageCheck(ctx context.Context, kc *v1.KingresCluster) (bool, time.Duration, error) {
+	u := &kc.Status.Update
+	if kc.Spec.Update.ImageCheck != "Pod" {
+		if u.ImageCheck != nil {
+			u.ImageCheck = nil
+			return true, 0, r.deleteCheckPods(ctx, kc)
+		}
+		return true, 0, nil
+	}
+	digest := kc.Spec.Update.Approve.ImageDigest
+	now := r.now().Time
+	ic := u.ImageCheck
+	if ic != nil && (ic.Revision != u.Revision || ic.ImageDigest != digest) {
+		ic = nil
+	}
+	if ic != nil && ic.FinishedAt != nil {
+		age := now.Sub(ic.FinishedAt.Time)
+		switch {
+		case ic.Phase == v1.ImageCheckPassed && age < ImageCheckValidity:
+			return true, 0, nil
+		case ic.Phase == v1.ImageCheckFailed && age < ImageCheckRetryAfter:
+			return false, r.updateBlocked(kc, v1.ReasonImageCheckFailed, ic.Message+". Nothing was started; the check is made again in a few minutes"), nil
+		}
+		ic = nil
+	}
+
+	pods, err := r.clusterNodes(ctx, kc)
+	if err != nil {
+		return false, 0, err
+	}
+	if len(pods.unscheduled) > 0 {
+		return false, r.updateWait(kc, "the image check waits for the pods that are not scheduled yet: "+strings.Join(pods.unscheduled, ", ")), nil
+	}
+	if len(pods.nodes) == 0 {
+		return false, r.updateWait(kc, "the image check finds no pod of the cluster on a node"), nil
+	}
+	if ic == nil {
+		// whatever an earlier attempt or another revision left
+		if err := r.deleteCheckPods(ctx, kc); err != nil {
+			return false, 0, err
+		}
+		started := metav1.NewTime(now)
+		ic = &v1.ImageCheckStatus{Phase: v1.ImageCheckRunning, Revision: u.Revision, ImageDigest: digest, StartedAt: &started}
+		u.ImageCheck = ic
+	}
+	src := kc.DeepCopy()
+	src.Spec.Version, src.Spec.Image.Digest = u.Target, digest
+	image := builder.Image(src)
+
+	// make the pods that do not exist (a pass that is repeated finds what it made)
+	for _, node := range pods.nodes {
+		pod := builder.ImageCheckPod(kc, u.Revision, node, image)
+		if err := controllerutil.SetControllerReference(kc, pod, r.Scheme); err != nil {
+			return false, 0, err
+		}
+		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
+			if apierrors.IsForbidden(err) {
+				u.ImageCheck = nil
+				return false, r.updateBlocked(kc, v1.ReasonImageCheckNotAllowed, "update.imageCheck is Pod but the operator may not create pods: install the operator chart with imageCheck.enabled=true (or set update.imageCheck to Manual and check the image by hand, as the guide says). Nothing was started"), nil
+			}
+			return false, 0, err
+		}
+	}
+
+	results := map[string]string{} // node -> "" passed, else why not
+	pending := []string{}
+	var failed []string
+	for _, node := range pods.nodes {
+		var pod corev1.Pod
+		if err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: builder.ImageCheckPodName(kc.Name, u.Revision, node)}, &pod); err != nil {
+			if apierrors.IsNotFound(err) {
+				pending = append(pending, node)
+				continue
+			}
+			return false, 0, err
+		}
+		verdict, why := imageCheckVerdict(&pod, digest)
+		results[node] = why
+		switch verdict {
+		case checkPassed:
+		case checkFailed:
+			failed = append(failed, fmt.Sprintf("node %s: %s", node, why))
+		default:
+			pending = append(pending, node)
+		}
+	}
+	sort.Strings(failed)
+	timedOut := ic.StartedAt != nil && now.Sub(ic.StartedAt.Time) > ImageCheckTimeout+30*time.Second
+	if len(failed) == 0 && len(pending) > 0 && timedOut {
+		for _, n := range pending {
+			failed = append(failed, fmt.Sprintf("node %s: the check did not finish within %s", n, ImageCheckTimeout))
+		}
+	}
+	if len(failed) > 0 {
+		fin := metav1.NewTime(now)
+		ic.Phase, ic.FinishedAt = v1.ImageCheckFailed, &fin
+		ic.Message = "the image " + image + " cannot be run on every node that hosts a server: " + strings.Join(failed, "; ")
+		r.event(kc, corev1.EventTypeWarning, "ImageCheckFailed", ic.Message)
+		return false, r.updateBlocked(kc, v1.ReasonImageCheckFailed, ic.Message+". Nothing was started; the check is made again in a few minutes"), r.deleteCheckPods(ctx, kc)
+	}
+	if len(pending) > 0 {
+		sort.Strings(pending)
+		return false, r.updateWait(kc, fmt.Sprintf("the image check runs on %d node(s) and waits for: %s", len(pods.nodes), strings.Join(pending, ", "))), nil
+	}
+	fin := metav1.NewTime(now)
+	ic.Phase, ic.FinishedAt = v1.ImageCheckPassed, &fin
+	ic.Message = fmt.Sprintf("the image runs on %d node(s): %s", len(pods.nodes), strings.Join(pods.nodes, ", "))
+	r.event(kc, corev1.EventTypeNormal, "ImageCheckPassed", ic.Message)
+	meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionUpdateBlocked)
+	return true, 0, r.deleteCheckPods(ctx, kc)
+}
+
+type checkVerdict int
+
+const (
+	checkPending checkVerdict = iota
+	checkPassed
+	checkFailed
+)
+
+// imageCheckVerdict reads a check pod: passed when it ended Succeeded, its container exited 0 and the image that ran is the approved digest (a runtime that reports no digest is taken at its
+// word: the image was asked for by digest); failed for a pull failure, a failed pod or another image; otherwise pending.
+func imageCheckVerdict(pod *corev1.Pod, digest string) (checkVerdict, string) {
+	var cs *corev1.ContainerStatus
+	if len(pod.Status.ContainerStatuses) > 0 {
+		cs = &pod.Status.ContainerStatuses[0]
+	}
+	switch pod.Status.Phase {
+	case corev1.PodSucceeded:
+		if cs != nil && cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
+			return checkFailed, fmt.Sprintf("kingresd -version exited with %d", cs.State.Terminated.ExitCode)
+		}
+		if cs != nil && strings.Contains(cs.ImageID, "sha256:") && !strings.Contains(cs.ImageID, digest) {
+			return checkFailed, "the node ran another image than the approved digest (" + cs.ImageID + ")"
+		}
+		return checkPassed, ""
+	case corev1.PodFailed:
+		why := pod.Status.Reason
+		if pod.Status.Message != "" {
+			why += " " + pod.Status.Message
+		}
+		if cs != nil && cs.State.Terminated != nil {
+			why = fmt.Sprintf("%s (exit %d %s)", strings.TrimSpace(why), cs.State.Terminated.ExitCode, cs.State.Terminated.Reason)
+		}
+		if strings.TrimSpace(why) == "" {
+			why = "the check pod failed"
+		}
+		return checkFailed, strings.TrimSpace(why)
+	}
+	if cs != nil && cs.State.Waiting != nil && imagePullFailures[cs.State.Waiting.Reason] {
+		why := cs.State.Waiting.Reason
+		if m := cs.State.Waiting.Message; m != "" {
+			why += ": " + m
+		}
+		return checkFailed, why
+	}
+	return checkPending, "not finished"
+}
+
+type clusterNodes struct {
+	nodes       []string // distinct, sorted
+	unscheduled []string // pods without a node yet
+}
+
+// clusterNodes lists the nodes that host a pod of the cluster.
+func (r *Reconciler) clusterNodes(ctx context.Context, kc *v1.KingresCluster) (clusterNodes, error) {
+	var pl corev1.PodList
+	if err := r.reader().List(ctx, &pl, client.InNamespace(kc.Namespace), client.MatchingLabels(builder.SelectorLabels(kc.Name))); err != nil {
+		return clusterNodes{}, err
+	}
+	seen := map[string]bool{}
+	var out clusterNodes
+	for i := range pl.Items {
+		p := &pl.Items[i]
+		if !p.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if p.Spec.NodeName == "" {
+			out.unscheduled = append(out.unscheduled, p.Name)
+			continue
+		}
+		if !seen[p.Spec.NodeName] {
+			seen[p.Spec.NodeName] = true
+			out.nodes = append(out.nodes, p.Spec.NodeName)
+		}
+	}
+	sort.Strings(out.nodes)
+	sort.Strings(out.unscheduled)
+	return out, nil
+}
+
+// deleteCheckPods deletes every check pod of the cluster (the result is recorded, or the update ended).
+func (r *Reconciler) deleteCheckPods(ctx context.Context, kc *v1.KingresCluster) error {
+	var pl corev1.PodList
+	if err := r.reader().List(ctx, &pl, client.InNamespace(kc.Namespace), client.MatchingLabels(builder.ImageCheckSelector(kc.Name))); err != nil {
+		return err
+	}
+	for i := range pl.Items {
+		if err := r.Delete(ctx, &pl.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}

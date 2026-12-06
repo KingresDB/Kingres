@@ -1047,6 +1047,36 @@ spec:
                 properties:
                   awaitingServer:
                     type: string
+                  imageCheck:
+                    description: 'ImageCheck is the result of the image check that
+                      update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md,
+                      section 14).'
+                    properties:
+                      finishedAt:
+                        format: date-time
+                        type: string
+                      imageDigest:
+                        description: ImageDigest is the digest that was checked.
+                        type: string
+                      message:
+                        description: Message names each node that failed and why (the
+                          registry's own answer), or the nodes that passed. It holds
+                          no secret and no log line.
+                        type: string
+                      phase:
+                        enum:
+                        - Running
+                        - Passed
+                        - Failed
+                        type: string
+                      revision:
+                        description: Revision is the staged revision that was checked.
+                        format: int64
+                        type: integer
+                      startedAt:
+                        format: date-time
+                        type: string
+                    type: object
                   imageDigest:
                     description: |-
                       ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says

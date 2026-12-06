@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package controller
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/builder"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/kingres"
+)
+
+// The image check of update.imageCheck: Pod (design kubernetes-upgrade-image-run.md, section 14): a pod per node before the start, and a node that cannot run the image means no start.
+
+func (u *upl) onNodes(nodes ...string) { // pod i runs on nodes[i % len(nodes)]
+	u.t.Helper()
+	for i := 0; i < 3; i++ {
+		var p corev1.Pod
+		u.mustGet("kdb-"+string(rune('0'+i)), &p)
+		p.Spec.NodeName = nodes[i%len(nodes)]
+		if err := u.c.Update(context.Background(), &p); err != nil {
+			u.t.Fatal(err)
+		}
+	}
+}
+
+func (u *upl) checkPods() []corev1.Pod {
+	u.t.Helper()
+	var pl corev1.PodList
+	if err := u.c.List(context.Background(), &pl, client.InNamespace("db"), client.MatchingLabels(builder.ImageCheckSelector("kdb"))); err != nil {
+		u.t.Fatal(err)
+	}
+	return pl.Items
+}
+
+// finish ends a check pod as the kubelet would: Succeeded with the image that ran, or with a waiting container.
+func (u *upl) finish(p corev1.Pod, phase corev1.PodPhase, cs corev1.ContainerStatus) {
+	u.t.Helper()
+	p.Status.Phase = phase
+	p.Status.ContainerStatuses = []corev1.ContainerStatus{cs}
+	if err := u.c.Status().Update(context.Background(), &p); err != nil {
+		u.t.Fatal(err)
+	}
+}
+
+func ran(digest string) corev1.ContainerStatus {
+	return corev1.ContainerStatus{Name: "check", ImageID: "docker.io/kingres/kingres@" + digest, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}}
+}
+
+func (u *upl) imageCheckOn() *upl {
+	u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+	return u
+}
+
+func (u *upl) clock(t time.Time) { u.r.Now = func() time.Time { return t } }
+
+func TestImageCheckPodMakesOnePodPerNodeAndStartsNothingYet(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a", "node-b") // three servers on two nodes
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	pods := u.checkPods()
+	if len(pods) != 2 {
+		t.Fatalf("%d check pods for two nodes", len(pods))
+	}
+	if len(u.d.Started) != 0 {
+		t.Fatal("the run was started before the check ended")
+	}
+	for _, p := range pods {
+		c := p.Spec.Containers[0]
+		if !strings.Contains(c.Image, ":0.3.1-pg18@"+digest1) || p.Spec.NodeName == "" || p.Spec.RestartPolicy != corev1.RestartPolicyNever {
+			t.Errorf("%s: %s on %q, %s", p.Name, c.Image, p.Spec.NodeName, p.Spec.RestartPolicy)
+		}
+		if len(p.Spec.Volumes) != 0 || *p.Spec.AutomountServiceAccountToken || len(p.Spec.Containers) != 1 || p.Spec.HostNetwork {
+			t.Errorf("%s: the pod is not the narrow one: %+v", p.Name, p.Spec)
+		}
+		if got := strings.Join(c.Command, " "); got != "/opt/kingres/bin/kingresd -version" {
+			t.Errorf("command %q", got)
+		}
+		if len(p.OwnerReferences) != 1 || p.OwnerReferences[0].Kind != "KingresCluster" || p.Labels[builder.LabelUpdateRevision] != "1" {
+			t.Errorf("%s: owner %+v labels %v", p.Name, p.OwnerReferences, p.Labels)
+		}
+	}
+	if c := cond(u.get(), v1.ConditionUpdatePending); c == nil || !strings.Contains(c.Message, "image check") {
+		t.Errorf("%+v", c)
+	}
+	if ic := u.get().Status.Update.ImageCheck; ic == nil || ic.Phase != v1.ImageCheckRunning {
+		t.Errorf("%+v", ic)
+	}
+	// a pass that is repeated finds the pods it made and makes no other
+	u.reconcile()
+	if n := len(u.checkPods()); n != 2 {
+		t.Errorf("%d check pods after a repeated pass", n)
+	}
+}
+
+func TestImageCheckPassedStartsTheRunAndRemovesThePods(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a", "node-b")
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	for _, p := range u.checkPods() {
+		u.finish(p, corev1.PodSucceeded, ran(digest1))
+	}
+	u.reconcile()
+	if len(u.d.Started) != 1 || u.get().Status.Update.Phase != UpdateStarting {
+		t.Fatalf("started %d, phase %s, %+v", len(u.d.Started), u.get().Status.Update.Phase, cond(u.get(), v1.ConditionUpdateBlocked))
+	}
+	if n := len(u.checkPods()); n != 0 {
+		t.Errorf("%d check pods left after the pass", n)
+	}
+	if ic := u.get().Status.Update.ImageCheck; ic == nil || ic.Phase != v1.ImageCheckPassed || !strings.Contains(ic.Message, "node-a, node-b") {
+		t.Errorf("%+v", ic)
+	}
+}
+
+func TestImageCheckFailureMeansNoStartAndIsRepeatedLater(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a", "node-b")
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	for _, p := range u.checkPods() {
+		if p.Spec.NodeName == "node-b" {
+			u.finish(p, corev1.PodPending, corev1.ContainerStatus{Name: "check", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "pull access denied for kingres/kingres"}}})
+		} else {
+			u.finish(p, corev1.PodSucceeded, ran(digest1))
+		}
+	}
+	u.reconcile()
+	bl := cond(u.get(), v1.ConditionUpdateBlocked)
+	if bl == nil || bl.Reason != v1.ReasonImageCheckFailed || !strings.Contains(bl.Message, "node node-b: ImagePullBackOff: pull access denied") || strings.Contains(bl.Message, "node-a:") {
+		t.Fatalf("%+v", bl)
+	}
+	if len(u.d.Started) != 0 || u.get().Status.Update.Phase != UpdateStaged {
+		t.Fatalf("started %d, phase %s", len(u.d.Started), u.get().Status.Update.Phase)
+	}
+	if n := len(u.checkPods()); n != 0 {
+		t.Errorf("%d check pods left after the failure", n)
+	}
+	// within two minutes the failure stands and no pod is made
+	u.clock(waitAt.Add(time.Minute))
+	u.reconcile()
+	if n := len(u.checkPods()); n != 0 || len(u.d.Started) != 0 {
+		t.Errorf("a check was repeated too early: %d pods, %d starts", n, len(u.d.Started))
+	}
+	// later the check is made again, and passes once the registry is fixed
+	u.clock(waitAt.Add(3 * time.Minute))
+	u.reconcile()
+	pods := u.checkPods()
+	if len(pods) != 2 {
+		t.Fatalf("%d check pods in the second attempt", len(pods))
+	}
+	for _, p := range pods {
+		u.finish(p, corev1.PodSucceeded, ran(digest1))
+	}
+	u.reconcile()
+	if len(u.d.Started) != 1 {
+		t.Fatalf("the run was not started after the second check: %+v", cond(u.get(), v1.ConditionUpdateBlocked))
+	}
+}
+
+func TestImageCheckRefusesAnotherImageThanTheApprovedDigest(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a")
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	for _, p := range u.checkPods() {
+		u.finish(p, corev1.PodSucceeded, ran("sha256:"+strings.Repeat("9", 64)))
+	}
+	u.reconcile()
+	if bl := cond(u.get(), v1.ConditionUpdateBlocked); bl == nil || !strings.Contains(bl.Message, "another image") || len(u.d.Started) != 0 {
+		t.Fatalf("%+v started %d", bl, len(u.d.Started))
+	}
+}
+
+func TestImageCheckFailsWhenTheContainerExitsNonZeroOrTheTimeoutPasses(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a", "node-b")
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	pods := u.checkPods()
+	bad := ran(digest1)
+	bad.State.Terminated.ExitCode = 3
+	u.finish(pods[0], corev1.PodSucceeded, bad)
+	u.reconcile()
+	if bl := cond(u.get(), v1.ConditionUpdateBlocked); bl == nil || !strings.Contains(bl.Message, "exited with 3") {
+		t.Fatalf("%+v", bl)
+	}
+	// a pod that never finishes: the timeout
+	u2 := newUpl(t).imageCheckOn()
+	u2.onNodes("node-a")
+	u2.clock(waitAt)
+	u2.stage()
+	u2.approve()
+	u2.reconcile()
+	u2.clock(waitAt.Add(ImageCheckTimeout + time.Minute))
+	u2.reconcile()
+	if bl := cond(u2.get(), v1.ConditionUpdateBlocked); bl == nil || !strings.Contains(bl.Message, "did not finish within") || len(u2.d.Started) != 0 {
+		t.Fatalf("%+v", bl)
+	}
+}
+
+func TestImageCheckNeedsTheRightToCreatePods(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a")
+	u.clock(waitAt)
+	u.wrap(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*corev1.Pod); ok {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), nil)
+		}
+		return c.Create(ctx, obj, opts...)
+	}})
+	u.stage()
+	u.approve()
+	u.reconcile()
+	bl := cond(u.get(), v1.ConditionUpdateBlocked)
+	if bl == nil || bl.Reason != v1.ReasonImageCheckNotAllowed || !strings.Contains(bl.Message, "imageCheck.enabled=true") || len(u.d.Started) != 0 {
+		t.Fatalf("%+v started %d", bl, len(u.d.Started))
+	}
+}
+
+func TestImageCheckWaitsForPodsThatAreNotScheduled(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a")
+	var p corev1.Pod
+	u.mustGet("kdb-2", &p)
+	p.Spec.NodeName = ""
+	if err := u.c.Update(context.Background(), &p); err != nil {
+		t.Fatal(err)
+	}
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	if c := cond(u.get(), v1.ConditionUpdatePending); c == nil || !strings.Contains(c.Message, "not scheduled") || len(u.checkPods()) != 0 {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// Manual is the default: no pod is made and the run starts as before; a record of an earlier check is cleared when the setting is back to Manual.
+func TestWithoutImageCheckPodNoCheckPodIsMade(t *testing.T) {
+	u := newUpl(t)
+	u.onNodes("node-a")
+	u.stage()
+	u.approve()
+	u.reconcile()
+	if n := len(u.checkPods()); n != 0 || len(u.d.Started) != 1 {
+		t.Fatalf("%d check pods, %d starts", n, len(u.d.Started))
+	}
+}
+
+// A passed check counts for the staged revision and the digest for an hour; a start that kingresd refuses meanwhile does not make the pods again.
+func TestImageCheckPassCountsForAnHourThenIsRepeated(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a")
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.d.StartError = &kingres.APIError{Op: "startUpgrade", Status: 409, Code: "upgrade_blocked", Detail: "P6: a critical alert is open"}
+	u.reconcile()
+	for _, p := range u.checkPods() {
+		u.finish(p, corev1.PodSucceeded, ran(digest1))
+	}
+	u.reconcile() // the check passes and is recorded; kingresd refuses the start
+	u.clock(waitAt.Add(30 * time.Minute))
+	u.reconcile()
+	if n := len(u.checkPods()); n != 0 {
+		t.Fatalf("a passed check was made again within the hour: %d pods", n)
+	}
+	u.clock(waitAt.Add(2 * time.Hour))
+	u.reconcile()
+	if n := len(u.checkPods()); n != 1 {
+		t.Fatalf("the check was not repeated after the hour: %d pods", n)
+	}
+}

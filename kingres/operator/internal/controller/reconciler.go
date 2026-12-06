@@ -313,6 +313,11 @@ func (r *Reconciler) stageUpdate(ctx context.Context, kc *v1.KingresCluster) (ct
 	if st.Version == target {
 		if !updateRunning(kc) {
 			// the number of the revision is kept: an approval of an old revision must never match a new one
+			if st.Update.ImageCheck != nil {
+				if err := r.deleteCheckPods(ctx, kc); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
 			st.Update = v1.UpdateStatus{Revision: st.Update.Revision}
 		}
 		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpdatePending)

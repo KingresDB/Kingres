@@ -1,0 +1,73 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The admission policy of the image check (design kubernetes-upgrade-image-run.md, section 14): with imageCheck.enabled the Role of the operator may create pods, and this
+ValidatingAdmissionPolicy (CEL, no webhook, so no serving certificate) narrows what the operator's own service account may create to the one pod that the check needs:
+  - one container (no init and no ephemeral container), no volume, no service account token, no environment;
+  - restart policy Never, a node name (the check is pinned to a node), the label app.kubernetes.io/component: image-check;
+  - an image of the repository imageCheck.imageRepository with a digest (name:tag@sha256:...);
+  - no host namespace, no host port, no privileged container, no added capability.
+It applies only to what the operator's service account writes, in the namespaces of the managed clusters. It narrows a bug or a stolen token, not the operator's own code (Th10).
+Rendered only with imageCheck.enabled: the verb create on pods is never given without it. The expressions are in this file and are read by the render test.
+*/ -}}
+{{- if .Values.imageCheck.enabled }}
+{{- $nss := list .Release.Namespace -}}
+{{- range .Values.managedClusters -}}
+{{- $nss = append $nss (default $.Release.Namespace .namespace) -}}
+{{- end -}}
+{{- $nss = $nss | uniq | sortAlpha }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kingres-operator-image-check
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: written-by-the-operator
+      expression: {{ printf "request.userInfo.username == %s" (printf "system:serviceaccount:%s:kingres-operator" .Release.Namespace | quote) | quote }}
+  variables:
+    - name: repository
+      expression: {{ .Values.imageCheck.imageRepository | quote }}
+  validations:
+    - expression: "size(object.spec.containers) == 1 && !has(object.spec.initContainers) && !has(object.spec.ephemeralContainers)"
+      message: "the check pod has exactly one container"
+    - expression: "!has(object.spec.volumes) || size(object.spec.volumes) == 0"
+      message: "the check pod has no volume"
+    - expression: "has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken"
+      message: "the check pod mounts no service account token"
+    - expression: "has(object.spec.restartPolicy) && object.spec.restartPolicy == 'Never' && has(object.spec.nodeName) && object.spec.nodeName != ''"
+      message: "the check pod is pinned to a node and never restarts"
+    - expression: "has(object.metadata.labels) && 'app.kubernetes.io/component' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/component'] == 'image-check'"
+      message: "the check pod carries the label app.kubernetes.io/component: image-check"
+    - expression: "object.spec.containers.all(c, c.image.startsWith(variables.repository + ':') && c.image.contains('@sha256:') && !has(c.env) && !has(c.envFrom))"
+      message: "the check pod runs an image of the repository imageCheck.imageRepository by digest, with no environment"
+    - expression: "(!has(object.spec.hostNetwork) || !object.spec.hostNetwork) && (!has(object.spec.hostPID) || !object.spec.hostPID) && (!has(object.spec.hostIPC) || !object.spec.hostIPC)"
+      message: "the check pod may not use the host namespaces"
+    - expression: "object.spec.containers.all(c, (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)) && (!has(c.securityContext) || ((!has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))))"
+      message: "the check pod has no host port, is not privileged and adds no capability"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kingres-operator-image-check
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  policyName: kingres-operator-image-check
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ $nss | toJson }}
+{{- end }}
