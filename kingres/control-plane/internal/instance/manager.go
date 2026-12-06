@@ -424,17 +424,17 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
-	up, err := m.Running(ctx, id)
-	if err != nil {
-		return err
-	}
 	if _, held := m.Restoring(id); held && !startedByRestore(ctx) {
 		// An instance that the restore started and that runs is found running: a kingresd that was started again in the middle of a cluster restore (the claim step asks every
-		// kingresd to exit) does not start it and does not fail. Only a start of an instance that is down, or going down, is refused.
-		if up && !postmasterStopping(m.dataDirOf(id)) {
+		// kingresd to exit) does not start it and does not fail. Only a start of an instance that is down, going down, or of which nothing is known, is refused.
+		if up, rerr := m.Running(ctx, id); rerr == nil && up && !postmasterStopping(m.dataDirOf(id)) {
 			return nil
 		}
 		return ErrRestoring
+	}
+	up, err := m.Running(ctx, id)
+	if err != nil {
+		return err
 	}
 	if !up && m.serviceAskedStop() {
 		// The orderly stop of the service has begun (this process was asked, or kingresd -stop-instances left its mark): nothing that runs in this kingresd starts an
