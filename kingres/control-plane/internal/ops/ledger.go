@@ -275,7 +275,8 @@ type verifyParams struct {
 	Database string   `json:"database"`
 	Scope    string   `json:"scope"`
 	Checks   []string `json:"checks,omitempty"`
-	// DigestID is the recorded digest (kingres.ledger_digest) the chain is checked against, or nil for a run against none.
+	// DigestID is the digest, by the id the API shows for it (the stored digests of the cluster; with none kept, the number in kingres.ledger_digest), that the chain is
+	// checked against, or nil for a run against none.
 	DigestID *int64 `json:"digestId,omitempty"`
 }
 
@@ -526,7 +527,8 @@ func (o *Ops) resolveDigest(ctx context.Context, c execer, db string, id int64, 
 		}
 		for _, ch := range d.Chains {
 			cd.groups = append(cd.groups, ch.ShardGroupID)
-			if ch.ShardGroupID == group {
+			// an entry with no document is no chain to check against: not covered, never a pass
+			if ch.ShardGroupID == group && len(ch.Document) > 0 {
 				cd.doc, cd.height, covered = ch.Document, ch.BlockHeight, true
 			}
 		}
@@ -553,7 +555,11 @@ func groupList(g []int32) string {
 // checkAgainstDigest checks the chain of this server against the recorded digest id (what the API calls digest id). The first result is the finding
 // (the digest is gone, holds no chain of this server's group, or does not match); the second is an error that kept the check from running at all.
 func (o *Ops) checkAgainstDigest(ctx context.Context, c execer, db string, id int64) (cd chainDigest, finding error, err error) {
-	group := localGroup(ctx, c)
+	return o.checkAgainstDigestOfGroup(ctx, c, db, id, localGroup(ctx, c))
+}
+
+// checkAgainstDigestOfGroup is checkAgainstDigest for the chain of the given shard group.
+func (o *Ops) checkAgainstDigestOfGroup(ctx context.Context, c execer, db string, id int64, group int32) (cd chainDigest, finding error, err error) {
 	cd, found, covered, err := o.resolveDigest(ctx, c, db, id, group)
 	switch {
 	case err != nil:
@@ -561,7 +567,7 @@ func (o *Ops) checkAgainstDigest(ctx context.Context, c execer, db string, id in
 	case !found:
 		return cd, &digestFailure{msg: fmt.Sprintf("digest %d is no longer recorded, so the chain was not checked against it", id)}, nil
 	case !covered:
-		return cd, &digestFailure{msg: fmt.Sprintf("digest %d holds no chain of shard group %d (it holds the groups %s): the chain of this server was not checked against it", id, group, groupList(cd.groups))}, nil
+		return cd, &digestFailure{msg: fmt.Sprintf("digest %d holds no usable chain of shard group %d (it holds the groups %s): the chain of this server was not checked against it", id, group, groupList(cd.groups))}, nil
 	}
 	finding, err = verifyDigestDoc(ctx, c, id, cd.height, cd.doc)
 	return cd, finding, err
@@ -597,4 +603,13 @@ func (o *Ops) digestFailedRuns(ctx context.Context, db string, c execer) ([]int6
 		return err
 	})
 	return out, err
+}
+
+// CheckLedgerDigestWiring fails when exactly one of LedgerDigests and LedgerDigestByID is set: the list would show the ids of the stored digests of the cluster and a
+// verification would look them up in the extension's table of one group (or the other way round), and the two kinds of id differ.
+func (o *Ops) CheckLedgerDigestWiring() error {
+	if (o.LedgerDigests == nil) != (o.LedgerDigestByID == nil) {
+		return errors.New("ops: LedgerDigests and LedgerDigestByID must be set together")
+	}
+	return nil
 }

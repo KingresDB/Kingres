@@ -15,6 +15,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
 
 // A digest id below 1 is refused before anything is read, with the existing validation problem (the contract has no other code for it).
@@ -161,5 +162,90 @@ func TestResolveDigestPicksTheChainOfTheGroup(t *testing.T) {
 	}
 	if _, found, _, _ = o.resolveDigest(ctx, nil, "other", 5, 0); found {
 		t.Error("the digest of another database was found")
+	}
+}
+
+// recExec answers ledger_verify_digest with true only for the document it expects, and counts the calls.
+type recExec struct {
+	want  string
+	calls int
+	got   []string
+}
+
+func (r *recExec) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+func (r *recExec) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+	r.calls++
+	doc, _ := args[0].(string)
+	r.got = append(r.got, doc)
+	return fakeRow{ok: doc == r.want}
+}
+func (r *recExec) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("not used")
+}
+
+// The document that is checked is the one of the entry of the chain's own shard group (not the first entry, not another group's), and an entry without
+// a document or a group without an entry is a finding of not covered, with no call of ledger_verify_digest.
+func TestCheckAgainstDigestUsesTheEntryOfTheChainsGroup(t *testing.T) {
+	digest := api.LedgerDigest{ID: 5, Chains: []api.LedgerDigestChain{
+		{ShardGroupID: 0, BlockHeight: 3, Document: []byte(`{"g":0}`)},
+		{ShardGroupID: 2, BlockHeight: 9, Document: []byte(`{"g":2}`)},
+		{ShardGroupID: 5, BlockHeight: 4, Document: []byte(`{"g":5}`)},
+		{ShardGroupID: 7, BlockHeight: 1, Document: nil},
+	}}
+	o := &Ops{LedgerDigestByID: func(_ context.Context, _ string, id int64) (api.LedgerDigest, bool, error) {
+		return digest, id == 5, nil
+	}}
+	cases := []struct {
+		name      string
+		id        int64
+		group     int32
+		wantCalls int
+		wantDoc   string
+		finding   string // "" for a pass
+	}{
+		{"group 2", 5, 2, 1, `{"g":2}`, ""},
+		{"group 5", 5, 5, 1, `{"g":5}`, ""},
+		{"group 0", 5, 0, 1, `{"g":0}`, ""},
+		{"group with no entry", 5, 3, 0, "", "holds no usable chain of shard group 3"},
+		{"entry with an empty document", 5, 7, 0, "", "holds no usable chain of shard group 7"},
+		{"unknown id", 6, 2, 0, "", "no longer recorded"},
+	}
+	for _, c := range cases {
+		x := &recExec{want: c.wantDoc}
+		_, finding, err := o.checkAgainstDigestOfGroup(context.Background(), x, "shop", c.id, c.group)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if x.calls != c.wantCalls || (c.wantCalls == 1 && x.got[0] != c.wantDoc) {
+			t.Errorf("%s: %d calls with %v, want %d with %s", c.name, x.calls, x.got, c.wantCalls, c.wantDoc)
+		}
+		switch {
+		case c.finding == "" && finding != nil:
+			t.Errorf("%s: finding %v", c.name, finding)
+		case c.finding != "" && (finding == nil || !strings.Contains(finding.Error(), c.finding)):
+			t.Errorf("%s: finding %v, want %q", c.name, finding, c.finding)
+		}
+	}
+}
+
+func TestLedgerDigestWiringIsAllOrNothing(t *testing.T) {
+	list := func(context.Context, string, store.Page) (api.LedgerDigestPage, error) {
+		return api.LedgerDigestPage{}, nil
+	}
+	byID := func(context.Context, string, int64) (api.LedgerDigest, bool, error) {
+		return api.LedgerDigest{}, false, nil
+	}
+	for name, o := range map[string]*Ops{"none": {}, "both": {LedgerDigests: list, LedgerDigestByID: byID}} {
+		if err := o.CheckLedgerDigestWiring(); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, o := range map[string]*Ops{"list only": {LedgerDigests: list}, "by id only": {LedgerDigestByID: byID}} {
+		if err := o.CheckLedgerDigestWiring(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }

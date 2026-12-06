@@ -292,6 +292,9 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 		return nil, err
 	}
 	opsSvc.LedgerDigest, opsSvc.LedgerDigests, opsSvc.LedgerDigestByID = coll.Digest, coll.Digests, coll.DigestByID
+	if err := opsSvc.CheckLedgerDigestWiring(); err != nil {
+		return nil, err
+	}
 	opsSvc.LedgerRetireDatabase = func(ctx context.Context, db string) error {
 		return coll.RetireDatabase(ctx, db, ledgerround.ReasonDropped, true)
 	}
