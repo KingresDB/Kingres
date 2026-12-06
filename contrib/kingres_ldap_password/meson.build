@@ -16,8 +16,9 @@ kingres_ldap_password = shared_module('kingres_ldap_password',
   kingres_ldap_password_sources,
   include_directories: include_directories('src'),
   c_args: ['-Werror=implicit-function-declaration'],
-  dependencies: [ssl],
-  kwargs: contrib_mod_args,
+  kwargs: contrib_mod_args + {
+    'dependencies': [ssl, contrib_mod_args['dependencies']],
+  },
 )
 contrib_targets += kingres_ldap_password
 
