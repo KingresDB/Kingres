@@ -8,6 +8,7 @@ package clustertest_test
 import (
 	"fmt"
 	"testing"
+	"time"
 )
 
 // T11, T15, T19 and T25 (design section 26). NOT RUN yet.
@@ -17,11 +18,15 @@ func TestThePartsOffRefuseAndStillAllowDeleteAndReopen(t *testing.T) {
 	c, _, _ := foClusterWith(t)
 	leader := c.Leader()
 	leader.Login("root_admin", "Correct-Horse-Battery-9!")
-	for _, p := range []struct{ method, path string }{
-		{"POST", "/databases/" + csDB + "/clone"},
-		{"POST", "/databases/" + csDB + "/snapshots"},
+	// The body must be a valid one: the check of the request comes before the check of the setting (a body with a field the contract does not know is 400).
+	for _, p := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"POST", "/databases/" + csDB + "/clone", csCloneBody("cs_off")},
+		{"POST", "/databases/" + csDB + "/snapshots", map[string]any{"label": "x", "acknowledgeClosure": true, "expectedClosedSecondsMax": 900}},
 	} {
-		st, body := leader.Do(p.method, p.path, map[string]any{"name": "cs_off", "mode": "data", "label": "x", "acknowledgeClosure": true, "expectedClosedSecondsMax": 60}, nil)
+		st, body := leader.Do(p.method, p.path, p.body, nil)
 		if st != 403 || body["code"] != "clone_snapshot_disabled" {
 			t.Errorf("%s %s with the part off: %d %v", p.method, p.path, st, body["code"])
 		}
@@ -31,7 +36,10 @@ func TestThePartsOffRefuseAndStillAllowDeleteAndReopen(t *testing.T) {
 	id := csTakeSnapshot(t, leader, csDB, "off-later")
 	leader.Expect(200, "PUT", "/settings/clone-snapshot", map[string]any{"databaseSnapshots": map[string]any{"enabled": false}})
 	csTask(t, leader, "DELETE", fmt.Sprintf("/databases/%s/snapshots/%d?confirm=off-later", csDB, id), nil)
-	csTask(t, leader, "POST", "/databases/"+csDB+"/reopen", nil)
+	// Nothing is closed here (a closed database needs a held closure), so the reopen is answered 404 "not closed" and not 403 clone_snapshot_disabled: it is not blocked by the part.
+	if st, body := leader.Do("POST", "/databases/"+csDB+"/reopen", nil, nil); st != 404 || body["code"] != "not_found" {
+		t.Errorf("the reopen of a database that is not closed, with the parts off: %d %v, want 404 not_found", st, body["code"])
+	}
 	if names := csPrivateDatabases(t, c); len(names) != 0 {
 		t.Errorf("private databases after the delete: %v", names)
 	}
@@ -48,9 +56,10 @@ func TestASnapshotIsHiddenAndHoldsItsRoles(t *testing.T) {
 	}
 	mkRole(t, leader, "cs_owner", "Owner-Passw0rd-1", "kingres_readonly")
 	csQuery(t, leader, csDB, "CREATE TABLE public.owned (id int)")
-	csQuery(t, leader, csDB, "ALTER TABLE public.owned OWNER TO cs_owner")
+	// The owner is changed with the service role: the administrator of the console is not a member of the role (SET ROLE is refused for the query operation).
+	csService(t, leader, csDB, "ALTER TABLE public.owned OWNER TO cs_owner")
 	id2 := csTakeSnapshot(t, leader, csDB, "holds-role")
-	csQuery(t, leader, csDB, "DROP TABLE public.owned")
+	csService(t, leader, csDB, "DROP TABLE public.owned")
 	if st, body := leader.Do("DELETE", "/roles/cs_owner", nil, nil); st != 409 {
 		t.Errorf("dropping a role that a snapshot holds objects of answered %d %v, want 409 naming the snapshot", st, body)
 	}
@@ -65,12 +74,13 @@ func TestALedgerDatabaseCannotBeClonedButCanBeSnapshotted(t *testing.T) {
 	leader.Login("root_admin", "Correct-Horse-Battery-9!")
 	leader.Expect(200, "PUT", "/settings/clone-snapshot", map[string]any{"clone": map[string]any{"enabled": true}, "databaseSnapshots": map[string]any{"enabled": true}})
 	mkDBLedger(t, leader, "cs_ledger")
-	st, body := leader.Do("POST", "/databases/cs_ledger/clone", csCloneBody("cs_ledger_copy"), nil)
-	if st != 409 || body["code"] != "ledger_in_use" {
-		t.Errorf("the clone of a ledger database answered %d %v, want 409 ledger_in_use", st, body["code"])
+	// The refusal of a clone is a step of the task (the request itself is accepted): the task fails with ledger_in_use and leaves nothing.
+	res := csTaskEnds(t, leader, "POST", "/databases/cs_ledger/clone", csCloneBody("cs_ledger_copy"), 10*time.Minute)
+	if em, _ := res["error"].(map[string]any); res["state"] != "failed" || em["code"] != "ledger_in_use" {
+		t.Errorf("the clone of a ledger database ended %v %v, want failed with ledger_in_use", res["state"], res["error"])
 	}
 	id := csTakeSnapshot(t, leader, "cs_ledger", "ledger-snap")
-	st, body = leader.Do("POST", fmt.Sprintf("/databases/cs_ledger/snapshots/%d/go-back", id), map[string]any{"method": "swap", "confirm": "cs_ledger"}, nil)
+	st, body := leader.Do("POST", fmt.Sprintf("/databases/cs_ledger/snapshots/%d/go-back", id), map[string]any{"method": "swap", "confirm": "cs_ledger"}, nil)
 	if st != 409 || body["code"] != "ledger_in_use" {
 		t.Errorf("the going back of a ledger database answered %d %v, want 409 ledger_in_use", st, body["code"])
 	}

@@ -175,6 +175,7 @@ func csPrivateDatabases(t *testing.T, c *clustertest.Cluster) map[int][]string {
 // half transaction shows a different total. Errors are counted, not fatal: a closure and a failover make some of them.
 type csLoad struct {
 	stop chan struct{}
+	once sync.Once
 	wg   sync.WaitGroup
 	mu   sync.Mutex
 	ok   int
@@ -231,7 +232,7 @@ func startCsLoad(t *testing.T, c *clustertest.Cluster, workers int) *csLoad {
 
 // Stop ends the load and returns the transfers that committed and those that failed.
 func (l *csLoad) Stop() (ok, errs int) {
-	close(l.stop)
+	l.once.Do(func() { close(l.stop) })
 	l.wg.Wait()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -249,4 +250,15 @@ func csClosures(t *testing.T, n *clustertest.Node) int {
 		t.Fatal(err)
 	}
 	return k
+}
+
+// csService runs one statement as the service role of the node, in the database of the instance the node serves.
+func csService(t *testing.T, n *clustertest.Node, db, sql string) {
+	t.Helper()
+	ctx := context.Background()
+	c := n.ServicePG(db)
+	defer func() { _ = c.Close(ctx) }()
+	if _, err := c.Exec(ctx, sql); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
 }

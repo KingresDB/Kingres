@@ -211,7 +211,7 @@ func (o *Ops) tsCopyDistributed(ctx context.Context, c *pgx.Conn, in tableSnapIn
 	}
 	var rows int64
 	err := c.QueryRow(ctx, `SELECT coalesce(sum(rows_copied), 0)::pg_catalog.int8 FROM kingres.copy_table_cut($1::pg_catalog.text::pg_catalog.regclass, $2::pg_catalog.text::pg_catalog.regclass, 3)`,
-		snap, sourceTableName(in.Schema, in.Table)).Scan(&rows)
+		sourceTableName(in.Schema, in.Table), snap).Scan(&rows) // copy_table_cut(source, target, attempts): the snapshot table is the empty target
 	if err != nil {
 		return 0, cutError(err)
 	}
