@@ -280,6 +280,13 @@ func TestRefusals(t *testing.T) {
 		{"initial.networkRules octet above 255", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"999.1.1.1/16"}]`}, "networkRules"},
 		{"initial.networkRules IPv6 loopback", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::1/128"}]`}, "overlaps ::/8"},
 		{"initial.networkRules IPv4-mapped", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::ffff:0:0/96"}]`}, "overlaps ::/8"},
+		{"initial.networkRules host bits v4", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.1.2.3/16"}]`}, "initial.networkRules[0].source \"10.1.2.3/16\" has host bits set: write the network 10.1.0.0/16"},
+		{"initial.networkRules host bits v4 odd length", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.1.130.7/17"}]`}, "write the network 10.1.128.0/17"},
+		{"initial.networkRules host bits in the second rule", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.1.0.0/16"},{"source":"10.2.0.1/24"}]`}, "initial.networkRules[1].source"},
+		{"initial.networkRules host bits v6", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"fd00:1::1/48"}]`}, "write the network fd00:1::/48"},
+		{"initial.networkRules host bits v6 inside a group", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"2001:db8:ffff::/33"}]`}, "write the network 2001:db8:8000::/33"},
+		{"trusted proxies with host bits", "ingress-nginx.yaml", []string{"--set", "ingress.console.trustedProxyRanges={10.42.7.9/16}"}, "write the network 10.42.0.0/16"},
+		{"allowed source ranges with host bits", "ingress-nginx.yaml", []string{"--set", "ingress.console.allowedSourceRanges={192.0.2.7/24}"}, "ingress.console.allowedSourceRanges[0]: 192.0.2.7/24 has host bits set: write the network 192.0.2.0/24"},
 	}
 	long := strings.Repeat("n", 50) // a namespace that makes the id exceed 63 characters
 	for _, c := range cases {
@@ -310,6 +317,7 @@ func TestAccepted(t *testing.T) {
 		{"--set", "image.tag=latest-pg18,image.allowMutableTag=true"},
 		{"--set", "terminationGracePeriodSeconds=240"},
 		{"--set", "ingress.console.enabled=false"},
+		{"--set-json", `initial.networkRules=[{"source":"10.1.0.0/16"},{"source":"10.1.128.0/17"},{"source":"10.0.0.0/8"},{"source":"fd00:1::/48"},{"source":"2001:db8:8000::/33"}]`},
 	} {
 		if _, err := render(t, "default.yaml", extra...); err != nil {
 			t.Errorf("%v: %v", extra, err)

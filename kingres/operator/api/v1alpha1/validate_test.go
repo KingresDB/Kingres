@@ -96,7 +96,11 @@ func TestIngressRules(t *testing.T) {
 		"not an address": func(c *KingresCluster) {
 			c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"controller.example.com/16"}
 		},
-		"a wide v6 proxy":                     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
+		"a wide v6 proxy": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
+		"proxy host bits": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.42.7.9/16"} },
+		"source host bits": func(c *KingresCluster) {
+			c.Spec.Services.Console.Ingress.AllowedSourceRanges = []string{"192.0.2.7/24"}
+		},
 		"generic without the acknowledgement": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.Preset = "generic" },
 		"no policy":                           func(c *KingresCluster) { c.Spec.NetworkPolicy.Enabled = false },
 		"17 proxies":                          func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = make([]string, 17) },

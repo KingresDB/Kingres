@@ -164,6 +164,10 @@ func (c *Client) do(ctx context.Context, op, method, id, path string, o reqOpts,
 			Code   string `json:"code"`
 			Title  string `json:"title"`
 			Detail string `json:"detail"`
+			Errors []struct {
+				Field   string `json:"field"`
+				Message string `json:"message"`
+			} `json:"errors"`
 		}
 		if json.Unmarshal(raw, &p) == nil {
 			ae.Code, ae.Detail = p.Code, p.Detail
@@ -173,6 +177,22 @@ func (c *Client) do(ctx context.Context, op, method, id, path string, o reqOpts,
 		}
 		if len(ae.Detail) > 300 {
 			ae.Detail = ae.Detail[:300]
+		}
+		// A refused field is named, so that a log says which value to change (for example
+		// /networkRules/0/address: has host bits set): at most three entries and 300 bytes.
+		var fields []string
+		for i, fe := range p.Errors {
+			if i == 3 {
+				break
+			}
+			fields = append(fields, fe.Field+": "+fe.Message)
+		}
+		if len(fields) > 0 {
+			f := strings.Join(fields, "; ")
+			if len(f) > 300 {
+				f = f[:300]
+			}
+			ae.Detail += " [" + f + "]"
 		}
 		return nil, ae
 	}

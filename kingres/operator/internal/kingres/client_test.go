@@ -404,3 +404,19 @@ func TestTheExpiryOfATokenIsRemembered(t *testing.T) {
 		t.Errorf("%v %v", exp, ok)
 	}
 }
+
+// A refusal of fields names the fields in the error (the log of the formation Job says which value to change).
+func TestARefusedFieldIsNamedInTheError(t *testing.T) {
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {400, `{"code":"validation_failed","detail":"The request is not valid.","errors":[{"field":"/networkRules/0/address","message":"has host bits set: write the network (10.1.0.0/16)","code":"pattern"}]}`, nil},
+	})
+	_, err := c.Login(context.Background(), "x", "u", "p")
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("%v", err)
+	}
+	want := "/networkRules/0/address: has host bits set: write the network (10.1.0.0/16)"
+	if !strings.Contains(ae.Error(), want) || !strings.Contains(ae.Error(), "validation_failed") {
+		t.Fatalf("the error does not name the field: %q", ae.Error())
+	}
+}

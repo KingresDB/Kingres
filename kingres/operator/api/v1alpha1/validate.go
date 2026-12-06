@@ -142,12 +142,21 @@ func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
 			add("the console Ingress with trustedProxyRanges needs the network policy")
 		}
 	}
+	for _, r := range ing.AllowedSourceRanges {
+		// a bare address is a single host and is not checked; a network with host bits is refused, as the chart does
+		if p, err := netip.ParsePrefix(r); err == nil && p != p.Masked() {
+			add("allowedSourceRanges: %s has host bits set: write the network (%s)", r, p.Masked())
+		}
+	}
 	for _, r := range ing.TrustedProxyRanges {
 		if r == "0.0.0.0/0" || r == "::/0" {
 			add("trustedProxyRanges may not hold %s", r)
 		} else if p, err := netip.ParsePrefix(r); err != nil {
 			add("trustedProxyRanges: %q is not a network in CIDR form (for example 10.42.0.0/16)", r)
 		} else {
+			if p != p.Masked() {
+				add("trustedProxyRanges: %s has host bits set: write the network (%s)", r, p.Masked())
+			}
 			if min := map[bool]int{true: 8, false: 32}[p.Addr().Unmap().Is4()]; p.Bits() < min {
 				add("trustedProxyRanges: %s is wider than /8 (IPv4) or /32 (IPv6): name the network of the controller pods", r)
 			}

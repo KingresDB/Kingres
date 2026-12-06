@@ -95,6 +95,8 @@ kingres/deploy/test/chart/render_test.go.
 {{- fail (printf "initial.networkRules[%d].source %q must be a network in CIDR notation of at least /8 (IPv4) or /32 (IPv6), for example 10.244.0.0/16; every address is not accepted" $i $src) -}}
 {{- end -}}
 {{- if regexMatch "^(:|0{1,4}:)" $src -}}{{- fail (printf "initial.networkRules[%d].source %q: an IPv6 network that overlaps ::/8 (::1, the IPv4-mapped addresses) is not accepted" $i $src) -}}{{- end -}}
+{{- $fix := include "kingres.cidrHostBits" $src -}}
+{{- if $fix -}}{{- fail (printf "initial.networkRules[%d].source %q has host bits set: write the network %s" $i $src $fix) -}}{{- end -}}
 {{- range $k, $_ := $r -}}{{- if not (has $k (list "source" "description")) -}}{{- fail (printf "initial.networkRules[%d]: the key %s is not known (source, description)" $i $k) -}}{{- end -}}{{- end -}}
 {{- end -}}
 
@@ -106,12 +108,20 @@ kingres/deploy/test/chart/render_test.go.
 {{- if not $ing.tls.secretName -}}{{- fail "ingress.console.tls.secretName is required with the console Ingress (no plain HTTP)" -}}{{- end -}}
 {{- if not $ing.allowedSourceRanges -}}{{- fail "ingress.console.allowedSourceRanges is required with the console Ingress: every browser behind it shares the controller's address in the sign-in limit, so the Ingress is created only for named source networks" -}}{{- end -}}
 {{- if not $ing.trustedProxyRanges -}}{{- fail "ingress.console.trustedProxyRanges is required with the console Ingress (the networks the controller's pods come from; it becomes KINGRES_TRUSTED_PROXIES)" -}}{{- end -}}
+{{- /* A network with host bits set is refused, as for every CIDR value of the chart; an entry that is not CIDR-shaped (a bare address) is left to the preset */ -}}
+{{- range $i, $r := $ing.allowedSourceRanges -}}
+{{- $fix := "" -}}
+{{- if regexMatch "^[0-9a-fA-F:.]+/[0-9]+$" (toString $r) -}}{{- $fix = include "kingres.cidrHostBits" (toString $r) -}}{{- end -}}
+{{- if $fix -}}{{- fail (printf "ingress.console.allowedSourceRanges[%d]: %s has host bits set: write the network %s" $i $r $fix) -}}{{- end -}}
+{{- end -}}
 {{- range $ing.trustedProxyRanges -}}
 {{- if or (eq . "0.0.0.0/0") (eq . "::/0") -}}{{- fail "ingress.console.trustedProxyRanges may not hold 0.0.0.0/0 or ::/0" -}}{{- end -}}
 {{- /* A CIDR: kingresd refuses to start with anything else (review 4, N-L4) */ -}}
 {{- if not (or (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" .) (regexMatch "^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$" .)) -}}
 {{- fail (printf "ingress.console.trustedProxyRanges: %s is not a network in CIDR form (for example 10.42.0.0/16)" .) -}}
 {{- end -}}
+{{- $fix := include "kingres.cidrHostBits" . -}}
+{{- if $fix -}}{{- fail (printf "ingress.console.trustedProxyRanges: %s has host bits set: write the network %s" . $fix) -}}{{- end -}}
 {{- $parts := splitList "/" . -}}
 {{- if eq (len $parts) 2 -}}
 {{- $len := atoi (index $parts 1) -}}
