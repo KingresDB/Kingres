@@ -411,3 +411,10 @@ func (s *Store) SetRekeyGuard(g func() error) {
 	defer s.mu.Unlock()
 	s.guard = g
 }
+
+// SetExtraFindings sets a function whose findings are added to every CheckSurroundings (nil: none).
+func (s *Store) SetExtraFindings(f func() []Finding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extra = f
+}

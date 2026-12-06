@@ -23,3 +23,36 @@ func SetStoredPasswordAvailable(on bool) (restore func()) {
 
 // HeldOutMessage is what every refusal says while the gate is closed (a build that has the library left out, and the tests).
 const HeldOutMessage = "Storing an LDAP bind password is not available in this release; it is planned for 0.3.1. Use simple bind or search and bind with an anonymous search."
+
+// A hold closes the LDAP kind on this server for a reason that can pass (an instance that still runs the library of an older release, design 18.1 of
+// credential-store-040.md) and says why in the refusals; every other kind goes on. It uses the gate above, so the renderer writes `reject` for a rule that names a
+// stored password while it lasts.
+var ldapHoldReason atomic.Pointer[string]
+
+// SetLdapHold closes the stored LDAP bind password gate with a reason; ClearLdapHold opens it again.
+func SetLdapHold(reason string) {
+	ldapHoldReason.Store(&reason)
+	storedPasswordOff.Store(true)
+}
+
+// ClearLdapHold ends a hold.
+func ClearLdapHold() {
+	ldapHoldReason.Store(nil)
+	storedPasswordOff.Store(false)
+}
+
+// LdapHold returns the reason of the hold, "" when there is none.
+func LdapHold() string {
+	if p := ldapHoldReason.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// HeldMessage is what a refusal says while the gate is closed: the reason of the hold when there is one, else HeldOutMessage.
+func HeldMessage() string {
+	if r := LdapHold(); r != "" {
+		return "Storing an LDAP bind password is held on this server: " + r
+	}
+	return HeldOutMessage
+}

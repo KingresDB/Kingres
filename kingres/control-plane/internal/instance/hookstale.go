@@ -89,3 +89,43 @@ func (m *Manager) HookLibraryStale(ctx context.Context) error {
 	}
 	return nil
 }
+
+// keyFileApplied tells whether the postmaster of the instance with data directory data runs with the setting kingres_ldap_password.key_file: the managed file names
+// it and was written before the postmaster started. An instance that is not running counts as applied (it reads the file when it starts).
+func keyFileApplied(data string) bool {
+	pb, err := os.ReadFile(filepath.Join(data, "postmaster.pid")) //nolint:gosec // path below the manager root
+	if err != nil {
+		return true
+	}
+	lines := strings.Split(string(pb), "\n")
+	if len(lines) < 3 {
+		return true
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(lines[2]), 10, 64)
+	if err != nil {
+		return true
+	}
+	conf := filepath.Join(data, "kingres-managed.conf")
+	cb, err := os.ReadFile(conf) //nolint:gosec // path below the manager root
+	if err != nil || !strings.Contains(string(cb), HookLibrary+".key_file") {
+		return false
+	}
+	fi, err := os.Stat(conf)
+	return err == nil && fi.ModTime().Unix() <= start
+}
+
+// HookKeyFileApplied is true when every running local instance that has the library runs with kingres_ldap_password.key_file (see keyFileApplied).
+func (m *Manager) HookKeyFileApplied(ctx context.Context) bool {
+	for _, id := range m.IDs() {
+		if !libraryIn(m.fixedPreloadFor(id), HookLibrary) {
+			continue
+		}
+		if up, _ := m.Running(ctx, id); !up {
+			continue
+		}
+		if data, err := m.DataDir(id); err == nil && !keyFileApplied(data) {
+			return false
+		}
+	}
+	return true
+}

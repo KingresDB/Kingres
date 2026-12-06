@@ -54,3 +54,29 @@ func TestHookStaleness(t *testing.T) {
 		t.Error("no library file, nothing to compare")
 	}
 }
+
+func TestKeyFileApplied(t *testing.T) {
+	data := t.TempDir()
+	if !keyFileApplied(data) {
+		t.Error("an instance that is not running counts as applied")
+	}
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	_ = os.WriteFile(filepath.Join(data, "postmaster.pid"), []byte(fmt.Sprintf("4242\n%s\n%d\n", data, start.Unix())), 0o600)
+	conf := filepath.Join(data, "kingres-managed.conf")
+	if keyFileApplied(data) {
+		t.Error("no managed file: not applied")
+	}
+	_ = os.WriteFile(conf, []byte("port = 5432\n"), 0o600)
+	if keyFileApplied(data) {
+		t.Error("a managed file without the setting: not applied")
+	}
+	_ = os.WriteFile(conf, []byte("kingres_ldap_password.key_file = '/k'\n"), 0o600)
+	_ = os.Chtimes(conf, start.Add(time.Minute), start.Add(time.Minute))
+	if keyFileApplied(data) {
+		t.Error("written after the postmaster started: not applied")
+	}
+	_ = os.Chtimes(conf, start.Add(-time.Minute), start.Add(-time.Minute))
+	if !keyFileApplied(data) {
+		t.Error("written before the postmaster started: applied")
+	}
+}

@@ -45,6 +45,8 @@ type Store struct {
 	// guard is asked before a rekey touches any file; an error refuses it (kingresd sets it to the check that no running instance still has an older
 	// kingres_ldap_password library mapped, see instance.HookLibraryStale).
 	guard func() error
+	// extra adds findings to the check of the surroundings (kingresd: an instance that still has an older library mapped).
+	extra func() []Finding
 }
 
 // Open makes the directory (0700) and returns the store. The key is made the first time a secret is written.

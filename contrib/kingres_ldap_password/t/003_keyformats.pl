@@ -292,6 +292,43 @@ copy("$fx/rekeyed/store.key", $extkey); chmod 0600, $extkey;
 refused('the administrator dropped the old key from the file too early', $marker_root, $nokey, %rule_root);
 opens('and the file that was re-sealed still opens', $marker, $password);
 
+# 5d. an external key file that the administrator writes in place is seen half written now and then (a ring that is cut short): the login reads it again. The file is
+# swapped in a loop between a cut-short ring (for 0.3 ms of every 10) and the whole one.
+ext_store({ 'dirsvc.active.sealed' => "$fx/rekeyed/dirsvc.active.sealed" });
+{
+	my $good = slurp_raw("$fx/rekeyed/store.key");
+	my $cut = substr($good, 0, length($good) - 12);
+	write_raw($extkey, $good);
+	my $pid = fork();
+	die 'fork' unless defined $pid;
+	if ($pid == 0)
+	{
+		my $until = time() + 60;
+		while (time() < $until && !-e "$tmp/stop-flip2")
+		{
+			write_raw("$extdir/k.tmp", $cut);
+			rename("$extdir/k.tmp", $extkey);
+			select(undef, undef, undef, 0.0003);
+			write_raw("$extdir/k.tmp", $good);
+			rename("$extdir/k.tmp", $extkey);
+			select(undef, undef, undef, 0.0097);
+		}
+		POSIX::_exit(0);
+	}
+	my ($calls, $fails) = (0, 0);
+	for (1 .. 150)
+	{
+		my ($ret, $out) = hook($marker);
+		$calls++;
+		$fails++ if $ret != 0 || $out ne $password;
+	}
+	write_raw("$tmp/stop-flip2", 'x');
+	waitpid($pid, 0);
+	unlink "$tmp/stop-flip2";
+	is($fails, 0, "an external key file that is seen half written is read again ($calls logins)");
+	write_raw($extkey, $good);
+}
+
 # 6. a relative path is refused
 $node->stop;
 $node->append_conf('postgresql.conf', "kingres_ldap_password.key_file = " . "'relative/secrets.key'");
