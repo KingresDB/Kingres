@@ -36,6 +36,14 @@ func (h *ManagerHost) Stop(ctx context.Context, id int) error { return h.Manager
 
 // Running implements Host.
 func (h *ManagerHost) Running(ctx context.Context, id int) (bool, error) {
+	// An instance directory that was made for a restore (Manager.Adopt) has no data directory until the restore puts it there; nothing runs from a directory that is not there.
+	// This holds for the restore's own question only: Manager.Running answers an error for a missing data directory (an unmounted volume at the boot of a primary), and the
+	// shortcut that p22 once had in the manager broke TestAMissingOrEmptyDataDirectoryWithoutTheMarkStaysAnError of the standby package (found by the PostgreSQL tests of the package).
+	if data, err := h.Manager.DataDir(id); err == nil {
+		if _, serr := os.Stat(data); errors.Is(serr, os.ErrNotExist) {
+			return false, nil
+		}
+	}
 	return h.Manager.Running(ctx, id)
 }
 

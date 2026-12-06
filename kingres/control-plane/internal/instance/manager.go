@@ -375,10 +375,6 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 		return false, err
 	}
 	data, _ := m.DataDir(id)
-	if _, err := os.Stat(data); errors.Is(err, os.ErrNotExist) {
-		// an instance directory that was made for a restore (Adopt) has no data directory until the restore puts it there; nothing can run from a directory that is not there
-		return false, nil
-	}
 	_, err := m.run(ctx, "pg_ctl", "status", "-D", data)
 	if err == nil {
 		return true, nil
