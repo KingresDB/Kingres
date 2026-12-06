@@ -116,7 +116,7 @@ func TestRestoreOfAClusterToARestorePointThroughTheTask(t *testing.T) {
 	if len(h.owns) != 2 || h.owns[0] == nil || h.owns[1] == nil || h.owns[0].Task.ID != tk.ID || h.owns[0].Task.Kind != KindRestoreCluster || h.owns[0].Lease.Holder == "" || h.owns[0].LeaseFor <= 0 {
 		t.Fatalf("the own task of the restore: %+v", h.owns)
 	}
-	for i, want := range []string{rcStepPromote, rcStepClaim} {
+	for i, want := range []string{rcStepWindow, rcStepClaim} {
 		running := ""
 		for _, s := range h.owns[i].Task.Steps {
 			if s.State == task.StepRunning {

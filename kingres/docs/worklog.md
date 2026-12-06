@@ -6,6 +6,27 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
+
+## 2026-12-06 (branch p22-impl, second entry): the engine step of a cluster restore is decided and built (a), and the cluster restore runs to the claim step; the five cluster tests are not yet green
+
+Not landed. Placeholders unchanged.
+
+### Decision
+
+Option (a): the steps from the stop to the writing of the restore's own task into the restored system database are **one engine step**. Reason, written into design 13.3 (note of 2026-12-06): it is the pattern the engine already has for the stop of the map group in a failover (`ExtendLease`), the journal is already the record, and the resume of this part was never the engine's (its store is stopped). (a) does not lose the resume: a kingresd that is started again goes on from the journal (`Tasks.ContinueWindow`, started after the start of high availability).
+
+### What was done
+
+- `rcWindow` (jobs/restorecluster_window.go): commit mark, lease extension (six hours), stop, prepare, swap, replay, promote, `Reconcile`; each part skipped when the journal says it is done; `task.NewDetachedEnv` for a run with no store. The journal has `TaskID`. Tests: `TestAKingresdStartedAgainAfterTheStopGoesOnFromTheJournal`, `TestAJournalThatShowsNoStoppedClusterRestoreContinuesNothing`, `TestTheStopTheRestoreAndThePromotionAreOneStepOfTheTask`.
+- Found by the first cluster run after that: the claim step failed with KS012 ("only 0 of the 2 other shard groups can be reached"): the hold of the restored instances (`HoldRules`) dropped the node certificate rules, and the map group reaches the other groups with them to promote itself. `HoldRulesKeepingNodes` / `Manager.QuiesceKeepingNodes` keep them (no client has a node certificate) and `writeRulesAt` keeps them when the rules are written again; test `TestTheHoldOfAClusterRestoreKeepsTheNodeCertificatesAndNoClient`. After that fix the claim step passed.
+- Found next: the claim step asks every kingresd to exit, and the kingresd that is started again failed with "a restore has this instance" for the restored instance that runs. `Manager.start` finds a running instance with the mark running (a start of a stopped one is still refused); PostgreSQL test `TestStartOfARunningInstanceThatARestoreHasIsNotAnError` (written, not run).
+- The cluster tests: the part in which the system database is stopped cannot be read through the API, so they read the journal on the disk (`bkJournalDone`); a test cluster has no unit, so `bkKeepManagersUp` starts a kingresd that exited by itself; the killed-executor test now checks that the restore goes on from the journal (the rollback of this part is not offered through the API), and the paused test kills after the system database is back, refuses the rollback of promoted groups and resumes.
+
+### Not done / owed
+
+- The five tests have not passed: the run was stopped when the heavy slot was handed back, after the claim step and before the restarted kingresd was proved. The next run is `TestRestoreClusterInPlaceKeepsWhatWasBeforeThePoint` on PostgreSQL 18, then the other four, then PostgreSQL 19.
+- Ports 48200 to 48799 are held by 26 kingresd and about 90 listeners that an earlier run left under `~/kw-4p2223` and `~/q23` (not stopped here: not this agent's); the runs here used 49200 to 49799.
+- Rollback or resume through the API of a restore that failed inside the part (the system database is stopped) is not built; a takeover by another server in that part is not built.
 ---
 
 ## 2026-12-06 (branch p23-impl): the branch is up to date with kingres-18 (release 0.3.0) and sits on p22-impl, and the cluster tests of clone and snapshot ran for the first time, on PostgreSQL 18 and 19

@@ -169,6 +169,8 @@ type Step struct {
 type Journal struct {
 	RestoreID int64  `json:"restoreId"`
 	Kind      string `json:"kind"`
+	// TaskID is the task of the restore, so that a kingresd that is started again in the middle of the part in which the system database is stopped can go on with it.
+	TaskID int64 `json:"taskId,omitempty"`
 	// Executor is the server that runs the task now.
 	Executor string `json:"executor"`
 	Seq      int64  `json:"seq"`

@@ -86,8 +86,8 @@ const mapGroup = 0
 
 // The names of the steps that the row of the restore's own task needs to know (the steps before the one that writes it are done, it is running).
 const (
-	rcStepPromote = "Promote the groups, the map group last"
-	rcStepClaim   = "Claim the map group and reconcile the system database"
+	rcStepWindow = "Stop every instance, restore and replay every group and promote them, the map group last (point of no return)"
+	rcStepClaim  = "Claim the map group and reconcile the system database"
 )
 
 func (t *Tasks) restoreClusterDefinition() task.Definition {
@@ -96,11 +96,7 @@ func (t *Tasks) restoreClusterDefinition() task.Definition {
 			{Name: "Check the plan and put the marker on every server", Interruptible: true, Run: t.rcFence},
 			{Name: "Check every server", Interruptible: true, Run: t.rcPreflight},
 			{Name: "Read the sequences and hold the clients", Interruptible: true, Run: t.rcHold},
-			{Name: "Stop every instance (point of no return)", Irreversible: true, Run: t.rcStop},
-			{Name: "Restore the chain of every group beside its old data directory", Run: t.rcEach(restoreinst.StepPrepare)},
-			{Name: "Swap the directories (the old ones are kept)", Run: t.rcEach(restoreinst.StepSwap)},
-			{Name: "Replay every group to its restore point", Run: t.rcStart},
-			{Name: rcStepPromote, Run: t.rcPromote},
+			{Name: rcStepWindow, Irreversible: true, Run: t.rcWindow},
 			{Name: rcStepClaim, Run: t.rcClaim},
 			{Name: "Resolve the prepared transactions and the bucket moves", Run: t.rcResolve},
 			{Name: "Release the archive and start every group on its managed settings", Run: t.rcEach(restoreinst.StepSettle)},
@@ -168,7 +164,7 @@ func (t *Tasks) rcLoad(ctx context.Context, env *task.Env) (*rcRun, error) {
 	if ok && j.RestoreID == in.RestoreID {
 		r.j = j
 	} else {
-		r.j = restorestate.Journal{RestoreID: in.RestoreID, Kind: "cluster", Executor: t.Self, Input: env.Task.Input}
+		r.j = restorestate.Journal{RestoreID: in.RestoreID, TaskID: env.Task.ID, Kind: "cluster", Executor: t.Self, Input: env.Task.Input}
 	}
 	return r, nil
 }
@@ -429,38 +425,6 @@ func (t *Tasks) rcHold(ctx context.Context, env *task.Env) error {
 	return r.save(ctx, "hold", fmt.Sprintf("%d sequences", len(final)))
 }
 
-func (t *Tasks) rcStop(ctx context.Context, env *task.Env) error {
-	r, err := t.rcLoad(ctx, env)
-	if err != nil {
-		return err
-	}
-	if err := env.SetMark(ctx, MarkCommitted); err != nil {
-		_ = r.hooks.Release(context.WithoutCancel(ctx))
-		return err
-	}
-	spec, err := r.spec(ctx)
-	if err != nil {
-		return err
-	}
-	// Both are read now, while the system database answers, and kept in the journal for the steps after the stop.
-	if _, err := r.servers(ctx); err != nil {
-		return err
-	}
-	servers, err := t.Peers.Servers(ctx)
-	if err != nil {
-		return err
-	}
-	// every instance of every group, the standbys first on each server
-	for _, g := range r.groups {
-		for _, s := range servers {
-			if _, err := t.Restore.RestoreStep(ctx, s, r.req(g, restoreinst.StepStop, spec)); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
-				return fmt.Errorf("stopping the instances of group %d on %s: %w", g.GroupID, s, err)
-			}
-		}
-	}
-	return r.save(ctx, "stop", "")
-}
-
 func (t *Tasks) rcEach(step string) func(ctx context.Context, env *task.Env) error {
 	return func(ctx context.Context, env *task.Env) error {
 		r, err := t.rcLoad(ctx, env)
@@ -472,20 +436,6 @@ func (t *Tasks) rcEach(step string) func(ctx context.Context, env *task.Env) err
 		}
 		return r.save(ctx, step, "")
 	}
-}
-
-func (t *Tasks) rcStart(ctx context.Context, env *task.Env) error {
-	r, err := t.rcLoad(ctx, env)
-	if err != nil {
-		return err
-	}
-	var reached []string
-	if err := r.forEach(ctx, r.groups, restoreinst.StepStart, func(g restoreplan.GroupPlan, _ string, rep restoreinst.StepReply) {
-		reached = append(reached, fmt.Sprintf("%d:%s", g.GroupID, rep.Reached))
-	}); err != nil {
-		return err
-	}
-	return r.save(ctx, "start", strings.Join(reached, ","))
 }
 
 // promotionOrder puts the map group last: the other groups are promoted while it is still paused (design 13.2 step 9).
@@ -500,32 +450,6 @@ func promotionOrder(groups []restoreplan.GroupPlan) []restoreplan.GroupPlan {
 		}
 	}
 	return append(out, last...)
-}
-
-func (t *Tasks) rcPromote(ctx context.Context, env *task.Env) error {
-	r, err := t.rcLoad(ctx, env)
-	if err != nil {
-		return err
-	}
-	// every server must hold the mark before any group is promoted
-	ids := make([]int, 0, len(r.groups))
-	for _, g := range r.groups {
-		ids = append(ids, g.GroupID)
-	}
-	if err := r.markPromoted(ctx, ids...); err != nil {
-		return err
-	}
-	var tl []string
-	if err := r.forEach(ctx, promotionOrder(r.groups), restoreinst.StepPromote, func(g restoreplan.GroupPlan, _ string, rep restoreinst.StepReply) {
-		tl = append(tl, fmt.Sprintf("%d:%d", g.GroupID, rep.Timeline))
-	}); err != nil {
-		return err
-	}
-	// the system database is the restored one from here: the task is written into it, so that its own records and the leader that comes after the managers restarted find it
-	if err := r.hooks.Reconcile(ctx, r.in.RestoreID, r.own(rcStepPromote)); err != nil {
-		return fmt.Errorf("reconciling the restored system database: %w", err)
-	}
-	return r.save(ctx, "promote", strings.Join(tl, ","))
 }
 
 func (t *Tasks) rcClaim(ctx context.Context, env *task.Env) error {

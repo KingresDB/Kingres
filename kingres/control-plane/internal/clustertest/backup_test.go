@@ -271,7 +271,12 @@ func TestRestoreClusterInPlaceKeepsWhatWasBeforeThePoint(t *testing.T) {
 		if s, _ := tk["state"].(string); s == "done" || s == "failed" {
 			break
 		}
-		if bkStep(tk, "Stop every instance") == "done" && bkStep(tk, "Open the cluster") == "pending" {
+		// The part of the restore in which the system database is stopped cannot be read through the API: the journal on the disk says that it is on. After it the
+		// task is readable again, and the clients stay out until the last step opens the cluster.
+		done := bkJournalDone(e.leader)
+		inWindow := done["stop"] && !done["reconciled"]
+		afterWindow := bkStep(tk, "Stop every instance") == "done" && bkStep(tk, "Open the cluster") == "pending"
+		if inWindow || afterWindow {
 			c, err := e.leader.PGAt(context.Background(), e.port, foUser, foPass, "fo")
 			if err == nil {
 				_ = c.Close(context.Background())
@@ -355,9 +360,10 @@ func TestARollbackOfARunningOrFinishedRestoreIsRefused(t *testing.T) {
 	}
 }
 
-// H2, M2, M3, M9. The executor is killed after the point of no return: the restore task is paused, not lost; the server comes back; a rollback of a
-// paused restore cancels the task first and puts the old directories back, and the cluster has its data from before the restore.
-func TestAKilledExecutorLeavesThePausedRestoreThatARollbackEnds(t *testing.T) {
+// H2, design 13.3. The executor is killed after the stop of the instances, while the system database is stopped: no task can be read and nothing can pause it. When
+// kingresd is started again it goes on from its journal, and the restore ends with the data of the restore point (the rollback of this part is not offered through the API:
+// there is no system database to ask).
+func TestAKilledExecutorGoesOnFromItsJournalAfterTheStop(t *testing.T) {
 	e := bkCluster(t)
 	bkInsert(t, e.leader, 1, 100)
 	bkRun(t, e, "full")
@@ -365,54 +371,38 @@ func TestAKilledExecutorLeavesThePausedRestoreThatARollbackEnds(t *testing.T) {
 	bkInsert(t, e.leader, 100, 200)
 	task, _ := bkClusterRestore(t, e, pid)
 	executor := e.leader
-	until(t, 20*time.Minute, "the restore to pass its point of no return", func() bool {
-		return bkStep(bkTask(executor, task), "Stop every instance") == "done"
+	until(t, 20*time.Minute, "the restore to stop every instance", func() bool {
+		d := bkJournalDone(executor)
+		return d["stop"] && !d["promote"]
 	})
-	// Before the promotion: the step that restores the chains is the one that is cut.
+	// before the promotion: the step that restores the chains is the one that is cut
 	executor.Kill()
-	other := e.c.Nodes[1]
-	until(t, 5*time.Minute, "another server to answer", func() bool { return other.Login(clustertest.AdminUser, clustertest.AdminPass) })
-	paused := bkWaitState(t, other, task, 10*time.Minute, "paused", "failed")
-	if paused["state"] != "paused" {
-		t.Fatalf("the restore task of a lost executor is %v, want paused (H2): %v", paused["state"], paused["error"])
-	}
 	executor.Start()
-	until(t, 5*time.Minute, "the executor to answer", func() bool { return executor.Login(clustertest.AdminUser, clustertest.AdminPass) })
-	r := bkRestoreOf(t, other, task)
-	st, body := other.DoThroughRestart("POST", fmt.Sprintf("/backup/restores/%d/rollback", bkN(r["id"])), map[string]any{"confirm": "rollback"}, nil)
-	if st != 202 {
-		t.Fatalf("a rollback of a paused restore answered %d %v, want 202", st, body)
-	}
-	bkWaitTask(t, other, clustertest.TaskID(body), 30*time.Minute)
-	if tk := bkTask(other, task); tk["state"] == "paused" || tk["state"] == "running" {
-		t.Fatalf("the paused restore task was not ended by the rollback: %v", tk["state"])
-	}
+	other := e.c.Nodes[1]
+	bkWaitTask(t, other, task, 60*time.Minute)
 	bkRelogin(t, e.c)
-	if got := bkRows(t, e.leader, "items"); got != 199 {
-		t.Fatalf("after the rollback the cluster has %d rows, want the 199 it had before the restore", got)
-	}
-	if rr := bkRestoreOf(t, other, task); rr["state"] != "rolledBack" {
-		t.Fatalf("the restore is %v after its rollback, want rolledBack", rr["state"])
+	if got := bkRows(t, e.leader, "items"); got != 99 {
+		t.Fatalf("after the restore that was continued from the journal the cluster has %d rows, want the 99 of the restore point", got)
 	}
 }
 
-// H2. A paused restore is resumed by a person: the same task goes on and the restore ends well. A second rollback request at once is refused.
-func TestAPausedRestoreIsResumedAndTwoRollbacksAtOnceAreRefusedOnce(t *testing.T) {
+// H2. The executor is killed after the system database is back (the restore's own task is in it): the task is paused, not lost; the paused restore is resumed by a person and
+// ends well. The groups were promoted, so a rollback is refused, twice at once as well.
+func TestAPausedRestoreIsResumedAndARollbackAfterThePromotionIsRefused(t *testing.T) {
 	e := bkCluster(t)
 	bkInsert(t, e.leader, 1, 100)
 	bkRun(t, e, "full")
 	pid, _ := bkPoint(t, e)
 	bkInsert(t, e.leader, 100, 150)
 	task, _ := bkClusterRestore(t, e, pid)
-	until(t, 20*time.Minute, "the restore to pass its point of no return", func() bool {
-		return bkStep(bkTask(e.leader, task), "Swap the directories") == "done"
-	})
-	e.leader.Kill()
+	executor := e.leader
+	until(t, 20*time.Minute, "the restore to write its task into the restored system database", func() bool { return bkJournalDone(executor)["reconciled"] })
+	executor.Kill()
 	other := e.c.Nodes[1]
 	until(t, 5*time.Minute, "another server to answer", func() bool { return other.Login(clustertest.AdminUser, clustertest.AdminPass) })
 	bkWaitState(t, other, task, 10*time.Minute, "paused")
-	e.leader.Start()
-	until(t, 5*time.Minute, "the executor to answer", func() bool { return e.leader.Login(clustertest.AdminUser, clustertest.AdminPass) })
+	executor.Start()
+	until(t, 5*time.Minute, "the executor to answer", func() bool { return executor.Login(clustertest.AdminUser, clustertest.AdminPass) })
 	r := bkRestoreOf(t, other, task)
 	path := fmt.Sprintf("/backup/restores/%d/rollback", bkN(r["id"]))
 	var wg sync.WaitGroup
@@ -425,8 +415,16 @@ func TestAPausedRestoreIsResumedAndTwoRollbacksAtOnceAreRefusedOnce(t *testing.T
 		}(i)
 	}
 	wg.Wait()
-	if !(codes[0] == 202 && codes[1] == 409) && !(codes[0] == 409 && codes[1] == 202) {
-		t.Fatalf("two rollbacks at once answered %v, want one 202 and one 409", codes)
+	if codes[0] != 409 || codes[1] != 409 {
+		t.Fatalf("two rollbacks at once after the promotion answered %v, want 409 for both", codes)
+	}
+	if st, body := other.DoThroughRestart("POST", fmt.Sprintf("/backup/restores/%d/resume", bkN(r["id"])), map[string]any{}, nil); st != 202 && st != 200 {
+		t.Fatalf("the resume of the paused restore answered %d %v", st, body)
+	}
+	bkWaitTask(t, other, task, 60*time.Minute)
+	bkRelogin(t, e.c)
+	if got := bkRows(t, e.leader, "items"); got != 99 {
+		t.Fatalf("after the resumed restore the cluster has %d rows, want the 99 of the restore point", got)
 	}
 }
 

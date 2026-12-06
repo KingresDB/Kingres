@@ -6,6 +6,7 @@ package clustertest_test
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -257,7 +258,31 @@ func bkClusterRestore(t *testing.T, e bkEnv, point int64) (any, map[string]any) 
 	if st != 202 {
 		t.Fatalf("starting the restore of the cluster: %d %v", st, body)
 	}
+	bkKeepManagersUp(t, e.c)
 	return clustertest.TaskID(body), plan
+}
+
+// bkKeepManagersUp does what the unit does on a server (Restart=always): a kingresd that exited by itself is started again. The claim step of a cluster restore asks every
+// kingresd to exit so that the leader takes over (design 13.2 step 10), and a test cluster has no unit. A kingresd that the test killed (Kill forgets the process) is not
+// started here.
+func bkKeepManagersUp(t *testing.T, c *clustertest.Cluster) {
+	t.Helper()
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Second):
+			}
+			for _, n := range c.Nodes {
+				if n.Running() && n.WaitExit(0) {
+					n.StartForExit()
+				}
+			}
+		}
+	}()
 }
 
 // bkRestoreOf finds the restore that the task belongs to.
@@ -392,4 +417,29 @@ func bkRowsIn(t *testing.T, n *clustertest.Node, db, table string) int {
 		t.Fatalf("counting %s.%s: %v", db, table, err)
 	}
 	return k
+}
+
+// bkJournalDone says which parts of a cluster restore the journal on the data directory of a server shows as done. While the system database is stopped (the part of the
+// restore between the stop and the promotion of the map group) no task can be read through the API, and the journal on the disk is the only record of the restore.
+func bkJournalDone(n *clustertest.Node) map[string]bool {
+	done := map[string]bool{}
+	b, err := os.ReadFile(filepath.Join(n.DataDir, "restore", "journal.json"))
+	if err != nil {
+		return done
+	}
+	var j struct {
+		Steps []struct {
+			Name string `json:"name"`
+			Done bool   `json:"done"`
+		} `json:"steps"`
+	}
+	if json.Unmarshal(b, &j) != nil {
+		return done
+	}
+	for _, s := range j.Steps {
+		if s.Done {
+			done[s.Name] = true
+		}
+	}
+	return done
 }

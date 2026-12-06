@@ -115,7 +115,7 @@ type Server struct {
 	// AdoptDefaults completes the managed settings that StepAdopt makes an instance from (the task knows the port of the node in the catalogue; the listen address, the
 	// name of the cluster and the certificates are this server's): nil leaves the settings as the request has them.
 	AdoptDefaults func(instance.ManagedSettings) (instance.ManagedSettings, error)
-	// Quiesce puts the hold rules on an instance (default: Manager.Quiesce); a test sets it.
+	// Quiesce puts the hold rules on an instance (default: Manager.QuiesceKeepingNodes, the rules that keep the other nodes of the extension in); a test sets it.
 	Quiesce func(ctx context.Context, id int) error
 }
 
@@ -126,7 +126,7 @@ func (s *Server) hold(ctx context.Context, id int) error {
 	if s.Manager == nil {
 		return errors.New("this server has no manager to hold the clients with")
 	}
-	return s.Manager.Quiesce(ctx, id)
+	return s.Manager.QuiesceKeepingNodes(ctx, id)
 }
 
 func (s *Server) group(req StepRequest) ([]Located, error) {
