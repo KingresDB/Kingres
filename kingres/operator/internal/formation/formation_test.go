@@ -290,15 +290,27 @@ func (s *failingSetup) InitCluster(ctx context.Context, id, token string, r Init
 	return nil
 }
 
-func TestNetworkRulesAreRefusedNotIgnored(t *testing.T) {
+// initial.networkRules reach the setup request of the first server, once, and nothing else is sent with them.
+func TestNetworkRulesGoToTheSetupRequest(t *testing.T) {
 	f := NewFake(3)
 	fm := f.NewFormer(3)
-	fm.Cfg.Initial.NetworkRules = append(fm.Cfg.Initial.NetworkRules, []byte(`{"type":"host"}`))
-	if err := fm.Run(context.Background()); !errors.Is(err, ErrUnsupported) {
+	fm.Cfg.Initial.NetworkRules = []NetworkRule{{Source: "10.244.0.0/16", Description: "pods"}}
+	if err := fm.Run(context.Background()); err != nil {
 		t.Fatalf("%v", err)
 	}
-	if f.Calls["initCluster"] != 0 {
-		t.Errorf("the cluster was formed with rules that would be ignored")
+	if f.Calls["initCluster"] != 1 || len(f.InitRules) != 1 || f.InitRules[0].Source != "10.244.0.0/16" || f.InitRules[0].Description != "pods" {
+		t.Errorf("the rules did not reach initCluster: %d calls, %+v", f.Calls["initCluster"], f.InitRules)
+	}
+}
+
+// Without rules the setup request carries none (the default rules only).
+func TestNoNetworkRulesNoneInTheSetupRequest(t *testing.T) {
+	f := NewFake(1)
+	if err := f.NewFormer(1).Run(context.Background()); err != nil {
+		t.Fatalf("%v", err)
+	}
+	if len(f.InitRules) != 0 {
+		t.Errorf("rules were sent: %+v", f.InitRules)
 	}
 }
 

@@ -301,14 +301,14 @@ func TestRequestsMatchTheContract(t *testing.T) {
 		"PUT /api/v1/certificate-authority/escrow":     {200, `{}`, nil},
 	})
 	ctx := context.Background()
-	_ = c.InitCluster(ctx, "x", "t", formation.InitRequest{ClusterName: "kdb", AdminUser: "root_admin", AdminPassword: "pw-long-enough", DataDir: "/var/lib/kingres", MemoryMB: 2048, Sharding: true, Ledger: true, Replicas: 1, Durability: "sync"})
+	_ = c.InitCluster(ctx, "x", "t", formation.InitRequest{ClusterName: "kdb", AdminUser: "root_admin", AdminPassword: "pw-long-enough", DataDir: "/var/lib/kingres", MemoryMB: 2048, Sharding: true, Ledger: true, Replicas: 1, Durability: "sync", NetworkRules: []formation.NetworkRule{{Source: "10.244.0.0/16", Description: "pods"}, {Source: "fd00:10::/48"}}})
 	_, _ = c.Login(ctx, "x", "u", "p")
 	_ = c.CreateRole(ctx, "x", "b", "k8s_operator", "op-password", []string{"kingres_admin"})
 	_ = c.SetClusterRoles(ctx, "x", "b", "k8s_operator", []string{"kingres_admin"})
 	_, _ = c.AddServer(ctx, "x", "b", "kdb-1.kingres-hl.db.svc:8091", "t", strings.Repeat("a", 64))
 	_ = c.SetAutoFailover(ctx, "x", "b", true)
 	_ = c.SetCaEscrow(ctx, "x", "b", true)
-	checked := 0
+	checked, sawRules := 0, false
 	for _, r := range s.reqs {
 		if r.Body == nil {
 			continue
@@ -323,7 +323,13 @@ func TestRequestsMatchTheContract(t *testing.T) {
 			continue
 		}
 		sp.check(t, r.Method+" "+cpath, schema, r.Body)
+		if r.Body["networkRules"] != nil {
+			sawRules = true
+		}
 		checked++
+	}
+	if !sawRules {
+		t.Errorf("the networkRules of initCluster were not in a checked request")
 	}
 	if checked != 7 {
 		t.Errorf("checked %d requests, want 7", checked)

@@ -10,7 +10,8 @@ This guide is for the people who install and run KingresDB. It says what to do a
 | [install.md](install.md) | Download a release and check it, install from the Debian package, a container image or source, for PostgreSQL 18 and 19 |
 | [operator-guide.md](operator-guide.md) | The control plane and the console, servers, rebalance, failover and switchover, backups and the system database, ledger anchoring and the verifier, analytics, export and import of a table and of a database, query statistics, extensions |
 | [upgrade.md](upgrade.md) | Updating the extensions (`ALTER EXTENSION ... UPDATE`), `kingresd` and the package, from 0.2.x to 0.3.0 and the upgrade from the console |
-| [kubernetes.md](kubernetes.md) | KingresDB on Kubernetes (release 0.3.0): the Helm chart and the operator, what the chart alone cannot do, and what is tested |
+| [kubernetes-howto.md](kubernetes-howto.md) | **Start here for Kubernetes:** the step-by-step guide for release 0.3.x: install the operator or the chart, sign in, connect applications, scale, upgrade by hand, remove, troubleshoot, and every value and field |
+| [kubernetes.md](kubernetes.md) | KingresDB on Kubernetes (release 0.3.0), the reference: the model, what the chart alone cannot do, known limits and what is tested |
 | [migrate-from-postgresql.md](migrate-from-postgresql.md) | Moving a PostgreSQL database in: what differs (no superuser, locales, the settings made at creation), the order of work, and what fails and why |
 | [limitations.md](limitations.md) | What KingresDB does not do, in release 0.3.0 |
 

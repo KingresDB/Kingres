@@ -272,7 +272,14 @@ func TestRefusals(t *testing.T) {
 		{"trusted proxies without the policy", "ingress-nginx.yaml", []string{"--set", "networkPolicy.enabled=false"}, "network policy"},
 		{"nginx backend check without a Secret", "ingress-nginx.yaml", []string{"--set", "ingress.console.verifyBackendCaSecret="}, "verifyBackendCaSecret"},
 		{"traefik backend check without a transport", "ingress-traefik.yaml", []string{"--set", "ingress.console.traefik.serversTransport="}, "serversTransport"},
-		{"initial.networkRules is refused until it is supported", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.0.0.0/8"}]`}, "networkRules"},
+		{"initial.networkRules for the whole internet", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"0.0.0.0/0"}]`}, "networkRules"},
+		{"initial.networkRules for every address", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"all"}]`}, "networkRules"},
+		{"initial.networkRules wider than /8", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.0.0.0/7"}]`}, "at least /8"},
+		{"initial.networkRules IPv6 wider than /32", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"fd00::/16"}]`}, "networkRules"},
+		{"initial.networkRules an unknown key", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.0.0.0/8","method":"trust"}]`}, "networkRules"},
+		{"initial.networkRules octet above 255", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"999.1.1.1/16"}]`}, "networkRules"},
+		{"initial.networkRules IPv6 loopback", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::1/128"}]`}, "overlaps ::/8"},
+		{"initial.networkRules IPv4-mapped", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::ffff:0:0/96"}]`}, "overlaps ::/8"},
 	}
 	long := strings.Repeat("n", 50) // a namespace that makes the id exceed 63 characters
 	for _, c := range cases {
@@ -1015,5 +1022,35 @@ func TestFormationJobRemovesTheConsoleIngressOnlyWhenItIsOff(t *testing.T) {
 		if strings.Contains(str(d, "data", "formation.json"), "removeConsoleIngress") {
 			t.Errorf("removeConsoleIngress while the preset is traefik")
 		}
+	}
+}
+
+// initial.networkRules reach the formation Job as part of formation.json (the Job sends them with initCluster); without
+// them the list is empty and nothing is sent.
+func TestInitialNetworkRulesReachTheJob(t *testing.T) {
+	cfgOf := func(extra ...string) map[string]any {
+		t.Helper()
+		for _, d := range find(mustRender(t, "default.yaml", extra...), "ConfigMap") {
+			if s := str(d, "data", "formation.json"); s != "" {
+				var m map[string]any
+				if err := json.Unmarshal([]byte(s), &m); err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+		}
+		t.Fatal("no formation.json")
+		return nil
+	}
+	rules := func(m map[string]any) []any {
+		r, _ := m["initial"].(map[string]any)["networkRules"].([]any)
+		return r
+	}
+	if got := rules(cfgOf()); len(got) != 0 {
+		t.Errorf("rules by default: %v", got)
+	}
+	got := rules(cfgOf("--set-json", `initial.networkRules=[{"source":"10.244.0.0/16","description":"pods"},{"source":"fd00:10::/48"}]`))
+	if len(got) != 2 || str(got[0], "source") != "10.244.0.0/16" || str(got[0], "description") != "pods" || str(got[1], "source") != "fd00:10::/48" {
+		t.Errorf("rules in formation.json: %v", got)
 	}
 }
