@@ -33,11 +33,14 @@ func TestExplainUnreachableSaysWhatToDoForEachCause(t *testing.T) {
 			[]string{"nothing listens on 10.0.0.9:8092", "internal-listen", "KINGRES_INTERNAL_LISTEN", "REST port plus one", "restart"}},
 		{"refused, text only (Windows)", wrapped(errors.New("dial tcp 10.0.0.9:8092: connectex: No connection could be made because the target machine actively refused it.")),
 			[]string{"nothing listens on 10.0.0.9:8092", "KINGRES_INTERNAL_LISTEN"}},
-		{"timeout", wrapped(probeTimeoutErr{}), []string{"did not answer in time", "firewall", "port 8092"}},
-		{"deadline", wrapped(context.DeadlineExceeded), []string{"did not answer in time", "firewall"}},
+		{"timeout", wrapped(&net.OpError{Op: "dial", Net: "tcp", Err: probeTimeoutErr{}}), []string{"did not answer in time", "firewall", "port 8092"}},
+		{"deadline of the dial", wrapped(&net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}), []string{"did not answer in time", "firewall"}},
+		{"tls handshake timeout", wrapped(errors.New("net/http: TLS handshake timeout")), []string{"was reached", "TLS handshake did not complete"}},
+		{"call timeout after connect", wrapped(errors.New("context deadline exceeded (Client.Timeout exceeded while awaiting headers)")), []string{"was reached", "did not finish the call in time"}},
+		{"closed", wrapped(errors.New("EOF")), []string{"was reached", "closed before an answer"}},
 		{"dns", wrapped(&net.DNSError{Err: "no such host", Name: "db2.example", IsNotFound: true}), []string{`"10.0.0.9"`, "cannot be resolved"}},
 		{"no route", wrapped(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.EHOSTUNREACH}), []string{"no route", "10.0.0.9:8092"}},
-		{"other", wrapped(errors.New("something odd")), []string{"10.0.0.9:8092 cannot be reached", "something odd"}},
+		{"other", wrapped(errors.New("something odd")), []string{"10.0.0.9:8092 was not answered as the internal API"}},
 	}
 	for _, c := range cases {
 		got := ExplainUnreachable(addr, c.err)
@@ -90,5 +93,18 @@ func TestProbeOfAnUnknownNameIsAResolveFailure(t *testing.T) {
 	}
 	if msg := ExplainUnreachable("no-such-host.invalid:8092", perr); !strings.Contains(msg, "cannot be resolved") {
 		t.Errorf("message %q", msg)
+	}
+}
+
+// No firewall wording for a failure after the connection was made, and no raw error text for it.
+func TestExplainUnreachableDoesNotBlameTheNetworkAfterTheConnection(t *testing.T) {
+	for _, e := range []string{"net/http: TLS handshake timeout", "x509: certificate signed by unknown authority", "context deadline exceeded (Client.Timeout exceeded)"} {
+		got := ExplainUnreachable("10.0.0.9:8092", wrapped(errors.New(e)))
+		if strings.Contains(got, "firewall") || strings.Contains(got, "x509") || strings.Contains(got, "unknown authority") {
+			t.Errorf("%q: %q", e, got)
+		}
+	}
+	if got := ExplainUnreachable("", errors.New("connection refused")); !strings.Contains(got, "nothing listens on the internal API of that server") {
+		t.Errorf("empty address: %q", got)
 	}
 }

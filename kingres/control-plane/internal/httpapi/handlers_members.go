@@ -139,6 +139,7 @@ func (s *Server) joinCluster(c *call, w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	if s.deps.InternalAPIDisabled {
+		s.log.Warn("a join was asked for, but the internal API of this server is off: set internal-listen (environment KINGRES_INTERNAL_LISTEN, the REST port plus one) and restart", "request_id", stateOf(r).id)
 		// This server would have to be reached by the cluster on its internal API (the leader checks its port when it adds it): said now, not as a refused join.
 		return problem.New(problem.InternalAPIDisabled,
 			"This server was started without its internal API, so it cannot join a cluster: set internal-listen (environment KINGRES_INTERNAL_LISTEN, for example 0.0.0.0:8092, the REST port plus one) on every server and restart it.")
@@ -166,6 +167,7 @@ func (s *Server) joinCluster(c *call, w http.ResponseWriter, r *http.Request) er
 func (s *Server) needMembers() (Members, error) {
 	if s.deps.Members == nil {
 		if s.deps.InternalAPIDisabled {
+			s.log.Warn("a member operation was asked for, but the internal API of this server is off: set internal-listen (environment KINGRES_INTERNAL_LISTEN, the REST port plus one) and restart")
 			return nil, problem.New(problem.InternalAPIDisabled,
 				"This server was started without its internal API (no internal-listen address), so it cannot add, remove or leave servers; start it with one.")
 		}
