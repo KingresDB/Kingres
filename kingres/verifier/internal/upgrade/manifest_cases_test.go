@@ -121,6 +121,7 @@ func buildManifestCases(t *testing.T) []manifestCase {
 	cases = append(cases, manifestCase{Name: "build_commit present", Valid: true, Manifest: enc(withCommit)})
 	cases = append(cases,
 		manifestCase{Name: "unknown member", Manifest: strings.Replace(goodText, `"format": 1,`, `"format": 1, "surprise": true,`, 1)},
+		manifestCase{Name: "build_commit null", Manifest: strings.Replace(goodText, `"format": 1,`, `"format": 1, "build_commit": null,`, 1)},
 		manifestCase{Name: "two documents", Manifest: goodText + goodText},
 		manifestCase{Name: "empty", Manifest: ""},
 		manifestCase{Name: "an array", Manifest: "[]"},

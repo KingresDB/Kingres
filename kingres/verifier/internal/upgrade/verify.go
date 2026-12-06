@@ -33,6 +33,9 @@ func VerifySums(sums, note []byte, keys []signednote.Key) ([]release.Entry, []si
 		return nil, nil, release.ErrNoteText
 	}
 	entries, err := release.ParseSums(sums)
+	if err == nil && release.IsImageDigests(entries) {
+		return nil, nil, errors.New("these sums are a signed list of registry digests of images, not the checksums of a release")
+	}
 	return entries, signers, err
 }
 

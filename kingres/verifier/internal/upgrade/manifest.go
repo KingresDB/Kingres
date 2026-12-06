@@ -287,6 +287,13 @@ func ParseManifest(data []byte) (Manifest, error) {
 	if *head.Format != ManifestFormat {
 		return m, ErrManifestFormat
 	}
+	// a JSON null is not an absent member: build_commit is a commit id or it is not there
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err == nil {
+		if raw, ok := probe["build_commit"]; ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return Manifest{}, manErr("build_commit is null: leave the member out, or give a commit id")
+		}
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
