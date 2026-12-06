@@ -62,6 +62,10 @@ func (r *rcRun) window(ctx context.Context) error {
 		return fmt.Errorf("extending the lease of the task for the part in which the system database is stopped: %w", err)
 	}
 	defer restore()
+	// once the map group is promoted the store is the restored system database, which has no row of this task until Reconcile writes it: a renewal that finds none is not a
+	// lost lease
+	r.env.ExpectNoRow(true)
+	defer r.env.ExpectNoRow(false)
 	if !r.j.Done(stepStopped) {
 		if err := r.stop(ctx); err != nil {
 			return err

@@ -288,6 +288,15 @@ func (e *Env) ExtendLease(ctx context.Context, cover time.Duration) (func(), err
 	return e.guard.extend(ctx, e.lease, e.Task.ID, d)
 }
 
+// ExpectNoRow says, while on is true, that a renewal of the lease that finds no row of the task does not end the run: the step has made the store a database that does not
+// have the row yet and is about to write it (a cluster restore writes the row of its own task into the restored system database). Without it the renewal that comes between
+// the two would take the row for gone and stop the step.
+func (e *Env) ExpectNoRow(on bool) {
+	if e.guard != nil {
+		e.guard.notFoundOK.Store(on)
+	}
+}
+
 // DetailStore is implemented by stores that can keep a task's Detail.
 type DetailStore interface {
 	SetDetail(ctx context.Context, id int64, l Lease, detail string) error
@@ -1167,6 +1176,8 @@ type leaseGuard struct {
 	// that a renewal sent before an extension cannot land after it and shorten the lease that the run trusts.
 	dur     time.Duration
 	renewMu sync.Mutex
+	// notFoundOK says that a renewal that finds no row of the task is not the loss of the lease (see Env.ExpectNoRow).
+	notFoundOK atomic.Bool
 }
 
 // extend renews the lease in the store with the length d and, only when the store accepted it, makes the run trust it that long.
@@ -1283,6 +1294,10 @@ func (e *Engine) renewLoop(ctx context.Context, g *leaseGuard, l Lease, id int64
 			}
 			g.renewMu.Unlock()
 			if err != nil {
+				if errors.Is(err, ErrNotFound) && g.notFoundOK.Load() {
+					// the store is a database that does not have the row of the task yet: the run writes it itself (the restore of a cluster)
+					continue
+				}
 				if errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrNotFound) {
 					e.log.Warn("task lease lost", "task", id)
 					g.cancel()
