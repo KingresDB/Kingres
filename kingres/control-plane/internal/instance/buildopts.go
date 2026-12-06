@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
 // BuildOptionsFile is the file of the installation (below its share directory) that records the options the packages were built with (phase 16,
@@ -152,12 +150,11 @@ func (m *Manager) refilterHBA(id int) (int, error) {
 			return total, err
 		}
 		text, n := FilterHBAForBuild(string(b), caps)
-		if !secretstore.StoredPasswordAvailable() {
-			// the stored bind password is held out of the release: a file that still carries one is turned into reject lines at the start (secretstore/gate.go)
-			var k int
-			text, k = RejectBindPasswordLines(text)
-			n += k
-		}
+		// a file may carry an ldapbindpasswd only as a reference of the hook library (and only while the gate is open): any other is turned into a reject line at
+		// every start, so that a clear password never stays (secretstore/gate.go)
+		var kb int
+		text, kb = RejectBindPasswordLines(text)
+		n += kb
 		if m.policy().LdapUnverified {
 			// fail closed at every start: the file is read as it is (no database is needed) and the ldap rules refuse until the check is verified again
 			var k int

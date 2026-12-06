@@ -469,7 +469,7 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.41.0** of the contract (257 operations, 205
+The server implements revision **0.42.0** of the contract (257 operations, 205
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
 **HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **257 of 257 operations are real; 0 answer "not yet".**
@@ -1194,6 +1194,8 @@ socket without `-h` because the sockets are not in PostgreSQL's default director
 `/run` is empty, the start works, and a package no longer needs `RuntimeDirectory=kingres kingres/1` for the instance
 directory.
 
+**Stale lock files (issue 65).** PostgreSQL refuses to start when the lock file of its data directory (`postmaster.pid`) or of its socket (`.s.PGSQL.<port>.lock`) names a live process, and after a hard stop of a container or a reboot that id can belong to any new process. Before it starts an instance, and before it takes `pg_ctl status` for the truth, kingresd removes such a lock only when no shared memory segment of the postmaster has a process attached (the veto) and the process is proved not to be the postmaster of the data directory the lock names (a zombie, a program that is not PostgreSQL, or a working directory with another inode; never a proof by time); a live postmaster's lock is never touched, an incomplete file is left alone, and each removal is a warning in the log. The image also removes the sockets and their locks at every start of the container (`entrypoint.sh`). See `internal/instance/stalelock.go` and the guide, "If an instance does not start after a restart".
+
 ### Task engine: crash points and guarantees
 
 A task is a list of steps. Before it calls a step the engine records the step as `running` in `kingres_cp.task`, after
@@ -1340,7 +1342,7 @@ generating a digest and starting a verification answer 422 `unsupported_operatio
 the digest list is empty and the verification fields of the status stay null; after the upgrade the same database
 works (tested). `ledger_status` supplies the table counts and the last verification. History tables of updatable
 tables are not listed as tables; the table shows `ledger.historyTable`. A verification runs `ledger_verify_recorded`
-as a task (scope `full` or since the last clean one; verification against a given digest is not supported yet).
+as a task (scope `full` or since the last clean one). Since 0.3.1 `digestId` also checks the chain against that recorded digest with `ledger_verify_digest` (see the operator guide, "Checking the chain against a digest"); a digest supplied in the request is not built.
 The records of verifications, the proofs and the link of a record to its task are in "Inclusion proofs and verification
 records" below.
 The task subject of a verification is the database name, because the verification id exists only after the run.

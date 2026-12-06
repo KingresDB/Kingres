@@ -565,6 +565,11 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 		MapVersion: version, DatabaseCount: len(names), RebalanceReasons: []string{},
 	}
 	_, sum.MapGroupAvailable = cat.activePrimary(0)
+	// A primary that the catalog calls active and that does not accept connections is as good as none (issue 65).
+	down := s.unreachablePrimaries(ctx, cat)
+	if down[0] {
+		sum.MapGroupAvailable = false
+	}
 	if len(cat.nodes) == 0 {
 		sum.MapGroupAvailable = true // no catalog yet: nothing is failing over
 	}
@@ -595,6 +600,7 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 			sum.Buckets.Moving += gb.Moving
 			sum.Buckets.Orphan += gb.Orphan
 			un, under := groupHealth(cat, g, replicas)
+			un = un || down[g]
 			if un {
 				sum.Buckets.Unavailable += gb.held()
 			} else if under {
@@ -614,13 +620,7 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 	sum.RebalanceNeeded = len(sum.RebalanceReasons) > 0
 	sum.RebalanceTaskID = s.runningRebalance(ctx)
 	sum.RebalanceRunning = sum.RebalanceTaskID != nil
-	sum.Health = "healthy"
-	switch {
-	case sum.Buckets.Unavailable > 0 || !sum.MapGroupAvailable:
-		sum.Health = "critical"
-	case sum.Buckets.UnderReplicated > 0 || sum.Servers.Dead > 0 || sum.Servers.Suspect > 0 || sum.Servers.Draining > 0 || sum.Servers.PendingRebalance > 0:
-		sum.Health = "degraded"
-	}
+	sum.Health = clusterHealth(sum, len(down))
 	return sum, nil
 }
 

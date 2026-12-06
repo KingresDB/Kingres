@@ -111,6 +111,7 @@ Requires(post): systemd
 Requires(preun): systemd
 Requires(postun): systemd
 Recommends:     ca-certificates
+Recommends:     glibc-langpack-en
 
 # Nothing is compiled or stripped by rpmbuild: build.sh built, stripped and checked the
 # tree, and a package that is the same bytes on every build must not be changed by a

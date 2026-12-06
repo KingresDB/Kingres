@@ -23,6 +23,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
@@ -89,6 +90,10 @@ func startLeases(d *haDeps) error {
 		return err
 	}
 	d.Registry.SetLeases(mgr)
+	// The watchdog of a primary ends with its instance: a planned restart starts it again at once (lease.Manager.InstanceStarted).
+	// The hook runs under the lifecycle lock of the instance: it takes no lock of the instance manager (it only reads roles, writes a file and starts a process)
+	// and never starts, stops or restarts an instance.
+	d.Svc.Manager().SetStartedHook(watchdogAfterStart(d.Svc.GateInfo, mgr.InstanceStarted, wd.running, watchdogRetryEvery, watchdogRetryFor))
 	if d.Standby != nil {
 		f := leaseConditions(d)
 		d.Standby.leaseProbe.Store(&f)
@@ -573,4 +578,38 @@ func checkWatchdog(find func() string, allowMissing bool, log *slog.Logger) erro
 		return nil
 	}
 	return fmt.Errorf("the lease watchdog program %s was not found (looked in pg-bin-dir and next to kingresd): without it a primary whose lease is lost keeps running when kingresd hangs or is gone; install the program next to kingresd, or set allow-no-watchdog for a test or development machine", watchdogBinary)
+}
+
+// How long, and how often, the hook of a start asks again for a watchdog that is not running: the watchdog that ended with the instance may still hold its lock
+// for one poll of its own (250 ms) when the instance was already back.
+const (
+	watchdogRetryEvery = 100 * time.Millisecond
+	watchdogRetryFor   = 3 * time.Second
+)
+
+// watchdogAfterStart is the hook the instance manager calls after it started an instance (instance.Manager.SetStartedHook). It acts only for a primary with a
+// known group (a standby is not covered by a lease, and an instance whose group is unknown cannot be attributed): start asks the lease manager to start the
+// watchdog now. When none runs afterwards (the old one still holds its lock while it ends, and starts nothing in its place), a goroutine asks again every
+// `every` until one runs or `limit` has passed; start checks the lease each time, so a lease lost meanwhile starts nothing.
+func watchdogAfterStart(gateInfo func(id int) (int32, bool), start func(group int32), running func(group int32) bool, every, limit time.Duration) func(id int) {
+	return func(id int) {
+		g, primary := gateInfo(id)
+		if !primary || g == instance.GroupUnknown {
+			return
+		}
+		start(g)
+		if running(g) {
+			return
+		}
+		go func() {
+			deadline := time.Now().Add(limit)
+			for time.Now().Before(deadline) {
+				time.Sleep(every)
+				if running(g) {
+					return
+				}
+				start(g)
+			}
+		}()
+	}
 }

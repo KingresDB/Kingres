@@ -545,6 +545,9 @@ func (s *Server) ackLocal(c *call, w http.ResponseWriter, r *http.Request, o *op
 		return problem.New(problem.NotFound, "No such alert.")
 	case errors.Is(err, monitor.ErrResolved):
 		return problem.New(problem.Conflict, "The alert is already resolved.")
+	case monitor.IsReadOnly(err):
+		// The system database of this server is a standby: an alert of the table cannot be changed; the alerts of the server are in its local store.
+		return problem.New(problem.ServiceUnavailable, "The system database of the server that holds this alert is a standby; the alert cannot be acknowledged until the list is read again.").WithRetryAfter(5)
 	case err != nil:
 		s.log.Error("acknowledging an alert", "request_id", stateOf(r).id, "error", err)
 		return problem.New(problem.InternalError, "An unexpected error occurred.")

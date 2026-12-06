@@ -497,7 +497,10 @@ export function actionCounts(actions: PartitionAction[]): {
 
 /** The health line of a policy, in words. */
 export function healthText(h: PartitionPolicy['health'], createAhead: string): string {
-  const ahead = h.partitionsAhead ? durationText(h.partitionsAhead) : null
+  // PT0S: no partition holds now (the count stops at a hole too). isoSeconds is null for a zero length, so the zero is told by the parser.
+  const parsed = h.partitionsAhead ? parseIsoFull(h.partitionsAhead) : null
+  const zero = parsed !== null && isoSeconds(h.partitionsAhead) === null
+  const ahead = h.partitionsAhead && !zero ? durationText(h.partitionsAhead) : null
   if (!ahead) return 'No partition ahead yet.'
   const floor = isoSeconds(createAhead)
   const have = isoSeconds(h.partitionsAhead)

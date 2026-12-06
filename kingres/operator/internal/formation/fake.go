@@ -91,12 +91,13 @@ type Fake struct {
 	Logins     map[string]int
 	StuckDrain bool // a drain task ends but the server stays listed (the manager restarted)
 
-	Calls   map[string]int
-	Count   int
-	KillAt  int
-	Sleeps  int
-	Inits   int     // initCluster calls that took effect (a killed call has none)
-	InitErr []error // errors returned by InitCluster in turn
+	Calls     map[string]int
+	Count     int
+	KillAt    int
+	Sleeps    int
+	Inits     int           // initCluster calls that took effect (a killed call has none)
+	InitRules []NetworkRule // the networkRules of the last initCluster that took effect
+	InitErr   []error       // errors returned by InitCluster in turn
 }
 
 func NewFake(n int) *Fake {
@@ -269,6 +270,7 @@ func (f *Fake) InitCluster(_ context.Context, id, token string, r InitRequest) e
 	}
 	f.Tasks[id] = &SetupTask{State: "running"}
 	f.Inits++
+	f.InitRules = append([]NetworkRule(nil), r.NetworkRules...)
 	return nil
 }
 

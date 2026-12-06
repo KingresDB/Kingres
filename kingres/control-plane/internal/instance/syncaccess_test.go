@@ -25,6 +25,7 @@ func accessRig(t *testing.T, ids ...int) *Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.hookLibrary = func() bool { return true } // the stand-in installation has no pg_config; the library check fails closed without it
 	for _, id := range ids {
 		dir, _ := m.Dir(id)
 		data, _ := m.DataDir(id)

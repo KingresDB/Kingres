@@ -70,6 +70,7 @@
 #include "kingres_shard.h"
 #include "merge.h"
 #include "node_conn.h"
+#include "ser_guard.h"
 #include "placement_check.h"
 #include "remote_scan.h"
 
@@ -1278,6 +1279,8 @@ run_all(KsFanoutState *s)
 			int			nparams;
 			PGresult   *res;
 
+			if (s->colocation_id != 0)
+				kingres_shard_ser_note_conn(kc);
 			kingres_shard_begin_write_xact(kc);
 			values = kingres_shard_params_to_text(params, &types, &nparams);
 			if (nkeep >= 0 && nparams > nkeep)

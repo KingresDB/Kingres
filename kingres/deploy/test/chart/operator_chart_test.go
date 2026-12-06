@@ -376,7 +376,7 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 		"serviceaccounts":            {"create", "delete", "get", "list", "patch", "update", "watch"},
 		"poddisruptionbudgets":       {"create", "delete", "get", "list", "patch", "update", "watch"},
 		"networkpolicies":            {"create", "delete", "get", "list", "patch", "update", "watch"},
-		"secrets":                    {"create", "delete", "get", "update"},
+		"secrets":                    {"create", "get", "update"},
 		"events":                     {"create", "patch"},
 	}
 	for _, name := range opValueSets(t) {

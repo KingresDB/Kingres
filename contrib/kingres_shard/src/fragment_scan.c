@@ -81,6 +81,7 @@
 #include "repartition.h"
 #include "kingres_shard.h"
 #include "node_conn.h"
+#include "ser_guard.h"
 #include "placement_check.h"
 #include "prune.h"
 #include "pushdown.h"
@@ -519,6 +520,7 @@ kingres_shard_fragset_start(KsFragSet *fs, const KsFragStart *st)
 		KsFrag	   *f = (KsFrag *) lfirst(lc);
 
 		f->kc = kingres_shard_get_conn(f->host, f->port, false, NULL);
+		kingres_shard_ser_note_conn(f->kc);
 		kingres_shard_begin_xact(f->kc);
 		f->kc->in_query = true;
 		if (!PQsendQuery(f->kc->conn, ask))

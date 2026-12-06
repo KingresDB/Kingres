@@ -51,6 +51,10 @@ type Runner struct {
 	Probes []func(ctx context.Context, now time.Time) ([]Condition, map[string]bool)
 	// Extra gives further metrics of this server for every round (name and value); nil: none. The data transfer gives its staging use here.
 	Extra func(ctx context.Context) map[string]float64
+	// Local is the alert store used while the system database refuses writes (nil: the alerts of that time are not stored).
+	Local *LocalStore
+	// DiskFault gives a disk use in percent that replaces the measured one (a test hook of the fault file; nil: none).
+	DiskFault func() (float64, bool)
 
 	tracker  *PendingTracker
 	round    int
@@ -95,6 +99,11 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 		rd.DiskUsedPercent = &used
 		r.Ring.Add(Series{Metric: "diskUsedBytes", ServerID: r.Host}, now, f(float64(*res.Disks[0].UsedBytes)))
 	}
+	if r.DiskFault != nil {
+		if v, ok := r.DiskFault(); ok {
+			rd.DiskUsedPercent = &v
+		}
+	}
 	if res.Memory.TotalBytes != nil && res.Memory.UsedBytes != nil && *res.Memory.TotalBytes > 0 {
 		avail := float64(*res.Memory.TotalBytes-*res.Memory.UsedBytes) * 100 / float64(*res.Memory.TotalBytes)
 		rd.MemAvailPercent = &avail
@@ -120,9 +129,16 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 		return
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	r.readOnly.local = r.Local != nil
 	if len(r.outages.list) > 0 {
 		// On a read-only system database the outages stay kept and are recorded once it is writable.
-		ro, other := r.outages.flush(func(since, until time.Time) error { return RecordOutage(ctx, c, r.Host, since, until) })
+		ro, other := r.outages.flush(func(since, until time.Time) error {
+			local, err := RecordOutageLocal(ctx, c, r.Local, r.Host, since, until)
+			if local {
+				r.readOnly.note(r.Log, &pgconn.PgError{Code: "25006"})
+			}
+			return err
+		})
 		if other != nil {
 			r.Log.Warn("recording an outage", "error", other)
 		}
@@ -167,11 +183,21 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 			evaluated[k] = true
 		}
 	}
-	if err := Reconcile(ctx, c, r.Host, conds, evaluated, now); err != nil {
+	if r.Local != nil && r.Local.Len() > 0 {
+		// What the local store holds goes into the table as soon as it is writable; until then it stays.
+		if err := r.Local.Drain(ctx, c); err != nil && !IsReadOnly(err) {
+			r.Log.Warn("moving the alerts of the local store into the system database", "error", err)
+		}
+	}
+	local, err := ReconcileLocal(ctx, c, r.Local, "server:"+r.Host, conds, evaluated, now)
+	switch {
+	case local && err == nil:
+		r.readOnly.note(r.Log, &pgconn.PgError{Code: "25006"})
+	case err != nil:
 		if !r.readOnly.note(r.Log, err) {
 			r.Log.Warn("updating alerts", "error", err)
 		}
-	} else {
+	default:
 		r.readOnly.note(r.Log, nil)
 	}
 	var v string

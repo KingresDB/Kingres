@@ -192,9 +192,19 @@ func TestCRDRules(t *testing.T) {
 		{"two servers accepted with the flag", minimal, func(m map[string]any) { spec(m)["servers"] = int64(2); spec(m)["acceptTwoServers"] = true }, ""},
 		{"no major", minimal, func(m map[string]any) { delete(spec(m), "postgresMajor") }, "postgresMajor"},
 		{"major 17", minimal, func(m map[string]any) { spec(m)["postgresMajor"] = int64(17) }, "postgresMajor"},
-		{"initial.networkRules refused", minimal, func(m map[string]any) {
-			spec(m)["initial"] = map[string]any{"networkRules": []any{map[string]any{"source": "10.0.0.0/8"}}}
-		}, "initial.networkRules is not supported yet"},
+		{"initial.networkRules accepted", minimal, func(m map[string]any) {
+			spec(m)["initial"] = map[string]any{"networkRules": []any{map[string]any{"source": "10.0.0.0/8", "description": "pods"}}}
+		}, ""},
+		{"initial.networkRules source not a network", minimal, func(m map[string]any) {
+			spec(m)["initial"] = map[string]any{"networkRules": []any{map[string]any{"source": "all"}}}
+		}, "source"},
+		{"initial.networkRules 17 rules", minimal, func(m map[string]any) {
+			rs := make([]any, 17)
+			for i := range rs {
+				rs[i] = map[string]any{"source": "10.0.0.0/8"}
+			}
+			spec(m)["initial"] = map[string]any{"networkRules": rs}
+		}, "networkRules"},
 		{"cert-manager without an issuer", minimal, func(m map[string]any) { spec(m)["tls"] = map[string]any{"mode": "certManager"} }, "issuerRef"},
 		{"cert-manager with an issuer", minimal, func(m map[string]any) {
 			spec(m)["tls"] = map[string]any{"mode": "certManager", "issuerRef": map[string]any{"name": "ca"}}

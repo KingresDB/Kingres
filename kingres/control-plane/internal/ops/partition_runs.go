@@ -98,7 +98,7 @@ func (o *Ops) GetPartitionPolicyRun(ctx context.Context, db, schema, table strin
 	if ok, err := o.timepartInstalled(ctx, db); err != nil {
 		return run, err
 	} else if !ok {
-		return run, problem.New(problem.NotFound, fmt.Sprintf("Table %s.%s has no run %d (kingres_timepart is not installed in this database).", schema, table, id))
+		return run, problem.New(problem.NotFound, fmt.Sprintf("Table %s.%s has no run %d (the table has no partitioning policy).", schema, table, id))
 	}
 	err := o.policyTx(ctx, db, func(tx pgx.Tx) error {
 		if err := requirePartitioned(ctx, tx, schema, table); err != nil {

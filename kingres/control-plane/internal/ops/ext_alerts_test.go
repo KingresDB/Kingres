@@ -138,7 +138,7 @@ func TestExtensionDiffersAlert(t *testing.T) {
 
 func TestPreloadDiffersAlert(t *testing.T) {
 	c := newExtCluster(t, "a", "b", "c")
-	c.cp.states["c"].PreloadConfigured = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib", "fxlib2"}
+	c.cp.states["c"].PreloadConfigured = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password", "fxlib", "fxlib2"}
 	al := newMemAlerts()
 	if err := c.leader().CheckExtensionAlerts(context.Background(), al); err != nil {
 		t.Fatal(err)

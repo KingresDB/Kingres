@@ -41,6 +41,11 @@
 name: kingres-dev
 
 x-node-environment: &node-environment
+  # REQUIRED FOR A CLUSTER.  Without this setting a node can neither be
+  # joined nor join another one: the join stops with "connection refused" on
+  # port 8092 (kingresd 0.3.1 and later says "nothing listens on ...: set
+  # internal-listen (KINGRES_INTERNAL_LISTEN)").  Keep it when you copy this
+  # file or write your own: the image does not set it.
   # The mutual-TLS port of the server-to-server API, used when nodes are
   # joined into one cluster.  It must be the port above the REST port
   # (KINGRES_LISTEN, 8091): a server is known to the others by its REST

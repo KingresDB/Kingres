@@ -773,6 +773,14 @@ Whoever can execute `ledger_inclusion_proof` can learn the row hashes of the
 table it is called for. The verification functions cost time proportional to
 the size of the ledger, which is why they are not executable by PUBLIC.
 
+In a cluster that KingresDB manages (0.3.x) no operation of the REST API or the console
+grants `EXECUTE` on these functions: the grant is made here, by hand, in the database,
+by a superuser, and it is not copied to the other shard groups. The control plane runs
+its own verifications as its service role; a run against a recorded digest
+(`digestId` of `startLedgerVerification`, `kingres-cli ledger verify --digest-id`) calls
+`ledger_verify_digest` with it. A recorded digest is a convenience; the root of trust is
+a copy kept outside the database (see "Digests" above).
+
 ## How it works
 
 - `ledger_enable` locks the table first, by OID, in SHARE ROW EXCLUSIVE mode

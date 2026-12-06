@@ -176,7 +176,7 @@ func TestPlanNamesTheDatabaseThatTheSchedulerWorksIn(t *testing.T) {
 	// the setting is not read before the library is loaded: the plan then asks for the library, and its remedy names the settings and the second restart
 	c = cronLikeCluster(t, "-")
 	for _, s := range c.cp.states {
-		s.Preload = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib"}
+		s.Preload = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password", "fxlib"}
 	}
 	p = plan(t, c, "fx_cron", "on")
 	if p.Allowed || blockerCodes(p.Blockers) != blkLibrary {

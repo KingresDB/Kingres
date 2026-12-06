@@ -21,7 +21,8 @@ use POSIX ();
 use Time::HiRes qw(sleep);
 use KingresShardTest qw(make_cluster run_sql wait_for_fault_file);
 
-my @nodes = make_cluster('mt', 3, logical => 1);
+# the SERIALIZABLE transactions below read every group on purpose; this test is about the move, not about write skew
+my @nodes = make_cluster('mt', 3, logical => 1, extra => "kingres_shard.serializable_across_groups = allow\n");
 my ($n1, $n2, $n3) = @nodes;
 my $tmp = PostgreSQL::Test::Utils::tempdir();
 

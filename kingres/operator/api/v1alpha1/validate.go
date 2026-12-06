@@ -118,8 +118,10 @@ func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
 		add("tls.mode must be operator, certManager or secret")
 	}
 
-	if len(s.Initial.NetworkRules) > 0 {
-		add("initial.networkRules is not supported yet: set the network access in the console after the formation")
+	for i, r := range s.Initial.NetworkRules {
+		if msg := checkNetworkRuleSource(r.Source); msg != "" {
+			add("initial.networkRules[%d].source %q: %s", i, r.Source, msg)
+		}
 	}
 
 	ing := s.Services.Console.Ingress
@@ -208,3 +210,22 @@ func initialEqual(a, b InitialSpec) bool {
 
 // Summary joins problems for a condition message.
 func Summary(problems []string) string { return strings.Join(problems, "; ") }
+
+// checkNetworkRuleSource says what is wrong with the network of an initial network rule ("" when it is fine). The limits are those
+// of the setup of kingresd, which refuses anything else: a network, never every address, at least /8 (IPv4) or /32 (IPv6).
+func checkNetworkRuleSource(src string) string {
+	p, err := netip.ParsePrefix(src)
+	switch {
+	case err != nil:
+		return "must be a network in CIDR notation, for example 10.244.0.0/16"
+	case p.Addr().Is6() && p.Addr().As16()[0] == 0:
+		return "an IPv6 network that overlaps ::/8 is not accepted (it holds ::1 and the IPv4 addresses in IPv6 form); write the IPv4 network"
+	case p.Addr().Is4() && p.Bits() < 8:
+		return "too wide: the network must be at least /8"
+	case p.Addr().Is6() && p.Bits() < 32:
+		return "too wide: the network must be at least /32"
+	case p != p.Masked():
+		return "has host bits set: write the network (" + p.Masked().String() + ")"
+	}
+	return ""
+}

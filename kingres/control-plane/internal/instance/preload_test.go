@@ -86,7 +86,7 @@ func TestPreloadListAppendsExtrasAfterTheFixedHead(t *testing.T) {
 	if got := m.PreloadList(1); got != PreloadLibraries+",pgaudit" {
 		t.Fatalf("with extras: %q", got)
 	}
-	if got := m.FixedPreload(); len(got) != 4 || got[0] != "kingres_shard" {
+	if got := m.FixedPreload(); len(got) != 5 || got[0] != "kingres_shard" {
 		t.Fatalf("FixedPreload = %v", got)
 	}
 }

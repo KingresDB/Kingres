@@ -57,7 +57,12 @@ initial:
   ledger: true
   autoFailover: false    # off, as in the product (K-i)
   caKeyEscrow: true      # switch the CA key escrow on at the formation (K-n)
-  networkRules: []       # NOT SUPPORTED YET: must stay empty; set the network access in the console
+  # Networks whose clients may connect to PostgreSQL (TLS, password): [{source: 10.244.0.0/16, description: pods}].
+  # Added to the default rules (loopback only) when the cluster is made; at least /8 (IPv4) or /32 (IPv6); the
+  # console owns the rules afterwards. networkPolicy.clientSelectors below is a second gate that must admit the same clients.
+  # WARNING: a listed network can reach EVERY role over TLS with a password, the administrator accounts (root_admin, k8s_operator)
+  # and the service role included: list only narrow networks of trusted pods, and use strong passwords. No host bits (10.244.0.0/16, not 10.244.1.5/16).
+  networkRules: []
 
 # The administrator and the Secrets of the cluster (design 13.3). The Secrets
 # are named <prefix>-admin-bootstrap, <prefix>-operator, <prefix>-formation and,
@@ -98,7 +103,9 @@ image:
 imagePullSecrets: []
 
 # The formation Job (K-o) runs once after install and upgrade, from the
-# operator image, with no controller: the command `kingres-operator form`.
+# operator image, with no controller: the command `kingres-operator form`. That image
+# (kingres/operator:<appVersion>) is on Docker Hub (0.3.0 and every release from 0.3.1); it can also be built
+# (operator/scripts/build-image.sh) and made pullable by the nodes: set formation.image.repository.
 formation:
   image:
     repository: kingres/operator
