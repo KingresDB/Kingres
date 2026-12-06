@@ -89,6 +89,21 @@ describe('the mock follows the contract for the list of trusted owners', () => {
     expect(getState().settings.analytics?.trustedOwners).toEqual(['app_ro'])
   })
 
+  it('refuses groups_differ unless the name is in confirmDifferences', async () => {
+    sw('analytics=owner:differs')
+    await signInAs(createPinia())
+    expect(await codesOf(update({ add: ['analyst'] }))).toEqual([
+      '/analytics/trustedOwners/add/0:groups_differ',
+    ])
+    expect(await codesOf(update({ add: ['analyst'], confirmDifferences: ['app_rw'] }))).toEqual([
+      '/analytics/trustedOwners/add/0:groups_differ',
+    ])
+    expect(
+      (await update({ add: ['analyst'], confirmDifferences: ['analyst'] })).analytics
+        ?.trustedOwners,
+    ).toEqual(['analyst'])
+  })
+
   it('refuses a cluster role that exists, and a list of more than 64', async () => {
     await signInAs(createPinia())
     getState().roles.push({ ...getState().roles[1]!, name: 'kingres_ops', clusterRoles: [] })
@@ -192,6 +207,37 @@ describe('the card Trusted table owners', () => {
     expect(bodies).toEqual([
       { analytics: { trustedOwners: { add: ['app_ro'], allowGroupRole: true } } },
     ])
+  })
+
+  it('shows a refusal of differing groups, and sends confirmDifferences only after the person confirms', async () => {
+    sw('analytics=owner:differs')
+    const user = userEvent.setup()
+    recording = true
+    await renderApp('/settings')
+    await user.click(await screen.findByTestId('trusted-owner-add'))
+    const dialog = await dialogOf(/trust this table owner\?/i)
+    const pick = await dialog.findByTestId('trust-owner-role')
+    await waitFor(() =>
+      expect(within(pick).getByRole('option', { name: 'analyst' })).toBeInTheDocument(),
+    )
+    await user.selectOptions(pick, 'analyst')
+    await user.type(dialog.getByRole('textbox'), 'analyst')
+    await user.click(dialog.getByRole('button', { name: /^trust owner$/i }))
+    // refused: nothing is listed, the difference is shown, and there is a separate confirmation step
+    expect(await dialog.findByTestId('trust-owner-differs')).toHaveTextContent(
+      /not the same on every server group.*differs between servers 1 and 2 \(login, createdb\)/is,
+    )
+    expect(bodies).toEqual([{ analytics: { trustedOwners: { add: ['analyst'] } } }])
+    expect(getState().settings.analytics?.trustedOwners).toEqual([])
+    const again = dialog.getByRole('button', { name: /trust owner despite the differences/i })
+    await user.click(again)
+    expect(bodies).toHaveLength(1)
+    await user.click(dialog.getByRole('checkbox'))
+    await user.click(again)
+    expect(await screen.findByTestId('trusted-owner-analyst')).toBeInTheDocument()
+    expect(bodies[1]).toEqual({
+      analytics: { trustedOwners: { add: ['analyst'], confirmDifferences: ['analyst'] } },
+    })
   })
 
   it('removes a role after a plain confirmation', async () => {

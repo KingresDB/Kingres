@@ -6,6 +6,7 @@
 // is not a superuser (`already_trusted`), not one of the four cluster roles and able to log in unless `allowGroupRole` is true
 // (`group_role`); at most 64 entries (`too_many`); the same name in add and remove is `conflict`; a missing role is `not_found`.
 import type { components } from '@/api/schema'
+import { analyticsOf } from './analytics'
 import { validationFailed } from './http'
 import type { MockState } from './state'
 
@@ -42,7 +43,12 @@ export function trustedOwnersInfo(s: MockState): Info[] {
 /** Applies `analytics.trustedOwners` of a settings update; throws `validation_failed` for the cases of the contract. */
 export function applyTrustedOwners(
   s: MockState,
-  b: { add?: string[]; remove?: string[]; allowGroupRole?: boolean },
+  b: {
+    add?: string[]
+    remove?: string[]
+    allowGroupRole?: boolean
+    confirmDifferences?: string[]
+  },
 ): void {
   const base = '/analytics/trustedOwners'
   const errors: { field: string; message: string; code: string }[] = []
@@ -72,6 +78,20 @@ export function applyTrustedOwners(
         code: 'group_role',
       })
   })
+  // the role of that name differs between the server groups: refused unless the name is confirmed (code groups_differ)
+  if (analyticsOf(s).knobs.rolesDiffer)
+    add.forEach((n, i) => {
+      if (
+        !(b.confirmDifferences ?? []).includes(n) &&
+        errors.every((e) => !e.field.endsWith('/' + i))
+      )
+        errors.push({
+          field: `${base}/add/${i}`,
+          message:
+            'the role of that name differs between servers 1 and 2 (login, createdb): it may be another role; check it on each server, then send confirmDifferences with the name to bind it',
+          code: 'groups_differ',
+        })
+    })
   const a = (s.settings.analytics ??= { allowNonSuperuserOwners: false, trustedOwners: [] })
   const next = new Set((a.trustedOwners ?? []).filter((n) => !remove.includes(n)))
   for (const n of add) next.add(n)

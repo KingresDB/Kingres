@@ -54,6 +54,8 @@ export interface AnalyticsState {
     publication: boolean
     /** The tables are owned by a role that is not a superuser (`tableOwner` analyst); trusted only when the cluster setting is on. */
     untrustedOwner: boolean
+    /** The roles have other attributes on another server group (switch `owner:differs`): adding one is refused with `groups_differ` unless `confirmDifferences` names it. */
+    rolesDiffer: boolean
   }
 }
 
@@ -72,6 +74,7 @@ export function analyticsOf(s: MockState): AnalyticsState {
       runFails: false,
       publication: false,
       untrustedOwner: false,
+      rolesDiffer: false,
     },
   }
   return s.analytics
@@ -1343,6 +1346,7 @@ export function applyAnalyticsSwitch(entry: string, s: MockState): void {
   if (entry === 'run:fail') k.runFails = true
   if (entry === 'publication') k.publication = true
   if (entry === 'owner:untrusted') k.untrustedOwner = true
+  if (entry === 'owner:differs') k.rolesDiffer = true
   if (entry === 'old') for (const op of PHASE12_OPERATIONS) mockConfig.unsupported.add(op)
 }
 
