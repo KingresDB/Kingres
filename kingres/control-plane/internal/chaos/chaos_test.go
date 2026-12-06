@@ -378,6 +378,7 @@ type fakeEnv struct {
 	syncs       int
 	resolveErr  error
 	signals     []Signal
+	signalsFn   func(since, until int64, group int) []Signal
 	cancelAt    int64 // cancel the context when the clock reaches this time
 	cancel      context.CancelFunc
 	trigger     map[string]int64
@@ -403,7 +404,12 @@ func (e *fakeEnv) Resolve(sel Selector, g int) (Target, error) {
 	}
 	return Target{Name: string(sel) + "-g"}, nil
 }
-func (e *fakeEnv) Signals(since int64) []Signal { return e.signals }
+func (e *fakeEnv) Signals(since, until int64, group int) []Signal {
+	if e.signalsFn != nil {
+		return e.signalsFn(since, until, group)
+	}
+	return e.signals
+}
 func (e *fakeEnv) WaitTrigger(ctx context.Context, tr Trigger) (int64, error) {
 	at, ok := e.trigger[tr.Value]
 	if !ok {
@@ -618,5 +624,35 @@ func TestRunRefusals(t *testing.T) {
 	}
 	if len(log) != 0 {
 		t.Errorf("nothing may run: %v", log)
+	}
+}
+
+// Overlapping faults in two groups: the automatic failover of group 1 must not
+// be credited to the fault of group 0 that is still applied (design 12.3).
+func TestSignalsAreFilteredByGroupAndWindow(t *testing.T) {
+	var log []string
+	var windows [][3]int64
+	env := &fakeEnv{syncs: 1}
+	env.signalsFn = func(since, until int64, group int) []Signal {
+		windows = append(windows, [3]int64{since, until, int64(group)})
+		if group == 1 {
+			return []Signal{SigAutoFailoverTask}
+		}
+		return nil
+	}
+	rec, err := Run(context.Background(), sched(
+		ev(1, 1000, N2, SelServerOfGroupPrimary, 0, 20000),
+		ev(2, 5000, N2, SelServerOfGroupPrimary, 1, 500)),
+		map[NemesisID]Nemesis{N2: &fakeNem{log: &log, name: "N2"}}, env, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.AutoFailovers != 1 {
+		t.Fatalf("auto failovers %d, want 1 (only group 1 had one)", rec.AutoFailovers)
+	}
+	for _, w := range windows {
+		if w[2] == 0 && w[1] > 5000 {
+			t.Errorf("the window of the first event reaches %d, past the apply of the next event at 5000", w[1])
+		}
 	}
 }

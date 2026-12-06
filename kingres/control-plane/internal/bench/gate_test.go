@@ -10,7 +10,7 @@ import (
 
 func inst(sys SystemID, name string, mod func(*InstanceSettings)) InstanceSettings {
 	i := InstanceSettings{System: sys, Instance: name, Preload: []string{"pg_stat_statements", "kingres"}, ComputeQueryID: "on",
-		TLSReplication: true, MaxConnections: 500,
+		TLSReplication: true, MaxConnections: 500, BenchDatabase: "bench", BenchRole: "postgres",
 		Settings: map[string]string{"shared_buffers": "8GB", "work_mem": "64MB", "synchronous_commit": "on", "fsync": "on", "port": "5432"}}
 	if mod != nil {
 		mod(&i)
@@ -50,7 +50,9 @@ func TestGateAllowsAListedDifferenceOnlyWithAReason(t *testing.T) {
 func TestGateReadsTheDurabilityOfARoleSetting(t *testing.T) {
 	// pg_settings says on; the database is set to off (F5): only the role
 	// setting shows it.
-	bad := inst("S4", "b", func(i *InstanceSettings) { i.RoleSettings = []string{"bench/postgres: synchronous_commit=off"} })
+	bad := inst("S4", "b", func(i *InstanceSettings) {
+		i.RoleSettings = []RoleSetting{{Database: "bench", Role: "postgres", Name: "synchronous_commit", Value: "off"}}
+	})
 	g := Gate(gateCommon, []InstanceSettings{bad}, nil, 1)
 	if g.Err() == nil || !strings.Contains(g.Err().Error(), "synchronous_commit") {
 		t.Fatalf("not refused: %v", g.Err())
@@ -122,6 +124,58 @@ func TestParseCommonConf(t *testing.T) {
 	for _, bad := range []string{"novalue\n", "= 3\n", "a = 1\na = 2\n"} {
 		if _, err := ParseCommonConf(bad); err == nil {
 			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestGateRoleSettingsApplyOnlyToTheBenchmarkSession(t *testing.T) {
+	other := inst("S1", "a", func(i *InstanceSettings) {
+		i.RoleSettings = []RoleSetting{{Database: "other", Role: "x", Name: "synchronous_commit", Value: "off"}}
+	})
+	if g := Gate(gateCommon, []InstanceSettings{other}, nil, 1); g.Err() != nil {
+		t.Fatalf("a setting of another database refused the run: %v", g.Err())
+	}
+	mine := inst("S1", "a", func(i *InstanceSettings) {
+		i.RoleSettings = []RoleSetting{{Name: "work_mem", Value: "1MB"}, {Database: "bench", Name: "work_mem", Value: "2MB"}, {Role: "postgres", Name: "work_mem", Value: "64MB"}}
+	})
+	// the role row (64MB) beats the database row (2MB) and the all row
+	if g := Gate(gateCommon, []InstanceSettings{mine}, nil, 1); g.Err() != nil {
+		t.Fatalf("precedence role over database: %v", g.Err())
+	}
+	// not only durability names: work_mem set for the benchmark role
+	bad := inst("S1", "a", func(i *InstanceSettings) {
+		i.RoleSettings = []RoleSetting{{Database: "bench", Role: "postgres", Name: "work_mem", Value: "1MB"}}
+	})
+	if Gate(gateCommon, []InstanceSettings{bad}, nil, 1).Err() == nil {
+		t.Fatal("work_mem set for the role passed")
+	}
+	// the benchmark session unknown: refuse
+	unk := inst("S1", "a", func(i *InstanceSettings) { i.BenchRole = "" })
+	if Gate(gateCommon, []InstanceSettings{unk}, nil, 1).Err() == nil {
+		t.Fatal("unknown role accepted")
+	}
+}
+
+func TestSameValueNormalises(t *testing.T) {
+	cases := []struct {
+		a, b, unit string
+		want       bool
+	}{
+		{"8GB", "1048576", "8kB", true}, // shared_buffers: blocks of 8 kB
+		{"8GB", "8192MB", "", true},
+		{"on", "true", "", true},
+		{"off", "0", "", true},
+		{"on", "off", "", false},
+		{"5min", "300s", "", true},
+		{"5min", "300000", "ms", true},
+		{"64MB", "65536", "kB", true},
+		{"64MB", "32MB", "", false},
+		{"Scram-SHA-256", "scram-sha-256", "", true},
+		{"abc", "abd", "", false},
+	}
+	for _, c := range cases {
+		if got := sameValue(c.a, c.b, c.unit); got != c.want {
+			t.Errorf("%q %q (%s): %v", c.a, c.b, c.unit, got)
 		}
 	}
 }

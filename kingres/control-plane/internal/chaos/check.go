@@ -28,6 +28,18 @@ type Result struct {
 	Info []string `json:"info,omitempty"`
 	// Budget is the class the run was judged by.
 	Budget BudgetState `json:"budget"`
+	// Coverage says what the check looked at, so that a check that did not
+	// run is visible in the verdict and not read as a pass.
+	Coverage Coverage `json:"coverage"`
+}
+
+// Coverage lists the checks that ran and what they were given.
+type Coverage struct {
+	Ops           int            `json:"ops"`
+	Observations  int            `json:"observations"`
+	OpsByWorkload map[string]int `json:"ops_by_workload"`
+	Checks        []string       `json:"checks_run"`
+	NotRun        []string       `json:"checks_not_run"`
 }
 
 // Kinds returns the sorted distinct violation kinds.
@@ -144,6 +156,7 @@ func Check(h *History, cfg Config) (*Result, error) {
 		}
 		plan = p
 	}
+	checkCoverage(h, cfg, res)
 	steps := []func(*History, Config, *Result, PlanObs) error{checkC1, checkC2, checkC3, checkMono, checkLinear, checkC4, checkC5}
 	for _, s := range steps {
 		if err := s(h, cfg, res, plan); err != nil {
@@ -489,4 +502,58 @@ func checkC5(h *History, cfg Config, res *Result, plan PlanObs) error {
 		res.Info = append(res.Info, fmt.Sprintf("%d values were handed out by more than one group (node-local sequences: documented, not a violation)", cross))
 	}
 	return nil
+}
+
+// finalOf names the observation that the end of a workload must have written:
+// a driver that died before it wrote it must not pass (design 13).
+var finalOf = map[string]string{
+	WAppend: ObsAppendFinal,
+	WTwin:   ObsTwinFinal,
+	WBank:   ObsBankFinal,
+	WProbe:  ObsProbeFinal,
+	WLedger: ObsLedger,
+}
+
+// checkCoverage refuses an empty history and a history in which a workload has
+// operations but not its final observation (or the quiescence observation
+// that C2 needs), and records what the checker looked at.
+func checkCoverage(h *History, cfg Config, res *Result) {
+	cov := &res.Coverage
+	cov.Ops, cov.Observations = len(h.Ops), len(h.Obs)
+	cov.OpsByWorkload = map[string]int{}
+	for _, o := range h.Ops {
+		cov.OpsByWorkload[o.Workload]++
+	}
+	if len(h.Ops) == 0 {
+		res.violate("INPUT", "empty_history", "the history has no operations: nothing was checked")
+	}
+	have := map[string]bool{}
+	for _, o := range h.Obs {
+		have[o.Kind] = true
+	}
+	var wl []string
+	for w := range cov.OpsByWorkload {
+		wl = append(wl, w)
+	}
+	sort.Strings(wl)
+	for _, w := range wl {
+		if k, ok := finalOf[w]; ok && !have[k] {
+			res.violate("INPUT", "missing_observation", "workload %s has %d operations but the history has no %q observation (the driver may have died before the end)", w, cov.OpsByWorkload[w], k)
+		}
+	}
+	for _, w := range []string{WAppend, WTwin, WBank} {
+		if cov.OpsByWorkload[w] > 0 && !have[ObsQuiescence] {
+			res.violate("INPUT", "missing_observation", "workload %s has operations but the history has no %q observation", w, ObsQuiescence)
+			break
+		}
+	}
+	cov.Checks = []string{"C1", "C2", "C3", "HM", "C4", "C5"}
+	if cfg.Linearizable {
+		cov.Checks = append(cov.Checks, "HL")
+	} else {
+		cov.NotRun = append(cov.NotRun, "HL (per-key linearizability: not requested, use -linearizable)")
+	}
+	if cov.OpsByWorkload[WMono] == 0 {
+		cov.NotRun = append(cov.NotRun, "HM (no H-mono operations in the history)")
+	}
 }

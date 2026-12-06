@@ -94,7 +94,8 @@ func TestCheckCommand(t *testing.T) {
 	dir := t.TempDir()
 	h := &chaos.History{Ops: []chaos.Record{
 		{ID: 1, Workload: chaos.WAppend, Op: "insert", Value: 1, InvokeNs: 1, CompleteNs: 2, Type: chaos.OK},
-	}, Obs: []chaos.Record{chaos.MakeObs(chaos.ObsAppendFinal, 10, chaos.AppendFinalObs{Values: []int64{1}})}}
+	}, Obs: []chaos.Record{chaos.MakeObs(chaos.ObsAppendFinal, 10, chaos.AppendFinalObs{Values: []int64{1}}),
+		chaos.MakeObs(chaos.ObsQuiescence, 11, chaos.QuiescenceObs{Reached: true})}}
 	p := filepath.Join(dir, "h.jsonl")
 	var buf bytes.Buffer
 	chaos.WriteHistory(&buf, h)
@@ -108,6 +109,14 @@ func TestCheckCommand(t *testing.T) {
 	os.WriteFile(p, buf.Bytes(), 0o644)
 	if c, o, _ := do(t, nil, "check", "-history", p); c != exitFinding || !strings.Contains(o, "lost_write") {
 		t.Errorf("lost write: %d %s", c, o)
+	}
+	if _, o, _ := do(t, nil, "check", "-history", p); !strings.Contains(o, "checks_not_run") || !strings.Contains(o, "linearizab") {
+		t.Errorf("the verdict does not say that linearizability did not run: %s", o)
+	}
+	empty := filepath.Join(dir, "empty.jsonl")
+	os.WriteFile(empty, nil, 0o644)
+	if c, o, _ := do(t, nil, "check", "-history", empty); c != exitFinding || !strings.Contains(o, "empty_history") {
+		t.Errorf("empty history: %d %s", c, o)
 	}
 	if c, _, _ := do(t, nil, "check", "-history", filepath.Join(dir, "missing")); c != exitUsage {
 		t.Errorf("missing file")
@@ -212,8 +221,8 @@ func TestGateCommand(t *testing.T) {
 		return p
 	}
 	common := w("common.conf", "# common\nwork_mem = '64MB'\nfsync = on\n")
-	good := w("good.json", `[{"system":"S1","instance":"a","settings":{"work_mem":"64MB","fsync":"on"},"preload":["kingres"],"compute_query_id":"on","tls_replication":true,"max_connections":500}]`)
-	bad := w("bad.json", `[{"system":"S1","instance":"a","settings":{"work_mem":"4MB","fsync":"on"},"preload":["kingres"],"compute_query_id":"on","tls_replication":true,"max_connections":500}]`)
+	good := w("good.json", `[{"system":"S1","instance":"a","settings":{"work_mem":"64MB","fsync":"on"},"bench_database":"d","bench_role":"r","preload":["kingres"],"compute_query_id":"on","tls_replication":true,"max_connections":500}]`)
+	bad := w("bad.json", `[{"system":"S1","instance":"a","settings":{"work_mem":"4MB","fsync":"on"},"bench_database":"d","bench_role":"r","preload":["kingres"],"compute_query_id":"on","tls_replication":true,"max_connections":500}]`)
 	allow := w("allow.json", `[{"setting":"work_mem","reason":"managed by kingresd"}]`)
 	if c, _, e := do(t, nil, "gate", "-common", common, "-instances", good, "-clients", "64"); c != exitOK {
 		t.Errorf("good: %d %s", c, e)

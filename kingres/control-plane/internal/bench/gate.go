@@ -20,9 +20,16 @@ type InstanceSettings struct {
 	Instance string   `json:"instance"`
 	// Settings is pg_settings (name to the effective value).
 	Settings map[string]string `json:"settings"`
-	// RoleSettings is pg_db_role_setting, one "database/role: name=value" per
-	// entry. A durability setting in it overrides pg_settings.
-	RoleSettings []string `json:"role_settings,omitempty"`
+	// RoleSettings is pg_db_role_setting. The ones that apply to the session
+	// of the benchmark (BenchDatabase and BenchRole) override pg_settings.
+	RoleSettings []RoleSetting `json:"role_settings,omitempty"`
+	// BenchDatabase and BenchRole are what the clients of the run connect as;
+	// the gate refuses to guess them.
+	BenchDatabase string `json:"bench_database"`
+	BenchRole     string `json:"bench_role"`
+	// Units is pg_settings.unit per name ("8kB", "kB", "ms", "s", "min"): a
+	// bare number is read in it, so 8GB and 1048576 (kB) compare equal.
+	Units map[string]string `json:"units,omitempty"`
 	// Preload is shared_preload_libraries in order.
 	Preload        []string `json:"preload"`
 	ComputeQueryID string   `json:"compute_query_id"`
@@ -53,21 +60,40 @@ func (g *GateResult) Err() error {
 	return fmt.Errorf("settings gate (H4): %s", strings.Join(g.Refusals, "; "))
 }
 
-// durability names the settings that a role or database setting may override
-// and that the gate therefore reads from there as well.
-var durability = map[string]bool{"synchronous_commit": true, "fsync": true, "full_page_writes": true}
+// RoleSetting is one row of pg_db_role_setting. An empty Database or Role is
+// the row for all databases or all roles (oid 0).
+type RoleSetting struct {
+	Database string `json:"database"`
+	Role     string `json:"role"`
+	Name     string `json:"name"`
+	Value    string `json:"value"`
+}
 
-// effective returns the value that governs a session: a role or database
-// setting of a durability name wins over pg_settings.
+// effective returns the value that governs a session of the benchmark. PostgreSQL
+// applies, from the weakest: pg_settings, the row for all, the database, the
+// role, the role in the database. Every setting can be set so, not only the
+// durability ones, so every setting is read through the rows.
 func (i InstanceSettings) effective(name string) (string, bool) {
-	if durability[name] {
-		for _, rs := range i.RoleSettings {
-			if k, v, ok := strings.Cut(rs[strings.Index(rs, ": ")+2:], "="); ok && k == name {
-				return v, true
-			}
+	v, ok := i.Settings[name]
+	best := -1
+	for _, rs := range i.RoleSettings {
+		if rs.Name != name {
+			continue
+		}
+		if (rs.Database != "" && rs.Database != i.BenchDatabase) || (rs.Role != "" && rs.Role != i.BenchRole) {
+			continue
+		}
+		rank := 0
+		if rs.Database != "" {
+			rank += 1
+		}
+		if rs.Role != "" {
+			rank += 2
+		}
+		if rank > best {
+			best, v, ok = rank, rs.Value, true
 		}
 	}
-	v, ok := i.Settings[name]
 	return v, ok
 }
 
@@ -94,10 +120,13 @@ func Gate(common map[string]string, insts []InstanceSettings, allow []GateAllow,
 	sort.Strings(names)
 	seen := map[string]bool{}
 	for _, in := range insts {
+		if in.BenchDatabase == "" || in.BenchRole == "" {
+			g.Refusals = append(g.Refusals, fmt.Sprintf("%s %s: the database and role of the benchmark are not given, so the role settings cannot be read", in.System, in.Instance))
+		}
 		for _, n := range names {
 			got, ok := in.effective(n)
 			want := common[n]
-			if ok && got == want {
+			if ok && sameValue(got, want, in.Units[n]) {
 				continue
 			}
 			if !ok {
@@ -259,4 +288,78 @@ func stripComment(line string) string {
 		}
 	}
 	return line
+}
+
+// sameValue compares two setting values after the normalisation of PostgreSQL:
+// booleans (on, true, yes, 1 and the others), sizes (kB, MB, GB, TB, 1024
+// based) and times (us, ms, s, min, h, d). A bare number is read in unit, the
+// pg_settings unit of the setting ("8kB" is blocks of 8 kB, "kB", "ms", ...).
+// Values that are not numbers compare as text, case-insensitively.
+func sameValue(a, b, unit string) bool {
+	if a == b {
+		return true
+	}
+	if x, ok := normBool(a); ok {
+		y, ok2 := normBool(b)
+		return ok2 && x == y
+	}
+	if x, ok := normNumber(a, unit); ok {
+		y, ok2 := normNumber(b, unit)
+		return ok2 && x == y
+	}
+	return strings.EqualFold(a, b)
+}
+
+func normBool(s string) (bool, bool) {
+	switch strings.ToLower(s) {
+	case "on", "true", "yes", "1", "t", "y":
+		return true, true
+	case "off", "false", "no", "0", "f", "n":
+		return false, true
+	}
+	return false, false
+}
+
+var unitMult = map[string]float64{
+	"b": 1, "kb": 1 << 10, "mb": 1 << 20, "gb": 1 << 30, "tb": 1 << 40,
+	"us": 1e-3, "ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000,
+}
+
+// normNumber returns the value in bytes or milliseconds (or the bare number
+// when no unit applies).
+func normNumber(s, unit string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	i := 0
+	for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '.' || s[i] == '-') {
+		i++
+	}
+	if i == 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil {
+		return 0, false
+	}
+	suf := strings.ToLower(strings.TrimSpace(s[i:]))
+	if suf == "" {
+		suf = strings.ToLower(unit)
+	}
+	if suf == "" {
+		return n, true
+	}
+	// a unit such as "8kB" is a block size: 8 times kB
+	j := 0
+	for j < len(suf) && suf[j] >= '0' && suf[j] <= '9' {
+		j++
+	}
+	k := 1.0
+	if j > 0 {
+		k, _ = strconv.ParseFloat(suf[:j], 64)
+		suf = suf[j:]
+	}
+	m, ok := unitMult[suf]
+	if !ok {
+		return 0, false
+	}
+	return n * k * m, true
 }

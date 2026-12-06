@@ -34,8 +34,10 @@ type Env interface {
 	SleepUntil(ctx context.Context, atMs int64) error
 	Observe() Observation
 	Resolve(sel Selector, group int) (Target, error)
-	// Signals returns what the monitor saw since sinceMs.
-	Signals(sinceMs int64) []Signal
+	// Signals returns what the monitor saw for one group in the window
+	// [sinceMs, untilMs]. A signal of another group, or after the next fault
+	// was applied, is not the evidence of this event (design 12.3 rule 1).
+	Signals(sinceMs, untilMs int64, group int) []Signal
 	// WaitTrigger blocks until the trigger fires and returns the observed time.
 	WaitTrigger(ctx context.Context, tr Trigger) (int64, error)
 }
@@ -109,6 +111,7 @@ func Run(ctx context.Context, s *Schedule, nems map[NemesisID]Nemesis, env Env, 
 	}
 	rec := &RunRecord{}
 	var live []pending
+	var applied []int64 // the apply time of every event so far
 	healCtx := context.WithoutCancel(ctx)
 
 	healOne := func(p pending) {
@@ -118,7 +121,13 @@ func Run(ctx context.Context, s *Schedule, nems map[NemesisID]Nemesis, env Env, 
 			rec.Entries = append(rec.Entries, Entry{AtMs: now, Kind: EntryError, Event: p.ev.ID, Nemesis: p.ev.Nemesis, Target: p.target, Detail: "heal: " + err.Error()})
 			return
 		}
-		mech := LabelMechanism(env.Signals(p.applyAt))
+		until := now
+		for _, a := range applied {
+			if a > p.applyAt && a < until {
+				until = a
+			}
+		}
+		mech := LabelMechanism(env.Signals(p.applyAt, until, p.ev.Group))
 		if mech == MechAuto {
 			rec.AutoFailovers++
 		}
@@ -205,6 +214,7 @@ func Run(ctx context.Context, s *Schedule, nems map[NemesisID]Nemesis, env Env, 
 		}
 		rec.Applied++
 		rec.Entries = append(rec.Entries, Entry{AtMs: applyAt, Kind: EntryApply, Event: ev.ID, Nemesis: ev.Nemesis, Target: tgt})
+		applied = append(applied, applyAt)
 		live = append(live, pending{ev: ev, target: tgt, nem: n, applyAt: applyAt, healAt: applyAt + ev.HealAfterMs})
 	}
 	// After the last event, run to the end of the schedule, healing on time.

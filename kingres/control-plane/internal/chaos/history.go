@@ -37,6 +37,7 @@ const (
 	WSeq    = "seq"    // H-seq: values from a sequence
 	WProbe  = "probe"  // H-probe: a write to each instance of each group
 	WMono   = "mono"   // H-mono: increasing writes and reads of one key
+	WLedger = "ledger" // H-ledger: rows of one group in a ledger table
 )
 
 // Observation kinds.
