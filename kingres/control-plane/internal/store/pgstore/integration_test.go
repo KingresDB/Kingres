@@ -881,11 +881,15 @@ func TestIntegrationClusterSummarySeesAnUnreachablePrimary(t *testing.T) {
 	s := newTestStore(t)
 	clock := time.Now()
 	s.now = func() time.Time { return clock }
+	// The age of an answer of the probe is read on the monotonic clock (Store.mono), not on s.now: the test moves both.
+	var mono time.Duration
+	s.mono = func() time.Duration { return mono }
 	// One refused connection is not enough (two in a row make a primary down): the first look still says what the catalog says.
 	if first, err := s.ClusterSummary(ctx(t)); err != nil || first.Buckets.Unavailable != 0 {
 		t.Fatalf("after one failed probe: %v %+v", err, first.Buckets)
 	}
 	clock = clock.Add(primaryProbeTTL + time.Second)
+	mono += primaryProbeTTL + time.Second
 	sum, err := s.ClusterSummary(ctx(t))
 	if err != nil {
 		t.Fatal(err)
