@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR XXXX (number to be given at merge): The lease watchdog is started with the primary that a restart brings back
+# ADR 0072: The lease watchdog is started with the primary that a restart brings back
 
 - Status: Accepted (a defect of 0.3.0, fixed in 0.3.1)
 - Date: 2026-12-06
