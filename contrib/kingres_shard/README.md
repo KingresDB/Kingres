@@ -4525,3 +4525,37 @@ transaction, in `kingres.dtx_log`) instead of for `decision_retention`: alert on
 standby back or take it out of the list (sequence 8). A node that does not answer `check_cluster()`
 shows as `node_unreachable`, with the text of what it was asked (`KS007`); the other nodes are still
 checked.
+
+## Atomic visibility of distributed transactions (phase 8, placeholder version 0.90)
+
+Design: [phase8-atomic-visibility.md](../../kingres/docs/design/phase8-atomic-visibility.md) and its seams document.  Off by default.  The version number 0.90, the
+codes KS023 to KS025 and the contract and migration numbers around them are placeholders that the coordinator renumbers when phase 8 lands.
+
+What the extension has, in the order of the increments:
+
+- **Settings** (all `kingres_shard.`): `atomic_visibility` (`off`, `record`, `observe`, `enforce`; per database, set by `kingres.av_set_mode`), `atomic_visibility_scope`
+  (`autocommit` or `statements`), `atomic_visibility_kill` (the kill switch of the instance), `atomic_visibility_strict`, `atomic_visibility_avoid_repartition`,
+  `dtx_window`, `dtx_window_action` (`count` or `rollback`), `av_slop`, `av_wait_timeout`, `av_max_rounds`, `av_young_wait`, `av_max_parts`, `dtx_member_retention`,
+  `dtx_member_max_rows`.
+- **The writer side (`record` and above).**  Every participant of a distributed transaction writes a row of `kingres.dtx_member` in the batch of its `PREPARE` (the function
+  `kingres.internal_av_record`, which only a node session or a superuser can call) and the origin writes its own next to the rows of `kingres.dtx_log`; the name of the
+  prepared transaction carries the participant groups (`kingres_h<origin>_<timeline>_<pid>_<xid>_p<g1>.<g2>_<node>_<tag>`, covered by the tag, at most `av_max_parts`
+  groups, otherwise the transaction is refused before anything is prepared).  The origin measures the prepare phase and counts a phase longer than `dtx_window`
+  (`dtx_window_overrun_total`, in every mode); with `dtx_window_action = rollback` and a database that records it rolls the transaction back before the decision is written
+  (KS023).  In `observe` and `enforce` an origin whose settings hash is not the one `av_cluster` expects refuses to start a distributed transaction (KS024).
+- **The collector** (the recovery worker, after the recovery pass): a row is removed when it is older than the retention (never less than `2 * Wt`), is not prepared here and
+  every participant has confirmed that it has no prepared transaction of that id and that the xid of the row is below its horizon of open snapshots; a participant that does not
+  answer keeps the rows.  Over `dtx_member_max_rows` the group is marked not ready first, in a transaction of its own, and only then are the oldest rows removed.  While a database
+  of the instance is in `enforce` the recovery passes run every second.
+- **The clock and the watcher.**  `kingres.mono_us()` is `CLOCK_BOOTTIME`; a watcher process compares it with `CLOCK_MONOTONIC` every 100 ms, reports `clock_anomaly` for `Wt`
+  after a jump of their difference of more than 100 ms, and makes the node `young` for `Wt + dtx_window` after the start, a promotion or a jump.
+- **The reader (`observe` and `enforce`).**  `kingres.av_report(window_us)` gives the report of a group in the snapshot of the caller; `kingres.av_lookup(ids)` the member rows
+  visible there.  A covered statement (a top-level `SELECT` of a transaction that has not written, in `READ COMMITTED`, over two or more groups, with no cursor, no function of the
+  user that is not immutable and no repartitioned join) runs ROUNDS: one acquisition at all groups in parallel (helper sessions in `REPEATABLE READ READ ONLY`, a candidate snapshot
+  at the local group), a span of at most `av_slop`, the evidence checks, the validation (seeds, pending, lookups) and, on a violation, a new round at ALL groups after a backoff.
+  In `observe` the protocol runs once as a shadow and counts (`av_shadow_violations_total`, `av_rounds_*`); the statement runs as without the mode.  In `enforce` the statement
+  reads the local group in the validated snapshot (the query descriptor and the active snapshot are swapped in `ExecutorStart`, no change of PostgreSQL) and the other groups through
+  the helper sessions of the round; it fails with KS023 when `av_wait_timeout` or `av_max_rounds` is passed, with KS024 when the evidence is missing and with KS025 under
+  `atomic_visibility_strict`.  `EXPLAIN` prints `Atomic visibility: <mode>, covered (groups: n)` or `..., not covered: <reason>` (nothing in the mode `off`).
+- **Tests**: `t/370` (the interface), `t/371` (the writer side, the collector, the cap), `t/372` (the report and the shadow), `t/373` (enforce, with a concurrent writer),
+  `t/374` (the registry of the senders: a new call of `kingres_shard_get_conn` or `kingres_shard_begin_xact` fails it until it is registered).

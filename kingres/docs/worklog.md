@@ -8,6 +8,28 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch p8-ext): phase 8, the extension side: P8-1 rest, P8-2 and P8-3
+
+### What was done
+
+- **Repairs of part 1** (it had never been run): the body quote of `av_node_status`, `extract(epoch FROM ...)` in a schema-qualified call, the table `dtx_incident` that exists since 0.5 and was created again, an `OPERATOR()` chain without parentheses; `t/370` now passes.
+- **P8-1 rest:** the member row of every participant in the batch of its `PREPARE` and of the origin before its decision, the participants in the name of the prepared transaction (and in `parse_gid` of recovery), the last-prepare mark, `dtx_window` measured and its action, the settings check of an origin, `av_max_parts`, the collector with the confirmation of every participant and the xid horizon, the row cap, the counters and the clock state in shared memory, the watcher (promotion, clock jump, young), the recovery pass every second in `enforce`, the mode no longer locked at `off`.
+- **P8-2:** `av_report`, `av_lookup`, `atomic_report.c`, `atomic_read.c`, the helper sessions, the guard, the shadow of `observe`, the EXPLAIN line, the counters, the registry test of the senders.
+- **P8-3:** the mode `enforce` (snapshot swap, retake of all groups, waits, bounds, KS023 to KS025, scopes `autocommit` and `statements`, strict coverage); the choices of the gaps are in section 21 of the design (B1 to B14).
+
+### How it was verified
+
+PostgreSQL 18 and 19, from one source, built with `EXT_WERROR=1` into private copies of the installs: `t/370` (75 tests), `t/371` (139), `t/372` (49), `t/373` (70, with a concurrent writer of twin rows), `t/374` (5), and the pg_regress of the extension (27 of 27). Mutants run on PostgreSQL 18 against `t/373`: the pending rule removed (8 tests fail), the unresolved lookups removed (3 fail), the snapshot swap of the local group removed (1 fails). The read of twin rows with the kill switch shows the anomaly (a fractured read) while a decided transaction is held between its two `COMMIT PREPARED`; in `enforce` the reader waits and then reads one state.
+**One stress failure in one run of about twenty-five** (a covered read saw the twin rows fractured while a writer ran 60 transactions; 24 runs after it, some with a debugging log of every round, passed; the window check was then moved after the origin's own work): see the open items.
+
+### What is still open
+
+- The cause of that one fractured read is not established.  The hole of the design that it points at is the one of B14 (a pause of the origin after its last check and before its commit record, on a machine that other jobs were loading): the check now sits after the origin's own work, the commit record itself cannot be bounded.  The process-pause nemesis of P8-T is the test for it.
+- Owed: the full TAP suite and the cluster tests on both majors (the code of `node_conn.c`, `recovery.c` and the scans changed), the P8-T harness runs and mutant builds, a test of the avoided repartition (B12), a test of the placement recheck under the helper snapshot (B13), the heavy runs of the performance protocol of section 6.
+- Not built: the confirmations owed to a removed group, the measure of `decided_pending_age_ms`.
+
+---
+
 ## 2026-12-04 (branch p8-int): the keeper enters the gaps that a node enters by itself (P8-4 follow-up)
 
 ### What was done
