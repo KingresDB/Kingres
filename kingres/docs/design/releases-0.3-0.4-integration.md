@@ -55,6 +55,10 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.4.0 | 1 | 0.42.0 | 22 |
 | 0.4.0 | 2 | 0.43.0 | 23 |
 | 0.4.0 | 3 | 0.44.0 | 24 |
+| 0.4.0 | next free | `0.x.0` (taken at merge, in merge order with the credential store's) | issue 57, trusted table owners ([trusted-table-owners-issue57.md](trusted-table-owners-issue57.md)): fields of `ClusterSettings.analytics` and of the policy and the storage preview; no operation |
+| 0.4.0 | next free | `0.x.0` | issue 58, empty default partition ([empty-default-partition-issue58.md](empty-default-partition-issue58.md)): fields of the policy, its health and the plan; no operation |
+| 0.4.0 | next free | `0.x.0` | issue 59, adopt a database ([adopt-database-issue59.md](adopt-database-issue59.md)): three operations (`listUnmanagedDatabases`, `getDatabaseAdoption`, `adoptDatabase`), `Database.managed` and `Database.adoption` |
+| 0.4.0 | next free | `0.x.0` | issue 61, serve the OpenAPI document ([serve-openapi-issue61.md](serve-openapi-issue61.md)): two operations (`getOpenApiYaml`, `getOpenApiJson`), the tag `Reference`. Its regeneration also writes the embedded copy, so it is merged **after** any revision that is already taken on the branch and regenerated at its merge |
 | 0.4.0 | | none | 17 (it changes no contract) |
 
 **Landing order of 0.3.0 (decided 2026-12-03):** phase 19, `ext-descriptions`, phase 16, phase 21, phase 20; so phase 16 is contract 0.40.0 and phase 20 is 0.41.0.
@@ -71,6 +75,7 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.4.0 | next free (expected 0051) | `NNNN_p22_backup_exclusion` | 22 |
 | 0.4.0 | next free (expected 0052) | `NNNN_p23_clone_snapshot` (five tables, `task_databases`, its function and trigger) | 23 |
 | 0.4.0 | next free (expected 0053) | `NNNN_p24_live_transfer` | 24 |
+| 0.4.0 | next free | `NNNN_i59_adopt` (one table, `database_adoption`, its exclusion function and trigger; no change of an existing table) | issue 59 |
 | after | next free | phase 8's `0046_ledger_witness` and `0060_atomic_visibility` | 8 |
 
 **Exclusion codes.** A code is `KX` and three digits. The class rule of 3.2 makes `task.IsExclusionCode` accept every such code, once.
@@ -82,7 +87,8 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | 0.4.0 | `KX013` to `KX016` | `KX-P22-A` to `KX-P22-D` | phase 22: A backup tasks refused; B operations refused by a restore; C a restore refused by others; D a failover refused by a restore |
 | 0.4.0 | `KX017` to `KX019` | `KX-P23-A` to `KX-P23-C` | phase 23: A a closure against the layout set, B the layout set against a closure, C the same database |
 | 0.4.0 | `KX020`, `KX021` | `KX-P24-A`, `KX-P24-B` | phase 24: A an active outgoing transfer against layout and server operations, B a transfer record against operations on the same database |
-| spare | `KX022` to `KX029` | | the next merges |
+| 0.4.0 | `KX022`, `KX023` (first free after phase 24, in merge order with phase 25) | `KX-I59-A`, `KX-I59-B` | issue 59: A adoption against the other tasks of the same database, both ways; B adoption refused while a failover, a server change, a restore, a rebalance or an upgrade is unfinished (one way; **a failover is never refused for an adoption**) |
+| spare | `KX022` to `KX029` less the two codes of issue 59 above and the codes of phase 25 | | the next merges |
 
 **Extension versions.**
 
@@ -92,10 +98,11 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | `kingres_shard` | 0.10 | 0.4.0 | phase 22 only if its trial T19 needs a setting for the scratch restore; then phase 23 adds `kingres.lock_table_everywhere` | in merge order: phase 22 (if it changes it) takes 0.11 and phase 23 the next; with no change by phase 22, phase 23 takes **0.11** (R-INT-1) |
 | `kingres_ledger` | 0.3 | 0.4.0 | none: phase 23's `kingres.ledger_renew_chain` ships with the release that calls it (R-P23-2) | **no new version** |
 | both | | later | phase 8 | **the next free at its own merge**, after the others (R-INT-1); it gates its mode on its own objects (a capability check), not on a version number: a requirement on that line of work, ledger item 18 |
+| `kingres_timepart` | 0.4 | 0.4.0 (**proposal**; the owner has not set the release) | issue 58: the default partition gate and the checks, with the leftovers of issue 55 (`timepart_check`, the SQL gap guard); SQL only, one script on both majors; no other phase changes this extension | `0.<next>` (expected **0.5**), taken at merge |
 
 The update script of a new version names its two ends (`kingres_shard--0.10--0.11.sql`), and the full install script carries the whole. The order of work on one extension is **one line at a time**: 20 (header), then 22 if it changes the extension, then 23, then 8. Phase 8 has given up its claim on 0.11 and 0.4 (R-INT-1): it renames its scripts to the next free version when it merges.
 
-**ADR numbers.** The next free from `0061`, in merge order (`0059` and `0060` are taken); `0038` and `0039` are held for phase 19 (phase 18 took `0059` instead of `0040`, which stays unused).
+**ADR numbers.** `0068` to `0071` are taken by the four designs of issues 57, 58, 59 and 61 (written 2026-12-06; `0064` to `0066` stay reserved for the other session, `0067` is the credential store). The next free from `0061`, in merge order (`0059` and `0060` are taken); `0038` and `0039` are held for phase 19 (phase 18 took `0059` instead of `0040`, which stays unused).
 
 **Task kinds and subjects** (appended to `TaskKind`; the subject decides "one unfinished task per subject", which counts a paused task).
 
@@ -108,6 +115,7 @@ The update script of a new version names its two ends (`kingres_shard--0.10--0.1
 | 23 | `database.clone`, `database.reopen`, `database.snapshot.create`, `.delete`, `.revert`, `table.snapshot.create`, `.delete`, `.revert` | `database/<name>`, `table/<db>/<schema>.<table>` |
 | 24 | `transfer.preflight`, `transfer.in.prepare`, `.postcopy`, `.cutover`, `.finish`, `transfer.out.prepare`, `.cutover`, `.finish`, `transfer.abandon`, `transfer.failoverslots.apply` | `transfer/<database>`, `cluster/failover-slots` |
 | 16, 21, 17 | none | none |
+| issue 59 | `database.adopt` | `database/<name>` |
 
 **Alert kinds** (appended to `AlertKind`; no name is shared).
 
@@ -120,6 +128,7 @@ The update script of a new version names its two ends (`kingres_shard--0.10--0.1
 | 23 | `databaseClosedStale`, `cloneOverDeadline`, `snapshotSpaceHigh`, `snapshotExpiring`, `snapshotKeptStateOld`, `snapshotIncomplete` |
 | 24 | `liveTransferBehind`, `liveTransferSlotBehind`, `liveTransferBroken`, `liveTransferStructureChanged`, `liveTransferWaiting`, `liveTransferCleanupLeft`, `liveTransferConnectionHint`, `foreignSlotRetainsWal`, `clusterSlotMissing`, `slotHeadroomLow` |
 | 18 task 1 | two kinds on its branch |
+| issue 57 | `trustedOwnerMissing` |
 
 A full WAL device raises `diskSpaceLow` (purpose `wal`, phase 20), `archiveWalDiskLow` (22) and, through a slot, `liveTransferSlotBehind` (24). They are three views of one cause; the console of phase 20 shows the first as the parent and the other two as detail (no change of the kinds).
 
@@ -134,6 +143,8 @@ A full WAL device raises `diskSpaceLow` (purpose `wal`, phase 20), `archiveWalDi
 | 23 | `cluster_setting` | `cloneSnapshot` (the document: `clone.*`, `databaseSnapshots.*`, `tableSnapshots.*`) |
 | 24 | its settings document | `liveTransfer.*` (the existing `dataTransfer.*` of phase 14 is unchanged) |
 | 16 | none | none |
+| issue 57 | `cluster_setting` | `analytics.trustedOwners` (a list of role names; the existing `analytics.allowNonSuperuserOwners` stays, deprecated) |
+| issue 58 | settings of the extension, not of the control plane | `kingres_timepart.default_scan_max_mb` (default 0) |
 
 The only key written by more than one phase is none; `restoreEpoch` is written by phase 22 and read by phase 24.
 
@@ -222,6 +233,8 @@ Families: **F** = `server.failover`, `replication.restorePreferredPrimaries`. **
 | 16b | `transfer.in.cutover`, `.finish`, `transfer.out.cutover`, `.finish`, `transfer.abandon` | the state `mixed` (phase 19's allow-list) | the state | `KX010`/`KX011` | one way | the transfer keeper goes on and waits (conflict 8, stated by phase 24; the allowance of `transfer.abandon` is asked of phase 19) | 19, 24 |
 | 17 | F | any task of 23 or 24 | | none | | a failover is never refused for a clone, a snapshot, a transfer, a backup, a verification or a restore point | 22, 23, 24 |
 | 18 | `backup.archive.abandon` | nothing | | none | | the emergency exit works in a failover and a restore | 22 |
+| 19 | `database.adopt` of a database, and every task of `D(db)` of the same database | each other | pending, running, paused | `KX022` (`KX-I59-A`) | both ways | adoption installs an extension and writes the registry row that those tasks read | issue 59 |
+| 20 | `database.adopt` | F, SO, `rebalance`, `cluster.upgrade` and the state `mixed`, `wal.move` of a server that holds the database, `backup.restore.cluster`, `backup.restore.instance` | pending, running, paused | `KX023` (`KX-I59-B`) | one way; adoption gives way | a failover is **never refused** for an adoption and `database.adopt` is not in the set `databaseOps`; the set of servers and primaries must not change under its steps | issue 59 |
 
 Where a design's text names a refusal that this table does not hold, the table wins and the design is corrected (section 5).
 
@@ -290,6 +303,9 @@ Every sentence in which a design says it relies on another phase, paired with wh
 | 25 | Phase 17 (9): relies on phase 20 creating `kingres/bench/` first | phase 20 (step 14) creates it | **Match** | none |
 | 26 | Phase 20 and phase 22: each adds its kinds to `giveWayKinds` and `ActiveFor`, `preloadHazardKinds` | phase 24 (15, last row) puts every `transfer.*` in "known not to matter"; phase 23 (see item 16) does not state either | **Partial** | Phase 23 states its list |
 | 27 | Phase 22 (24): relies on the backup being refused while the state `mixed` stands and on phase 20's WAL root checks being the ones it re-applies (13.6) | phase 19 branch names no backup kind; phase 20 checks exist | Backup refusal: row 8 holds it on phase 22's side (**match** in effect); 13.6 **match** | none |
+| 28 | Issue 59 (11): relies on phases 22 (restore of a database and a table), 23 (clone, snapshot, revert) and 24 (transfer) refusing a database that has no row of `database_setting` with a sentence that points to adoption | none of the three says what it answers for a database without a row (each reads the row) | **Open** | one sentence and one test in each design; not needed for safety (the row is read in each, so the operation fails), needed for the message |
+| 29 | Issue 59 (6): relies on the ledger rounds and checks picking up a database through its registry row and the extension alone | `ledgerround` and the publication state are made on the first round (to be verified, test V59-3) | **Needs verification** | the test |
+| 30 | Issues 57, 58, 59, 61 and the credential store (ADR 0067): none of the four designs stores a credential or a secret; adoption uses the service connections of the leader and the internal API, the endpoint of issue 61 and the setting of issue 57 hold none. They therefore use none of [credential-store-040.md](credential-store-040.md) | the store design names its users (phases 16, 22, 24) and not these | **Match** | none |
 
 **Status of the ledger after the corrections** (items that were a match are not repeated)
 
@@ -356,6 +372,7 @@ The four phases run in parallel; the points where one waits are marked.
 4. **The shared refactor (phase 23 step 4)**, after phase 22's steps for the restore of a table and a database exist: `task_databases`, the four prefixes, `adoptCopy`, the rename and roll-forward. **W:** phase 23's closure and clone, and phase 24's step 2 (the registration), wait for it; phase 22's import path is rebased onto it.
 5. **Phase 23** steps 3 to 16 (the exclusion function `KX017` to `KX019`, the closure engine, clone with data, snapshots, going back, structure-only clone, table snapshots, documents); the one extension function (`kingres.lock_table_everywhere`) **W:** waits for the extension to be free (phase 22's change if any, then 23) and takes **0.11** (R-INT-1); the ledger function is **not built** in 0.4.0 (R-P23-2), so `kingres_ledger` gets no new version.
 6. **Phase 24** steps 1 to 11, after step 3 of phase 22 and step 4 above: the access rules, **push first** (step 5), the decoder, the incoming side (steps 6 to 8), pull last (step 9, not offered until push exists), `transfer.failoverslots.apply` (`KX` none, it gives way), documents.
+6a. **The four issue designs** (57, 58, 59, 61; written 2026-12-06) are independent of phases 22 to 24 and of each other and may be built in parallel by other hands at any time after 0.3.1 is merged; none is on the critical path. Their order of merge is free: each takes the next free entry of section 2.3 at its merge. Two rules: issue 61 is merged after the revisions taken on its branch (its regeneration writes the embedded copy of the contract), and issue 58 takes the next `kingres_timepart` version (expected 0.5) with the release the owner sets (**proposal 0.4.0**). They are finished before phase 17 starts its release-candidate campaign, so that its settings-gate diff lists the new settings (`analytics.trustedOwners` empty and `kingres_timepart.default_scan_max_mb` 0 are "off"). The release gate of 0.4.0 adds: the matrix tests with rows 19 and 20 (including **a failover started during every step of an adoption**), `TestEmbeddedDocumentIsCurrent`, the install-script test and the upgrade test of `kingres_timepart` on both majors, and the audit details of the trusted owners.
 7. **Phase 17** last, after phases 22, 23 and 24 are finished, on the release candidate of 0.4.0: its settings-gate diff lists every switch of 20, 22, 23 and 24 as off, plus one labelled variant "backup on, repository reachable"; the campaign and the soak; the owner decides each regression (R1). **0.4.0 is tagged after it** (R-P17-2), **within a time limit the owner sets when the campaign is planned**; when the limit passes, or the owner says so, 0.4.0 is tagged with what is finished, the release notes say which parts of phase 17 are not done, and the rest goes to 0.4.1 (ADR 0058, second note).
 8. **Release gate of 0.4.0:** the matrix tests of 22, 23 and 24 iterating section 4 (including the failover rows 11 and 17), `TestRestoreBreaksTransfer`, `TestWalDeviceAllowance`, `TestTwoBarrierCallers`, `TestInstanceRestoreHoldsOnlyItsGroup`, the upgrade test from 0.3.0 with the three features on, off.
 

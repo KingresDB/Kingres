@@ -23,7 +23,7 @@ The owner decided on 2026-12-06: **serve it from `kingresd` (a new endpoint) in 
 | F7 | A response without a `Cache-Control` gets `no-store` from the writer wrapper; `X-Content-Type-Options: nosniff` is set on every response; a handler sets its own `Cache-Control` and `ETag` when it wants (the data transfer download does) | `internal/httpapi/headers.go:30-60`; `handlers_transfer.go:273-275` |
 | F8 | A non-mutating request is answered by the server that receives it; only a mutating cluster operation is forwarded to the leader | `api/openapi.yaml:21-24` (the conventions) |
 | F9 | `kingres-cli` is generated against the same file: its table of operations is `internal/contract/operations_gen.go`; `api call` reaches any operation, and every operation must have a command or be listed in `notCovered` with a reason | `internal/cli/coverage.go`; `cmd/kingres-cli/README.md:195-215` |
-| F10 | The release page of a tag carries `kingres-SHA256SUMS` and its signed note; from 0.3.1 `openapi.yaml` is attached too (a step of the release; the text of `dev/releases.md` for it is on the 0.3.1 branches, not in this tree at the time of writing) | `docs/dev/releases.md:59-65` (the sums); `scratchpad issues031/HANDOFF.md` (the 0.3.1 decision) |
+| F10 | The release page of a tag carries `kingres-SHA256SUMS` and its signed note; from 0.3.1 `openapi.yaml` is attached too (a step of the release; the text of `dev/releases.md` for it is on the 0.3.1 branches, not in this tree at the time of writing) | `docs/dev/releases.md:59-65` (the sums); the answer given to issue 61 for 0.3.1 |
 
 ## 3. The endpoint
 
@@ -36,7 +36,7 @@ Two read operations, under the base path `/api/v1`, in a new tag `Reference` (no
 
 The document describes itself: both operations are in it, with the responses of every other operation (200, 304, 401, 403, 405, 503). `HEAD` is answered like `GET` without a body. The issue asked for `/openapi.json`; the paths `/openapi.json` and `/docs/openapi.json` outside `/api/v1` are **not** served (the API has one base path, and the console owns the other paths).
 
-**What the JSON is.** The same document, converted once from the embedded YAML (the YAML parser of the module, `go.yaml.in/yaml/v3`, F-go.mod), with the keys in the order of the file. It is a convenience for tools that do not read YAML; the YAML is the document of record and the release page carries it. **[Needs verification, test T61-2]:** that the JSON, parsed, equals the YAML parsed, on the whole file (the YAML has no anchors or tags that JSON cannot carry; the mechanical check is a deep comparison, and `check-contract.mjs` is run against the JSON too).
+**What the JSON is.** The same document, converted once from the embedded YAML (the YAML parser of the module, `go.yaml.in/yaml/v3`, `control-plane/go.mod:8`), with the keys in the order of the file. It is a convenience for tools that do not read YAML; the YAML is the document of record and the release page carries it. **[Needs verification, test T61-2]:** that the JSON, parsed, equals the YAML parsed, on the whole file (the YAML has no anchors or tags that JSON cannot carry; the mechanical check is a deep comparison, and `check-contract.mjs` is run against the JSON too).
 
 ## 4. Authentication (a proposal for the owner, question Q61-1)
 
