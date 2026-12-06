@@ -53,7 +53,9 @@ func bkNeedHelper(t *testing.T) {
 func bkCluster(t *testing.T) bkEnv {
 	t.Helper()
 	bkNeedHelper(t)
-	c, port, pool := foClusterWith(t, "-lease-duration", "12s", "-lease-renew", "2s", "-lease-margin", "3s")
+	// The lease is long enough for the managers to be restarted by the claim step of a cluster restore: the lease watchdog stops a primary whose lease lapsed, and a restored
+	// instance is started by the restore only (a production lease is longer than the restart of a kingresd that a unit makes).
+	c, port, pool := foClusterWith(t, "-lease-duration", "30s", "-lease-renew", "4s", "-lease-margin", "6s")
 	leader := c.Leader()
 	// The service accepts a directory only below its own data directory (design 8.3, K5), and every server of this test cluster has one of its own. The test builds of
 	// kingresd and kingres-backup also accept the directory KINGRES_TEST_BACKUP_BASE (run-wsl-tests.sh sets it); the file system is the one of the data directories, so the
@@ -312,21 +314,26 @@ func bkKeepManagersUp(t *testing.T, c *clustertest.Cluster) {
 // bkRestoreOf finds the restore that the task belongs to.
 func bkRestoreOf(t *testing.T, n *clustertest.Node, task any) map[string]any {
 	t.Helper()
-	var found map[string]any
-	until(t, time.Minute, "the restore of the task", func() bool {
+	var lastSt int
+	var lastBody map[string]any
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		st, b := n.Do("GET", "/backup/restores", nil, nil)
+		lastSt, lastBody = st, b
+		if st == 401 {
+			// the restored system database holds the sessions of the restore point
+			n.Login(clustertest.AdminUser, clustertest.AdminPass)
+		}
 		if st != 200 {
-			return false
+			continue
 		}
 		for _, r := range bkItems(b) {
 			if fmt.Sprint(r["taskId"]) == fmt.Sprint(task) {
-				found = r
-				return true
+				return r
 			}
 		}
-		return false
-	})
-	return found
+	}
+	t.Fatalf("no restore of task %v: the last answer was %d %v", task, lastSt, lastBody)
+	return nil
 }
 
 // bkRelogin signs the administrator in on every server again: the restored system database holds the sessions of the restore point.

@@ -127,6 +127,8 @@ type fakeInstance struct {
 	running bool
 	stops   int
 	starts  int
+	// startErr, when set, is what Start answers (and the instance stays down).
+	startErr error
 }
 
 func (f *fakeInstance) Running(context.Context) (bool, error) {
@@ -137,6 +139,9 @@ func (f *fakeInstance) Running(context.Context) (bool, error) {
 func (f *fakeInstance) Start(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.startErr != nil {
+		return f.startErr
+	}
 	f.running = true
 	f.starts++
 	return nil

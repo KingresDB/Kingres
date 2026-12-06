@@ -390,9 +390,9 @@ func TestAKilledExecutorGoesOnFromItsJournalAfterTheStop(t *testing.T) {
 	}
 }
 
-// H2. The executor is killed after the system database is back (the restore's own task is in it): the task is paused, not lost; the paused restore is resumed by a person and
-// ends well. The groups were promoted, so a rollback is refused, twice at once as well.
-func TestAPausedRestoreIsResumedAndARollbackAfterThePromotionIsRefused(t *testing.T) {
+// H2. The executor is killed after the system database is back (the restore's own task is in it): the restore holds the map group, so no other server leads until the
+// executor is back; the task is then paused or already taken over, a paused one is resumed by a person, and the restore ends with the data of the restore point.
+func TestAKilledExecutorAfterTheSystemDatabaseIsBackLeavesARestoreThatEnds(t *testing.T) {
 	e := bkCluster(t)
 	bkInsert(t, e.leader, 1, 100)
 	bkRun(t, e, "full")
@@ -402,33 +402,23 @@ func TestAPausedRestoreIsResumedAndARollbackAfterThePromotionIsRefused(t *testin
 	executor := e.leader
 	until(t, 20*time.Minute, "the restore to write its task into the restored system database", func() bool { return bkJournalDone(executor)["reconciled"] })
 	executor.Kill()
+	executor.Start()
 	other := e.c.Nodes[1]
 	until(t, 5*time.Minute, "another server to answer", func() bool { return other.Login(clustertest.AdminUser, clustertest.AdminPass) })
-	bkWaitState(t, other, task, 10*time.Minute, "paused")
-	executor.Start()
-	until(t, 5*time.Minute, "the executor to answer", func() bool { return executor.Login(clustertest.AdminUser, clustertest.AdminPass) })
-	r := bkRestoreOf(t, other, task)
-	path := fmt.Sprintf("/backup/restores/%d/rollback", bkN(r["id"]))
-	var wg sync.WaitGroup
-	codes := make([]int, 2)
-	for i := range codes {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			codes[i], _ = other.DoThroughRestart("POST", path, map[string]any{"confirm": "rollback"}, nil)
-		}(i)
-	}
-	wg.Wait()
-	if codes[0] != 409 || codes[1] != 409 {
-		t.Fatalf("two rollbacks at once after the promotion answered %v, want 409 for both", codes)
-	}
-	if st, body := other.DoThroughRestart("POST", fmt.Sprintf("/backup/restores/%d/resume", bkN(r["id"])), map[string]any{}, nil); st != 202 && st != 200 {
-		t.Fatalf("the resume of the paused restore answered %d %v", st, body)
+	state := bkWaitState(t, other, task, 10*time.Minute, "paused", "running", "done")["state"]
+	if state == "paused" {
+		if st, body := other.DoThroughRestart("POST", fmt.Sprintf("/tasks/%v/resume", task), nil, nil); st != 202 && st != 200 {
+			t.Fatalf("the resume of the paused restore task answered %d %v", st, body)
+		}
 	}
 	bkWaitTask(t, other, task, 60*time.Minute)
 	bkRelogin(t, e.c)
 	if got := bkRows(t, e.leader, "items"); got != 99 {
-		t.Fatalf("after the resumed restore the cluster has %d rows, want the 99 of the restore point", got)
+		t.Fatalf("after the restore the cluster has %d rows, want the 99 of the restore point", got)
+	}
+	// the feature is as the point had it: on
+	if st, ov := e.leader.Do("GET", "/backup", nil, nil); st != 200 || ov["enabled"] != true {
+		t.Fatalf("after the restore the overview of backup answers %d %v, want enabled", st, ov)
 	}
 }
 

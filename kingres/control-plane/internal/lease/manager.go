@@ -549,6 +549,13 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 			m.op.Unlock()
 			return
 		}
+		if errors.Is(err, instance.ErrRestoring) {
+			// A restore has the instance (design 13.2): it is started by the restore only, and the restore asks for the lease first (the start gate), so the markers stay
+			// off: this server holds the lease, and the restore starts the instance in its next step.
+			m.c.Log.Info("the group lease is held; a restore has the instance and starts it", "group", group)
+			m.op.Unlock()
+			return
+		}
 		if err != nil {
 			m.c.Log.Error("starting the primary after the lease was won", "group", group, "error", err)
 			for p := range marks {

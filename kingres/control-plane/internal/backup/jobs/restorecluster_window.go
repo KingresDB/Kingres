@@ -62,6 +62,10 @@ func (r *rcRun) window(ctx context.Context) error {
 		return fmt.Errorf("extending the lease of the task for the part in which the system database is stopped: %w", err)
 	}
 	defer restore()
+	// once the map group is promoted the store is the restored system database, which has no row of this task until Reconcile writes it: a renewal that finds none is not a
+	// lost lease
+	r.env.ExpectNoRow(true)
+	defer r.env.ExpectNoRow(false)
 	if !r.j.Done(stepStopped) {
 		if err := r.stop(ctx); err != nil {
 			return err
@@ -180,12 +184,19 @@ func (t *Tasks) ContinueWindow(ctx context.Context) (bool, error) {
 // is started again by the unit, so the next step can reach a server before its kingresd is back.
 var restoreStepWaitFor = 3 * time.Minute
 
-// restoreStepWait is RestoreStep that asks again every two seconds while the server cannot be reached, for restoreStepWaitFor.
+// waitWorthy says that an error of a step is one that the passing of a few seconds mends: the server of the step cannot be reached (its kingresd is being started again), or
+// its instance may not start before the lease of its group is held again (the lease manager of the restarted kingresd wins it, and the restore starts the instance after it).
+func waitWorthy(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "cannot be reached") || strings.Contains(m, "may not start without a lease")
+}
+
+// restoreStepWait is RestoreStep that asks again every two seconds while waitWorthy says so, for restoreStepWaitFor.
 func (t *Tasks) restoreStepWait(ctx context.Context, server string, req RestoreStepRequest) (restoreinst.StepReply, error) {
 	end := time.Now().Add(restoreStepWaitFor)
 	for {
 		rep, err := t.Restore.RestoreStep(ctx, server, req)
-		if err == nil || !strings.Contains(err.Error(), "cannot be reached") || time.Now().After(end) {
+		if err == nil || !waitWorthy(err) || time.Now().After(end) {
 			return rep, err
 		}
 		select {

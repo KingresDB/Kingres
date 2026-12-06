@@ -65,6 +65,10 @@ const (
 	// the leader has to be able to tell it so; the end of the freeze, the end of the hold and the state of a failover
 	// are made to it in that state too. The call proves what it needs itself (the rebuild of an old primary does).
 	LeaderOrHeldBack
+	// LeaderOrRestoreExecutor: the leader, and also the server that this server's journal of a restore names as the executor of the restore. While a cluster restore has the
+	// system database stopped nobody can read the catalog, so no server knows the leader, and the executor that was started again in the middle of the restore (it goes on from
+	// its journal) is the only server that can make the calls of the restore.
+	LeaderOrRestoreExecutor
 	// Bootstrap: no client certificate. The first contact of a join, before
 	// the two sides share a CA: authenticated by the new server's setup token
 	// or by administrator credentials, over TLS whose certificate the caller
@@ -251,8 +255,8 @@ var Calls = map[string]Policy{
 	"POST /backup/instance/enable":       LeaderOnly,
 	"POST /backup/instance/disable":      LeaderOnly,
 	// The restore of an instance: the marker and the mirror of the journal, and the steps that act on the instances of a group. Both carry the fence header of the task run.
-	"POST /backup/restore/fence":    LeaderOnly,
-	"POST /backup/restore/instance": LeaderOnly,
+	"POST /backup/restore/fence":    LeaderOrRestoreExecutor,
+	"POST /backup/restore/instance": LeaderOrRestoreExecutor,
 	// The file of the archive of the cluster for a server that joins after the switch-on (internal-api.md).
 	"POST /backup/state/put": LeaderOnly,
 	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
@@ -514,6 +518,9 @@ type Backend struct {
 	// catalog (nil: it cannot); "" when they do not agree or do not answer. Only the calls of policy LeaderOrHeldBack
 	// use it, and only while the server is held back.
 	PeerLeader func(ctx context.Context) string
+	// RestoreExecutor is the server that the journal of a restore on this server names as its executor, "" without a restore (nil: no restore). Only the calls of policy
+	// LeaderOrRestoreExecutor use it.
+	RestoreExecutor func() string
 	// Diagnose describes, for the log line of a not_leader refusal, what this server knows about the leader and about its instance
 	// (the leader remembered, how old it is, whether the instance is down or waits for its lease); nil: nothing is added. It must be cheap.
 	Diagnose func() string
@@ -619,7 +626,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack {
+	executorCalls := policy == LeaderOrRestoreExecutor && s.be.RestoreExecutor != nil && s.be.RestoreExecutor() == peer && peer != ""
+	if (policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack || policy == LeaderOrRestoreExecutor) && !executorCalls {
 		joining := policy == LeaderOrJoining && s.be.Joining != nil && s.be.Joining()
 		heldBack := policy == LeaderOrHeldBack && s.be.PeerLeader != nil && s.notReady(r.Context())
 		// A joining server has no catalog and knows no leader: it is not asked (and not waited for).

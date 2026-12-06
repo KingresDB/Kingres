@@ -162,3 +162,13 @@ func TestAStepOfAClusterRestoreWaitsForAServerThatIsBeingRestarted(t *testing.T)
 		t.Fatal("a server that never answers was waited for without end")
 	}
 }
+
+// An instance that may not start before its group has the lease again is waited for as well.
+func TestAStepOfAClusterRestoreWaitsForTheLeaseOfTheGroup(t *testing.T) {
+	if !waitWorthy(errors.New("internal API answered 409 backup_failed: instance may not start without a lease: the lease of the group was lost")) {
+		t.Fatal("a lease that is not held yet is not waited for")
+	}
+	if waitWorthy(errors.New("settle of group 1: the restore point is not in the archive")) {
+		t.Fatal("an error that time does not mend is waited for")
+	}
+}

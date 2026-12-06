@@ -118,6 +118,9 @@ func (e *Env) Lease() Lease { return e.lease }
 // LeaseLength is how long the renewals of the engine of this run make the lease last, for RecordRunning.
 func (e *Env) LeaseLength() time.Duration {
 	if e.eng == nil {
+		if e.detachedLease > 0 {
+			return e.detachedLease
+		}
 		return RecordLease
 	}
 	return e.eng.lease
@@ -270,4 +273,10 @@ func Cancellable(t Task) bool {
 // NewDetachedEnv is the environment of a run that no engine holds: a task that is continued from a journal on the disk while the task store is stopped (the restore of a
 // cluster after kingresd was started again in the middle of it). It has no store: marks, details and lease extensions do nothing or say so, and the lease is the one that is
 // handed in (the row that the run writes for the task, once the store is back, carries it).
-func NewDetachedEnv(t Task, l Lease) *Env { return &Env{Task: t, lease: l} }
+// The row that the run writes for the task keeps its lease for DetachedLease: the leader takes the task over after it (a recorded task that nobody settles waits RecordLease).
+func NewDetachedEnv(t Task, l Lease) *Env {
+	return &Env{Task: t, lease: l, detachedLease: DetachedLease}
+}
+
+// DetachedLease is how long the row of a task that a detached run wrote stays unclaimed.
+const DetachedLease = 30 * time.Second
