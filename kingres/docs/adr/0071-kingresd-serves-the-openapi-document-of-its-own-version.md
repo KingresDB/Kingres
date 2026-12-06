@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0071: kingresd serves the OpenAPI document of its own version
 
-- Status: Accepted (owner decision of 2026-12-06 on serving the document; the authentication is a proposal, open to the owner's question Q61-1)
+- Status: Accepted; the parts marked proposed are not decided (owner decision of 2026-12-06 on serving the document; the authentication is the owner's question Q61-1)
 - Date: 2026-12-06
 - Source: [../design/serve-openapi-issue61.md](../design/serve-openapi-issue61.md); GitHub issue 61; `kingres/api/openapi.yaml`; `control-plane/internal/contract`
 
@@ -21,8 +21,8 @@ The REST contract is one OpenAPI 3.1 file that generates the console client and 
 ## Consequences
 
 - A person with a login can fetch the contract from the server they run, and tools can follow its revision. The document of a server describes that server's build; in a rolling upgrade servers differ and `info.version` says which.
-- A binary file (about 100 KB) in the repository that a person cannot read in a diff; the readable source stays `kingres/api/openapi.yaml`, and a stale copy fails the first test run.
-- An uninitialized server does not serve it (the release page is the source then).
+- A binary file (about 200 KB) in the repository that a person cannot read in a diff; the readable source stays `kingres/api/openapi.yaml`, and a stale copy fails the first test run.
+- An uninitialized server and a server whose instance is stopped do not serve it with the signed-in default (the release page is the source then). `HEAD` is not offered.
 - **[Needs verification]** (T61-2, T61-3): that the converted JSON equals the YAML; that `http.ServeContent` with our headers answers 304 and 206 as expected and the writer wrapper keeps our `Cache-Control`.
 
 ## Alternatives considered

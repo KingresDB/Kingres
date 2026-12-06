@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0069: A default partition that is empty at run time is accepted by the partition policy
 
-- Status: Accepted (owner decision of 2026-12-06 on the rule; the release and the joining of the issue 55 leftovers are proposals, questions Q58-2 and Q58-1)
+- Status: Accepted; the parts marked proposed are not decided (owner decision of 2026-12-06 on the rule; the release and the joining of the issue 55 leftovers are proposals, question Q58-2; the default that holds rows outside the range, Q58-1; a blocked range stopping the whole run or only itself, Q58-3)
 - Date: 2026-12-06
 - Source: [../design/empty-default-partition-issue58.md](../design/empty-default-partition-issue58.md); GitHub issues 58 and 55; `contrib/kingres_timepart/README.md` ("Default partition"); [ADR 0023](0023-one-extension-source-for-several-majors.md)
 
@@ -13,7 +13,7 @@
 ## Decision
 
 1. A table with a default partition is **accepted** by the policy and by `create_time_partitions` (ordinary tables; distributed tables keep the refusal until tested).
-2. A run is **refused** when the default holds a row of a range it would create: at the start of the run, before any action, the run fails with `default_partition_has_rows`, naming the default, the range and the smallest key found; at each create action a gate takes the locks of the attach (parent in `SHARE UPDATE EXCLUSIVE`, then the default in `ACCESS EXCLUSIVE`) and checks again, so no row can arrive between check and attach. A default that holds rows but none of the new range is refused by default (`default_partition_not_empty`), unless `kingres_timepart.default_scan_max_mb` allows its size (default 0).
+2. A range is **refused** when the default holds a row of it: the create phase creates the ranges before the first blocked one, refuses it with `default_partition_has_rows` (naming the default, the range and the smallest key found) and everything after it, and retention and conversion go on; the run is `partial` (proposal: the literal reading, nothing of the run is done, is question Q58-3); at each create action a gate takes the locks of the attach (parent in `SHARE UPDATE EXCLUSIVE`, then the default in `ACCESS EXCLUSIVE`) and checks again, so no row can arrive between check and attach. A default that holds rows but none of the new range is refused by default (`default_partition_not_empty`), unless `kingres_timepart.default_scan_max_mb` allows its size (default 0).
 3. KingresDB never moves, deletes or rewrites the rows of the default.
 4. This is a **new version of `kingres_timepart`** with an upgrade script, built and tested on PostgreSQL 18 and 19 from one source (SQL only, no version tests). The release is **proposed** as 0.4.0; the owner has not set it.
 5. **Proposed:** the same version also fixes `timepart_check` (the end of the unbroken run that holds now, a finding `gap_ahead`), so the alert `partitionsAheadLow` is corrected, and guards runs started from SQL against a grid that leaves a hole, with one SQL implementation checked against the Go one of 0.3.1.
@@ -29,5 +29,5 @@
 
 - **Keep the refusal** and document it (the 0.3.1 answer): leaves the reporter's tables without a policy.
 - **Offer an option to detach the default** (the other half of the issue's request): drops the safety net the owner of the table chose; not decided.
-- **Skip the scan with a proving CHECK constraint on the default**: PostgreSQL can skip the scan when the default's constraint proves no row of the new range, but the constraint would have to be maintained for every new range by a statement that itself takes the strong lock.
+- **Skip the scan with a proving CHECK constraint on the default** (**[Needs verification]**, test T58-1 variant): PostgreSQL can skip the scan when the default's constraint proves no row of the new range, but the constraint would have to be maintained for every new range by a statement that itself takes the strong lock.
 - **A separate version for the issue 55 leftovers**: two upgrade scripts for the same functions; proposed to join them.
