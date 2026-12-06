@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.44.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.45.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -421,6 +421,25 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
+### 0.45.0
+
+An empty default partition is accepted by the partition policy (issue 58, [ADR 0069](../docs/adr/0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md)), with the part of issue 55 that needs the extension. Summary for the panel:
+0 operations added (262 operations, 210 paths): fields only, additive.
+
+#### Breaking
+
+None. A table with a default partition, which `putPartitionPolicy` refused with 409 `partition_policy_conflict`, is accepted; a client that showed the refusal no longer sees it.
+
+#### Additive
+
+- `PartitionPolicy` has `defaultPartition` (`PartitionDefaultState`: `name`, `state` one of `none`, `empty`, `clear`, `hasRows`, `notEmpty`, `unknown`, `detail`), null when the table has no default partition.
+- A `PartitionAction` of a plan has `defaultPartition` for the ranges to create and the new kind `gap` (a range that the policy would leave with no partition; not an action).
+- `PartitionPolicyHealth.problems` has `defaultPartitionHasRows`, `defaultPartitionNotEmpty` and `gapAhead`; `defaultPartitionPresent` stays for a distributed table. `partitionsAhead` counts only the unbroken run of partitions that holds now.
+- The refusal of a range by the default partition is an action `failed` of the run (the detail starts with `default_partition_has_rows:` or `default_partition_not_empty:`), the ranges after it are `skipped`, the run is `partial`; retention and conversion go on.
+
+#### Documentation
+
+The design is `kingres/docs/design/empty-default-partition-issue58.md`. The new setting is `kingres_timepart.default_scan_max_mb` of the extension (default 0), not a setting of the control plane.
 ### 0.44.0
 
 Trusted table owners (issue 57, [ADR 0068](../docs/adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md)). Summary for the panel:

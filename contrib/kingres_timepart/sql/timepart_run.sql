@@ -115,9 +115,10 @@ SELECT * FROM tp.parts('tp.r3');
 SELECT * FROM kingres.timepart_check('1 hour', '2026-03-10 05:00 UTC') WHERE table_name = 'r3';
 
 -- Partitions made by hand with other bounds: reported, left alone, and the
--- cells around them are created; the existing ones are never changed.
+-- cells around them are created; the existing ones are never changed.  Here the
+-- odd partition lies before the run, so nothing ahead is left uncovered.
 CREATE TABLE tp.r4 (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
-CREATE TABLE tp.r4_odd PARTITION OF tp.r4 FOR VALUES FROM ('2026-03-09 18:00 UTC') TO ('2026-03-10 18:00 UTC');
+CREATE TABLE tp.r4_odd PARTITION OF tp.r4 FOR VALUES FROM ('2026-03-08 12:00 UTC') TO ('2026-03-09 12:00 UTC');
 CREATE TABLE tp.r4_ok PARTITION OF tp.r4 FOR VALUES FROM ('2026-03-07 00:00 UTC') TO ('2026-03-08 00:00 UTC');
 SELECT kingres.timepart_set_policy('tp.r4', '1 day', create_ahead => '3 days');
 \o /dev/null
@@ -129,11 +130,29 @@ SELECT * FROM tp.parts('tp.r4');
 SELECT * FROM tp.gaps('tp.r4');
 SELECT * FROM kingres.timepart_check('1 hour', '2026-03-10 05:00 UTC') WHERE table_name = 'r4';
 
--- A default partition created after the policy.  Where it holds no row of
--- a range to create, the attach succeeds.  Where it holds rows of the
--- range, PostgreSQL refuses the attach: that action fails with its error, the
--- run ends "partial", the other partitions are created, and the run does not
--- loop or retry; the next run tries again.
+-- A partition made by hand that overlaps a cell ahead of the run without covering it would leave a range with no partition: the run is
+-- refused before any action (partition_grid_conflict), the plan shows the hole as a row of kind gap, the check reports gap_ahead, and
+-- ahead_low counts only the unbroken run of partitions that holds the time of the check.
+CREATE TABLE tp.r4g (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
+CREATE TABLE tp.r4g_odd PARTITION OF tp.r4g FOR VALUES FROM ('2026-03-09 18:00 UTC') TO ('2026-03-10 18:00 UTC');
+CREATE TABLE tp.r4g_ok PARTITION OF tp.r4g FOR VALUES FROM ('2026-03-07 00:00 UTC') TO ('2026-03-08 00:00 UTC');
+SELECT kingres.timepart_set_policy('tp.r4g', '1 day', create_ahead => '3 days');
+SELECT seq, kind, partition_name, range_from, range_to, left(reason, 60) AS reason FROM kingres.timepart_plan('tp.r4g', '2026-03-10 05:00 UTC');
+\o /dev/null
+CALL kingres.timepart_run('tp.r4g', '2026-03-10 05:00 UTC');
+\o
+SELECT state, trigger, left(error, 140) AS error FROM tp.last_run('tp', 'r4g');
+SELECT * FROM tp.last_actions('tp', 'r4g');
+SELECT * FROM tp.parts('tp.r4g');
+SELECT problem, left(detail, 100) AS detail FROM kingres.timepart_check('1 hour', '2026-03-10 05:00 UTC') WHERE table_name = 'r4g' ORDER BY problem;
+-- create_time_partitions is a call that is told what to create: a warning, and it goes on
+SELECT kingres.create_time_partitions('tp.r4g', '1 day', '2026-03-12 UTC', '2026-03-10 UTC');
+
+-- A default partition created after the policy.  A default that holds rows is
+-- refused unless kingres_timepart.default_scan_max_mb allows its size (default
+-- 0).  Where it holds a row of a range to create, that range and the ranges
+-- after it are not created (the action fails, the later ones are skipped), the
+-- run ends "partial", and the next run tries again.  Nothing is moved or deleted.
 CREATE TABLE tp.r5 (id int, ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
 SELECT kingres.timepart_set_policy('tp.r5', '1 day', create_ahead => '3 days');
 CREATE TABLE tp.r5_default PARTITION OF tp.r5 DEFAULT;
@@ -150,6 +169,16 @@ SELECT count(*) AS actions_in_run FROM kingres.timepart_run_action a
 SELECT * FROM kingres.timepart_check('1 hour', '2026-03-10 05:00 UTC') WHERE table_name = 'r5' ORDER BY problem;
 -- The rows are untouched.
 SELECT tableoid::regclass AS part, id FROM tp.r5 ORDER BY id;
+-- With the size allowed, only the range that holds a row is blocked, and the ranges after it.
+SET kingres_timepart.default_scan_max_mb = 1;
+\o /dev/null
+CALL kingres.timepart_run('tp.r5', '2026-03-10 05:00 UTC');
+\o
+SELECT * FROM tp.last_run('tp', 'r5');
+SELECT kind, partition_name, state, left(detail, 100) AS detail FROM tp.last_actions('tp', 'r5');
+SELECT * FROM tp.parts('tp.r5');
+SELECT problem, left(detail, 110) AS detail FROM kingres.timepart_check('1 hour', '2026-03-10 05:00 UTC') WHERE table_name = 'r5' ORDER BY problem;
+RESET kingres_timepart.default_scan_max_mb;
 -- Move the rows out of the way; the next run succeeds.
 CREATE TEMP TABLE r5_rows AS SELECT * FROM tp.r5_default;
 DELETE FROM tp.r5_default;

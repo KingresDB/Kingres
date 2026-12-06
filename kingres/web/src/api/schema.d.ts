@@ -1720,6 +1720,7 @@ export interface paths {
          * Set the time-partitioning policy of a table
          * @description Added in 0.17.0. Creates or replaces the policy. Synchronous: it writes the policy and creates no partition; `nextRunAt` of the answer is now, so the
          *     scheduler takes the table at its next tick. Durations are ISO 8601 (`P1D`, `P1M`, `PT6H`). 400 `validation_failed` with the JSON pointer of the field;
+         *     A table that has a DEFAULT partition is accepted from 0.45.0 (before it, 409): whether a range can be created is decided when it is created, and the answer shows the state of the default (`defaultPartition`). A distributed table with a default partition stays refused. A policy that is switched on and would leave a range with no partition is refused (`partition_policy_conflict` with the range and the partitions whose bounds are off the grid).
          *     409 `partition_policy_conflict` when the table is not range-partitioned on a `date`, `timestamp` or `timestamptz` column, and also for a distributed table whose policy would give it more leaves (buckets times partitions, in the steady state of the retention and `createAhead`) than `kingres_shard.max_partition_leaves` allows (the `detail` has the numbers); 409 `extension_missing`
          *     when `kingres_timepart` is not installed in the database and cannot be installed (the package of the server lacks it). 409 `operation_in_progress` while a run of the policy is going (its end would
          *     move the schedule). The conversion and the runs of a policy drive the DDL of `kingres_timepart` with its setting `trust_table_owners` on: the code of the owner of a table (an index expression, a check, a default) runs **as that owner, inside the session of the service role (a superuser)**, and what it leaves behind in that session (a deferred trigger, a temporary object, a changed setting) would run later with the rights of the service role; the session is closed when the call ends, and the extension refuses the known ways to leave such residue, but the guarantee is the trust in the owner. A policy is also repeated by the scheduler without a person in the loop. Therefore a table whose owner is not a superuser is refused (`conversion_refused` with the blocker `owner_not_trusted`, `partition_policy_conflict` for a policy and a run) unless the owner is on the list of trusted owners (cluster setting `analytics.trustedOwners`, empty by default, changed with `updateClusterSettings`) or the deprecated cluster setting `analytics.allowNonSuperuserOwners` is on (default off). A listed owner is as good as the rights of the service role: list only a role that you would give superuser access to. The answer shows the owner (`tableOwner`) and whether it is trusted now (`ownerTrusted`). `createdBy` of the answer is the service role.
@@ -8802,7 +8803,16 @@ export interface components {
             /** @description ISO 8601 duration from now to the end of the unbroken run of partitions that holds now; the count stops at the first range that no partition holds, and is PT0S when no partition holds now. Servers that answer with this text never send null (the type stays nullable for older servers). */
             partitionsAhead: string | null;
             ok: boolean;
-            problems: ("aheadLow" | "lastRunFailed" | "defaultPartitionPresent" | "misaligned")[];
+            problems: ("aheadLow" | "lastRunFailed" | "defaultPartitionPresent" | "misaligned" | "defaultPartitionHasRows" | "defaultPartitionNotEmpty" | "gapAhead")[];
+        };
+        /** @description Added in 0.45.0 (issue 58). The state of the default partition of a table for a range: a policy is accepted for a table that has a default partition, and a range is created only when the default allows it. `none`: the table has no default partition (only seen inside a plan row); `empty`: it holds no row; `clear`: it holds rows, none in the range, and is no larger than `kingres_timepart.default_scan_max_mb` (default 0); `hasRows`: it holds a row of the range, which and the ranges after it are not created; `notEmpty`: it holds rows and is larger than the setting; `unknown`: the state is not read (the extension has to be updated in the database, or the table is distributed). */
+        PartitionDefaultState: {
+            /** @description The name of the default partition. */
+            name: string;
+            /** @enum {string} */
+            state: "none" | "empty" | "clear" | "hasRows" | "notEmpty" | "unknown";
+            /** @description One sentence that says what the default holds (and the smallest key found in the range when there is a row of it). */
+            detail?: string | null;
         };
         /** @description Added in 0.17.0. The request, as stored, plus the state of the policy. */
         PartitionPolicy: components["schemas"]["PartitionPolicyRequest"] & {
@@ -8822,6 +8832,8 @@ export interface components {
             nextRunAt: string | null;
             lastRun: components["schemas"]["PartitionRunSummary"] | null;
             health: components["schemas"]["PartitionPolicyHealth"];
+            /** @description Added in 0.45.0, optional. The state of the default partition of the table for the policy (the worst over the ranges a run would create now); null when the table has none. */
+            defaultPartition?: components["schemas"]["PartitionDefaultState"] | null;
             createdBy: string;
             /** Format: date-time */
             updatedAt: string;
@@ -8829,8 +8841,11 @@ export interface components {
         /** @description Added in 0.17.0. One action of a run or of a plan. */
         PartitionAction: {
             seq: number;
-            /** @enum {string} */
-            kind: "create" | "convert" | "drop" | "detach";
+            /**
+             * @description A `gap` row is in a plan only (0.45.0): a range that the policy would leave with no partition (a partition made by hand whose bounds are not on the grid overlaps a cell); it is not an action, `partition` is empty and `detail` names the range and the partitions off the grid. A run of such a policy is refused before it creates anything.
+             * @enum {string}
+             */
+            kind: "create" | "convert" | "drop" | "detach" | "gap";
             partition: string;
             /** Format: date-time */
             rangeFrom?: string | null;
@@ -8851,6 +8866,8 @@ export interface components {
             startedAt?: string | null;
             /** Format: date-time */
             finishedAt?: string | null;
+            /** @description Added in 0.45.0, optional, plans only. For an action of kind `create` of a table that has a default partition: what the default says about this range (`hasRows` and `notEmpty` mean that a run would refuse the range and the ranges after it). */
+            defaultPartition?: components["schemas"]["PartitionDefaultState"] | null;
         };
         /** @description Added in 0.17.0. A run of a policy, with its actions. */
         PartitionRun: {

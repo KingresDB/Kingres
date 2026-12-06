@@ -158,6 +158,7 @@ The numbers below were taken in merge order when the reviewed 0.4.0 branches wer
 |---|---|---|---|---|
 | `040-credstore` | 0.45.0 (placeholder) -> **0.43.0** (+5 operations, 262) | `0097_credstore` (placeholder) -> **0050_credstore** | none | ADR 0067 kept; `internalapi` calls `/secrets/*` |
 | `040-i57-trusted-owners` | 0.45.0 (placeholder) -> **0.44.0** (fields only, 262 operations) | none | none | ADR 0068 kept |
+| `040-i58-timepart-default` | 0.46.0 (placeholder) -> **0.45.0** (fields only, 262 operations) | none | none | `kingres_timepart` 0.5 (the placeholder 0.5 is the final number; 0.4 is released); ADR 0069 kept |
 
 ## 3. Shared mechanisms and who builds them first
 

@@ -13,6 +13,7 @@ export type PartitionPolicy = S['PartitionPolicy']
 export type PartitionPolicyRequest = S['PartitionPolicyRequest']
 export type PartitionAction = S['PartitionAction']
 export type PartitionRun = S['PartitionRun']
+export type PartitionDefaultState = S['PartitionDefaultState']
 export type PartitionPlan = S['PartitionPlan']
 export type ColumnarCompression = S['ColumnarCompression']
 export type TableStorageRequest = S['TableStorageRequest']
@@ -451,6 +452,7 @@ export const ACTION_KIND_LABEL: Record<PartitionAction['kind'], string> = {
   convert: 'Convert to columnar',
   drop: 'Drop',
   detach: 'Detach',
+  gap: 'No partition for this range',
 }
 
 export const TRIGGER_LABEL: Record<PartitionRun['trigger'], string> = {
@@ -514,7 +516,26 @@ export const HEALTH_PROBLEM_LABEL: Record<PartitionPolicy['health']['problems'][
   lastRunFailed: 'The last run failed',
   defaultPartitionPresent: 'The table has a default partition',
   misaligned: 'Existing partitions are not aligned to the interval',
+  defaultPartitionHasRows: 'The default partition holds rows of a range the policy has to create',
+  defaultPartitionNotEmpty:
+    'The default partition holds rows and is larger than the setting allows',
+  gapAhead: 'A range ahead has no partition',
 }
+
+/** The state of the default partition in words (issue 58). */
+export const DEFAULT_STATE_LABEL: Record<PartitionDefaultState['state'], string> = {
+  none: 'None',
+  empty: 'Empty',
+  clear: 'Holds rows, none in the ranges to create',
+  hasRows: 'Holds rows of a range to create',
+  notEmpty: 'Holds rows, more than the setting allows',
+  unknown: 'Not read',
+}
+
+/** Whether the default partition stops a range from being created. */
+export const defaultBlocks = (
+  d: Pick<PartitionDefaultState, 'state'> | null | undefined,
+): boolean => d?.state === 'hasRows' || d?.state === 'notEmpty'
 
 /** The tasks that hold a table for a storage change or a policy run (the page disables the buttons while one runs). */
 export const ANALYTICS_TASK_KINDS = ['table.setStorage', 'partition.maintain'] as const

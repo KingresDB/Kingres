@@ -137,7 +137,7 @@ SELECT kingres.create_time_partitions('tp.clash', '1 day', '2026-03-05 UTC', '20
 SELECT count(*) AS partitions FROM tp.parts('tp.clash');
 SELECT to_regclass('tp.clash_p20260301') IS NULL AS first_one_rolled_back;
 
--- A default partition: refused up front, with the reason.
+-- A default partition: accepted; each partition is created behind the gate that looks at the default (timepart_default).
 CREATE TABLE tp.withdef (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
 CREATE TABLE tp.withdef_default PARTITION OF tp.withdef DEFAULT;
 SELECT kingres.create_time_partitions('tp.withdef', '1 day', '2026-03-05 UTC', '2026-03-01 UTC');

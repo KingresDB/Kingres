@@ -5,7 +5,7 @@
 
 Time partitioning of ordinary and of distributed tables for KingresDB (a thin
 fork of PostgreSQL; one install script serves PostgreSQL 18.7 and 19.0),
-extension version 0.4 (`default_version` in `kingres_timepart.control`). For a
+extension version 0.5 (`default_version` in `kingres_timepart.control`; 0.4 is the released version before it). For a
 table partitioned by `RANGE` on a time column it:
 
 - creates the partitions for a period ahead (`create_ahead`);
@@ -94,7 +94,7 @@ the error:
   `date`, `timestamp` or `timestamptz` (not a domain over them);
 - the caller is the owner of the table, a role that has the owner's privileges
   (a member that inherits them), or a superuser;
-- it has no `DEFAULT` partition (see "Default partition").
+- it is not a distributed table with a `DEFAULT` partition (an ordinary table may have one, see "Default partition").
 
 Partitions that already exist may have any bounds. A partition whose bounds are
 not on the grid is not one the policy recognises as its own: it is reported as
@@ -329,7 +329,8 @@ Callable by the owner of the table (when EXECUTE has been granted):
 | `kingres.timepart_unset_policy(rel regclass) returns void` | Remove the policy. The history stays. |
 | `kingres.timepart_plan(rel regclass, as_of timestamptz default now()) returns table (seq integer, kind text, partition_name name, range_from timestamptz, range_to timestamptz, reason text)` | The actions a run would take at `as_of`, without taking any. A function of the catalog and `as_of`. |
 | `kingres.timepart_partitions(rel regclass) returns table (partition regclass, range_from timestamptz, range_to timestamptz, access_method name, size_bytes bigint, row_estimate bigint, compression_ratio float8, attached boolean)` | Partitions with bounds, size and format; also the partitions that a `detach` retention detached and kept, with `attached = false`. Needs ownership or `SELECT`. |
-| `kingres.timepart_check(min_ahead interval default null, as_of timestamptz default now()) returns table (schema_name name, table_name name, problem text, detail text)` | `ahead_low` (the last partition ends before `as_of + min_ahead`, default `create_ahead / 2`), `last_run_failed` (the last finished run is `failed` or `partial`), `retire_blocked` (that run could not drop or detach the partitions named, for example because a foreign key references them or a view depends on them), `convert_blocked` (that run could not convert the partitions named: refused, failed on a lock, or `kingres_columnar` is not installed; the detail is the reason), `policy_orphan` (superusers only: the table is gone or no longer suitable), `policy_unverified` (the policy has no seal, see "Identity"), `default_partition_present`, `misaligned` (partitions the policy does not recognise, which a run never retires), `lock_timeout` (the partitions could not be read within the bounded wait) and `check_failed` (any other error while checking one table). A role sees the tables it owns. |
+| `kingres.timepart_check(min_ahead interval default null, as_of timestamptz default now()) returns table (schema_name name, table_name name, problem text, detail text)` | `ahead_low` (the unbroken run of partitions that holds `as_of` ends before `as_of + min_ahead`, default `create_ahead / 2`; a hole stops the count), `gap_ahead` (a range inside `create_ahead` that no partition holds, with the partitions whose bounds are off the grid), `default_partition_has_rows` and `default_partition_not_empty` (the default partition blocks a range to create, see "Default partition"), `last_run_failed` (the last finished run is `failed` or `partial`), `retire_blocked` (that run could not drop or detach the partitions named, for example because a foreign key references them or a view depends on them), `convert_blocked` (that run could not convert the partitions named: refused, failed on a lock, or `kingres_columnar` is not installed; the detail is the reason), `policy_orphan` (superusers only: the table is gone or no longer suitable), `policy_unverified` (the policy has no seal, see "Identity"), `default_partition_present`, `misaligned` (partitions the policy does not recognise, which a run never retires), `lock_timeout` (the partitions could not be read within the bounded wait) and `check_failed` (any other error while checking one table). A role sees the tables it owns. |
+| `kingres.timepart_default_check(rel regclass, as_of timestamptz default now()) returns table (partition_name name, range_from timestamptz, range_to timestamptz, state text, detail text)` | For each partition the plan would create at `as_of`: the state of the default partition for its range (`none`, `empty`, `clear`, `has_rows`, `not_empty`, `unknown`). A pure read; the detail names a key only for a caller that can `SELECT` from the default. |
 
 Superuser only (the scheduler and `psql` of an administrator):
 
@@ -487,6 +488,7 @@ operator can set per session, per role, per database or in `postgresql.conf`
 | `kingres_timepart.retry_sleep_min_ms` | 200 | 0 to 60000 | the sleep between attempts is a random time between these two |
 | `kingres_timepart.retry_sleep_max_ms` | 2000 | 0 to 60000 | |
 | `kingres_timepart.action_timeout_ms` | 300000 | 1 to 86400000 | the `statement_timeout` a driver sets for one action (see "Time limit of an action") |
+| `kingres_timepart.default_scan_max_mb` | 0 | 0 to 1048576 | the largest non-empty default partition (in MB) beside which a partition is created; 0 allows only an empty default (see "Default partition") |
 | `kingres_timepart.convert_default_max_mb` | 256 | 0 to 1048576 | the largest default partition (in MB) with which a conversion by hand is attempted (see "Conversion") |
 | `kingres_timepart.dist_leaf_timeout_ms` | 14400000 | 1000 to 18000000 | the time limit of the conversion of one leaf of a distributed table (see "Distributed tables") |
 | `kingres_timepart.trust_table_owners` | off | boolean | a superuser's session runs the code of table owners who are not superusers (see "Security") |
@@ -701,18 +703,66 @@ the control plane does.
 
 ## Default partition
 
-A table with a `DEFAULT` partition is refused by `timepart_set_policy` and
-`create_time_partitions`: `ATTACH PARTITION` next to a default partition scans
-the default partition under a strong lock to check that it holds no row of the
-new range, and `DETACH ... CONCURRENTLY` is refused. If a default partition is
-added after the policy was set, a run still tries: where the default partition
-holds no row of a range to create, the attach succeeds; where it holds such a
-row, PostgreSQL refuses the attach (`updated partition constraint for default
-partition ... would be violated by some row`), that action is recorded as
-`failed`, the other partitions are created, the run ends `partial`, the run does
-not loop, and the next run tries again. `timepart_check` reports
-`default_partition_present`. Move the rows out of the default partition (or
-create the partitions earlier with a larger `create_ahead`) to clear it.
+A table with a `DEFAULT` partition may have a policy (from version 0.5; 0.4 refused such a table). The policy is accepted
+whatever the default holds; **the decision is made when a partition is created**, because the default changes after the policy is set and an accepted policy
+that is refused later is the usual case. `ATTACH PARTITION` next to a default partition scans the default under `ACCESS EXCLUSIVE` to check that it holds
+no row of the new range (PostgreSQL's own rule, checked by the test `t/013_default_partition_locks.pl` on 18 and 19). The extension therefore looks at the
+default itself first and refuses what PostgreSQL would refuse, or would make slow, with its own message:
+
+| What the default holds | What happens to a range to create |
+|---|---|
+| nothing | the partition is created as for any table (`empty`) |
+| rows, none in the range, and it is no larger than `kingres_timepart.default_scan_max_mb` (default 0, so only an empty default) | the partition is created; the attach scans the default (`clear`) |
+| a row of the range | the range is **refused**, `default_partition_has_rows`, and so are the ranges after it in the run (a partition after a refused range would leave a hole) |
+| rows, and it is larger than the setting | the range is refused, `default_partition_not_empty` |
+| it is a foreign table | refused as `default_partition_not_empty` (it cannot be read) |
+| it is itself partitioned | the same rules; its size is the sum of its leaves |
+| the table is a distributed table | still refused (`0A000`): the path of `kingres_shard` is not changed |
+
+A refused range is an action `failed` in the run history (the detail begins with `default_partition_has_rows:` or `default_partition_not_empty:` and
+has the hint), the ranges after it are `skipped`, the run ends `partial`, and the next run tries again. **Retention and conversion go on** (a row with a
+wrong year in the default must not stop the old partitions from being retired). **No row is moved, deleted or changed**: a helper that moves rows would be a
+data-moving operation on a table of the user, which a person decides. To clear a refused range: detach the default partition, create the partition by hand,
+copy the rows into it, delete them from the default, attach the default again; or create partitions earlier with a larger `create_ahead` so that no row
+reaches the default.
+
+**How a create action works.** The create action is two statements (`CREATE TABLE ... (LIKE parent ...)`, then `ALTER TABLE ... ATTACH PARTITION`). For a table
+with a default partition the **gate** (`timepart__default_gate`) runs between them in the same transaction: it takes the parent in `SHARE UPDATE EXCLUSIVE`
+and the default in `ACCESS EXCLUSIVE`, in the order the attach takes them (so it cannot deadlock the attach), under the same `lock_timeout` and retries as
+the other locks, reads the default, and refuses or goes on to the attach, which finds its locks already held. A writer cannot route a row to the default
+between the check and the attach: it waits. Before the action the run also reads the default with `ACCESS SHARE` only (the step that picks the action), so a
+refused range does not cost a table that is made and rolled back. **A default that is larger than the setting is never searched for rows of the range by anything**: the
+check, the pre-check of a run, `timepart_default_check` and the console see it as `not_empty` after reading its size and whether it holds a row, so a large default is
+not scanned on every run (with the setting at 0 only an empty default is attached to, and a default of any size is told apart from an empty one by one `EXISTS`).
+For a create action on a table with a default the parent is locked in `SHARE UPDATE EXCLUSIVE` before `CREATE TABLE ... (LIKE parent)`, so that the lock is not an upgrade
+of the `ACCESS SHARE` that statement takes (an upgrade can deadlock with a `DETACH` that is waiting), and the default is read only after that lock is held. A table without a default partition does not call the gate.
+
+**Who waits, and for how long.** While the gate and the attach hold the lock on the default (milliseconds for an empty default, the length of one scan for a
+non-empty one that the setting allows): a writer whose row is routed to the default waits; a writer routed to another partition does not (checked in
+`t/013_default_partition_locks.pl`); a reader of the parent whose condition prunes the default does not, a reader that cannot prune it waits. The scan of a
+non-empty default is bounded by the action timeout (`kingres_timepart.action_timeout_ms`) and by the size the setting allows; on the machine of the test a
+default of 42 MB with a million rows took about 0.15 seconds. A writer that was already routed to the default when the partition was attached is refused by
+PostgreSQL (`new row for relation ... violates partition constraint`), never stored in the default inside the new range.
+
+**What the extension reads of the default.** The check reads the key column with the operators of its type (`SELECT`, `min(key)`, `EXISTS`): no code of the owner of
+the default runs (a trigger does not fire on a `SELECT`, an expression index is not evaluated by a scan of a plain column, a default or generated column is not
+computed, row-level security is bypassed by the superuser that reads; the test `timepart_default` has a spy for each). The functions that read and lock are
+`SECURITY DEFINER` and refuse a caller that is not a superuser or a member of the role that owns the table (`session_user` is judged); the smallest key found is shown
+only to a caller that can `SELECT` from the default. Whether a default that the owner of the table cannot read holds rows, and its size, is shown to the owner of the parent (the state is the point of the check); the keys are not.
+
+`kingres.timepart_default_check(rel regclass, as_of timestamptz default now()) returns table (partition_name, range_from, range_to, state, detail)` shows, for
+each partition the plan would create, what a run would meet at this moment: `none` (no default), `empty`, `clear`, `has_rows`, `not_empty` or `unknown`
+(a distributed table). A pure read. It has the privilege of `timepart_plan` (granted by an administrator). `timepart_check` reports
+`default_partition_has_rows` and `default_partition_not_empty` for the ranges inside `create_ahead` (as the gate reads: a default larger than the setting is not
+searched for rows of the range); a default that is empty or clear is not a finding. `default_partition_present` is reported only for a distributed table.
+
+**`DETACH PARTITION ... CONCURRENTLY`** is refused by PostgreSQL while the parent has a default partition (checked on 18 and 19); the extension never uses it
+(retirement is a plain `DETACH PARTITION` under `ACCESS EXCLUSIVE` on the parent, bounded by `retire_lock_timeout_ms`), so a policy is not affected, but the same is
+true for a person who detaches a partition of such a table by hand.
+
+**Conversion.** The default is never converted (a conversion refuses it, and the policy never lists it). The setting `default_scan_max_mb` does not apply to a
+conversion: converting an ordinary partition of a table with a default attaches a copy under `ACCESS EXCLUSIVE` on the default and is refused above
+`convert_default_max_mb` (default 256), as before.
 
 ## Conversion
 
@@ -1229,7 +1279,24 @@ no distributed table and the functions below see none.
 
 ## Upgrade path
 
-The scripts of the directory are `kingres_timepart--0.1.sql`,
+Version 0.5 (release 0.4.0 of KingresDB) adds the default partition and the SQL half of the gap check (issue 58 and
+issue 55): `kingres_timepart--0.4--0.5.sql` and the install script `kingres_timepart--0.5.sql` (made by `mk-install-script.sh` from the 0.4 install script and
+the 0.4--0.5 script; `kingres_timepart--0.4.sql` is released and no longer generated; one source for PostgreSQL 18 and 19, no `PG_VERSION_NUM` in it). The upgrade
+adds ten functions (`timepart__default_state`, `timepart__default_gate`, `timepart__default_message`, `timepart__default_hint`, `timepart__bound_display`,
+`timepart__require_parent_role`, `timepart_default_check`, and the gap functions `timepart__covered_until`, `timepart__first_gap`, `timepart__grid_conflict`) and
+replaces nine by `CREATE OR REPLACE` (`timepart_create_one`, `timepart__adopt`, `timepart_plan`, `timepart__begin_run`, `timepart__step_begin`, `timepart_run_action`,
+`timepart_check`, `timepart_set_policy`, `create_time_partitions`); the tables, views and settings' defaults are unchanged and the policies and history survive (the
+regression test `upgrade` shows the catalog of the upgrade from 0.1, 0.2, 0.3 and 0.4 equals the catalog of a new installation, and that a table with a default
+partition is given a policy after the update). What changes for a table that has none: `timepart_check` measures `ahead_low` from the end of the unbroken run
+of partitions that holds the time of the check (a hole stops the count) and reports `gap_ahead` for a range inside `create_ahead` that no partition holds;
+`timepart_plan` shows such a hole as a row of kind `gap` (it is not an action); a run begun from SQL is failed before any action with `partition_grid_conflict:`
+when the grid of the policy would leave such a range (a partition made by hand whose bounds are off the grid overlaps a cell); `create_time_partitions` gives a
+`WARNING` and goes on. The control plane asks these rules of the extension when it has them and keeps its own copy (`ops/partition_gap.go`) for a database whose
+extension is older; `t/gap_corpus.json` is one corpus of both, checked by `TestGapCorpus` and by `t/014_gap_corpus.pl`. Nothing happens by itself when the package is
+upgraded: the extension is updated in a database by the operation of the control plane (which takes a restore point first) or `ALTER EXTENSION ... UPDATE`; until
+then the behaviour is that of 0.4.
+
+Earlier versions: the scripts of the directory are `kingres_timepart--0.1.sql`,
 `kingres_timepart--0.2.sql`, `kingres_timepart--0.3.sql` and `kingres_timepart--0.4.sql` (install scripts) and
 `kingres_timepart--0.1--0.2.sql`, `kingres_timepart--0.2--0.3.sql` and `kingres_timepart--0.3--0.4.sql` (upgrade
 scripts). The default version is 0.4, and `ALTER EXTENSION kingres_timepart
@@ -1389,9 +1456,9 @@ described in the rest of this file and in the guide:
 8. Cells older than the retention boundary are not created when the run catches
    up (the design creates every cell from the first existing partition, which
    would create partitions only to drop them in the same run).
-9. A run whose action hits a default partition that already holds rows is
-   `partial`, not refused up front; the refusal up front is for `set_policy`
-   and `create_time_partitions`.
+9. A table with a default partition is accepted by `set_policy` and `create_time_partitions` from version 0.5 and the decision is made
+   when a range is created (see "Default partition"); before it, the table was refused up front and a run whose action hit a default that held
+   rows was `partial` with PostgreSQL's own error.
 10. Hour partitions are named in UTC, and `timestamp` and `date` keys use the
     wall clock without daylight saving (the design says "in the policy's zone"
     for names and does not treat naive keys).
