@@ -157,6 +157,8 @@ func (m *Manager) InstanceStarted(group int32) {
 	if !held || markerExists(m.c.Dir, FencedMarker, group) || markerExists(m.c.Dir, RelinquishedMarker, group) {
 		return
 	}
-	m.writeWatchdogFile(group)
-	m.ensureWatchdog(group)
+	// The watchdog is started only after the file it reads was written: beside a stale file it would count a fresh validity from "seq changed".
+	if m.writeWatchdogFile(group) {
+		m.ensureWatchdog(group)
+	}
 }

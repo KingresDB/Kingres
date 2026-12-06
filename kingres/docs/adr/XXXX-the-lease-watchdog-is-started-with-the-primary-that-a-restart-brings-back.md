@@ -13,8 +13,9 @@ The lease watchdog (`kingres-watchdog`) of a primary exits when its instance is 
 ## Decision
 
 1. The instance manager has a hook, `SetStartedHook`, called after every start it made that passed the start gate (not for an instance found running, not for a refused start). `kingresd` installs one that, for a primary instance with a known group, calls `lease.Manager.InstanceStarted(group)`.
-2. `InstanceStarted` acts only when this server holds a valid lease of the group (with the safety margin), the group is enforced, and neither the fence marker nor the hand-over marker is on disk. It writes the watchdog file with the **rest of the held lease** (never a fresh full one) and starts the watchdog (`ensure`, idempotent: a watchdog that still runs is left alone).
-3. The watchdog is stopped as before: it ends by itself when its instance is not running, and it stands down on an orderly stop of the service. Nothing kills it.
+2. `InstanceStarted` acts only when this server holds a valid lease of the group (with the safety margin), the group is enforced, and neither the fence marker nor the hand-over marker is on disk. It writes the watchdog file with the **rest of the held lease** (never a fresh full one) and starts the watchdog (`ensure`, idempotent: a watchdog that still runs is left alone) **only if that write succeeded** (`writeWatchdogFile` says so; a watchdog started beside a stale file would count a fresh validity from "seq changed" and outlive the lease). The rounds (`afterAcquired`) and `Attach` follow the same rule.
+4. The hook (`watchdogAfterStart` in `cmd/kingresd/ha_leases.go`) acts only for a primary with a known group, and when no watchdog runs right after its call (the old one ends, still holds its lock for up to one poll of 250 ms, and a new one started meanwhile ends at once) it asks again every 100 ms for 3 s until one runs. Each ask checks the lease again. If even that fails, the next lease round starts the watchdog as before, so the gap is bounded by a round in that rare case.
+5. The watchdog is stopped as before: it ends by itself when its instance is not running, and it stands down on an orderly stop of the service. Nothing kills it.
 
 ## Orderings and why fencing is not weakened
 
@@ -22,6 +23,7 @@ The lease watchdog (`kingres-watchdog`) of a primary exits when its instance is 
 - **Restart during a failover.** The failover relinquishes the lease first (marker), so the hook starts nothing for the old primary; a restart of the promoted instance starts its watchdog only after `Attach` made the lease guard it.
 - **Standby promoted, old primary turned into a standby.** A standby is not a primary for `GateInfo`: no hook call. `DisarmWatchdog` and the "off" file are unchanged.
 - **Crash against planned restart.** After a crash nobody calls `Start` through the manager but the lease manager (`startPrimary`) or the operator; both reach the hook, so the watchdog follows a crash recovery too. A crash of `kingresd` itself is the case the watchdog exists for; it is untouched (detached process, own session).
+- **A restart while the old watchdog is ending.** The retry above closes the gap in all but a pathological case.
 - **A watchdog that survives the restart.** If the instance was back before the watchdog polled (250 ms), the old watchdog never ended; `ensure` finds its lock held (or its process alive) and starts nothing, and the new file only refreshes its deadline to the rest of the lease.
 - **Group not enforced (no standby).** Nothing starts here, as before: the idle file rule (FO-01) is unchanged.
 - **The hook runs under the lock of the instance.** It starts a process and writes a file; it never starts, stops or restarts an instance.
