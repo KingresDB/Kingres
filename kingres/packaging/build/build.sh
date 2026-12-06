@@ -585,6 +585,14 @@ else
     ls "${keys_dst}"/*.key >/dev/null 2>&1 || die "kingres/packaging/release-keys has no key file: the helper would trust nothing"
 fi
 
+# The test functions of the hook library (klp_test_*) are built only for its own tests (-DKLP_TEST_FUNCS): a product library that has one would let SQL read a
+# stored password.  The check is on the file that is packaged.
+if [ -f "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" ]; then
+    if nm -D --defined-only "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" | grep -q 'klp_test'; then
+        die "kingres_ldap_password.so has test functions (klp_test_*): it was built with KLP_TEST_FUNCS"
+    fi
+fi
+
 # ------------------------------------------------------------- build info
 bi="${stage}${prefix}/share/BUILD-INFO"
 mkdir -p "$(dirname "${bi}")"

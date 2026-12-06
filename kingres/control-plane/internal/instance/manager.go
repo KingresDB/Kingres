@@ -104,6 +104,7 @@ type Manager struct {
 	fsReadlink func(string) (string, error)
 	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
 	secrets      SecretResolver
+	hookLibrary  func() bool // nil: look in the library directory of pg_config (a test sets it)
 	ldapVerified func() bool
 	// buildOptions replaces the reading of share/BUILD-OPTIONS in a test (nil: read the file).
 	buildOptions func() BuildOptions
