@@ -7,6 +7,57 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 ---
+
+## 2026-12-06 (branch p23-impl): the branch is up to date with kingres-18 (release 0.3.0) and sits on p22-impl, and the cluster tests of clone and snapshot ran for the first time, on PostgreSQL 18 and 19
+
+Not landed. The numbers stay the placeholders of the integration plan: REST contract **0.43.0** (on top of the 0.42.0 of phase 22: 320 operations, 251 paths), migration **0095**, exclusion codes **KX017 to KX019**, `kingres_shard` **0.11**, ADR **0054**.
+
+### What was done
+
+- **The merges.** `kingres-18` at the release 0.3.0 was merged (conflicts in `CHANGELOG.md`, the guide index and this log; both sides kept), and then `p22-impl` (the order of the integration plan: phase 22 first). The second merge had 21 conflicting files: the contract (`openapi.yaml`, its changelog, `check-contract.mjs`, the generated operation table, the generated types of the console), the counts of the tests (`contract_test.go` 320, `ledger-0-11.test.ts`, `contract-0-4.test.ts`, the two label tests of the console: 92 alert kinds, 83 task kinds), the lists of task kinds of the warm-up give-way and of the task list, and the docs. Two things were not text: the problem code `topology_changed` exists in both phases (one code for both: "the servers are not the ones of the snapshot or the restore point"), and the nine kinds of phase 22 that the exclusion rules of this phase did not name are classified (`backup.restore.rollback` is in the layout set, the others act in no database; `TestP23EveryTaskKindOfTheContractIsClassified`). Eight scratch files that an earlier commit had left in the repository root (a coverage profile, drafts of the changelog and the work log, a list of problem codes) were removed. Checks after the merges on Windows: `go build ./...`, `go vet ./...`, `go test ./...` (all ok), the contract check (0.43.0, 320 operations, 251 paths), `npm run api:check`, `typecheck`, `lint`, and `vitest` (150 files; one test failed once in a full run and passed at once in the second run, 2450 tests). The step 4 of the design (the shared refactor of the import path for the restore of a table and of a database) was waiting for phase 22; it can be started now, and is not part of this entry.
+- **`kingres_shard` 0.11** was built and installed into private copies of the complete installs of both majors (`EXT_WERROR=1`, no warning), the install and the upgrade script are as the branch has them.
+- **The cluster tests of the closure, the cuts, the going back and the table snapshots (18 tests) were run for the first time**, one at a time, on those installs, with the test build of `kingresd`, ports 48200 to 48799. They found these faults, all fixed on the branch:
+  1. **The last step of a clone and of a going back ended with "server <leader> is not an active member any more"**: the input names every server, and the check of the servers of an import compares with the other active servers. `serversButThis`; `TestTheServersOfACloneAreCheckedWithoutThisServer`.
+  2. **The quiet step knew one form of the identifier of a distributed transaction** (`kingres_<node>_...`) and not the two that the extension makes (`kingres_h<group>_...`, `kingres_g<group>_...`), so a clone or a snapshot under a distributed write load failed with "a prepared transaction that is not one of the extension's". `TestTheThreeFormsOfADistributedTransactionNameAreTheExtensions`.
+  3. **The snapshot of a distributed table called `kingres.copy_table_cut(target, source)`**; the function takes `(source, target)`, so every such snapshot failed with "the target is not empty". The unit test has a fake of the function with the same signature, which is why it passed.
+  4. **The sample of the probe of the copy speed is up to 4 GiB** per instance and the plan did not measure within its budget on this machine, so every standby was refused ("no measured copy speed"). The test builds cap the sample (`KINGRES_TEST_PROBE_SAMPLE_BYTES`, set by `run-wsl-tests.sh` to 128 MiB; `TestTheTestCapOnlyLowersTheSample`).
+  5. to 10. **Faults of the tests**: the load was stopped twice (a double close), the parts-off test sent a body that the contract refuses before the setting is read and expected 202 for the reopen of a database that is not closed (404), the owner of a table was changed through the console's query operation (which cannot `SET ROLE`), the clone of a ledger database is refused by its task and not by the request, the tests needed more than the default three snapshots of a table, the copy of a table snapshot is in the schema `kingres_snapshot` under the name `t<id>_<nonce>` and only the service role reads it, and the rebalance of T22 is the global one (a balanced cluster answers 409 `nothing_to_rebalance`, so the move of a snapshot with its source was not exercised).
+
+### Results (one test per run; the table of phase 22 is in the entry below)
+
+| Test | PostgreSQL 18 | PostgreSQL 19 |
+|---|---|---|
+| `TestCloneAtomicCutUnderLoad` | pass | pass |
+| `TestSnapshotAtomicCutUnderLoad` | pass | pass |
+| `TestCloneWithAFailoverDuringTheCopy` | pass | pass |
+| `TestClosureRecordDeletedByHandIsFoundByItsStamp` | pass | pass |
+| `TestGoBackBySwap`, `TestGoBackByCopy, TestGoBackByCopyOpen` | pass | pass |
+| `TestGoBackByCopyOpenKeepsTheWritesOfTheCopyInTheKeptState` | pass | pass |
+| `TestThePartsOffRefuseAndStillAllowDeleteAndReopen` | pass | pass |
+| `TestASnapshotIsHiddenAndHoldsItsRoles` | pass | pass |
+| `TestALedgerDatabaseCannotBeClonedButCanBeSnapshotted` | pass | pass |
+| `TestOnlyAnAdministratorGivesAnExpiry` | pass | pass |
+| `TestDistributedTableSnapshotCutAndGoBack` | pass | pass |
+| `TestTableSnapshotsAndTheOperationsOnTheTable` | pass | pass |
+| `TestColumnarAndPartitionedDistributedTablesAreRefusedUntilT18` | pass (refused as designed) | pass |
+| `TestClosureHeldAtEachPointRefusesClientsAndReleases` | 4 of 5 points pass, closure:open:before fails | 4 of 5 points pass, closure:open:before fails |
+| `TestClosureCutByTheLeaderEndingAtEachPoint` | did not end (31 minutes, killed) | not run |
+| `TestCloneWithAServerKilledAtEachSecond` | 20 minutes, timeout | not run |
+
+The tests of phase 22 are in the entry of the same date below (nine of fifteen pass on each major).
+
+### Not fixed (a decision is needed)
+
+- **`TestClosureHeldAtEachPointRefusesClientsAndReleases`, the point `closure:open:before`**: a role that is not the service role could connect to the database that the closure should still hold closed (four of the five points pass on both majors). Either the source is opened before the step `Open` (then the point is misplaced) or the closure does not hold up to it.
+- **`TestClosureCutByTheLeaderEndingAtEachPoint` did not end** (31 minutes, killed) and **`TestCloneWithAServerKilledAtEachSecond` hit its 20 minutes**: both end the process of the leader or of another server repeatedly; the logs show no progress after the restart of the leader's `kingresd` (the last line is "the scheduler leads"). Not diagnosed.
+- **The watchdog and the planned restart** (see the entry of phase 22): not specific to this phase.
+
+### Owed before the phase can land in 0.4.0
+
+The two tests above and their fix; the real S3 and file-copy-on-other-file-systems cases the design lists (clone on a file system with and without reflinks); the move of a snapshot with its source (a cluster that is out of balance); the shared refactor of step 4 now that phase 22 is under the branch; the three placeholders (migration, contract, extension version) are numbered by the coordinator.
+
+---
+
 ## 2026-12-04 (branch p23-impl): the second merge of kingres-18, the exclusion rules and the warm-up lists for the other phases' kinds, the closure fault points, and the cluster tests of the closure
 
 Not landed. No final number is taken: REST contract **0.43.0**, migration **0095**, exclusion codes **KX017 to KX019**, `kingres_shard` **0.11**, ADR **0054** (the list with the reasons is in the landing note of the integration plan).

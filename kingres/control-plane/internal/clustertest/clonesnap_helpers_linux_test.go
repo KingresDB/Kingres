@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 )
 
@@ -274,3 +276,22 @@ func csServiceCountSum(t *testing.T, n *clustertest.Node, db, sql string) (count
 	}
 	return count, sum
 }
+
+// csSnapshotCountSum reads the copy of a table snapshot (the table is named t<id>_<nonce> in the schema kingres_snapshot, the nonce is not known to a test) as the service role.
+func csSnapshotCountSum(t *testing.T, n *clustertest.Node, db string, id int64) (count, sum int64) {
+	t.Helper()
+	ctx := context.Background()
+	c := n.ServicePG(db)
+	defer func() { _ = c.Close(ctx) }()
+	var name string
+	if err := c.QueryRow(ctx, `SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = 'kingres_snapshot' AND c.relkind IN ('r', 'p') AND c.relname LIKE $1`,
+		fmt.Sprintf(`t%d\_%%`, id)).Scan(&name); err != nil {
+		t.Fatalf("the table of snapshot %d is not in the schema kingres_snapshot: %v", id, err)
+	}
+	if err := c.QueryRow(ctx, `SELECT count(*), coalesce(sum(bal), 0) FROM kingres_snapshot.`+pgxIdent(name)).Scan(&count, &sum); err != nil {
+		t.Fatalf("reading the copy of snapshot %d: %v", id, err)
+	}
+	return count, sum
+}
+
+func pgxIdent(s string) string { return pgx.Identifier{s}.Sanitize() }

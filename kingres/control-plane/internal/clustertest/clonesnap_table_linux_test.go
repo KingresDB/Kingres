@@ -44,14 +44,14 @@ func TestDistributedTableSnapshotCutAndGoBack(t *testing.T) {
 	// T16: every cut holds the whole total (the copy of a snapshot is read through its own distributed table in the schema kingres_snapshot).
 	for _, id := range ids {
 		// The schema kingres_snapshot is not for the sessions of the console (permission denied): the service role reads it.
-		n, sum := csServiceCountSum(t, leader, csDB, fmt.Sprintf("SELECT count(*), coalesce(sum(bal), 0) FROM kingres_snapshot.t%d", id))
+		n, sum := csSnapshotCountSum(t, leader, csDB, id)
 		if n != csRows || sum != csRows*csBal {
 			t.Errorf("snapshot %d holds %d rows and %d, want %d and %d (a half transaction is in the cut)", id, n, sum, csRows, csRows*csBal)
 		}
 	}
 	// T17: going back to the first one, in one transaction, with the state before kept.
 	csQuery(t, leader, csDB, "UPDATE public.acc SET bal = 0 WHERE id <= 10")
-	res := csTask(t, leader, "POST", fmt.Sprintf("%s/snapshots/%d/go-back", csTblPath, ids[0]), map[string]any{"confirm": "acc", "keepBefore": true})
+	res := csTask(t, leader, "POST", fmt.Sprintf("%s/snapshots/%d/go-back", csTblPath, ids[0]), map[string]any{"confirm": "public.acc", "keepBefore": true})
 	if res["state"] != "done" {
 		t.Fatalf("go back of the table: %v", res["error"])
 	}
@@ -82,7 +82,7 @@ func TestTableSnapshotsAndTheOperationsOnTheTable(t *testing.T) {
 	}
 	csQuery(t, leader, csDB, "DROP TABLE public.acc")
 	list = items(t, leader.Expect(200, "GET", csTblPath+"/snapshots", nil))
-	if len(list) == 1 && list[0]["sourceMissing"] != true {
+	if len(list) == 1 && list[0]["state"] != "sourceMissing" {
 		t.Errorf("after a DROP TABLE the snapshot must say its source is missing: %v", list[0])
 	}
 }
