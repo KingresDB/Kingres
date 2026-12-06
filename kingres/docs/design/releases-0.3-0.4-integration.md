@@ -9,7 +9,7 @@ Sources: the designs [build-options-phase16.md](build-options-phase16.md), [benc
 ## 1. Scope
 
 - **Release 0.2.1** carries phase 18 task 1 only (ADR 0057 decision 1).
-- **Release 0.3.0** carries phases 16, 19, 20 and 21 (ADR 0057 decision 2); released 2026-12-05.
+- **Release 0.3.0** carries phases 16, 19, 20 and 21 (ADR 0057 decision 2); released 2026-12-05. **Release 0.3.1** (2026-12-07) is the patch release of the 0.3 line, made from the maintenance branches (issues 54 to 56, 60, 62 to 65 and the stored LDAP bind password; REST contract 0.42.0).
 - **Release 0.4.0** carries phases 22, then 23 and 24, then 17 last (ADR 0058).
 - **Phase 8** has no fixed release (ADR 0058 point 6); it is here only where its numbers touch the others.
 - Phases 19, 18 task 1 and 8 are built by another line of work. This plan reads their branches and never changes them; where a mismatch needs a change there, it is listed in section 5 with the design that must make it, and the integrator asks that line of work.

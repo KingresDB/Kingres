@@ -8,6 +8,15 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-07
+
+Released 2026-12-07, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.3.1-pg18` and `kingres-0.3.1-pg19`. It is the first patch release of the 0.3 line, made from the maintenance branches. It makes the stored LDAP bind password of search and bind available, adds the setting for write skew across shard groups, and fixes the faults reported as issues 54 to 56, 60 and 62 to 65; the issues 57, 58, 59 and 61 are documented here and built in 0.4.0.
+
+- **REST contract:** 0.41.0 to 0.42.0, additive only (an optional field of the setup request, corrected texts); a client built for 0.41.0 keeps working. See [api/README.md](api/README.md).
+- **System database:** no new migration. **Extensions:** no SQL script of any extension changed, so no extension has a new version (`kingres_shard` 0.10, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_timepart` 0.4, `kingres_sketch` 1.0); the library of `kingres_shard` is rebuilt (the new setting).
+- **The step from 0.3.0 is by hand,** because the preload list of every instance has a new library and the preflight of the console upgrade refuses a release that changes it; see "Upgrade" below.
+- **New library** `kingres_ldap_password` in the Debian package, the RPMs and the image; the images are also on GitHub Packages from this release.
+
 ### Documentation
 
 - **Moving a PostgreSQL database to KingresDB** ([issues 59 and 60](https://github.com/KingresDB/Kingres/issues/60); new page [docs/guide/migrate-from-postgresql.md](docs/guide/migrate-from-postgresql.md)): what differs (no superuser, the settings fixed when the control plane makes a database, the extensions installed by the operation that needs them, the locale), the order of work, what to compare before the switch, and a table of the statements that fail and what to do (`pg_restore --disable-triggers`, `CREATE EXTENSION`, `CREATE DATABASE ... OWNER`, the ledger on a database made with SQL). Adopting an existing database into the control plane is not in 0.3.x.
@@ -50,6 +59,22 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 - **Secret store: a key file that stayed empty is made again when no sealed file is beside it.** A first writer that stopped between making `store.key` and writing it left an empty key for good (every later read said unreadable after half a second). With no sealed file in the directory nothing was sealed under that key, so the next write makes the key again; beside a sealed file an empty or short key stays an error and is never replaced. Removals and renames of the store retry for a bounded time on the Windows sharing errors (the tests of the package are now reliable on Windows; production runs on Linux and is unchanged).
 - **A server whose home instance is a standby now stores its alerts** (since 0.1.0; the error log was fixed in 0.3.0). When the system database refuses a write because it is a standby (SQLSTATE 25006), the monitor, its probes, the record of an outage and the certificate renewal job keep the alerts of the server in a local file store (`alerts-local.json` in the data directory, at most 200 alerts, mode 0600) with the same rules as the table; `GET /alerts` lists them with the others (cluster-wide id as before, local ids from 2^31), they are acknowledged through any server, resolved when the condition goes, and moved into the system database in one transaction when it is writable again ([ADR 0065](docs/adr/0065-the-alerts-of-a-server-whose-system-database-is-a-standby-are-kept-in-a-local-file-store.md)). No contract change, no migration. The fault file has the test hook `monitorDiskUsedPercent`. After the independent review: an alert that was open in the table goes on in the store with its raise time and acknowledgement, the listing hides only open alerts of the table that the store replaces and keeps its page size, the drain can run twice without duplicates, the file is flushed before the rename and checked on opening, and acknowledging an alert of a standby table answers 503 with Retry-After.
 - **Settings of `kingres_shard` written in `postgresql.conf` or by `ALTER SYSTEM` were dropped at start.** The prefix `kingres_shard` was reserved before the last settings were defined, and PostgreSQL removes a value whose name is not defined when the prefix is reserved ("invalid configuration parameter name ... removing it"). Affected: `scan_fetch_size`, `count_distinct_mode`, `fault_injection`, `forward_dtx` and the schema settings (`add_node_batch_statements`, `catalog_incremental`, `enable_schema_routing`, `shipped_scope`, `max_distributed_schemas`, `schema_placement_group`, `distribute_new_schemas`). `ALTER DATABASE ... SET` and `SET` were not affected. The prefix is now reserved after every setting is defined; test `t/285_conf_settings_survive`.
+
+### Upgrade
+
+How a 0.3.0 installation moves to 0.3.1 is in [docs/guide/upgrade.md](docs/guide/upgrade.md), "From 0.3.0 to 0.3.1". In short:
+
+- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last, and wait for each server to come back. **Then restart the instances of each server, standbys of a group before its primary** (the restart of an instance on the Servers page, or send the preload list again with the restart switched on): the new library is in the preload list, and an instance takes the list up at its next restart. Back up first; there is no rollback.
+- Nothing is turned on by the upgrade. Store an LDAP bind password only when every instance of every server has restarted.
+- There is no migration and no `ALTER EXTENSION`. On Kubernetes the upgrade stays manual: change the image, delete the pods one at a time with the manager leader's last, and upgrade the operator chart (the operator image is `kingres/operator:0.3.1`).
+
+### Known issues
+
+- **`SERIALIZABLE` does not detect write skew across shard groups** (issue 54, since 0.1.0): the new setting `kingres_shard.serializable_across_groups` is `warn` by default; `refuse` makes the transaction fail. See [docs/guide/limitations.md](docs/guide/limitations.md).
+- **Follower display gap (fixed in 0.4.0).** On a server that is not the manager leader, the database display of `approximateAggregates` can show the default instead of the leader's value until it is read from the leader. It is a display only; the setting itself is applied by the leader. It exists in 0.3.0 too.
+- **On RPM targets, one intermittent failure of the extension update step of `kingres_timepart` (0.1 to 0.2) was seen once on Fedora 44 with PostgreSQL 19** during the package test, and did not repeat in two reruns (the same pattern as the transient of the 0.2.0 record, unexplained).
+- Issues 57 (trusted table owners), 58 (a table with an empty default partition cannot have a time-partitioning policy), 59 (adopting a database that was not made by KingresDB) and 61 (serving the OpenAPI file) are documented in [docs/guide/limitations.md](docs/guide/limitations.md) and [docs/guide/migrate-from-postgresql.md](docs/guide/migrate-from-postgresql.md); the code is in 0.4.0.
+- The known issues of 0.3.0 that this list does not mention stay (Kubernetes upgrades are manual, the WAL move downtime of large WALs was not measured, Warm-up profiles are provisional); see the section 0.3.0.
 
 ## [0.3.0] - 2026-12-05
 
