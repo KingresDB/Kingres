@@ -8,6 +8,20 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch p8-ext, second entry): the repairs of the independent review
+
+### What was done
+
+The review of `eb37c9fca6` found the cause of the fractured read of the first entry and more; every finding is answered in section 21.1 of the design: C1 (the window action enforced in `enforce`, carried by the report, checked on the coordinator, required by `av_set_mode`), H1 (the origin waits `av_slop` after a slow commit, recovery leaves a young decision alone, the seed bound of the origin's row), M1 to M5 and L1 to L6.  
+
+### How it was verified
+
+PostgreSQL 18 and 19: `t/370` to `t/375` (406 tests on each major) and the pg_regress of the extension (27 of 27).  The new `t/375` has a regular test for each finding; the mutants that fail it: no wait of the origin after a slow commit (H1, the reader reads a fractured state), the seed bound of the origin's row at `Wt / 2`, the window bound only with the action rollback, the young waits counted as rounds.  `t/373` loop on PostgreSQL 18: 30 runs, 30 passed, no fractured read; `dtx_window_overrun_total` of the writer node was 0 and the writer had 0 window refusals in every run.
+
+### What is still open
+
+The full TAP suite and the cluster tests on both majors, the P8-T harness with the process-pause nemesis (a stall inside the write of the commit record itself is not visible to any rule here), the tests of B12, B13, L3 and L5.
+
 ## 2026-12-06 (branch p8-ext): phase 8, the extension side: P8-1 rest, P8-2 and P8-3
 
 ### What was done
