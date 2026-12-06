@@ -137,6 +137,10 @@ extern void kingres_shard_av_settings_hash(bool record, char *out33);
 extern int64 kingres_shard_av_last_prepare_mono(void);
 extern int64 kingres_shard_av_boot_id(void);
 
+/* May this session read the evidence (design 12.1)?  And the scope in which the reader of this backend calls its own functions. */
+extern bool kingres_shard_av_session_ok(void);
+extern void kingres_shard_av_reader_scope(bool on);
+
 /* The enforce flag of the recovery launcher (recovery interval of one second while some database enforces). */
 extern void kingres_shard_av_note_enforce(void);
 extern bool kingres_shard_av_enforce_seen(bool clear);

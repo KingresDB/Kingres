@@ -836,11 +836,31 @@ kingres_internal_av_horizon(PG_FUNCTION_ARGS)
 	PG_RETURN_UINT64(U64FromFullTransactionId(FullTransactionIdFromAllowableAt(ReadNextFullTransactionId(), xid)));
 }
 
-/* kingres.internal_av_session_ok(): a superuser or a session of another node (the reader's sessions and the tasks). */
+/*
+ * May this session read the evidence?  The check is of the SESSION, not of the current role: the functions that read it are SECURITY DEFINER, and in them
+ * the current role is their owner, a superuser.  So: the session user is a superuser (the tasks of kingresd), the session was opened by another node
+ * (the helper sessions of a reader, proven by forward_auth.c), or the reader of this backend is calling (kingres_shard_av_reader_scope, set by atomic_read.c
+ * around its own SPI calls for the local group).
+ */
+static bool av_in_reader = false;
+
+void
+kingres_shard_av_reader_scope(bool on)
+{
+	av_in_reader = on;
+}
+
+bool
+kingres_shard_av_session_ok(void)
+{
+	return av_in_reader || superuser_arg(GetSessionUserId()) || kingres_shard_session_node_proven();
+}
+
+/* kingres.internal_av_session_ok() */
 PG_FUNCTION_INFO_V1(kingres_internal_av_session_ok);
 
 Datum
 kingres_internal_av_session_ok(PG_FUNCTION_ARGS)
 {
-	PG_RETURN_BOOL(superuser() || kingres_shard_session_node_proven());
+	PG_RETURN_BOOL(kingres_shard_av_session_ok());
 }

@@ -602,6 +602,123 @@ BEGIN
 END;
 $$;
 
+-- ---------------------------------------------------------------------------
+-- The report of a group and the lookup of the reader (phase 8, increment P8-2, design 4.2 and 4.3)
+-- ---------------------------------------------------------------------------
+
+-- A transaction id as a full id (src/atomic_report.c), and what the LATEST snapshot shows (the readiness at the call and the rows that committed after the
+-- snapshot of the caller).
+CREATE FUNCTION kingres.internal_xid8(p_xid xid)
+    RETURNS xid8
+    AS 'MODULE_PATHNAME', 'kingres_internal_xid8'
+    LANGUAGE C STRICT STABLE
+    SET search_path = pg_catalog, kingres, pg_temp;
+CREATE FUNCTION kingres.internal_av_latest(p_xmin xid8, p_group int)
+    RETURNS jsonb
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_latest'
+    LANGUAGE C STRICT STABLE
+    SET search_path = pg_catalog, kingres, pg_temp;
+
+-- The report of this group, read in the snapshot that the caller holds (design 4.2): the reader runs it as the first statement of a REPEATABLE READ READ ONLY
+-- transaction on the primary of a remote group, and by SPI under its candidate snapshot at its own group.  STABLE, so every query of it uses that snapshot.
+--   mono_now, boot_id    this node's clock and the instance it belongs to
+--   ready, ready_now     av_state.ready of the group under the snapshot, and with the latest snapshot at the call (both must hold, F3)
+--   ready_age_ms         how long the group has been ready, measured here, 0 when not ready or after a restart or promotion
+--   cluster_ready, settings_hash, expected_hash   the cluster state as pushed (N1) and this node's own settings
+--   young, clock_anomaly, recording               the node's own state
+--   cand_*               the member rows of this boot visible under the snapshot that are not older than the window: dtx_id, participants ("0.1.2"), age in microseconds
+--   pend_*               every prepared transaction of the extension that is invisible in the snapshot (the participants come from its name, F4 and F5) and every member
+--                        row visible with the latest snapshot and invisible in this one (the gap)
+--   inc_ids              the dtx_id of the transactions in kingres.dtx_incident
+-- Executable by every role (the session of the reader runs as the role of the user whose statement it is); it refuses everyone but a node session and a superuser.
+CREATE FUNCTION kingres.av_report(p_window_us bigint)
+    RETURNS TABLE (group_id int, mono_now bigint, boot_id bigint, ready boolean, ready_now boolean, ready_age_ms bigint, cluster_ready boolean,
+                   settings_hash text, expected_hash text, young boolean, clock_anomaly boolean, recording boolean,
+                   cand_ids text[], cand_parts text[], cand_ages bigint[], pend_ids text[], pend_parts text[], inc_ids text[])
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, kingres, pg_temp
+AS $$
+DECLARE
+    g        pg_catalog.int4 := kingres.internal_av_group();
+    snap     pg_catalog.pg_snapshot := pg_catalog.pg_current_snapshot();
+    now_us   pg_catalog.int8 := kingres.mono_us();
+    boot     pg_catalog.int8 := kingres.av_boot_id();
+    st       kingres.av_state%ROWTYPE;
+    cl       kingres.av_cluster%ROWTYPE;
+    mode_on  pg_catalog.bool := pg_catalog.current_setting('kingres_shard.atomic_visibility') OPERATOR(pg_catalog.<>) 'off';
+    v_age    pg_catalog.int8 := 0;
+    c_ids    pg_catalog.text[] := '{}';
+    c_parts  pg_catalog.text[] := '{}';
+    c_ages   pg_catalog.int8[] := '{}';
+    p_ids    pg_catalog.text[] := '{}';
+    p_parts  pg_catalog.text[] := '{}';
+    i_ids    pg_catalog.text[] := '{}';
+    latest   pg_catalog.jsonb;
+    m        pg_catalog.record;
+    ready_now pg_catalog.bool := false;
+BEGIN
+    IF NOT kingres.internal_av_session_ok() THEN
+        RAISE EXCEPTION 'permission denied for function av_report' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF g IS NULL THEN
+        RAISE EXCEPTION 'this node is not in a cluster yet, so it has no group' USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    SELECT * INTO st FROM kingres.av_state s WHERE s.group_id OPERATOR(pg_catalog.=) g;
+    SELECT * INTO cl FROM kingres.av_cluster c WHERE c.id;
+    IF COALESCE(st.ready, false) AND st.ready_boot_id OPERATOR(pg_catalog.=) boot THEN
+        v_age := GREATEST(0, (now_us OPERATOR(pg_catalog.-) st.ready_mono_us) OPERATOR(pg_catalog./) 1000);
+    END IF;
+    -- the candidates: nothing was prepared here during the window, nothing to read (design 4.2, last-prepare mark)
+    IF kingres.internal_av_last_prepare_us() OPERATOR(pg_catalog.>=) (now_us OPERATOR(pg_catalog.-) p_window_us) THEN
+        SELECT COALESCE(pg_catalog.array_agg(d.dtx_id), '{}'), COALESCE(pg_catalog.array_agg(pg_catalog.array_to_string(d.parts, '.')), '{}'),
+               COALESCE(pg_catalog.array_agg(now_us OPERATOR(pg_catalog.-) d.mono_us), '{}')
+          INTO c_ids, c_parts, c_ages
+          FROM kingres.dtx_member d
+         WHERE d.boot_id OPERATOR(pg_catalog.=) boot AND d.mono_us OPERATOR(pg_catalog.>=) (now_us OPERATOR(pg_catalog.-) p_window_us);
+    END IF;
+    -- pending, first kind: a prepared transaction of the extension that this snapshot does not see (not taken from xip: one at or above xmax is not in it, F4)
+    SELECT COALESCE(pg_catalog.array_agg(x.id), '{}'), COALESCE(pg_catalog.array_agg(x.parts), '{}')
+      INTO p_ids, p_parts
+      FROM (SELECT DISTINCT kingres.internal_gid_dtx_id(p.gid) AS id, pg_catalog.array_to_string(kingres.internal_gid_parts(p.gid), '.') AS parts
+              FROM pg_catalog.pg_prepared_xacts p
+             WHERE kingres.internal_gid_parts(p.gid) IS NOT NULL
+               AND NOT pg_catalog.pg_visible_in_snapshot(kingres.internal_xid8(p.transaction), snap)) x;
+    -- pending, second kind, and the readiness at the call: read with the latest snapshot
+    latest := kingres.internal_av_latest(pg_catalog.pg_snapshot_xmin(snap), g);
+    ready_now := (latest OPERATOR(pg_catalog.->>) 'ready_now')::pg_catalog.bool;
+    FOR m IN SELECT e OPERATOR(pg_catalog.->>) 'id' AS id, e OPERATOR(pg_catalog.->>) 'parts' AS parts, (e OPERATOR(pg_catalog.->>) 'xid')::pg_catalog.xid8 AS xid
+               FROM pg_catalog.jsonb_array_elements(latest OPERATOR(pg_catalog.->) 'members') e
+    LOOP
+        IF NOT pg_catalog.pg_visible_in_snapshot(m.xid, snap) AND NOT (m.id OPERATOR(pg_catalog.=) ANY (p_ids)) THEN
+            p_ids := p_ids OPERATOR(pg_catalog.||) m.id;
+            p_parts := p_parts OPERATOR(pg_catalog.||) m.parts;
+        END IF;
+    END LOOP;
+    SELECT COALESCE(pg_catalog.array_agg(x.id), '{}') INTO i_ids
+      FROM (SELECT DISTINCT kingres.internal_gid_dtx_id(i.gid) AS id FROM kingres.dtx_incident i ORDER BY 1 LIMIT 1000) x WHERE x.id IS NOT NULL;
+    RETURN QUERY SELECT g, now_us, boot, COALESCE(st.ready, false), ready_now, v_age, COALESCE(cl.ready, false),
+        kingres.internal_av_settings_hash(mode_on, kingres.internal_av_setting('kingres_shard.dtx_window'), kingres.internal_av_setting('kingres_shard.av_slop'),
+                                          kingres.internal_av_setting('kingres_shard.dtx_member_retention'), pg_catalog.current_setting('kingres_shard.dtx_window_action')),
+        COALESCE(cl.settings_hash, '')::pg_catalog.text, kingres.internal_av_young(), kingres.internal_av_clock_anomaly(), mode_on,
+        c_ids, c_parts, c_ages, p_ids, p_parts, i_ids;
+END;
+$$;
+
+-- Which of these dtx_ids are visible in the member table under the caller's snapshot (design 4.3, step 3: the unresolved lookups).  Executable by every role;
+-- refuses everyone but a node session and a superuser.
+CREATE FUNCTION kingres.av_lookup(p_ids text[])
+    RETURNS text[]
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, kingres, pg_temp
+AS $$
+BEGIN
+    IF NOT kingres.internal_av_session_ok() THEN
+        RAISE EXCEPTION 'permission denied for function av_lookup' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN (SELECT COALESCE(pg_catalog.array_agg(d.dtx_id), '{}') FROM kingres.dtx_member d WHERE d.dtx_id OPERATOR(pg_catalog.=) ANY (p_ids));
+END;
+$$;
+
 -- Nobody but superusers (and the service role of kingresd, a superuser) calls any of these (design 12.1).
 REVOKE ALL ON FUNCTION kingres.mono_us(), kingres.av_boot_id(), kingres.av_uptime_us(),
     kingres.internal_av_settings_hash(boolean, bigint, bigint, bigint, text), kingres.internal_av_setting(text), kingres.internal_av_group(),
@@ -609,7 +726,7 @@ REVOKE ALL ON FUNCTION kingres.mono_us(), kingres.av_boot_id(), kingres.av_uptim
     kingres.av_set_window_action(text), kingres.av_set_kill(boolean), kingres.av_set_ready(boolean, text), kingres.av_reset_ready(),
     kingres.av_push_cluster(boolean, text, bigint, text), kingres.internal_av_counter(int), kingres.internal_av_young(), kingres.internal_av_clock_anomaly(),
     kingres.internal_av_last_overrun_age_ms(), kingres.internal_av_last_prepare_us(), kingres.internal_av_horizon(), kingres.internal_gid_parts(text),
-    kingres.internal_gid_dtx_id(text), kingres.internal_av_session_ok(), kingres.internal_av_confirm(text[]), kingres.internal_av_cap_mark(), kingres.internal_av_gc()
+    kingres.internal_gid_dtx_id(text), kingres.internal_av_session_ok(), kingres.internal_av_confirm(text[]), kingres.internal_av_cap_mark(), kingres.internal_av_gc(), kingres.internal_xid8(xid), kingres.internal_av_latest(xid8, int)
     FROM PUBLIC;
 
 -- An update of the extension is a gap (seams document 4, rule 9): the group of this node is not ready until kingresd has restored it.  A downgrade script

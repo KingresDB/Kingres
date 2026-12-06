@@ -8,6 +8,8 @@
 MODULE_big = kingres_shard
 OBJS = \
 	$(WIN32RES) \
+	src/atomic_read.o \
+	src/atomic_report.o \
 	src/atomic_vis.o \
 	src/batch_sender.o \
 	src/bucket_move.o \

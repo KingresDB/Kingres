@@ -67,6 +67,7 @@
 #include "row_router.h"
 #include "schema_ddl.h"
 #include "utility.h"
+#include "atomic_read.h"
 #include "atomic_vis.h"
 
 PG_MODULE_MAGIC_EXT(
@@ -529,6 +530,8 @@ _PG_init(void)
 	kingres_shard_ctl_init();
 	kingres_shard_recovery_init();
 	kingres_shard_fanout_init();
+	/* the reader of atomic visibility: installed after the hooks that start the statements it covers, so it runs first */
+	kingres_shard_av_read_init();
 	kingres_shard_dist_scan_init();
 	kingres_shard_fragment_scan_init();
 	kingres_shard_count_distinct_init();

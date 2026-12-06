@@ -17,7 +17,14 @@
 
 #include "postgres.h"
 
+#include "nodes/bitmapset.h"
+#include "nodes/params.h"
+#include "nodes/plannodes.h"
+
 extern void kingres_shard_dist_scan_init(void);
+
+/* atomic visibility (atomic_read.c): the groups a distributed scan reads when it starts with these parameters; false when they cannot be told */
+extern bool kingres_shard_distscan_groups(CustomScan *cs, ParamListInfo params, Bitmapset **groups);
 
 /*
  * While active, the standard planner replaces the paths of every distributed

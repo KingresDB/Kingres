@@ -1012,6 +1012,17 @@ KsConn *
 kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 						char **errmsg_out)
 {
+	return kingres_shard_get_conn_role(host, port, missing_ok, errmsg_out, KS_CONN_TRANSACTION);
+}
+
+/*
+ * The same for a session of a role (atomic visibility, design 4.4): the transaction's own sessions, or the read helper of a covered statement, a
+ * session of its own to the same node whose transaction is REPEATABLE READ READ ONLY and holds the snapshot that the reader validated.
+ */
+KsConn *
+kingres_shard_get_conn_role(const char *host, int port, bool missing_ok,
+							char **errmsg_out, int role)
+{
 	KsConn		key;
 	KsConn	   *kc;
 	bool		found;
@@ -1033,6 +1044,7 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 	memset(&key, 0, sizeof(key));
 	strlcpy(key.host, host, sizeof(key.host));
 	key.port = port;
+	key.role = role;
 	strlcpy(key.user, user, sizeof(key.user));
 
 	kc = hash_search(conn_hash, &key, HASH_ENTER, &found);
@@ -1462,6 +1474,17 @@ void
 kingres_shard_begin_xact(KsConn *kc)
 {
 	int			curlevel = GetCurrentTransactionNestLevel();
+
+	/*
+	 * The runtime guard of atomic visibility (design 4.4, M5): while a covered statement runs on its validated helper sessions, a read through any
+	 * other session would read a state that was not validated.  The senders of a read ask kingres_shard_get_conn_for_read, so this is a bug when it
+	 * fires: the statement fails and says so.  The calls of the control plane (control_depth > 0) are not reads of the statement.
+	 */
+	if (kc->role != KS_CONN_HELPER && control_depth == 0 && kingres_shard_av_ctx_active())
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_AV_EVIDENCE_MISSING),
+				 errmsg("a covered statement read through a session that is not its validated helper session (node %s)", conn_label(kc)),
+				 errhint("This is a bug of atomic visibility: set kingres_shard.atomic_visibility_kill and report it.")));
 
 	kingres_shard_conn_quiesce(kc);
 
@@ -3931,4 +3954,158 @@ kingres_internal_scrub_conn_error(PG_FUNCTION_ARGS)
 	char	   *msg = text_to_cstring(PG_GETARG_TEXT_PP(0));
 
 	PG_RETURN_TEXT_P(cstring_to_text(kingres_shard_scrub_conn_error(msg)));
+}
+
+/* ------------------------------------------------------------------------
+ * Atomic visibility: the read helper sessions (phase 8, design 4.3 and 4.4)
+ * ---------------------------------------------------------------------- */
+
+/*
+ * Send, without waiting, the start of the helper transaction of a covered statement: BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY, the fixed
+ * settings, the identity of the distributed transaction and the claim of the term (as kingres_shard_begin_xact does for a session of the
+ * transaction), and then first_statement.  The snapshot of the helper is taken by that first statement and kept until the transaction ends, so
+ * first_statement must be the report.  The answer is read with kingres_shard_helper_collect.
+ */
+void
+kingres_shard_helper_send_begin(KsConn *kc, const char *first_statement)
+{
+	StringInfoData sql;
+
+	Assert(kc->role == KS_CONN_HELPER);
+	kingres_shard_conn_quiesce(kc);
+	if (kc->have_error || kc->conn == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("connection to node %s is in an unknown state", conn_label(kc)),
+				 errhint("Roll back the transaction and try again.")));
+	if (kc->xact_depth > 0)
+		kingres_shard_helper_end(kc);
+	initStringInfo(&sql);
+	appendStringInfo(&sql, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; %s", KS_FIXED_SETTINGS_SQL);
+	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
+	append_timezone_setting(&sql);
+	append_dtx_label(&sql);
+	kingres_shard_append_term_claim(&sql);
+	appendStringInfo(&sql, "; %s", first_statement);
+	kc->in_query = true;
+	if (!PQsendQuery(kc->conn, sql.data))
+	{
+		kc->have_error = true;
+		kc->in_query = false;
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("could not send a command to node %s", conn_label(kc)),
+				 errdetail_internal("%s", kingres_shard_conn_error_text(kc->conn))));
+	}
+	/* the transaction exists from here on, whatever the answer is: it is ended by kingres_shard_helper_end or by the abort */
+	kc->xact_depth = 1;
+	kc->nstatements = 1;
+	remember_timezone(kc);
+	pfree(sql.data);
+}
+
+/* Send one more statement on a helper session whose transaction is open. */
+void
+kingres_shard_helper_send(KsConn *kc, const char *sql)
+{
+	kingres_shard_conn_quiesce(kc);
+	kc->in_query = true;
+	if (!PQsendQuery(kc->conn, sql))
+	{
+		kc->have_error = true;
+		kc->in_query = false;
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("could not send a command to node %s", conn_label(kc)),
+				 errdetail_internal("%s", kingres_shard_conn_error_text(kc->conn))));
+	}
+	kc->nstatements++;
+}
+
+/* The answer of what kingres_shard_helper_send_begin or _send sent: the last result (the caller clears it), NULL when the session broke. */
+PGresult *
+kingres_shard_helper_collect(KsConn *kc)
+{
+	PGresult   *res = libpqsrv_get_result_last(kc->conn, PG_WAIT_EXTENSION);
+
+	kc->in_query = false;
+	if (res == NULL)
+		kc->have_error = true;
+	return res;
+}
+
+/* The helper transaction of a statement ends (it only read): COMMIT, or the session is closed when that cannot be done. */
+void
+kingres_shard_helper_end(KsConn *kc)
+{
+	if (kc->xact_depth <= 0)
+		return;
+	if (kc->conn == NULL || kc->have_error || PQstatus(kc->conn) != CONNECTION_OK)
+		discard_connection(kc);
+	else
+	{
+		PGresult   *res;
+
+		kingres_shard_conn_quiesce_quiet(kc);
+		res = kingres_shard_bounded_exec(kc->conn, "COMMIT TRANSACTION", false);
+		if (res == NULL || PQresultStatus(res) != PGRES_COMMAND_OK)
+			discard_connection(kc);
+		PQclear(res);
+	}
+	reset_xact_state(kc);
+}
+
+void
+kingres_shard_helper_end_all(void)
+{
+	HASH_SEQ_STATUS scan;
+	KsConn	   *kc;
+
+	if (conn_hash == NULL)
+		return;
+	hash_seq_init(&scan, conn_hash);
+	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+		if (kc->role == KS_CONN_HELPER)
+			kingres_shard_helper_end(kc);
+}
+
+/* Has any session of this transaction written (a remote session that ran a writing statement)?  A covered statement needs none (design 3.4, 2). */
+bool
+kingres_shard_conn_any_wrote(void)
+{
+	HASH_SEQ_STATUS scan;
+	KsConn	   *kc;
+
+	if (conn_hash == NULL)
+		return false;
+	hash_seq_init(&scan, conn_hash);
+	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+		if (kc->role != KS_CONN_HELPER && kc->xact_depth > 0 && kc->wrote)
+		{
+			hash_seq_term(&scan);
+			return true;
+		}
+	return false;
+}
+
+/*
+ * The connection a READ of a covered statement uses (the two senders: the fragments of the distributed scan and the remote statement): the helper session
+ * of the node while a covered statement runs under atomic visibility, else the session of the transaction.  A covered statement that finds no helper for a
+ * node (its primary changed since the round) fails: it cannot read the node in the validated state.
+ */
+KsConn *
+kingres_shard_get_conn_for_read(const char *host, int port)
+{
+	KsConn	   *kc;
+
+	if (!kingres_shard_av_ctx_active())
+		return kingres_shard_get_conn(host, port, false, NULL);
+	kc = kingres_shard_get_conn_role(host, port, false, NULL, KS_CONN_HELPER);
+	if (kc->xact_depth <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_AV_EVIDENCE_MISSING),
+				 errmsg("atomic visibility has no validated snapshot of node %s", conn_label(kc)),
+				 errhint("The primary of a group changed while the statement started; repeat the statement.")));
+	return kc;
 }

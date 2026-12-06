@@ -2,6 +2,8 @@
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 
 kingres_shard_sources = files(
+  'src/atomic_read.c',
+  'src/atomic_report.c',
   'src/atomic_vis.c',
   'src/batch_sender.c',
   'src/bucket_move.c',
@@ -402,6 +404,8 @@ tests += {
       't/366_routing_types.pl',
       't/370_av_interface.pl',
       't/371_av_record.pl',
+      't/372_av_reader.pl',
+      't/374_av_sender_registry.pl',
     ],
   },
 }

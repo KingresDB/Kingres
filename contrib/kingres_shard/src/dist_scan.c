@@ -77,6 +77,7 @@
 
 #include "catalog.h"
 #include "dist_scan.h"
+#include "atomic_read.h"
 #include "fragment_scan.h"
 #include "kingres_shard.h"
 #include "planner.h"
@@ -1024,6 +1025,7 @@ ds_explain_scan(CustomScanState *node, List *ancestors, ExplainState *es)
 	int			nall = 0;
 	bool		pruned = false;
 
+	kingres_shard_av_explain(es);
 	if (dt != NULL)
 		remote = remote_groups_of(dt, cat, s->prune_terms,
 								  node->ss.ps.state->es_param_list_info, &nall, &pruned);
@@ -1062,4 +1064,37 @@ ds_explain_scan(CustomScanState *node, List *ancestors, ExplainState *es)
 		if (!under_fragment)
 			ExplainPropertyText("Repartition", psprintf("not used: %s", s->repart_reason), es);
 	}
+}
+
+/*
+ * Atomic visibility (phase 8, design 3.4): the groups that this distributed scan reads when it starts with these parameters, as the scan itself chooses
+ * them (the groups that own a bucket and that the restrictions allow, and this node's own group when it is one of them).  *groups gets them added.  false
+ * when the scan cannot be read (the table is no longer distributed): the statement is then not covered and the scan reports its own error when it starts.
+ */
+bool
+kingres_shard_distscan_groups(CustomScan *cs, ParamListInfo params, Bitmapset **groups)
+{
+	List	   *p = cs->custom_private;
+	const KsCatalog *cat = kingres_shard_catalog();
+	const KsDistTable *dt = kingres_shard_lookup_scan_table(cat, (Oid) intVal(list_nth(p, DS_PRIV_RELID)));
+	KsFragPrune item;
+	List	   *prune = NIL;
+	List	   *frags;
+	ListCell   *lc;
+	bool		local = false;
+
+	if (dt == NULL || !cat->present)
+		return false;
+	if (list_nth(p, DS_PRIV_PRUNE) != NIL)
+	{
+		item.relid = dt->relid;
+		item.terms = (List *) list_nth(p, DS_PRIV_PRUNE);
+		prune = list_make1(&item);
+	}
+	frags = kingres_shard_frag_choose(dt->coloc, cat, prune, params, &local, NULL, NULL);
+	foreach(lc, frags)
+		*groups = bms_add_member(*groups, ((KsFrag *) lfirst(lc))->group_id);
+	if (local && cat->local_group_id >= 0)
+		*groups = bms_add_member(*groups, cat->local_group_id);
+	return true;
 }
