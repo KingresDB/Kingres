@@ -6153,6 +6153,10 @@ export interface components {
              */
             defaultReplicaCount?: number;
             defaultDurability?: components["schemas"]["Durability"];
+            /**
+             * @description Added in 0.42.0 (release 0.3.1). Network access rules that are stored as part of revision 1, after the default rules (password logins from the local machine), so that the first clients can connect without a step in the console. Absent or empty: only the default rules. They are narrow because they are written before an administrator can look at them: `type` must be `hostssl` (a TLS connection), `method` `scram-sha-256` or `cert`, `address` a network in CIDR notation of at least /8 (IPv4) or /32 (IPv6), never `all`, and no `options`; any other rule is 400 `validation_failed` on `/networkRules/N/...`. Anything else is set with `replaceNetworkAccess` after the setup. A server that joins the cluster receives the rules from the cluster; `joinCluster` has no such member.
+             */
+            networkRules?: components["schemas"]["NetworkAccessRule"][];
         };
         /**
          * @description Settings for joining this server to an existing cluster. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the

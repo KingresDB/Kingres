@@ -452,6 +452,9 @@ spec:
     - localhost
     - "*.kingres-hl.db.svc"
     - "kingres-hl.db.svc"
+    - rel-client
+    - rel-client.db
+    - rel-client.db.svc
     - rel-console
     - rel-console.db
     - rel-console.db.svc
