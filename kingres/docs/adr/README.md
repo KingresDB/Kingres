@@ -72,6 +72,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0064](0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) | A SERIALIZABLE transaction that works on several shard groups warns, or is refused  | Accepted | 2026-12-05 | - |
 | [0065](0065-the-alerts-of-a-server-whose-system-database-is-a-standby-are-kept-in-a-local-file-store.md) | The alerts of a server whose system database is a standby are kept in a local file store | Accepted | 2026-12-05 | - |
 | [0072](0072-the-lease-watchdog-is-started-with-the-primary-that-a-restart-brings-back.md) | The lease watchdog is started with the primary that a restart brings back | Accepted | 2026-12-06 | - |
+| [0073](0073-stale-lock-files-are-removed-only-when-proved-stale-and-the-image-clears-its-sockets.md) | Stale lock files are removed only when proved stale, and the image clears its sockets | Accepted | 2026-12-06 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR NNNN: Stale lock files are removed only when proved stale, and the image clears its sockets
+# ADR 0073: Stale lock files are removed only when proved stale, and the image clears its sockets
 
-- Status: Proposed (the number is given at the merge); revised 2026-12-06 after the independent safety review (no proof by time, a shared memory veto, inode comparison, a probe that needs two connection failures); revised again after the second safety review (a test across namespaces on the socket, a data directory that is not visible vetoes, the entry point fails closed, the probe clock)
+- Status: Accepted for 0.3.1; revised 2026-12-06 after the independent safety review (no proof by time, a shared memory veto, inode comparison, a probe that needs two connection failures); revised again after the second safety review (a test across namespaces on the socket, a data directory that is not visible vetoes, the entry point fails closed, the probe clock)
 - Date: 2026-12-06
 - Source: [issue 65](https://github.com/KingresDB/Kingres/issues/65); `control-plane/internal/instance/stalelock.go`; the work log of 2026-12-06
 
