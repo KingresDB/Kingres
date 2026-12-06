@@ -9,7 +9,7 @@ This is the step-by-step guide for people who run Kubernetes and have not used K
 | Part | What it answers |
 |---|---|
 | [1. What runs where](#1-what-runs-where) | The pieces, their names and their ports |
-| [2. Before you start](#2-before-you-start) | Versions, storage, memory, the images (one is not on Docker Hub), the source tree, the two ways to install |
+| [2. Before you start](#2-before-you-start) | Versions, storage, memory, the images, the source tree, the two ways to install |
 | [3. Quick start on kind](#3-quick-start-on-kind) | A three-server cluster on your laptop in about ten commands |
 | [4. Install on a real cluster](#4-install-on-a-real-cluster) | The operator path, the chart path, TLS, the CA key |
 | [5. Sign in and connect](#5-sign-in-and-connect) | Console, `kingres-cli`, applications |
@@ -92,14 +92,23 @@ flowchart LR
 
 ### 2.3 The images
 
-| Image | Where it comes from in 0.3.0 |
+| Image | Where it comes from |
 |---|---|
-| `kingres/kingres:0.3.0-pg18`, `kingres/kingres:0.3.0-pg19` | Docker Hub (also `latest-pg18`, `latest-pg19`; use the pinned tag: the chart refuses `latest` unless you set `image.allowMutableTag`) |
-| `kingres/operator:0.3.0` | **Not on Docker Hub.** It is not published in 0.3.0 (Docker Hub answers "not found" for `kingres/operator`). Both charts default to it, so **you build it once and make it pullable by your nodes**, below |
+| `kingres/kingres:<version>-pg18`, `kingres/kingres:<version>-pg19` | Docker Hub (also `latest-pg18`, `latest-pg19`; use the pinned tag: the chart refuses `latest` unless you set `image.allowMutableTag`) |
+| `kingres/operator:<version>` | Docker Hub: **0.3.0** (published afterwards, from the tag `kingres-0.3.0-pg18`) and **every release from 0.3.1**. The same image serves PostgreSQL 18 and 19 |
 
-The operator image is needed by the operator Deployment (operator path) and by the formation Job (chart path), so you need it either way.
+The operator image is needed by the operator Deployment (operator path) and by the formation Job (chart path), so you need it either way. **Pull it** (the nodes do that by themselves from the default `image.repository` / `formation.image.repository`, which is `kingres/operator`; on kind or an air-gapped cluster pull it on your machine first and load it, below):
 
-**Build the operator image** from the source tree of the tag (it is a static binary in an empty image, about the size of the binary). It needs the Go version that the release pins (`GO_VERSION` in `kingres/packaging/build/versions.env`, 1.27.4 for 0.3.0; `kingres/packaging/build/toolchain.sh` installs it), `git` and `docker`:
+```sh
+docker pull kingres/operator:0.3.0          # [not yet run]
+```
+
+Make it available to your nodes when they cannot pull from Docker Hub:
+
+- on **kind**: `kind load docker-image kingres/operator:0.3.0 --name kingres` (section 3);
+- on a **real cluster**: push it to your own registry (`docker tag kingres/operator:0.3.0 registry.example.com/kingres/operator:0.3.0 && docker push ...`) and point the charts at it: `--set image.repository=registry.example.com/kingres/operator` (operator chart) or `--set formation.image.repository=registry.example.com/kingres/operator` (cluster chart), plus `imagePullSecrets` if the registry needs them.
+
+**Or build it yourself** from the source tree of the tag (a static binary in an empty image, about the size of the binary), for example to be sure of what is in it, or to run a tree that is not released. It needs the Go version that the release pins (`GO_VERSION` in `kingres/packaging/build/versions.env`, 1.27.4 for 0.3.0; `kingres/packaging/build/toolchain.sh` installs it), `git` and `docker`:
 
 ```sh
 git clone --branch kingres-0.3.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git   # [not yet run]
@@ -109,12 +118,7 @@ bash kingres/operator/scripts/build-image.sh --arch amd64      # [not yet run] b
 docker tag kingres/operator:0.3.0-amd64 kingres/operator:0.3.0
 ```
 
-`--print-tags` prints `kingres/operator:0.3.0-amd64`, `-arm64` and the multi-architecture name (checked). The script is `bash`, not `sh`, and refuses a Go that is not the pinned one. The image is the same for PostgreSQL 18 and 19.
-
-Then make it available to your nodes:
-
-- on **kind**: `kind load docker-image kingres/operator:0.3.0 --name kingres` (section 3);
-- on a **real cluster**: push it to your own registry (`docker tag kingres/operator:0.3.0 registry.example.com/kingres/operator:0.3.0 && docker push ...`) and point the charts at it: `--set image.repository=registry.example.com/kingres/operator` (operator chart) or `--set formation.image.repository=registry.example.com/kingres/operator` (cluster chart), plus `imagePullSecrets` if the registry needs them.
+`--print-tags` prints `kingres/operator:0.3.0-amd64`, `-arm64` and the multi-architecture name (checked). The script is `bash`, not `sh`, and refuses a Go that is not the pinned one. Before 0.3.0 was published to Docker Hub, building it was the only way; a cluster that still does so works the same.
 
 ### 2.4 The charts are in the source tree, not in a repository
 
@@ -148,9 +152,9 @@ Use the **operator path** unless you must have no controller in the cluster (the
 A three-server cluster of PostgreSQL 18 with the operator, on kind. It needs about 8 GiB of free memory for the nodes and the pods, and Docker. The kind node image is pinned in [../../deploy/test/chart/TOOLS.md](../../deploy/test/chart/TOOLS.md).
 
 ```sh
-# 0. The source tree and the operator image (section 2.3)
+# 0. The source tree (the charts are in it) and the operator image (section 2.3)
 git clone --branch kingres-0.3.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git && cd Kingres      # [not yet run]
-bash kingres/operator/scripts/build-image.sh --arch amd64 && docker tag kingres/operator:0.3.0-amd64 kingres/operator:0.3.0   # [not yet run]
+docker pull kingres/operator:0.3.0                                  # [not yet run]; or build it: section 2.3
 
 # 1. A kind cluster: one control plane and three workers (Kubernetes 1.37.0)
 cat > kind.yaml <<'EOF'
@@ -237,7 +241,7 @@ The chart installs the CRD `kingresclusters.db.kingresdb.com` (as a template, `c
 
 **What the operator's rights really allow.** An operator that may write StatefulSets, delete pods and read `pods/log` can run any pod in its namespace and read any Secret of that namespace back. The namespace is its trust boundary: one namespace per cluster, and treat a person who can create a `KingresCluster` there as a person who can run pods there.
 
-**2. Make the Secrets you care about.** The operator makes any that are missing, with random values, but **the operator deletes the first-administrator Secret it made as soon as the formation is complete**, so its password is lost to you unless you read it in the minute the formation takes. Make it yourself:
+**2. Make the Secrets you care about.** The operator makes any that are missing, with random values. **Up to 0.3.0 the operator deleted the first-administrator Secret it made as soon as the formation was complete**, so its password was lost to you unless you read it in the minute the formation took; **from 0.3.1 it keeps that Secret** (see 5.2: read it, change the password, delete the Secret yourself). Either way, making it yourself is the clean way, because you then choose and know the password:
 
 ```sh
 kubectl -n db create secret generic prod-admin-bootstrap \
@@ -290,7 +294,7 @@ kubectl -n db create secret generic prod-formation --from-literal=key="$(openssl
 
 `auth.generate: true` makes the Secrets for you, for a trial only: it fails on `helm template` and on a dry run, and the generated values sit in Helm's release Secret.
 
-**2. A certificate for the REST port.** The chart never serves plain HTTP. Either use cert-manager (`tls.certManager.enabled: true` with `issuerRef`; the Secret must carry `ca.crt`) or make a Secret yourself of type `kubernetes.io/tls` that also holds `ca.crt`. The names it must cover (release `kdb`, namespace `db`): `localhost`, `*.kingres-hl.db.svc`, `kingres-hl.db.svc`, `kdb-console`, `kdb-console.db`, `kdb-console.db.svc`, and `kdb-client.db.svc` if your applications verify the PostgreSQL port by that name ([5.3](#53-applications)). A throw-away CA and certificate with openssl (checked):
+**2. A certificate for the REST port.** The chart never serves plain HTTP. Either use cert-manager (`tls.certManager.enabled: true` with `issuerRef`; the Secret must carry `ca.crt`) or make a Secret yourself of type `kubernetes.io/tls` that also holds `ca.crt`. The names it must cover (release `kdb`, namespace `db`): `localhost`, `*.kingres-hl.db.svc`, `kingres-hl.db.svc`, `kdb-console`, `kdb-console.db`, `kdb-console.db.svc`, and the names of the client Service, `kdb-client`, `kdb-client.db` and `kdb-client.db.svc`, if your applications verify the PostgreSQL port by that name ([5.3](#53-applications)); the certificates that cert-manager or the operator make carry the three `-client` names from 0.3.1 (before that, only what you added with `tls.extraDnsNames`). A throw-away CA and certificate with openssl (checked):
 
 ```sh
 NS=db; REL=kdb
@@ -299,7 +303,7 @@ openssl req -x509 -new -key ca.key -sha256 -days 3650 -subj "/CN=kingres-$REL-ca
 openssl ecparam -name prime256v1 -genkey -noout -out tls.key
 openssl req -new -key tls.key -subj "/CN=kingres-$REL" -out tls.csr
 cat > san.cnf <<EOF
-subjectAltName=DNS:localhost,DNS:*.kingres-hl.$NS.svc,DNS:kingres-hl.$NS.svc,DNS:$REL-console,DNS:$REL-console.$NS,DNS:$REL-console.$NS.svc,DNS:$REL-client.$NS.svc
+subjectAltName=DNS:localhost,DNS:*.kingres-hl.$NS.svc,DNS:kingres-hl.$NS.svc,DNS:$REL-console,DNS:$REL-console.$NS,DNS:$REL-console.$NS.svc,DNS:$REL-client,DNS:$REL-client.$NS,DNS:$REL-client.$NS.svc
 extendedKeyUsage=serverAuth
 EOF
 openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -sha256 -extfile san.cnf -out tls.crt
@@ -396,6 +400,8 @@ kubectl -n db get secret prod-rest-tls -o jsonpath='{.data.ca\.crt}' | base64 -d
 
 Sign in as the user of `<prefix>-admin-bootstrap` (`root_admin` unless you changed `auth.adminUsername`) with its password: `kubectl -n db get secret prod-admin-bootstrap -o jsonpath='{.data.admin-password}' | base64 -d`. Then **change the password in the console** (Security, Roles) and delete the Secret: it is read only during the formation. The first administrator is a normal `kingres_admin`.
 
+**Does the Secret still exist?** If you made `<prefix>-admin-bootstrap` yourself, it is yours and the operator never changes or deletes it. If the operator made it (you did not), then **from 0.3.1 it is kept** and the condition `Formed` says where it is (`kubectl -n db get kingresclusters.db.kingresdb.com prod -o jsonpath='{.status.conditions[?(@.type=="Formed")].message}'`), so you cannot lose the password by not reading it in time. **In 0.3.0 the operator deleted that Secret when the formation completed**, and the generated password was lost. On such a cluster the account `k8s_operator` is the way in (it is a `kingres_admin` and its password is in `<prefix>-operator`; **[not yet run]**): sign in as it, set a new password for `root_admin` or make another administrator, and then stop using `k8s_operator` by hand. Or make the Secret yourself before the first formation. Kept does not mean safe: a Secret is only base64 and anyone who may read Secrets of the namespace can sign in as an administrator, so change the password and delete the Secret once you have signed in. The same holds for `<prefix>-operator` (the account `k8s_operator`, also a `kingres_admin`).
+
 You never need the **setup token** on Kubernetes: the chart and the operator derive it from the formation key and use it themselves (`hex(SHA-256("kingres-setup-token/1" 0x00 key 0x00 server-id))`), and the init container writes it only while a server is empty. The setup calls are refused by `kingresd` once the server is part of a cluster.
 
 The account **`k8s_operator`** (password in `<prefix>-operator`) is a `kingres_admin` too, and every call it makes is audited under that name. Anyone who can read that Secret can sign in as an administrator: protect Secret access with Kubernetes RBAC. If you lose the password of `root_admin`, another administrator, or `k8s_operator`, can set a new one on the Security page **[not yet run]**.
@@ -424,8 +430,11 @@ For a script: `KINGRES_URL`, `KINGRES_CA_FILE` and `KINGRES_TOKEN` (or `--token-
 
 - **Where:** the Service `<name>-client`, port 5432 (`kdb-client.db.svc.cluster.local` from inside the cluster). It lists the **ready** pods. A connection lands on any server's own primary instance, and the sharding extension routes the statement to the groups that hold the rows, so every server accepts every statement. A connection to a primary that fails over is closed, as with any failover: reconnect.
 - **Allow the pods in the NetworkPolicy.** Only the peers you list in `networkPolicy.clientSelectors` (chart) or `spec.networkPolicy.clientSelectors` (resource) can reach 5432. A selector with only a `podSelector` selects pods of the cluster's own namespace; add a `namespaceSelector` for another namespace. Another sign of this problem is a connection that hangs and never gets a refusal.
-- **Allow the addresses in the network access rules.** The default rules of a new cluster admit **password logins from loopback only**. `initial.networkRules` is not supported yet. So after the formation, add a rule for the pod network in the console (Security, Network access: a `host` rule, databases `all`, users `all`, the address of your pods or application namespace, method `scram-sha-256`), or with `kingres-cli api call replaceNetworkAccess`.- **Users.** Create roles and databases in the console or with `kingres-cli role create ...` and `kingres-cli database create ...`; see [operator-guide.md](operator-guide.md) sections 2 and 3 for what a role needs. Do not use `root_admin` for applications.
-- **TLS to PostgreSQL.** The PostgreSQL port uses the same certificate files as the REST port (read from the managed settings in the code, not tried on a cluster). The certificate has no name for the `-client` Service unless you add it: set `tls.extraDnsNames: ["kdb-client.db.svc"]` (and `kdb-client.db.svc.cluster.local` if you use it) before you use `sslmode=verify-full`, or use `sslmode=verify-full` with `sslrootcert=ca.crt` against a server name that is in the certificate, such as `kdb-0.kingres-hl.db.svc`. `sslmode=verify-ca` needs no name.
+- **Allow the addresses in the network access rules.** This is the **second gate**, independent of the NetworkPolicy: a client that the NetworkPolicy lets through is still refused (`no pg_hba.conf entry`) unless a rule admits its address. The default rules of a new cluster admit **password logins from loopback only**. There are two ways to add the pod network:
+  - **At the creation (from 0.3.1):** `spec.initial.networkRules` (resource) or `initial.networkRules` (chart): a list of `{source: <network>, description: <text>}`. Each entry becomes the rule `hostssl, all databases, all users, <network>, scram-sha-256` after the default rules: a **TLS** connection with a password from that network. The network must be of at least /8 (IPv4) or /32 (IPv6) and must be the network of the clients as the server sees them (the pod network of the application namespace; with `clientEntryPoint` off, the pod address of the client). Nothing is opened unless you list it. They are applied once, when the cluster is made (the setup request of the first server); a cluster that is already formed, including every cluster of 0.3.0, keeps its rules, and a later change of the list is refused. Example: `initial: {networkRules: [{source: 10.244.0.0/16, description: pods of the apps namespace}]}`. Use the narrowest network that holds your application pods; the NetworkPolicy still decides which pods may reach the port at all.
+  - **Afterwards, in the console** (Security, Network access: a `host` or `hostssl` rule, databases `all`, users `all`, the address, method `scram-sha-256`), or with `kingres-cli api call replaceNetworkAccess`. This is the only way on 0.3.0, where `initial.networkRules` is refused.
+- **Users.** Create roles and databases in the console or with `kingres-cli role create ...` and `kingres-cli database create ...`; see [operator-guide.md](operator-guide.md) sections 2 and 3 for what a role needs. Do not use `root_admin` for applications.
+- **TLS to PostgreSQL.** The PostgreSQL port uses the same certificate files as the REST port (read from the managed settings in the code, not tried on a cluster). **From 0.3.1** the certificate that the operator or cert-manager makes has the names of the client Service (`kdb-client`, `kdb-client.db`, `kdb-client.db.svc`), so `sslmode=verify-full` with `sslrootcert=ca.crt` works against `kdb-client.db.svc`; a certificate of an older release is reissued with the new names at the next pass of the operator (cert-manager: when the Certificate object is updated by `helm upgrade`), and the server reads it at its next certificate reload. **In 0.3.0 the certificate has no name for the `-client` Service**: set `tls.extraDnsNames: ["kdb-client.db.svc"]` before you use `sslmode=verify-full`, or use `sslmode=verify-full` with `sslrootcert=ca.crt` against a server name that is in the certificate, such as `kdb-0.kingres-hl.db.svc`. A name that is not listed, such as `kdb-client.db.svc.cluster.local`, needs `tls.extraDnsNames`, and so does a certificate that you made yourself ([4.2](#42-chart-path)). `sslmode=verify-ca` needs no name.
 - **Test from inside a pod of your own** (needs the policy and the rule above):
 
   ```sh
@@ -572,7 +581,8 @@ This is exactly what [`kingres/deploy/test/upgrade/test-upgrade.sh`](../../deplo
 - **The console upgrade would refuse it anyway** (the preflight refuses a release that changes the preload list), and it is not available on Kubernetes.
 - **No data migration.** The secret store of 0.3.0 was never written, the format is unchanged and the REST contract is unchanged.
 - **Storing an LDAP bind password needs every server on 0.3.1** (the stage reaches every server and refuses if one is behind). Nothing is turned on by the upgrade.
-- **Images.** The server image is `kingres/kingres:0.3.1-pgNN` once it is published. The chart of the 0.3.1 tree defaults to the operator image `kingres/operator:0.3.1`, which is not on Docker Hub either: build it ([2.3](#23-the-images)) or set `formation.image.tag=0.3.0` (chart path) / keep running the operator image you have (operator path; the operator is a separate Deployment, upgrade it by `helm upgrade` of its chart whenever you like: it is not on the data path, and a stopped operator does not stop the cluster).
+- **Images.** The server image is `kingres/kingres:0.3.1-pgNN` once it is published. The chart of the 0.3.1 tree defaults to the operator image `kingres/operator:0.3.1`, which is published with the release like the server image; to keep the 0.3.0 operator image while you upgrade the servers, set `formation.image.tag=0.3.0` (chart path) or keep the operator you have (operator path; the operator is a separate Deployment, upgrade it by `helm upgrade` of its chart whenever you like: it is not on the data path, and a stopped operator does not stop the cluster).
+- **What 0.3.1 changes on Kubernetes** (the operator chart carries these, so they arrive with `helm upgrade` of the operator chart, or of the cluster chart for a chart cluster): the REST and PostgreSQL certificate gets the names of the `-client` Service (the operator reissues it at its next pass; for a cert-manager certificate the Certificate object changes and cert-manager reissues it; the servers read the new certificate at their next certificate reload, **[not yet run]**); the operator no longer deletes the first-administrator Secret it made (and its Role no longer has `delete` on Secrets); and `initial.networkRules` is accepted, for a cluster that is made after the upgrade (a formed cluster keeps its rules, [5.3](#53-applications)). The CRD is a template of the operator chart, so `helm upgrade` replaces it; the new CRD accepts `initial.networkRules` and has no other change of shape.
 - **Order for a chart cluster:** do 7.2 with `kubectl set image`, then `helm upgrade kdb <chart of the 0.3.1 tree> -n db -f values.yaml --set formation.image.tag=0.3.0`. The post-upgrade formation Job finds the record `Complete` and the cluster formed and changes nothing.
 
 ---
@@ -610,7 +620,7 @@ First look: `kubectl -n db get pods,pvc,job`, then `kubectl -n db describe kingr
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | Pods `Pending` | The claim is not bound (no default storage class, wrong `storage.className`, a zone mismatch); `antiAffinity: required` with fewer nodes than servers; the memory request does not fit | `kubectl -n db describe pod kdb-0` (Events), `kubectl -n db get pvc`; set `preferred` for a trial or add nodes |
-| `ImagePullBackOff` on the operator or the formation Job | `kingres/operator` is not on Docker Hub | Build and load or push it ([2.3](#23-the-images)); set `image.repository` / `formation.image.repository` |
+| `ImagePullBackOff` on the operator or the formation Job | The nodes cannot pull `kingres/operator:<version>` (no access to Docker Hub, a mistyped tag, or the tag `0.3.1` before it is published), or `kingres/operator:0.3.0` was asked for before it was published | `docker pull kingres/operator:<version>` on a machine that can, then load or push it ([2.3](#23-the-images)); set `image.repository` / `formation.image.repository` |
 | Pods `Running 1/1` but the cluster never forms (chart path) | The formation Job has not run or is failing; the pods are uninitialised | `kubectl -n db get job`; `kubectl -n db logs job/kdb-formation`; `helm upgrade` with the same values runs it again; a Job that exceeds `backoffLimit` is `Failed` and the release `failed`, nothing is lost |
 | Phase `Forming` for long (operator) | The pods are not Ready, or the REST certificate or a Secret is missing | `describe` the resource: condition `Formed` says `Waiting` or `Retrying` with the reason; look at pod logs |
 | `Blocked` `SecretMissing` | `<prefix>-operator` or `<prefix>-formation` was deleted after the formation (never made again) | Put them back: the password of `k8s_operator` (key `password`), or the formation key; the message says how |
@@ -632,8 +642,8 @@ First look: `kubectl -n db get pods,pvc,job`, then `kubectl -n db describe kingr
 | Pod killed (`OOMKilled`) | The memory limit is too low for the worst case | Raise `resources.memory` (and restart the pods one by one); each OOM is a hard stop of every instance in the pod |
 | Console works but 401 or 429 after a few sign-ins behind an Ingress | The trusted proxy ranges do not name the controller pods | Set `trustedProxyRanges` to the network of the controller pods (not wider than /8); with the policy on set `controllerSelector` |
 | Applications cannot connect (timeout) | The NetworkPolicy does not list them | `networkPolicy.clientSelectors` ([5.3](#53-applications)) |
-| Applications connect and are refused (`no pg_hba.conf entry`) | The network access rules admit loopback only | Add a rule for the pod network ([5.3](#53-applications)) |
-| `x509: certificate is valid for ..., not kdb-client...` | The certificate has no name for that Service | Add it to `tls.extraDnsNames` ([5.3](#53-applications)) |
+| Applications connect and are refused (`no pg_hba.conf entry`) | The network access rules admit loopback only | Add a rule for the pod network: `initial.networkRules` at the creation (0.3.1) or the console afterwards ([5.3](#53-applications)) |
+| `x509: certificate is valid for ..., not kdb-client...` | 0.3.0: the certificate has no name for that Service. 0.3.1: a name that is not one of the three `-client` names (for example `.svc.cluster.local`), or your own certificate | Add it to `tls.extraDnsNames` ([5.3](#53-applications)) |
 | `kubectl -n db delete` of the resource hangs in `Terminating` | The namespace was deleted first | Remove the finalizer ([section 8](#8-remove-a-cluster-keep-or-lose-the-data)) |
 | Operator pod down or crashing | Image missing, RBAC missing for a namespace not in `managedClusters` | `kubectl -n kingres-system describe deploy/kingres-operator`, `logs`; **the clusters keep serving and failing over**; changes (scale, status, drift) wait; restart or fix it and it catches up (a Lease decides which replica leads) |
 | Operator "cache never synced" for a namespace | The namespace is not in `managedClusters` (no Role there) | Add it and `helm upgrade` |
@@ -680,7 +690,7 @@ Chart `version` and `appVersion` equal the KingresDB version (0.3.0). `kubeVersi
 | `initial.ledger` | bool | true | Once |
 | `initial.autoFailover` | bool | false | Automatic failover at the start; once |
 | `initial.caKeyEscrow` | bool | true | Switch the CA key escrow on at the formation |
-| `initial.networkRules` | list | `[]` | **Must stay empty** (not supported yet) |
+| `initial.networkRules` | list of `{source, description}` | `[]` | From 0.3.1: networks whose clients may open a TLS connection and sign in with a password (rule `hostssl all all <source> scram-sha-256`, after the default loopback rules); at most 16, each at least /8 (IPv4) or /32 (IPv6); applied once, at the creation. **Refused in 0.3.0** |
 | `auth.existingSecret` | string | `""` | Prefix of the Secrets you made (`-admin-bootstrap`, `-operator`, `-formation`, `-metrics`); required unless `auth.generate` |
 | `auth.generate` | bool | false | Make the Secrets (trial only; needs a live cluster) |
 | `auth.adminUsername` | string | `root_admin` | First administrator (not `postgres`, not starting with `kingres` or `pg_`) |
@@ -696,7 +706,7 @@ Chart `version` and `appVersion` equal the KingresDB version (0.3.0). `kubeVersi
 | `image.variant` | `plain` or `full` | `plain` | Image variant (`full` appends `-full`); immutable |
 | `image.allowMutableTag` | bool | false | Allow a moving tag such as `latest-pg18` |
 | `imagePullSecrets` | list | `[]` | For the server and the init container |
-| `formation.image.repository` | string | `kingres/operator` | The operator image the Job runs (**not on Docker Hub**) |
+| `formation.image.repository` | string | `kingres/operator` | The operator image the Job runs (on Docker Hub: 0.3.0 and every release from 0.3.1) |
 | `formation.image.tag` | string | `""` (`appVersion`) | |
 | `formation.image.digest` | string | `""` | |
 | `formation.image.pullPolicy` | string | `IfNotPresent` | |
@@ -765,7 +775,7 @@ Chart `version` and `appVersion` equal the KingresDB version (0.3.0). `kubeVersi
 | `spec.initial.sharding`, `.ledger` | bool | true, true | Once |
 | `spec.initial.autoFailover` | bool | false | Once |
 | `spec.initial.caKeyEscrow` | bool | true | Once |
-| `spec.initial.networkRules` | list `{source, description}` | none | **Refused** in 0.3.x |
+| `spec.initial.networkRules` | list `{source, description}` (max 16) | none | From 0.3.1: as `initial.networkRules` of the chart; **refused by the 0.3.0 operator** (a 0.3.0 CRD says "not supported yet"; upgrade the operator chart, which carries the CRD) |
 | `spec.auth.secretPrefix` | string | resource name | Prefix of the Secrets; must match `managedClusters[].secretPrefix` |
 | `spec.auth.rotateOperatorPassword` | int >= 0 | 0 | Raise it to rotate the operator's password |
 | `spec.tls.mode` | `operator`, `certManager`, `secret` | `operator` | |
@@ -794,7 +804,7 @@ What the resource does **not** have, and the chart does: `extraEnv`, `toleration
 | Value | Type | Default | Meaning |
 |---|---|---|---|
 | `managedClusters` | list | **required** | `{name, namespace (default the release's), secretPrefix (default name), tlsSecretName}` of each cluster the operator may manage |
-| `image.repository` | string | `kingres/operator` | **Not on Docker Hub** |
+| `image.repository` | string | `kingres/operator` | On Docker Hub: 0.3.0 and every release from 0.3.1 |
 | `image.tag`, `.digest`, `.pullPolicy` | string | `""` (`appVersion`), `""`, `IfNotPresent` | |
 | `imagePullSecrets` | list | `[]` | |
 | `replicas` | int | 1 | A second replica only stands by (leader election) |
@@ -811,13 +821,13 @@ The Deployment runs `manager --leader-elect=true --leader-election-namespace=<re
 
 ## 11. Known limits of 0.3.x on Kubernetes
 
-- **The operator image is not published** and the charts are not in a repository: build the image and install from the source tree of the tag.
+- **The charts are not in a repository:** install them from the source tree of the tag. (The operator image is on Docker Hub: `kingres/operator:0.3.0` and every release from 0.3.1.)
 - **Upgrades are manual.** The operator reports `UpgradeUnsupported`; the console upgrade does not offer a cluster of pods. There is no rollback.
 - **No managed backup** (0.4.0). A snapshot of the volumes is not a backup of a cluster of several groups.
 - **The chart alone does not drain on scale-down, and does not restart pods** after a template change; you do both by hand (the operator drains, and restarts nothing either).
 - **Not proved on a cluster:** the PostgreSQL 19 image packaging (the runs used the 0.2.0 image of 19 with the new `kingresd` over it), storage classes other than the local provisioner, managed Kubernetes services, an ARM image (there is none), Pod Security with the chart on PostgreSQL 19, and the node-drain procedure above.
 - **One cluster per namespace**; a cluster cannot be renamed; the PostgreSQL major cannot change; `initial.*` and `replication` are applied once.
-- **`initial.networkRules` is not supported:** set the network access in the console after the formation. Until you do, only loopback can log in with a password.
+- **`initial.networkRules` needs 0.3.1.** On 0.3.0 it is refused: set the network access in the console after the formation, and until you do only loopback can log in with a password. Every cluster that 0.3.0 formed keeps its rules even after the upgrade (the list is applied only when a cluster is made).
 - **One REST certificate for the whole cluster**; one volume per server (no separate WAL volume; the Warm-up WAL move is not wired to Kubernetes volumes); no volume expansion by the operator; no OpenShift restricted user numbers (the image runs as 10001); IPv6-only clusters; no Gateway API route for the console; no service-mesh sidecar (the pods say `sidecar.istio.io/inject: "false"`); no autoscaler on the StatefulSet.
 - **The resource has fewer knobs than the chart:** no `extraEnv`, `tolerations`, metrics token, `shm`/`tmp` sizes.
 - **The operator finds drift by a hash of what it wants**, not by comparing the live object: a manual edit of an object it made is not undone until the resource changes. Do not edit its objects by hand; change the resource.

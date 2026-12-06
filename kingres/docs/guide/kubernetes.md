@@ -49,13 +49,13 @@ helm install kdb kingres/deploy/helm/kingres-cluster -n db -f values.yaml
 
 (In 0.3.0 the chart is installed from the source tree, as above; it is not published. A later release may publish it to `oci://registry-1.docker.io/kingres/kingres-cluster`, which is not decided.) The chart refuses to render, and says what to set, when a required value is missing, the memory or the major is wrong, the name is too long, or the Ingress lacks what it needs; the list is in the chart's [README](../../deploy/helm/kingres-cluster/README.md).
 
-The pods start empty. The formation Job then initialises server 0 and joins the others; it runs the command `kingres-operator form` of the operator image (built by `operator/scripts/build-image.sh`; the chart value `formation.image` names it), which must be pullable or loaded into the nodes before the install, or the pods stay uninitialized. When the Job has finished, sign in to the console as the user of `prod-admin-bootstrap`, change the password, delete that Secret, and reach the console with
+The pods start empty. The formation Job then initialises server 0 and joins the others; it runs the command `kingres-operator form` of the operator image (`kingres/operator:<version>` on Docker Hub, or built by `operator/scripts/build-image.sh`; the chart value `formation.image` names it), which must be pullable or loaded into the nodes before the install, or the pods stay uninitialized. When the Job has finished, sign in to the console as the user of `prod-admin-bootstrap`, change the password, delete that Secret, and reach the console with
 
 ```sh
 kubectl -n db port-forward svc/kdb-console 8091:8091     # https://localhost:8091, the certificate has the name localhost
 ```
 
-`kingres-cli` uses the same address with `KINGRES_URL=https://localhost:8091` and `KINGRES_CA_FILE` set to the CA. PostgreSQL clients use the Service `kdb-client`, port 5432; allow them in `networkPolicy.clientSelectors`.
+`kingres-cli` uses the same address with `KINGRES_URL=https://localhost:8091` and `KINGRES_CA_FILE` set to the CA. PostgreSQL clients use the Service `kdb-client`, port 5432. **Two gates must both admit them:** the NetworkPolicy (`networkPolicy.clientSelectors`, the pods that may reach the port) and the network access rules of the cluster (the default rules admit loopback only; from 0.3.1 `initial.networkRules` adds a TLS password rule for a network when the cluster is made). The certificate has the names of `kdb-client` from 0.3.1. See [kubernetes-howto.md](kubernetes-howto.md) section 5.3.
 
 ## Memory
 

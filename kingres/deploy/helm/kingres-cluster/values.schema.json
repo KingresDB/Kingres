@@ -38,7 +38,7 @@
         "ledger": {"type": "boolean"},
         "autoFailover": {"type": "boolean"},
         "caKeyEscrow": {"type": "boolean"},
-        "networkRules": {"type": "array", "maxItems": 0, "description": "not supported yet: set the network access in the console after the formation"}
+        "networkRules": {"type": "array", "maxItems": 16, "description": "networks whose clients may open a TLS connection and sign in with a password; added to the default rules when the cluster is made", "items": {"type": "object", "additionalProperties": false, "required": ["source"], "properties": {"source": {"type": "string", "maxLength": 64}, "description": {"type": "string", "maxLength": 200}}}}
       }
     },
     "auth": {

@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.42.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -419,6 +419,23 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.42.0
+
+Release 0.3.1 (the number is a placeholder until the merge). The setup request can carry network access rules. Summary for the panel:
+0 operations added (257 operations, 205 paths); one optional member added to `InitClusterRequest`; **no change that is not additive**. The console and `kingres-cli` do not use `initCluster` (it is a setup operation), so neither changes.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `InitClusterRequest.networkRules` (optional array of `NetworkAccessRule`, at most 50): rules stored as part of revision 1 after the default rules, so that a cluster made by the Kubernetes operator or chart can admit its first clients without a step in the console. Only `hostssl` rules with `scram-sha-256` or `cert` for a network of at least /8 (IPv4) or /32 (IPv6) and no `options` are accepted (400 `validation_failed` on `/networkRules/N/...` otherwise). A client that does not send it gets the default rules, as before.
+
+#### Documentation
+
+None.
 
 ### 0.41.0
 

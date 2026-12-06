@@ -54,7 +54,11 @@ func TestValidateRefusals(t *testing.T) {
 		{"tls unknown mode", func(c *KingresCluster) { c.Spec.TLS.Mode = "plain" }, "tls.mode"},
 		{"ingress incomplete", func(c *KingresCluster) { c.Spec.Services.Console.Ingress.Enabled = true }, "className"},
 		{"approval without a digest", func(c *KingresCluster) { c.Spec.Update.Approve.Revision = 1 }, "imageDigest"},
-		{"initial.networkRules", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.0.0.0/8"}} }, "initial.networkRules is not supported yet"},
+		{"initial.networkRules not a network", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "all"}} }, "CIDR"},
+		{"initial.networkRules the whole internet", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "0.0.0.0/0"}} }, "too wide"},
+		{"initial.networkRules slash 7", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.0.0.0/7"}} }, "at least /8"},
+		{"initial.networkRules IPv6 whole", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::/0"}} }, "at least /32"},
+		{"initial.networkRules mapped", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::ffff:10.0.0.0/104"}} }, "IPv4 address in IPv6 form"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -207,5 +211,14 @@ func TestIngressAnnotationsMayNotWeakenThePreset(t *testing.T) {
 		if why := ForbiddenIngressAnnotation(k); why != "" {
 			t.Errorf("%s refused: %s", k, why)
 		}
+	}
+}
+
+// initial.networkRules are accepted for a real network, in both address families.
+func TestInitialNetworkRulesAccepted(t *testing.T) {
+	kc := valid()
+	kc.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.244.0.0/16", Description: "pods"}, {Source: "fd00:10::/48"}, {Source: "10.0.0.0/8"}}
+	if p := kc.Validate(nil); len(p) != 0 {
+		t.Fatalf("refused: %v", p)
 	}
 }

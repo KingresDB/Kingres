@@ -363,6 +363,24 @@ for m in 18 19; do
     esac
 done
 
+# ---- gate 3b: the Helm charts name this release ------------------------------
+# The charts default the operator image to their appVersion (kingres/operator:<appVersion>, which is published with the release), so a chart that
+# still says the previous version would install an operator image of the previous release. Only for a commit that has the charts.
+if [ -n "${actual18}" ]; then
+    for chart in kingres/deploy/helm/kingres-operator kingres/deploy/helm/kingres-cluster; do
+        if ! g cat-file -e "${actual18}:${chart}/Chart.yaml" 2>/dev/null; then continue; fi
+        cy="$(g show "${actual18}:${chart}/Chart.yaml")"
+        cv="$(printf '%s\n' "${cy}" | sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' | head -1)"
+        ca="$(printf '%s\n' "${cy}" | sed -n 's/^appVersion:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' | head -1)"
+        if [ "${cv}" = "${version}" ] && [ "${ca}" = "${version}" ]; then
+            gate_pass "kingres-18: ${chart##*/} is version ${cv}, appVersion ${ca}"
+        else
+            gate_fail "kingres-18: ${chart}/Chart.yaml has version '${cv}' and appVersion '${ca}', expected ${version} for both (the chart defaults the operator image to kingres/operator:<appVersion>)"
+        fi
+    done
+fi
+
+
 # ---- gate 4: the KingresDB directories are identical ------------------------
 if [ -n "${actual18}" ] && [ -n "${actual19}" ]; then
     if g diff --quiet "${actual18}" "${actual19}" -- 'contrib/kingres_*' kingres; then
@@ -715,6 +733,15 @@ Manual steps (this script never pushes and never contacts GitHub):
        docker push kingres/kingres:${version}-pg18 && docker push kingres/kingres:${version}-pg19
        docker tag kingres/kingres:${version}-pg18 kingres/kingres:latest-pg18 && docker push kingres/kingres:latest-pg18   # likewise latest-pg19
      The archive stays on the release page. There is no tag without the major.
+  6. Push the operator image (from 0.3.1 with every release; printed text only, this script builds and pushes nothing of it). It is one image for both PostgreSQL majors and the Helm charts default to it (kingres/operator:<appVersion>), so build it once from the tagged source of the pg18 tag, in a clean checkout of the tag, with the Go that kingres/packaging/build/versions.env pins on the PATH (no Go on the machine: kingres/packaging/build/toolchain.sh installs it) and Docker, and check what it made before you push:
+       git worktree add <scratch>/operator-src ${tag18} && cd <scratch>/operator-src
+       bash kingres/operator/scripts/build-image.sh --print-tags       # kingres/operator:${version}-amd64, -arm64 and kingres/operator:${version}
+       bash kingres/operator/scripts/build-image.sh                    # builds kingres/operator:${version}-amd64 and -arm64 from the commit (--rev ${tag18} from any clone)
+       docker image inspect kingres/operator:${version}-amd64 --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}'   # the commit of ${tag18}
+     Then push the two architectures and the multi-architecture tag (log in only with --password-stdin and log out right after). There is no latest tag of the operator image:
+       docker push kingres/operator:${version}-amd64 && docker push kingres/operator:${version}-arm64
+       docker buildx imagetools create -t kingres/operator:${version} kingres/operator:${version}-amd64 kingres/operator:${version}-arm64
+     Check it from another machine (docker pull kingres/operator:${version}), and remove the scratch checkout with git worktree remove. A chart of the release that names an operator image that is not on Docker Hub does not work (found for 0.3.0, whose operator image was published afterwards), so do this before you announce the release.
 STEPS
 }
 
