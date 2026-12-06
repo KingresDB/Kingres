@@ -240,6 +240,123 @@ describe('the card Trusted table owners', () => {
     })
   })
 
+  // The answer of the server when the role is refused on several counts at once (ownertrust.go: groups_differ with group_role).
+  async function openWith(role: string, handler: ((body: unknown) => Response | null) | null) {
+    const user = userEvent.setup()
+    if (handler) {
+      const { http } = await import('msw')
+      mockServer.use(
+        http.patch(
+          '*/settings/cluster',
+          async ({ request }) => handler(await request.clone().json()) ?? undefined,
+        ),
+      )
+    }
+    await renderApp('/settings')
+    await user.click(await screen.findByTestId('trusted-owner-add'))
+    const dialog = await dialogOf(/trust this table owner?/i)
+    const pick = await dialog.findByTestId('trust-owner-role')
+    await waitFor(() =>
+      expect(within(pick).getByRole('option', { name: role })).toBeInTheDocument(),
+    )
+    await user.selectOptions(pick, role)
+    await user.type(dialog.getByRole('textbox'), role)
+    return { user, dialog, pick }
+  }
+  const problem = (errors: { field: string; message: string; code: string }[]) =>
+    new Response(
+      JSON.stringify({
+        type: 'about:blank',
+        title: 'x',
+        status: 400,
+        code: 'validation_failed',
+        errors,
+      }),
+      { status: 400, headers: { 'Content-Type': 'application/problem+json' } },
+    )
+  const F = '/analytics/trustedOwners/add/0'
+
+  it('groups_differ together with group_role shows the group box too and sends both confirmations', async () => {
+    recording = true
+    let calls = 0
+    const { user, dialog } = await openWith('analyst', (b) => {
+      calls++
+      const t = (
+        b as {
+          analytics: { trustedOwners: { allowGroupRole?: boolean; confirmDifferences?: string[] } }
+        }
+      ).analytics.trustedOwners
+      const errs: { field: string; message: string; code: string }[] = []
+      if (!t.confirmDifferences)
+        errs.push({
+          field: F,
+          message: 'differs between servers 1 and 2 (login)',
+          code: 'groups_differ',
+        })
+      if (!t.allowGroupRole)
+        errs.push({ field: F, message: 'cannot log in on server 2', code: 'group_role' })
+      return errs.length ? problem(errs) : null
+    })
+    expect(dialog.queryByTestId('trust-owner-group')).not.toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: /^trust owner$/i }))
+    expect(await dialog.findByTestId('trust-owner-differs')).toBeInTheDocument()
+    expect(await dialog.findByTestId('trust-owner-group')).toHaveTextContent(
+      /on at least one server/i,
+    )
+    expect(dialog.getByTestId('trust-owner-differs-hint')).toBeInTheDocument()
+    const again = dialog.getByRole('button', { name: /trust owner despite the differences/i })
+    await user.click(again)
+    expect(calls).toBe(1)
+    await user.click(within(dialog.getByTestId('trust-owner-group')).getByRole('checkbox'))
+    await user.click(again)
+    expect(calls).toBe(1)
+    await user.click(within(dialog.getByTestId('trust-owner-differs-check')).getByRole('checkbox'))
+    await user.click(again)
+    expect(await screen.findByTestId('trusted-owner-analyst')).toBeInTheDocument()
+    expect(bodies[1]).toEqual({
+      analytics: {
+        trustedOwners: { add: ['analyst'], allowGroupRole: true, confirmDifferences: ['analyst'] },
+      },
+    })
+  })
+
+  it('a repeated groups_differ answer needs a fresh tick, and a role change resets the box', async () => {
+    const { user, dialog, pick } = await openWith('analyst', () =>
+      problem([{ field: F, message: 'differs again', code: 'groups_differ' }]),
+    )
+    await user.click(dialog.getByRole('button', { name: /^trust owner$/i }))
+    const box = within(await dialog.findByTestId('trust-owner-differs-check')).getByRole('checkbox')
+    await user.click(box)
+    expect(box).toBeChecked()
+    await user.click(dialog.getByRole('button', { name: /despite the differences/i }))
+    await waitFor(() => expect(box).not.toBeChecked())
+    expect(dialog.getByTestId('trust-owner-differs')).toHaveTextContent(/differs again/)
+    await user.selectOptions(pick, 'app_rw')
+    expect(dialog.queryByTestId('trust-owner-differs')).not.toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: /^trust owner$/i })).toBeInTheDocument()
+  })
+
+  it('a refusal that is not groups_differ still shows the problem notice, and so does a network error', async () => {
+    const { user, dialog } = await openWith('analyst', () =>
+      problem([{ field: F, message: 'no such role', code: 'not_found' }]),
+    )
+    await user.click(dialog.getByRole('button', { name: /^trust owner$/i }))
+    expect(await dialog.findByText(/no such role/)).toBeInTheDocument()
+    expect(dialog.queryByTestId('trust-owner-differs')).not.toBeInTheDocument()
+  })
+
+  it('a network error shows the problem notice and no differs box', async () => {
+    const { http, HttpResponse } = await import('msw')
+    const { user, dialog } = await openWith('analyst', null)
+    mockServer.use(http.patch('*/settings/cluster', () => HttpResponse.error()))
+    await user.click(dialog.getByRole('button', { name: /^trust owner$/i }))
+    await waitFor(() => expect(document.querySelector('[data-code]')).not.toBeNull(), {
+      timeout: 20000,
+    })
+    expect(dialog.queryByTestId('trust-owner-differs')).not.toBeInTheDocument()
+    expect(getState().settings.analytics?.trustedOwners).toEqual([])
+  })
+
   it('removes a role after a plain confirmation', async () => {
     getState().settings.analytics = { allowNonSuperuserOwners: false, trustedOwners: ['analyst'] }
     const user = userEvent.setup()
