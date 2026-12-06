@@ -289,6 +289,13 @@ func (s *Service) Resume(bg context.Context) error {
 				s.publishDSN()
 				return nil
 			}
+			if errors.Is(err, instance.ErrRestoring) {
+				// A restore has the instance (design 13.2): it is stopped, perhaps because the lease watchdog stopped it while the managers were restarted, and only the restore
+				// starts it, in its next step. A kingresd that failed here could not take that step.
+				s.log.Warn("the local instance is not started: a restore has it; the restore starts it")
+				s.publishDSN()
+				return nil
+			}
 			return fmt.Errorf("starting the local instance: %w", err)
 		}
 		s.publishDSN()
