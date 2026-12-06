@@ -879,6 +879,13 @@ func TestIntegrationExternalAuthRole(t *testing.T) {
 // where the catalog alone said "degraded" (issue 65: a shard primary that was down left the overall status "healthy").
 func TestIntegrationClusterSummarySeesAnUnreachablePrimary(t *testing.T) {
 	s := newTestStore(t)
+	clock := time.Now()
+	s.now = func() time.Time { return clock }
+	// One refused connection is not enough (two in a row make a primary down): the first look still says what the catalog says.
+	if first, err := s.ClusterSummary(ctx(t)); err != nil || first.Buckets.Unavailable != 0 {
+		t.Fatalf("after one failed probe: %v %+v", err, first.Buckets)
+	}
+	clock = clock.Add(primaryProbeTTL + time.Second)
 	sum, err := s.ClusterSummary(ctx(t))
 	if err != nil {
 		t.Fatal(err)

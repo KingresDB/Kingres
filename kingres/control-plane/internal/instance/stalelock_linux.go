@@ -10,14 +10,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // defaultProcView reads /proc.
 type defaultProcView struct{}
-
-// clockTicks is USER_HZ, the unit of the start time in /proc/<pid>/stat; it is 100 on every Linux architecture.
-const clockTicks = 100
 
 func (defaultProcView) Info(pid int) (procInfo, error) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
@@ -36,36 +32,61 @@ func (defaultProcView) Info(pid int) (procInfo, error) {
 	if i < 0 {
 		return procInfo{}, errors.New("unreadable stat of process " + strconv.Itoa(pid))
 	}
-	f := strings.Fields(s[i+1:]) // f[0] is the state (field 3); the start time is field 22, f[19]
-	if len(f) < 20 {
+	f := strings.Fields(s[i+1:]) // f[0] is the state (field 3)
+	if len(f) < 1 {
 		return procInfo{}, errors.New("short stat of process " + strconv.Itoa(pid))
 	}
 	info := procInfo{Alive: true, Zombie: f[0] == "Z" || f[0] == "X"}
-	if ticks, err := strconv.ParseInt(f[19], 10, 64); err == nil {
-		if boot, ok := bootTime(); ok {
-			info.Start = boot.Add(time.Duration(ticks) * time.Second / clockTicks)
-		}
+	if exe, err := os.Readlink(dir + "/exe"); err == nil {
+		info.Exe = exe
 	}
 	if cmd, err := os.ReadFile(dir + "/cmdline"); err == nil { //nolint:gosec // a fixed prefix and a number
 		info.Cmdline = strings.TrimSpace(strings.ReplaceAll(string(cmd), "\x00", " "))
 	}
-	if cwd, err := os.Readlink(dir + "/cwd"); err == nil {
-		info.Cwd = strings.TrimSuffix(cwd, " (deleted)")
-	}
 	return info, nil
 }
 
-// bootTime is btime of /proc/stat: the time the machine (not the container) booted.
-func bootTime() (time.Time, bool) {
-	b, err := os.ReadFile("/proc/stat")
+// SameCwd compares the working directory of the process with dir by device and inode (os.SameFile); both must be possible to stat.
+func (defaultProcView) SameCwd(pid int, dir string) (same, known bool) {
+	a, err := os.Stat("/proc/" + strconv.Itoa(pid) + "/cwd")
 	if err != nil {
-		return time.Time{}, false
+		return false, false
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "btime "); ok {
-			n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-			return time.Unix(n, 0), err == nil && n > 0
+	b, err := os.Stat(dir)
+	if err != nil {
+		return false, false
+	}
+	return os.SameFile(a, b), true
+}
+
+// defaultShmView reads /proc/sysvipc/shm of the IPC namespace of this process.
+type defaultShmView struct{}
+
+func (defaultShmView) Attached(key, id uint64) (bool, error) {
+	b, err := os.ReadFile("/proc/sysvipc/shm")
+	if err != nil {
+		return false, err
+	}
+	return shmAttached(string(b), key, id), nil
+}
+
+// shmAttached reads the table of /proc/sysvipc/shm.
+func shmAttached(table string, key, id uint64) bool {
+	// key shmid perms size cpid lpid nattch uid gid cuid cgid atime dtime ctime ...; the first line is the header.
+	for _, line := range strings.Split(table, "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) < 7 {
+			continue
+		}
+		k, e1 := strconv.ParseInt(f[0], 10, 64)
+		i, e2 := strconv.ParseUint(f[1], 10, 64)
+		n, e3 := strconv.ParseUint(f[6], 10, 64)
+		if e1 != nil || e2 != nil || e3 != nil {
+			continue
+		}
+		if i == id && uint32(k) == uint32(key) { //nolint:gosec // the key is a 32 bit value, printed signed
+			return n > 0
 		}
 	}
-	return time.Time{}, false
+	return false
 }

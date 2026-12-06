@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// fakeProcs is a procView with a table of processes.
+// fakeProcs is a procView with a table of processes. Its working directory is the string Cwd (empty: not readable).
 type fakeProcs map[int]procInfo
 
 func (f fakeProcs) Info(pid int) (procInfo, error) {
@@ -24,17 +24,47 @@ func (f fakeProcs) Info(pid int) (procInfo, error) {
 	return f[pid], nil // a pid that is not in the table is dead
 }
 
+func (f fakeProcs) SameCwd(pid int, dir string) (bool, bool) {
+	c := f[pid].Cwd
+	if c == "" {
+		return false, false
+	}
+	return c == dir, true
+}
+
+// fakeShm is a shmView: the segments that exist, by id, with the number of processes attached; err makes every look-up fail.
+type fakeShm struct {
+	attached map[uint64]int
+	err      error
+}
+
+func (f fakeShm) Attached(_, id uint64) (bool, error) {
+	if f.err != nil {
+		return false, f.err
+	}
+	return f.attached[id] > 0, nil
+}
+
 var lockTime = time.Unix(1_700_000_000, 0)
+
+const (
+	shmLine = "  1234 5678" // the segment lockText names: key 1234, id 5678
+	shmID   = 5678
+)
 
 // lockText is a lock file as PostgreSQL writes it (postmaster.pid has more lines; the first three are what is read).
 func lockText(pid int, data string, start time.Time) string {
-	return strconv.Itoa(pid) + "\n" + data + "\n" + strconv.FormatInt(start.Unix(), 10) + "\n5432\n/sock\n*\n  1234 5678\nready   \n"
+	return lockTextShm(pid, data, start, shmLine)
+}
+
+func lockTextShm(pid int, data string, start time.Time, shm string) string {
+	return strconv.Itoa(pid) + "\n" + data + "\n" + strconv.FormatInt(start.Unix(), 10) + "\n5432\n/sock\n*\n" + shm + "\nready   \n"
 }
 
 func TestParseLockNeedsAWholeFile(t *testing.T) {
 	d := filepath.ToSlash(t.TempDir())
 	l, ok := parseLock([]byte(lockText(48, d, lockTime)))
-	if !ok || l.pid != 48 || l.dataDir != d || !l.start.Equal(lockTime) {
+	if !ok || l.pid != 48 || l.dataDir != d {
 		t.Fatalf("a whole file: %+v %v", l, ok)
 	}
 	for name, text := range map[string]string{
@@ -52,10 +82,11 @@ func TestParseLockNeedsAWholeFile(t *testing.T) {
 	}
 }
 
-func TestStaleLockReasons(t *testing.T) {
+// Every proof, and every case that proves nothing. Nothing here depends on a time: there is no proof by time (a step of the clock moves the boot time).
+func TestStaleProofs(t *testing.T) {
 	data := t.TempDir()
-	l := lockFile{pid: 48, dataDir: data, start: lockTime}
 	other := t.TempDir()
+	l := lockFile{pid: 48, dataDir: data}
 	cases := []struct {
 		name  string
 		info  procInfo
@@ -63,43 +94,38 @@ func TestStaleLockReasons(t *testing.T) {
 	}{
 		{"dead", procInfo{}, false},
 		{"zombie", procInfo{Alive: true, Zombie: true}, true},
-		{"started a day after the lock (the logger of issue 65)", procInfo{Alive: true, Start: lockTime.Add(24 * time.Hour), Cmdline: "postgres: logger ", Cwd: data}, true},
-		{"started a minute after the lock", procInfo{Alive: true, Start: lockTime.Add(time.Minute), Cmdline: "postgres -D " + data}, true},
-		{"started within the margin", procInfo{Alive: true, Start: lockTime.Add(startMargin), Cmdline: "postgres -D " + data, Cwd: data}, false},
-		{"the postmaster itself", procInfo{Alive: true, Start: lockTime.Add(-time.Second), Cmdline: "/opt/kingres/bin/postgres -D " + data, Cwd: data}, false},
-		{"older but another program", procInfo{Alive: true, Start: lockTime.Add(-time.Hour), Cmdline: "/usr/sbin/cron -f"}, true},
-		{"older postgres that works elsewhere than the lock says", procInfo{Alive: true, Start: lockTime.Add(-time.Hour), Cmdline: "postgres -D " + other, Cwd: other}, true},
-		{"older postgres, working directory unknown", procInfo{Alive: true, Start: lockTime.Add(-time.Hour), Cmdline: "postgres -D " + data}, false},
-		{"nothing known but alive", procInfo{Alive: true}, false},
+		{"a logger of another instance (the case of issue 65)", procInfo{Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres: logger ", Cwd: other}, true},
+		{"another program by its exe", procInfo{Alive: true, Exe: "/usr/sbin/cron", Cmdline: "/usr/sbin/cron -f", Cwd: data}, true},
+		{"another program, exe deleted", procInfo{Alive: true, Exe: "/usr/sbin/cron (deleted)"}, true},
+		{"postgres whose binary was replaced", procInfo{Alive: true, Exe: "/opt/kingres/bin/postgres (deleted)", Cwd: data}, false},
+		{"exe unreadable, the command line says no PostgreSQL", procInfo{Alive: true, Cmdline: "/usr/sbin/cron -f"}, true},
+		{"exe unreadable, the command line is PostgreSQL", procInfo{Alive: true, Cmdline: "postgres -D " + data, Cwd: data}, false},
+		{"exe and command line unreadable", procInfo{Alive: true}, false},
+		{"a program named like postgres in another directory", procInfo{Alive: true, Exe: "/usr/bin/postgres", Cwd: other}, true},
+		{"the postmaster itself", procInfo{Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "/opt/kingres/bin/postgres -D " + data, Cwd: data}, false},
+		{"the postmaster, working directory unreadable", procInfo{Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres -D " + data}, false},
 	}
 	for _, c := range cases {
-		got := staleLockReason(l, lockTime, fakeProcs{48: c.info})
+		got := staleProof(l, fakeProcs{48: c.info})
 		if (got != "") != c.stale {
 			t.Errorf("%s: reason %q, want stale=%v", c.name, got, c.stale)
 		}
 	}
-	// A file written later than the postmaster started (it rewrites postmaster.pid) must not loosen the proof: the earlier time counts.
-	if got := staleLockReason(l, lockTime.Add(48*time.Hour), fakeProcs{48: {Alive: true, Start: lockTime.Add(time.Hour), Cmdline: "postgres"}}); got == "" {
-		t.Error("a recent mtime hid a process that started after the postmaster")
-	}
-	// and one that is older than the recorded start (a clock that moved) is the bound.
-	if got := staleLockReason(l, lockTime.Add(-time.Hour), fakeProcs{48: {Alive: true, Start: lockTime.Add(-time.Minute), Cmdline: "postgres", Cwd: data}}); got == "" {
-		t.Error("the modification time was not used as the bound")
-	}
-	if got := staleLockReason(l, lockTime, fakeProcs{-1: {}}); got != "" {
+	if got := staleProof(l, fakeProcs{-1: {}}); got != "" {
 		t.Errorf("no /proc must prove nothing: %q", got)
 	}
 	l.pid = -1
-	if got := staleLockReason(l, lockTime, fakeProcs{}); got != "" {
+	if got := staleProof(l, fakeProcs{}); got != "" {
 		t.Errorf("an unreadable /proc removed a lock: %q", got)
 	}
 }
 
 // staleMgr is a Manager over a fake pg_ctl whose status says "running" (exit 0), as it does for any live process id.
-func staleMgr(t *testing.T, procs fakeProcs) (*Manager, string, string) {
+func staleMgr(t *testing.T, procs fakeProcs, shm fakeShm) (*Manager, string, string) {
 	t.Helper()
 	m := fakeManager(t)
 	m.procs = procs
+	m.shm = shm
 	m.runner = func(_ context.Context, prog string, args ...string) (string, error) {
 		if prog == "pg_ctl" && len(args) > 0 && args[0] == "status" {
 			return "pg_ctl: server is running", nil
@@ -121,37 +147,41 @@ func staleMgr(t *testing.T, procs fakeProcs) (*Manager, string, string) {
 	return m, data, sock
 }
 
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
 func TestRunningIgnoresAStaleDataDirectoryLock(t *testing.T) {
-	m, data, _ := staleMgr(t, nil)
+	m, data, _ := staleMgr(t, nil, fakeShm{})
 	pidFile := filepath.Join(data, "postmaster.pid")
 	set := func(procs fakeProcs, text string) {
 		m.procs = procs
 		if err := os.WriteFile(pidFile, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// the file is as old as the lock says
 		if err := os.Chtimes(pidFile, lockTime, lockTime); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ctx := context.Background()
 
-	// A live postmaster of this data directory: running, the file stays.
-	set(fakeProcs{48: {Alive: true, Start: lockTime.Add(-time.Second), Cmdline: "postgres -D " + data, Cwd: data}}, lockText(48, data, lockTime))
-	if up, err := m.Running(ctx, 1); err != nil || !up {
-		t.Fatalf("a live postmaster: %v %v", up, err)
-	}
-	if _, err := os.Stat(pidFile); err != nil {
-		t.Fatalf("the lock of a live postmaster was removed: %v", err)
+	// A live postmaster of this data directory: running, the file stays, whatever the age of the file says (the clock-step case: there is no time proof, so a
+	// lock that is far older or newer than the process cannot take it for a stranger).
+	for _, written := range []time.Time{lockTime, time.Now().Add(-10 * 365 * 24 * time.Hour), time.Now().Add(24 * time.Hour)} {
+		set(fakeProcs{48: {Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres -D " + data, Cwd: data}}, lockText(48, data, written))
+		if up, err := m.Running(ctx, 1); err != nil || !up {
+			t.Fatalf("a live postmaster, lock written %v: %v %v", written, up, err)
+		}
+		if !exists(pidFile) {
+			t.Fatalf("the lock of a live postmaster, written %v, was removed", written)
+		}
 	}
 
-	// The pid belongs to a process that started later: not running, the file is gone.
-	set(fakeProcs{48: {Alive: true, Start: lockTime.Add(time.Hour), Cmdline: "postgres: logger "}}, lockText(48, data, lockTime))
+	// The pid belongs to a logger of another instance: not running, the file is gone.
+	set(fakeProcs{48: {Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres: logger ", Cwd: "/other/pgdata"}}, lockText(48, data, lockTime))
 	if up, err := m.Running(ctx, 1); err != nil || up {
 		t.Fatalf("a reused pid: %v %v", up, err)
 	}
-	if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
-		t.Fatalf("the stale lock stayed: %v", err)
+	if exists(pidFile) {
+		t.Fatal("the stale lock stayed")
 	}
 
 	// A file that is not a whole lock is never touched (the fake pg_ctl of other tests writes "1").
@@ -159,13 +189,13 @@ func TestRunningIgnoresAStaleDataDirectoryLock(t *testing.T) {
 	if up, err := m.Running(ctx, 1); err != nil || !up {
 		t.Fatalf("a short file: %v %v", up, err)
 	}
-	if _, err := os.Stat(pidFile); err != nil {
-		t.Fatalf("a short file was removed: %v", err)
+	if !exists(pidFile) {
+		t.Fatal("a short file was removed")
 	}
 }
 
 func TestStaleSocketLocksAreRemovedAndLiveOnesKept(t *testing.T) {
-	m, data, sock := staleMgr(t, nil)
+	m, data, sock := staleMgr(t, nil, fakeShm{})
 	lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
 	sockFile := filepath.Join(sock, ".s.PGSQL.5432")
 	other := filepath.Join(sock, "other-file")
@@ -179,47 +209,148 @@ func TestStaleSocketLocksAreRemovedAndLiveOnesKept(t *testing.T) {
 		if err := os.WriteFile(lock, []byte(lockText(pid, data, lockTime)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(lock, lockTime, lockTime); err != nil {
-			t.Fatal(err)
-		}
 	}
 
-	// The case of issue 65: pid 48 is alive and unrelated, a PostgreSQL process of the new life.
-	write(fakeProcs{48: {Alive: true, Start: lockTime.Add(2 * time.Hour), Cmdline: "postgres: logger ", Cwd: data}}, 48)
-	m.clearStaleSocketLocks(sock)
+	// The case of issue 65: pid 48 is alive and unrelated, a PostgreSQL logger of another instance.
+	write(fakeProcs{48: {Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres: logger ", Cwd: "/other/pgdata"}}, 48)
+	m.clearStaleSocketLocks(sock, data)
 	for _, p := range []string{lock, sockFile} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("%s stayed: %v", p, err)
+		if exists(p) {
+			t.Errorf("%s stayed", p)
 		}
 	}
-	if _, err := os.Stat(other); err != nil {
-		t.Errorf("a file that is no lock was removed: %v", err)
+	if !exists(other) {
+		t.Error("a file that is no lock was removed")
 	}
 
 	// A live postmaster of this data directory holds the lock: refused by PostgreSQL, and not touched here.
-	write(fakeProcs{48: {Alive: true, Start: lockTime.Add(-time.Minute), Cmdline: "postgres -D " + data, Cwd: data}}, 48)
-	m.clearStaleSocketLocks(sock)
+	write(fakeProcs{48: {Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres -D " + data, Cwd: data}}, 48)
+	m.clearStaleSocketLocks(sock, data)
 	for _, p := range []string{lock, sockFile} {
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("%s of a live postmaster was removed: %v", p, err)
+		if !exists(p) {
+			t.Errorf("%s of a live postmaster was removed", p)
 		}
 	}
 
 	// A dead process: left to PostgreSQL (it checks the shared memory and removes the lock itself).
 	write(fakeProcs{}, 48)
-	m.clearStaleSocketLocks(sock)
-	if _, err := os.Stat(lock); err != nil {
-		t.Errorf("the lock of a dead process was removed here: %v", err)
+	m.clearStaleSocketLocks(sock, data)
+	if !exists(lock) {
+		t.Error("the lock of a dead process was removed here")
 	}
 }
 
 // A lock that names another data directory (two instances that share a socket path) held by a live postmaster of that directory is a real clash: it stays,
 // and PostgreSQL refuses the second instance.
 func TestALiveLockOfAnotherDataDirectoryStays(t *testing.T) {
-	ours, theirs := t.TempDir(), t.TempDir()
-	l := lockFile{pid: 48, dataDir: theirs, start: lockTime}
-	live := fakeProcs{48: {Alive: true, Start: lockTime.Add(-time.Minute), Cmdline: "postgres -D " + theirs, Cwd: theirs}}
-	if got := staleLockReason(l, lockTime, live); got != "" {
-		t.Fatalf("robbed a live postmaster of %s while starting %s: %q", theirs, ours, got)
+	theirs := t.TempDir()
+	l := lockFile{pid: 48, dataDir: theirs}
+	live := fakeProcs{48: {Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres -D " + theirs, Cwd: theirs}}
+	if got := staleProof(l, live); got != "" {
+		t.Fatalf("robbed a live postmaster of %s: %q", theirs, got)
 	}
+}
+
+// The veto: a stale-looking lock is kept whenever the shared memory segment named by postmaster.pid has processes attached, cannot be looked up, or the line
+// cannot be understood. The three namespace cases of the review are here: a postmaster of another process id namespace (its pid names an unrelated program
+// here), a zombie postmaster whose backends live, and a segment that cannot be asked.
+func TestTheVetoKeepsTheLocksOfAPostmasterThatMayStillRun(t *testing.T) {
+	unrelated := fakeProcs{48: {Alive: true, Exe: "/usr/bin/sleep", Cmdline: "sleep 600"}}
+	zombie := fakeProcs{48: {Alive: true, Zombie: true}}
+	logger := fakeProcs{48: {Alive: true, Exe: "/opt/kingres/bin/postgres", Cmdline: "postgres: logger ", Cwd: "/other/pgdata"}}
+
+	cases := []struct {
+		name    string
+		procs   fakeProcs
+		shm     fakeShm
+		pidLine string // seventh line of the own postmaster.pid; "-" means no postmaster.pid at all, "cut" a file cut off before it
+		removed bool
+	}{
+		{"unrelated program, segment with attached processes (a postmaster of another pid namespace)", unrelated, fakeShm{attached: map[uint64]int{shmID: 4}}, shmLine, false},
+		{"zombie postmaster, backends attached (M1)", zombie, fakeShm{attached: map[uint64]int{shmID: 3}}, shmLine, false},
+		{"logger of another instance, segment attached", logger, fakeShm{attached: map[uint64]int{shmID: 1}}, shmLine, false},
+		{"unrelated program, segment exists, nobody attached", unrelated, fakeShm{attached: map[uint64]int{shmID: 0}}, shmLine, true},
+		{"unrelated program, segment gone", unrelated, fakeShm{}, shmLine, true},
+		{"logger of another instance, segment gone (the reporter's case)", logger, fakeShm{}, shmLine, true},
+		{"zombie, nobody attached", zombie, fakeShm{}, shmLine, true},
+		{"the segment cannot be looked up", unrelated, fakeShm{err: errors.New("no /proc/sysvipc/shm")}, shmLine, false},
+		{"the shared memory line is not understood", unrelated, fakeShm{}, "garbage in here now", false},
+		{"the file is cut off before the line", unrelated, fakeShm{}, "cut", false},
+		{"no segment named (0 0)", unrelated, fakeShm{err: errors.New("unused")}, "         0         0", true},
+		{"no segment yet (empty line)", unrelated, fakeShm{err: errors.New("unused")}, "", true},
+		{"no postmaster.pid of the instance (the socket lock alone is left)", unrelated, fakeShm{err: errors.New("unused")}, "-", true},
+	}
+	for _, c := range cases {
+		m, data, sock := staleMgr(t, c.procs, c.shm)
+		lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
+		if err := os.WriteFile(lock, []byte(lockText(48, data, lockTime)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pidFile := filepath.Join(data, "postmaster.pid")
+		switch c.pidLine {
+		case "-":
+		case "cut":
+			if err := os.WriteFile(pidFile, []byte("999\n"+data+"\n1700000000\n5432\n/sock\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			if err := os.WriteFile(pidFile, []byte(lockTextShm(999, data, lockTime, c.pidLine)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.clearStaleSocketLocks(sock, data)
+		if got := !exists(lock); got != c.removed {
+			t.Errorf("%s: socket lock removed=%v, want %v", c.name, got, c.removed)
+		}
+	}
+
+	// The data-directory lock itself, with a zombie postmaster whose backends live: stays, and the instance counts as running (pg_ctl says so).
+	m, data, _ := staleMgr(t, zombie, fakeShm{attached: map[uint64]int{shmID: 2}})
+	pidFile := filepath.Join(data, "postmaster.pid")
+	if err := os.WriteFile(pidFile, []byte(lockText(48, data, lockTime)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if up, err := m.Running(context.Background(), 1); err != nil || !up || !exists(pidFile) {
+		t.Fatalf("zombie with backends: up=%v err=%v exists=%v", up, err, exists(pidFile))
+	}
+
+	// The lock names another data directory whose postmaster.pid has attached processes: the veto looks there too.
+	m, data, sock := staleMgr(t, unrelated, fakeShm{attached: map[uint64]int{9999: 2}})
+	theirs := t.TempDir()
+	if err := os.WriteFile(filepath.Join(theirs, "postmaster.pid"), []byte(lockTextShm(48, theirs, lockTime, "  1 9999")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
+	if err := os.WriteFile(lock, []byte(lockText(48, theirs, lockTime)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.clearStaleSocketLocks(sock, data)
+	if !exists(lock) {
+		t.Error("the segment of the data directory named by the lock was not looked at")
+	}
+}
+
+// A lock is kept when the file changes between the proof and the removal (a postmaster that starts and writes it).
+func TestTheLockIsReadAgainBeforeItIsRemoved(t *testing.T) {
+	m, data, sock := staleMgr(t, nil, fakeShm{})
+	lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
+	if err := os.WriteFile(lock, []byte(lockText(48, data, lockTime)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.procs = changingProcs{path: lock, replace: lockText(77, data, lockTime), fakeProcs: fakeProcs{48: {Alive: true, Zombie: true}}}
+	m.clearStaleSocketLocks(sock, data)
+	if !exists(lock) {
+		t.Error("a lock that changed after the proof was removed")
+	}
+}
+
+// changingProcs rewrites a file when the process is first looked at, as a postmaster that starts at that moment would.
+type changingProcs struct {
+	fakeProcs
+	path, replace string
+}
+
+func (c changingProcs) Info(pid int) (procInfo, error) {
+	_ = os.WriteFile(c.path, []byte(c.replace), 0o600)
+	return c.fakeProcs.Info(pid)
 }

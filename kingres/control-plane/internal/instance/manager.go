@@ -116,6 +116,8 @@ type Manager struct {
 	walRef       walRefused
 	// procs replaces the reading of /proc in the check of stale lock files in a test (nil: read /proc); see stalelock.go.
 	procs procView
+	// shm replaces the lookup of shared memory segments in a test (nil: read /proc/sysvipc/shm).
+	shm shmView
 }
 
 // New validates the options and returns a Manager.
@@ -479,7 +481,9 @@ func (m *Manager) start(ctx context.Context, id int) error {
 		return fmt.Errorf("instance: creating the socket directory: %w", err)
 	}
 	// The lock of the socket of an instance that is not running: one that names a process that cannot be its postmaster would stop the start (issue 65).
-	m.clearStaleSocketLocks(sock)
+	if data, derr := m.DataDir(id); derr == nil {
+		m.clearStaleSocketLocks(sock, data)
+	}
 	// The rules are made to fit the build that starts now (a method that the build lacks is a reject rule: the server does not start with such a line).
 	if n, err := m.refilterHBA(id); err != nil {
 		return fmt.Errorf("instance: making the access rules fit the build: %w", err)

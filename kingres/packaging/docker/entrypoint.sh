@@ -31,9 +31,42 @@ data_dir="${KINGRES_DATA_DIR:-/var/lib/kingres}"
 # refuses to start when the lock file of its socket names a process that is alive, and an id of a dead postmaster is now the id of some new process (issue 65).
 # The sockets and their locks are therefore removed here, before anything starts: they are runtime files, not data.  kingresd does the same check for the lock of
 # the data directory (postmaster.pid), which is data-adjacent and which it only removes when it has proved the process is not the postmaster of that directory.
+#
+# One safeguard: an instance directory is left alone when its postmaster.pid shows a postmaster that runs (a process of PostgreSQL whose working directory is that
+# data directory, or a System V shared memory segment, named by the seventh line, with processes attached).  In a new container neither can be, unless the volume
+# is shared with another running container, which is not supported (a data volume must never be shared by two containers that run PostgreSQL); the check then
+# only keeps the files of that other postmaster from being taken away here.
+instance_runs() {
+    id="$1"
+    pgdata="${data_dir}/instances/${id}/pgdata"
+    pidfile="${pgdata}/postmaster.pid"
+    [ -f "${pidfile}" ] || return 1
+    pm="$(sed -n 1p "${pidfile}" 2>/dev/null | tr -dc '0-9')"
+    if [ -n "${pm}" ] && [ -r "/proc/${pm}/cmdline" ]; then
+        case "$(tr '\0' ' ' <"/proc/${pm}/cmdline" 2>/dev/null)" in
+            *postgres* | *postmaster*)
+                if [ "/proc/${pm}/cwd" -ef "${pgdata}" ]; then return 0; fi
+                ;;
+        esac
+    fi
+    # shellcheck disable=SC2046 # two numbers
+    set -- $(sed -n 7p "${pidfile}" 2>/dev/null)
+    if [ "$#" -eq 2 ] && [ "$2" != 0 ] && awk -v id="$2" 'NR > 1 && ($2 + 0) == (id + 0) && ($7 + 0) > 0 { found = 1 } END { exit !found }' /proc/sysvipc/shm 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
 sock_dir="${KINGRES_SOCKET_DIR:-${data_dir}/run}"
 if [ -d "${sock_dir}" ]; then
-    find "${sock_dir}" -mindepth 2 -maxdepth 2 -name '.s.PGSQL.*' \( -type s -o -type f \) -exec rm -f -- {} + 2>/dev/null || true
+    for d in "${sock_dir}"/*/; do
+        [ -d "${d}" ] || continue
+        id="$(basename "${d}")"
+        if instance_runs "${id}"; then
+            echo "a postmaster of instance ${id} runs: its sockets and locks are left alone" >&2
+            continue
+        fi
+        find "${d}" -mindepth 1 -maxdepth 1 -name '.s.PGSQL.*' \( -type s -o -type f \) -exec rm -f -- {} + 2>/dev/null || true
+    done
 fi
 
 cat >&2 <<EOF
