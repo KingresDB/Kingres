@@ -25,12 +25,16 @@ Everything in the tree exists; `kingres-cli` is `control-plane/cmd/kingres-cli` 
     api/                           OpenAPI contract (openapi.yaml); the REST API is defined here first
     control-plane/                 Go module: kingresd, kingres-watchdog and kingres-cli
       cmd/                           One subdirectory per executable (main packages only)
+        kingres-bench/                   Phase 17: benchmark and chaos harness tool (not packaged)
       internal/                      All other Go packages (agent, manager, router, task engine, REST handlers)
+        bench/                          Phase 17: workload definitions, run descriptor, statistics, safety limits, run plan and report (no run needed; produces no figure by itself)
+        chaos/                          Phase 17: fault catalogue, schedule generator, live budget class, scheduler, history and checker of the chaos harness (injects nothing itself)
+    bench/                         Phase 17 and 20: measurement scripts, workload runners and the documentation of the harness (harness.md)
     web/                           Vue 3 and TypeScript panel
     verifier/                      Standalone ledger verifier (does not trust the database)
     packaging/                     deb, Docker image, systemd unit, release script for the kingres package
     dev/                           Developer scripts
-    bench/                         Measurement scripts of phase 20 (Warm-up); phase 17 extends the folder
+    bench/                         Measurement scripts of phase 20 (Warm-up); phase 17 extends the folder (rig/, chaos/, workloads/, test/)
     docs/
       architecture.md              Design and decisions (source of truth)
       research/                    Research notes behind the architecture document

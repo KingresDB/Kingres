@@ -64,6 +64,14 @@ in [dev/documentation.md](dev/documentation.md).
 - **Decision recorded.** The design text said `x-required-role: kingres_readonly` and "the four cluster roles read it"; the lowest role is `kingres_stats`, which `kingres_readonly` would have refused, so both operations use `kingres_stats` ("any role" as the owner decided). The ADR and the design say so.
 - **How it was verified.** Go (Windows, PowerShell host): `internal/apidoc` (current, deterministic, revision, JSON equals YAML parsed, ETags), `internal/httpapi` (anonymous 401, every role 200, bytes equal to the contract file with and without gzip, JSON same document, ETag 304 per representation, 206, `Cache-Control` kept, 503 uninitialized, 405 for other methods, routing test with 259), `cmd/kingresd` (revision, `-print-openapi`), `internal/cli` (command, `--check`, exit codes). Contract checker, `gen-api --check`, vue-tsc, the web tests of the contract, the shell chrome and the mock. No PostgreSQL test is involved (no migration, no SQL).
 - **Left.** The release script does not yet compare the attached `openapi.yaml` with `kingresd -print-openapi` (manual step in releases.md); the 0.3.1 text of the guide is not on this branch, so the paragraph was added to the sentence that exists here.
+## 2026-12-06 (branch p17-tooling): phase 17, the tooling that needs no rig (settings gate, client driver, linearizability, first workloads)
+
+- **What was done.** `p17-impl` (increments 1 to 6) merged whole into a new branch from `kingres-18`; the only conflict was this file (both sides kept). New on top: the settings gate H4 and the client check H5 (`bench/gate.go`, `kingres-bench gate`, `ParseCommonConf`); the Go client driver of decision B2 (`chaos/driver.go`, `pgxconn.go`: open-loop clients, one reconnect, ok/fail/info classification with a not-sent class, per-second counts for M2); the per-key linearizability checker of step 14 (`chaos/linear.go`, `check -linearizable`), and the H-mono stale-read check rewritten from quadratic to one binary search per read (a soak history has millions of operations); the pgbench workloads W1, W2a and W6 with a runner each (`kingres/bench/workloads/`) and the rows-affected check of design 8.0.
+- **Facts of design section 3 re-checked** against the tree and the changes recorded in a dated note at the end of [the design](design/benchmark-chaos-phase17.md) (section 22): most facts unchanged, some lines moved, the count of cluster test files is 117, `limitations.md` lines are 41 and 42, `kingres/bench/` now exists, and P8-T exists as `internal/avharness` on `p8-int` (history format to be reconciled with `chaos`). Open points 15, 19 and 20 closed.
+- **How it was verified.** Go unit tests with `-race` on Windows: `internal/bench`, `internal/chaos`, `cmd/kingres-bench` pass; `go build ./...` passes. Controls: the linearizability checker has positive and negative histories and a mutant (the read test inverted fails 5 tests); the driver's history from a fake store with lost answers passes both checks, and a store that serves old values is caught; the gate refuses a deliberate `work_mem` difference and a durability difference only visible in `pg_db_role_setting`. On WSL (private copy of the PG 18 install, port 46110, ~/kw-4p17): three to five seconds each of W1, W2a and W6 against one instance by `test/workloads-smoke.sh` (passes, including the mutant of the first W2a draft, which the rows-affected check refuses); `test/scripts-test.sh` passes after it was made host-independent. No cluster, no chaos run, no `kingresd`. Disk: the install copy (147 MB) and a few MB of data; C: untouched by runs.
+- **Found.** `scripts-test.sh` failed on any host with systemd (the golden file held the other form of the dead-man timer) and made its scratch directory in `/tmp`; both fixed. `pgbench` counts a transaction in flight at the end of the time in the statistics but not in its own count, so the rows check allows a surplus up to the number of clients and no deficit. A prepared multi-row insert needs `(:base)::bigint`. Port 46100 of the assigned range was already in use on WSL when the smoke started; 46110 was used.
+- **Still open (needs the rig or a session of its own).** Step 3 (WSL2 trial of the 4 GiB budget, namespaces, fill-on-purpose), `systems/` scripts and `selftest` on `clustertest`, the real nemeses and monitors, collectors, the A/A qualification, W3, W4, W5, W7 to W13, distributed variants of the runners, the switch names of phases 20 to 24 for `CheckSwitches` (their code is not in `kingres-18`), the nemesis commands on the rig image.
+- **Review fixes (same day, independent review).** A history with no operations, or a workload with operations but no final observation (or no quiescence observation for append, twin, bank), is now a violation (`INPUT/empty_history`, `INPUT/missing_observation`); the verdict carries `coverage` (operations, observations, checks run, checks not run, so a missing linearizability run is visible). The runner credits a mechanism only from signals of the event's own group between its apply and the next apply (`Env.Signals(since, until, group)`), so overlapping faults no longer inflate the automatic-failover count. The gate reads `pg_db_role_setting` as rows (database, role, name, value) for the benchmark database and role with PostgreSQL's precedence, for every setting, refuses when the benchmark role or database is not given, and compares values after normalising booleans, sizes and times (a bare number is read in the setting's `pg_settings` unit).
 - **Core patches.** None.
 
 ---
@@ -1404,6 +1412,28 @@ PostgreSQL tests of the fix, run in WSL with `KINGRES_PG_BIN` of the private PG 
 ### Still open
 
 - None for the proof.
+## 2026-12-03 (branch p17-impl): phase 17, increment 6: the shell scripts of the rig and the nemeses
+
+### What was done
+
+- `kingres/bench/rig/`: `common.sh` (dry-run aware `run`, the guard of design 5.3 rule 10, the dead-man timer), `budget-fs.sh` (the size-limited file system of at most 4 GiB: created once, never re-created or grown, free-space floors on `/` and C:), `launch.sh` (empty environment plus the paths inside the budget, hard core limit of zero, `nice`, `ionice`, CPU set, `GOMAXPROCS` 2, mandatory timeout, a memory limit under systemd, refusal of a root without the marker), `clean.sh` (a dry run unless `--yes`, refuses a root without the marker and `/`), `describe.sh` (read-only description of the machine).
+- `kingres/bench/chaos/`: `partition.sh` (N4), `netem.sh` (N5), `ballast.sh` (N7), `clock.sh` (N8), `power.sh` (N3). Each calls the guard (host listed in `rig.env`, marker present, not WSL), arms a dead-man timer, carries the marker comment `kingres-chaos`, and has `--dry-run`. None is run on the developer machine.
+- `kingres/bench/test/scripts-test.sh` and `golden-dryrun.txt`: dry-run output against a golden file, the refusals, no host-wide command in the Tier 0 scripts, the guard in every nemesis script, licence headers and strict mode, and the behaviour of `clean.sh` and `launch.sh` on a scratch directory.
+- `bench/harness.md` lists the scripts.
+
+### How it was verified
+
+- `bash -n` of every script: pass. `test/scripts-test.sh` (dry runs and a scratch directory only; no `iptables`, `tc`, `date`, mount or `fallocate` was executed): ok. `shellcheck` is not installed on this machine, so it was not run; the scripts were written with every expansion quoted and need a `shellcheck` pass when the tool is available.
+- The first run of the test found four defects in the scripts, all fixed: the dead-man timer re-ran a relative script path (now the absolute path of the script); the ballast dry run printed `fallocate -l 0` (now a placeholder, and a real run refuses zero free space); `budget-fs.sh umount` demanded a file; and the dry-run flag was read after `--` by `launch.sh` in the test (the flag goes before `--`).
+
+### Decisions and deviations
+
+- To be confirmed by the owner: the marker paths (`/etc/kingres-bench-host` for a rig host, `.kingres-bench-root` inside the budget root) and the location of `rig.env` (`/etc/kingres-bench/rig.env`); all can be overridden by environment variables for a test, and the guard is skipped only in a dry run, in which nothing is executed.
+- `prepare-host.sh` (which writes the marker and tests the dead-man mechanism on a rig host) is not written: it changes a rented host and is part of the rig step.
+
+### Still open
+
+- The commands in the nemesis scripts are those of the design and need to be verified on the image of the rented rig; a `shellcheck` pass.
 
 ### Core patches
 
@@ -1451,6 +1481,28 @@ A second review of `99a4ff529e` approved it after three more fixes (second commi
 - **The alert of the give-up was ended too early (medium).** After the detail was rewritten without the mark, the next look no longer counted the task as live (live was set only for transient details), so `Settled` ended the alert of the give-up while the task was still paused. Every paused task in the list now counts as live; `Settled` runs only when the task is not listed as paused at all. `TestTheEndOfTheRepetitionsIsWrittenIntoTheDetail` now asserts that nothing is settled across six looks after the give-up and that the task id is settled after the operator's resume.
 - **A cut inside a character (low).** `EndPauseRepetitions` cuts the new detail at 1000 bytes and now removes an invalid ending with `strings.ToValidUTF8`, so the database accepts the text (`TestEndPauseRepetitionsKeepsTheDetailValidText`).
 - **File store (low).** `FileStore` wraps the memory store, which has the conditional calls, so it now delegates `ResumeIf` and `SetPausedDetailIf` and saves (`TestConditionalResumeOnTheFileStore`).
+## 2026-12-03 (branch p17-impl): phase 17, increment 5: the real sampler and the `kingres-bench` command
+
+### What was done
+
+- `internal/bench/sampler.go`: `ProcSampler`, the real `Sampler` of the watcher. It reads `MemAvailable` from `meminfo`, the command name, start time, resident size and `write_bytes` of each process from `stat`, `status` and `io`, the size of the history file and the collector directory, and the free and total bytes of the budget file system, `/`, `/tmp` and C: through an injectable `statfs`. It counts only processes in the registry of owned processes, by id and start time. `statfs` is `syscall.Statfs` on Linux (`sampler_linux.go`) and an error elsewhere (`sampler_other.go`); a watcher that cannot see stops the run.
+- `cmd/kingres-bench`: the commands that read files and print (`workloads`, `budget`, `envcheck`, `plan`, `schedule`, `catalogue`, `check`, `compare`, `report`). The commands that need a rig (`describe`, `gate`, `run`, `campaign`, `aa`, `selftest`, `clean`, `chaos-run`, `chaos-replay`) exit with code 3 and say so. `compare` prints no figure for a pair that is not comparable; `schedule` refuses to run without a seed; `report -publish` refuses what may not be published.
+- `bench/harness.md`: the documentation of the harness, the commands, the campaign file and the history file. The phase 20 branch (`p20-impl`) already has `kingres/bench/README.md` and `single.sh`; the file here has another name so that the two branches do not conflict, and the README of phase 20 should link to it when both are merged.
+- `internal/bench/safety.go`: `BudgetLimitMB`, so that the command and the check use one definition of the limit.
+
+### How it was verified
+
+- `go vet` (host and `GOOS=linux`) and `go test -count=1 -race` of `internal/bench` and `cmd/kingres-bench`: pass. The sampler is tested on a fixture `/proc` tree (a stat line whose command name holds spaces and parentheses, a kernel thread without `VmRSS`, a process that is not owned, a reused process id, a missing `statfs`, a missing `meminfo`). The command is tested through `run()` with captured output and exit codes.
+- Checked that no packaging script globs `cmd/*`: `packaging/build/build.sh` builds named programs, so `kingres-bench` is not packaged (the item "[Needs verification]" of design 7.1 is closed for `build.sh`; `build-deb.sh` names no `go build`).
+
+### Decisions and deviations
+
+- `Statfs` reports `Bavail`, what an unprivileged process can write, not `Bfree`.
+- The documentation file is `bench/harness.md` and not `bench/README.md` (see above); to be confirmed by the owner.
+
+### Still open
+
+- The shell scripts (next increment), the driver and the real nemeses.
 
 ### Core patches
 
@@ -1843,6 +1895,121 @@ By the task numbers of [design/build-options-phase16.md](design/build-options-ph
 
 - A backport to the 0.2 maintenance branches (0.2.3) is for the owner to decide.
 - The `cluster.upgrade` wait step of phase 19 is the same kind of block on the normal loop; it is not an HA kind and is not changed here.
+
+---
+## 2026-12-03 (branch p17-impl): phase 17, increment 4: the history reader and the checker (C1 to C5, H-mono)
+
+### What was done
+
+- `internal/chaos/history.go`: the history file of design 13.1 as JSON lines with two record kinds, operations (`ok`, `fail`, `info`; `info` is never read as `fail`) and observations of the monitors. The reader refuses what it does not understand (unknown fields, kinds or types, a completion before its invocation), so a broken history cannot pass by being skipped.
+- `internal/chaos/check.go`: the checker, which reads a history file alone. C1: split brain suspected from overlapping probe windows widened by the clock error, a violation only when an acknowledged probe row is missing on the surviving primary; two servers with a valid lease claiming one group; a catalog term that goes back; instances that differ in term, map version or placement at quiescence. C2: no quiescence, prepared transactions left, half-committed, missing or phantom twin pairs, the bank sum with the incident rule of design 13.4 (an anomaly with no incident is a violation, an incident with no anomaly is informational, an incident never excuses an anomaly within budget). C3: lost acknowledged writes, phantoms and duplicates, with the loss excused only after the named event and only up to the announced bound of the failover plan in a beyond-budget run. C4: chain that does not verify, shorter than an exported digest without the alert, acknowledged ledger row missing. C5: repeated sequence values within a group (a violation within budget, bounded by the announced tail beyond it; values in two groups are informational). The stale-read check of H-mono.
+- The scheduler's outcome type in `runner.go` was renamed `RunRecord` because `Record` is now the history line.
+
+### How it was verified
+
+- `go vet` and `go test -count=1 -race` of `internal/chaos`: pass. The controls are generated from a model: a positive control with only legal `info` ambiguity passes; 17 negative controls (each injected defect of design 13.8 and the other kinds above) must flag exactly the one kind and nothing else; further tests cover the beyond-budget rules, the incident matching, the suspect without proof, a file round trip and the refusals of the reader.
+
+### Decisions and deviations
+
+- To be confirmed by the owner: the record layout of the history (the design lists the field names of an operation and leaves the observation payloads open); the payloads are the types in `check.go` and are the contract of the driver that will write them.
+- Full per-key linearizability (design step 14) is not built.
+- The probe check treats two acknowledged probe writes on different hosts of one group with windows that overlap, widened by the clock error, as suspect; this widening is a reading of design 13.3.
+
+### Still open
+
+- The driver that writes the histories, the monitors, and the real nemeses.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03 (branch p17-impl): phase 17, increment 3: chaos fault catalogue, schedule generator, live budget class, scheduler
+
+### What was done
+
+- New package `control-plane/internal/chaos`. It injects nothing: the real nemeses will sit behind the `Nemesis` interface and are not written yet.
+- `catalogue.go`: the faults N1 to N11 and N8b of design 12.4 as data (mechanisms, selectors, the command on the real rig, the Tier 0 form, heal bounds, weight, whether the fault can reach an automatic failover decision, whether it needs the watchdog, whether it is host-wide). On Tier 0 only the faults with a Tier 0 form run (N1, N2, N4, N7, N8, N9); power off, `tc`, `dmsetup`, large clock steps, suspend and the stopped watchdog never do (design 5.3 rules 7 and 8). N8b is listed apart and is drawn only when asked for by name.
+- `schedule.go`: the schedule file and its generator, a pure function of the seed (PCG of `math/rand/v2`): weights fall with use so every mechanism gets its turn, events that can reach an automatic failover on the same group are at least the cool-down plus a stable-cluster allowance apart, optional triggered events (a bucket move phase) and compound events (two faults at once), a heal for every event, validation that refuses an unknown nemesis, one not allowed on the tier, a selector the nemesis does not support, a group outside the topology or unsorted timed events, and `Shrink` for the minimisation of a failing schedule.
+- `budget.go`: the live budget class of design 12.5 (within budget until the first event applied with no streaming synchronous standby in the target group, no majority, durability other than sync, or an earlier recovery not complete; the mark names the event and the observation and never moves back), the C3 excuse rule (only after the named event and only up to the announced bound), and the label of the mechanism from what was observed.
+- `runner.go`: the scheduler. It refuses a schedule with an unregistered nemesis or a nemesis not allowed on the tier before anything runs; waits for a stable cluster before each event (timeout 10 minutes, then marks the run beyond budget and applies); resolves selectors at the moment of the event and skips an event whose target no longer exists; heals each fault at its time, so compound faults heal independently; heals a partial apply at once; heals everything applied when the context is cancelled, on a context that survives the cancellation; counts automatic failovers from observation.
+
+### How it was verified
+
+- `go vet` (host, `GOOS=linux`, `GOOS=windows`) and `go test -count=1 -race` of `internal/chaos` and `internal/bench`: 75 tests pass. Every test uses fakes (a fake nemesis, a fake environment with a fake clock) and generated schedules. No process was killed or paused, no rule or device touched, no PostgreSQL started.
+
+### Decisions and deviations
+
+- Decided by recommendation, to be confirmed by the owner: the bucket move phases used by a triggered event are a parameter of the generator, not a constant, because the design names the phases in one place (five phases in F7) and the exact list is to be checked against `kingres.bucket_move.phase` when the real nemesis is written.
+- The scheduler applies an event after the stable-cluster timeout in a run marked beyond budget (design 12.5 reads "applies the next event only in a run marked beyond budget"); this reading is to be confirmed by the owner.
+- The history, the checker and the checks C1 to C5 (design 13) are not built in this increment.
+
+### Still open
+
+- Real nemeses (processes, hook, tiny file system) and the real `Env` (monitor, topology, trigger), which need `clustertest` and the budget file system.
+- The history reader and the checker with the controls of design 13.8; the `kingres-bench` command; the scripts under `kingres/bench/`.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03 (branch p17-impl): phase 17, increment 2: safety limits, run plan, report generator
+
+### What was done
+
+- `internal/bench/safety.go`: the safety contract of design 5.3 as code. The itemised budget sum and its refusal at 60 percent of the budget; the hard maximum of 4 GiB; the Tier 0 request caps (scale, rows, clients, servers, instances, rate, loader rate, per-transaction logs, `GOMAXPROCS`); the watcher's judgement of a reading (stop new work at 65 percent, heal and stop at 75 percent, the outside-write line of 200 MB for `/`, `/tmp` and C:, the floors of C:, the memory lines, the history and collector caps); the process rules (no process over 2 GiB resident, at most 600 processes, at most 24 GiB written); a watcher loop over a `Sampler` interface that stops when the sampler fails; the checks of the environment, the core pattern, the install prefix and the destructive-host guard (which also refuses a WSL host); a registry of owned processes (id and start time, never `wsl.exe` or other host processes); `Wrap`, which puts a command under `timeout`, `prlimit --core=0:0`, `nice`, `ionice` and `taskset`.
+- `internal/bench/plan.go`: `rig.env` parser, the campaign plan and its validation (limits paragraph, no S5 in the first campaign, sizes against the registry, Tier 0 rigs run only the Tier 0 size), the interleaved run order with rotating first system and a reproducible distinct seed per run, the switch check of design 19.1, the coverage check of H9.
+- `internal/bench/report.go`: `summary.json` and `summary.md` generation, the figure format of design 14.4, the setup line under every table, the counts of valid and invalid runs, the publication field, the check of H10, the refusal of a publication that holds a descriptor with a missing field, a Tier 0 run or a client-bound run, and the verdict text that never prints a bare ratio.
+
+### How it was verified
+
+- `go vet` (host, `GOOS=linux`, `GOOS=windows`) and `go test -count=1 -race` of `internal/bench`: pass. The tests use fake samplers and synthetic descriptors only; the fill-on-purpose test fills a fake budget by 200 MB per reading and checks that the watcher stops new work first and heals at 75 percent before the budget is full. No PostgreSQL, no benchmark, no chaos run.
+- The first run of the tests found two things, both fixed: the percentage lines were compared as floating point numbers and 65 percent computed as a float fell just under the line (now integer arithmetic); and the design's own sum failed its own refusal (below).
+
+### Decisions and deviations
+
+- **Finding in the design.** Section 5.3 says the sum is "about 2,540 MB, 59 percent of 4 GiB" and that a run is refused above 60 percent (2.4 GiB). In binary units 2,540 MB is 62 percent of 4 GiB and the design's own sum would be refused. The sum is 59 percent only when MB is 10^6 bytes. Decided by recommendation, to be confirmed by the owner: the table is counted in MB of 10^6 bytes, as the design counts it, and the limit is 60 percent of the budget in bytes (2,577 MB); the margin is 37 MB, so any enlargement of an item needs the sum to be re-checked. The design text is not edited here.
+- The watcher reads C: floors before the outside-write drop when both apply, because the floor is the more useful reason.
+- Memory per process: `prlimit` cannot cap resident size on Linux, so the 2 GiB rule is enforced by the watcher (`process_memory`) and, where available, by the `MemoryMax` of a systemd scope (design rule 15); `Wrap` does not pretend to cap it.
+
+### Still open
+
+- The real sampler (reads `/proc`, `statfs`), the budget file system scripts and the trial of design step 3 are not built: they need the machine and are not run in this session.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03 (branch p17-impl): phase 17, increment 1: workloads, descriptor, statistics, comparison
+
+### What was done
+
+- Started the build of the parts of phase 17 that need no run, on branch `p17-impl` from `kingres-18`. The design ([benchmark-chaos-phase17.md](design/benchmark-chaos-phase17.md)) was read in full for sections 4, 5.3, 7, 8, 12, 14, 17 and 19; it is complete enough to build from, so no design text was added. Nothing was run: no benchmark, no chaos, no PostgreSQL, no cluster test.
+- New package `control-plane/internal/bench`: `workload.go` (the registry of W1 to W13 with systems, sizes, runner and what is measured; the sizes of decision P17-B4; the windows of design 8.0; the rule that a write window holds at least two timed checkpoints on every instance; the open-loop rates taken from the lowest closed-loop maximum of the comparison set), `stats.go` (median, minimum, maximum and spread; nearest-rank percentiles, taken per repetition and never pooled; the verdict of H2 and H6 with the factor of three and the "not qualified" outcome), `descriptor.go` (`run.json` of design 7.2, the list of missing fields of H1 and H3, the rule that Tier 0 and client-bound figures are never publishable), `compare.go` (the comparability key of design 14.3 with one declared variable, the digest check of H8).
+- `docs/dev/repository-layout.md` lists the new package (the design asks for it when the first directory is created).
+
+### How it was verified
+
+- `go build`, `go vet` and `go test -count=1` of `internal/bench` on the host (no PostgreSQL, synthetic inputs only): pass. Tests cover the registry, the two sizes of B4, W8 by the Go driver, no S5 in the first campaign, the windows, the checkpoint rule, the open-loop rates, the statistics, the verdicts with separate, touching and overlapping ranges, each missing field, each component of the comparability key, the declared variable and the digest mismatch.
+
+### Needs-verification items
+
+- None of section 21.3 was closed; they need the build machine or a rig.
+
+### Decisions and deviations
+
+- The key of a comparison also holds the rig tier and the measured duration (design 14.3 names the duration and the tier is part of the key by 5.3 rule 4).
+- To be confirmed by the owner: none.
+
+### Still open
+
+- Increment 2: safety limits, run plan, report generator. Increment 3: chaos fault catalogue and scheduler.
+
+### Core patches
+
+- None.
 
 ---
 ## 2026-12-03: adding a server after a failover failed with KS001 (ks001)

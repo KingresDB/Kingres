@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+#
+# kingres/bench/test/scripts-test.sh
+#
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Tests of the harness scripts that need no machine change (design 17, item 3): the scripts in dry-run mode print their commands, which are compared with a
+# golden file; the Tier 0 scripts hold none of the host-wide commands; every nemesis script calls the guard; every script carries the licence header;
+# clean.sh is a dry run unless --yes is given and refuses a root without the marker.
+#
+# Usage: scripts-test.sh [--update]    (--update rewrites the golden file)
+# It runs nothing but dry runs and acts on a scratch directory that it creates and removes.
+
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+bench="$(dirname "${here}")"
+golden="${here}/golden-dryrun.txt"
+fail=0
+bad() { echo "FAIL: $*" >&2; fail=1; }
+
+export KINGRES_BENCH_DEADMAN=setsid # the golden file holds the second form of the dead-man timer, whatever the host has
+scratch="$(mktemp -d "${TMPDIR:?set TMPDIR to a directory of your own}/bench-test.XXXXXX")"
+trap 'rm -rf -- "${scratch:?}"' EXIT
+
+actual="${scratch}/actual.txt"
+{
+  for c in \
+    "chaos/partition.sh apply rig1 10.0.0.2 10.0.0.3 --heal-after 60" \
+    "chaos/partition.sh heal rig1 10.0.0.2" \
+    "chaos/netem.sh apply rig1 eth0 100 30 2" \
+    "chaos/netem.sh heal rig1 eth0" \
+    "chaos/ballast.sh apply rig1 /var/lib/kdata" \
+    "chaos/ballast.sh heal rig1 /var/lib/kdata" \
+    "chaos/clock.sh apply rig1 10" \
+    "chaos/clock.sh heal rig1 -10" \
+    "chaos/power.sh off rig1" \
+    "rig/budget-fs.sh create /mnt/kb /scratch/kb.img 4294967296" \
+    "rig/budget-fs.sh mount /mnt/kb /scratch/kb.img" \
+    "rig/budget-fs.sh umount /mnt/kb" \
+    "rig/launch.sh --root /mnt/kb --timeout 90 -- pgbench -T 30"; do
+    echo "## ${c}"
+    # shellcheck disable=SC2086
+    (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) 2>&1 || echo "(exit $?)"
+  done
+} > "${actual}"
+# The launcher's CPU set depends on the machine; mask it.
+sed -i -E -e "s/taskset -c 0-[0-9]+/taskset -c 0-N/" -e "s#[^ ]*/chaos/#chaos/#" "${actual}"
+
+if [ "${1:-}" = "--update" ]; then
+  cp "${actual}" "${golden}"
+  echo "golden file updated"
+elif ! diff -u "${golden}" "${actual}"; then
+  bad "dry-run output differs from the golden file"
+fi
+
+# Refusals.
+for c in "chaos/clock.sh apply rig1 601" "chaos/netem.sh apply rig1 lo" "rig/budget-fs.sh create /mnt/kb /scratch/kb.img 4294967297" "rig/budget-fs.sh create / /scratch/kb.img"; do
+  # shellcheck disable=SC2086
+  if (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) >/dev/null 2>&1; then bad "accepted: ${c}"; fi
+done
+# Without --dry-run the guard refuses a host that is not listed (and this must not change anything).
+if (cd "${bench}" && KINGRES_BENCH_RIG_ENV="${scratch}/none.env" bash chaos/power.sh off nowhere) >/dev/null 2>&1; then bad "power.sh ran on an unlisted host"; fi
+if (cd "${bench}" && KINGRES_BENCH_RIG_ENV="${scratch}/none.env" bash chaos/partition.sh apply nowhere 10.0.0.2) >/dev/null 2>&1; then bad "partition.sh ran on an unlisted host"; fi
+
+# The guard also refuses a listed host with the marker when it is a WSL machine.
+printf 'RIG_ID=t\nRIG_TIER=tier1\nRIG_HOSTS="rig1 rig2"\n' > "${scratch}/rig.env"
+touch "${scratch}/marker"
+if grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+  if (cd "${bench}" && KINGRES_BENCH_RIG_ENV="${scratch}/rig.env" KINGRES_BENCH_HOST_MARKER="${scratch}/marker" bash chaos/power.sh off rig1) >/dev/null 2>&1; then
+    bad "the guard let a WSL machine through"
+  fi
+fi
+
+# Tier 0 scripts hold none of the host-wide commands (comments are skipped).
+for f in "${bench}"/rig/*.sh; do
+  if grep -vE '^\s*#' "${f}" | grep -nE '\b(iptables|nft|tc|dmsetup|sysrq-trigger|fallocate)\b|date -s'; then
+    bad "$(basename "${f}") holds a host-wide command"
+  fi
+done
+
+# Every nemesis script calls the guard and every script has the licence header and strict mode.
+for f in "${bench}"/chaos/*.sh; do
+  grep -q 'guard_destructive' "${f}" || bad "$(basename "${f}") does not call the guard"
+done
+for f in "${bench}"/rig/*.sh "${bench}"/chaos/*.sh "${bench}"/test/*.sh; do
+  grep -q 'SPDX-License-Identifier: AGPL-3.0-only' "${f}" || bad "$(basename "${f}") has no licence header"
+  grep -q 'Copyright (c) 2026, RooyeKhat Media Co' "${f}" || bad "$(basename "${f}") has no copyright line"
+  bash -n "${f}" || bad "$(basename "${f}") does not parse"
+done
+for f in "${bench}"/rig/*.sh "${bench}"/chaos/*.sh; do
+  [ "$(basename "${f}")" = common.sh ] && continue
+  grep -q '^set -euo pipefail' "${f}" || bad "$(basename "${f}") lacks strict mode"
+done
+
+# clean.sh: refuses without the marker, is a dry run without --yes.
+mkdir -p "${scratch}/root/tmp"
+if bash "${bench}/rig/clean.sh" --root "${scratch}/root" >/dev/null 2>&1; then bad "clean.sh accepted a root without the marker"; fi
+touch "${scratch}/root/.kingres-bench-root"
+out="$(bash "${bench}/rig/clean.sh" --root "${scratch}/root")"
+case "${out}" in *"would remove"*) ;; *) bad "clean.sh without --yes did not say what it would remove" ;; esac
+[ -d "${scratch}/root/tmp" ] || bad "clean.sh without --yes removed something"
+bash "${bench}/rig/clean.sh" --root "${scratch}/root" --yes >/dev/null
+[ ! -e "${scratch}/root/tmp" ] || bad "clean.sh --yes did not remove tmp"
+[ -e "${scratch}/root/.kingres-bench-root" ] || bad "clean.sh removed the marker"
+if bash "${bench}/rig/clean.sh" --root / >/dev/null 2>&1; then bad "clean.sh accepted /"; fi
+
+# launch.sh refuses without a timeout and without the marker.
+if bash "${bench}/rig/launch.sh" --root "${scratch}/root" -- true >/dev/null 2>&1; then bad "launch.sh ran without a timeout"; fi
+rm -f "${scratch}/root/.kingres-bench-root"
+if bash "${bench}/rig/launch.sh" --root "${scratch}/root" --timeout 5 -- true >/dev/null 2>&1; then bad "launch.sh ran in a root without the marker"; fi
+
+# describe.sh changes nothing and prints key=value lines.
+desc="$(bash "${bench}/rig/describe.sh")"
+case "${desc}" in *kernel=*) ;; *) bad "describe.sh printed no kernel line" ;; esac
+
+if [ "${fail}" -ne 0 ]; then
+  echo "scripts-test: FAILED" >&2
+  exit 1
+fi
+echo "scripts-test: ok"
