@@ -15,6 +15,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- **A follower answered 503 "The local PostgreSQL instance is not available" for `GET /settings/network-access` (`kingres-cli network show`), and showed stale or empty data for two more reads.** The reads `getNetworkAccess`, `getPreloadLibraries` and `listLedgerClientKeys` read rows of the manager leader's system database but were answered by whichever server got the request, so a Service or load balancer over all servers failed one request in three. They are now leader-bound reads: a follower forwards them. The apply status of `getNetworkAccess` is then the leader's own. Cluster test owed.
 - **Secret store: a key file that stayed empty is made again when no sealed file is beside it.** A first writer that stopped between making `store.key` and writing it left an empty key for good (every later read said unreadable after half a second). With no sealed file in the directory nothing was sealed under that key, so the next write makes the key again; beside a sealed file an empty or short key stays an error and is never replaced. Removals and renames of the store retry for a bounded time on the Windows sharing errors (the tests of the package are now reliable on Windows; production runs on Linux and is unchanged).
 
 ## [0.3.0] - 2026-12-05

@@ -8,6 +8,14 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 031-nonleader-503): three reads of the leader's system database are forwarded by a follower (0.3.1 work, from kingres-18-0.3)
+
+- Finding from a kind run: `kingres-cli network show` through a port-forward to kdb-1 or kdb-2 answered 503 "The local PostgreSQL instance is not available"; kdb-0 (leader) answered. Cause: `getNetworkAccess` (`httpapi/handlers_ops.go`) is not in `leaderBoundReads` (`httpapi/forward.go`), so a follower runs `ops.GetNetworkAccess`, which reads `kingres_cp.network_revision` on its own home instance (`asService`, `ops/network.go`). That table is written by the leader only (cluster init `init.go`, the apply task); a row that is missing is `pgx.ErrNoRows`, which `PGProblem` (`ops/ops.go`) maps to the default 503 text. The exact failing statement on the follower was not read from a cluster (no cluster run in this task).
+- Fix: `getNetworkAccess`, `getPreloadLibraries` (reads `cluster_setting`) and `listLedgerClientKeys` (reads `ledger_client_key_actor`) are leader-bound. Test: `TestSystemDatabaseReadsGoToTheLeader`. Other reads that touch `config_value` through `storedConfig` (`listDatabaseExtensions`, `getDatabaseExtensionCatalogue`) were not changed; they are listed for a later look.
+- Owed: cluster test on 3 servers: read the three operations through each server, same answer; `network show` through the Service.
+
+---
+
 ## 2026-12-05 (branch 031-winstore-docs): secret store tests reliable on Windows, an empty key is made again, three documents corrected (0.3.1 work, from kingres-18-0.3)
 
 - Secret store (`control-plane/internal/secretstore`): `go test -count=3` failed in about half of the Windows runs ("used by another process", "TempDir RemoveAll cleanup: The directory is not empty", "the moved file must be a .tmp name"). Cause: the virus scanner holds a new `.sealed.tmp` for a moment. The store now removes and renames through `removeFile` and `renameFile`, which on Windows (`fsretry_windows.go`) try again up to 60 times at 25 ms on ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION and return any other error and any lasting one as it is; on other systems (`fsretry_other.go`) they are the plain calls. The tests use `tempDir` (`tempdir_test.go`), whose cleanup tries again for 5 s on Windows only.
