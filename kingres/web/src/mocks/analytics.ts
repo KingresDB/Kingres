@@ -786,6 +786,18 @@ function lastRunSummary(s: MockState, key: string): S['PartitionRunSummary'] | n
   return r ? { id: r.id, state: r.state, startedAt: r.startedAt, finishedAt: r.finishedAt } : null
 }
 
+/** The state of the default partition of a mock table: empty when it has no size, otherwise it holds rows (more than the setting allows). */
+function defaultStateOfMock(def: S['TablePartition']): S['PartitionDefaultState'] {
+  const empty = (def.sizeBytes ?? 0) === 0
+  return {
+    name: def.name,
+    state: empty ? 'empty' : 'notEmpty',
+    detail: empty
+      ? `The default partition ${def.name} is empty.`
+      : `The default partition ${def.name} holds rows and is larger than kingres_timepart.default_scan_max_mb allows: no range is created beside it until it is emptied or the setting is raised.`,
+  }
+}
+
 function policyView(s: MockState, rec: DbRec, t: Table): Policy {
   const a = analyticsOf(s)
   const key = keyOf(rec, t)
@@ -802,7 +814,10 @@ function policyView(s: MockState, rec: DbRec, t: Table): Policy {
   if (ahead !== null && (last - now) / 1000 < floor) problems.push('aheadLow')
   if (ahead === null) problems.push('aheadLow')
   if (lastRun?.state === 'failed') problems.push('lastRunFailed')
-  if (list.some((x) => x.isDefault)) problems.push('defaultPartitionPresent')
+  // The extension that accepts a default partition (issue 58): the state of the default is shown, and only a default that holds rows blocks.
+  const def = list.find((x) => x.isDefault)
+  const defaultPartition = def ? defaultStateOfMock(def) : null
+  if (defaultPartition?.state === 'notEmpty') problems.push('defaultPartitionNotEmpty')
   const type = timeColumnType(t) ?? 'timestamptz'
   return {
     ...p.req,
@@ -816,6 +831,7 @@ function policyView(s: MockState, rec: DbRec, t: Table): Policy {
       : null,
     lastRun,
     health: { partitionsAhead: ahead, ok: problems.length === 0, problems },
+    defaultPartition,
     createdBy: p.createdBy,
     updatedAt: p.updatedAt,
     ...ownerInfo(s),
@@ -860,7 +876,9 @@ export function planActions(
 ): Action[] {
   const sp = splitIso(p.partitionEvery)
   if (!sp) return []
-  const list = partitionsOf(s, rec, t).filter((x) => !x.isDefault)
+  const all = partitionsOf(s, rec, t)
+  const defaultOf = all.find((x) => x.isDefault)
+  const list = all.filter((x) => !x.isDefault)
   const actions: Action[] = []
   const add = (a: Omit<Action, 'seq' | 'state'> & { state?: Action['state'] }) =>
     actions.push({ seq: actions.length + 1, state: 'planned', ...a })
@@ -883,6 +901,7 @@ export function planActions(
       rangeFrom: iso(from),
       rangeTo: iso(to),
       ...(conflict ? { state: 'skipped' as const, detail: 'name_conflict' } : {}),
+      ...(defaultOf ? { defaultPartition: defaultStateOfMock(defaultOf) } : {}),
       bytesBefore: null,
       bytesAfter: null,
     })

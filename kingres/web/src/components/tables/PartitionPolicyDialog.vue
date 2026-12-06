@@ -44,7 +44,8 @@ const emit = defineEmits<{ close: [] }>()
 const client = useQueryClient()
 const hasTimeKey = computed(() => props.table.partitioning?.columnType !== undefined)
 const hasDefault = computed(() => props.table.partitioning?.defaultPartition === true)
-const usable = computed(() => hasTimeKey.value && !hasDefault.value)
+// A default partition does not stop a policy (issue 58): whether a range can be created is decided when it is created.
+const usable = computed(() => hasTimeKey.value)
 const stored = usePartitionPolicy(
   () => props.databaseName,
   () => props.table.schema,
@@ -213,17 +214,6 @@ const EXAMPLE = computed(
         data-testid="policy-example"
       ><SafeName :value="EXAMPLE" kind="text" :max="300" /></pre>
     </div>
-    <div v-else-if="hasDefault" class="stack" data-testid="policy-default-partition">
-      <p class="notice tone-warn" role="alert">
-        <span aria-hidden="true">&#9650;</span>
-        <span>
-          This table has a default partition, so the scheduler cannot create the partitions that
-          follow: rows that belong to them would have to move out of it first. Move the rows of the
-          default partition into partitions of their own, drop the default partition, and set the
-          policy again.
-        </span>
-      </p>
-    </div>
     <QueryBoundary
       v-else
       :loading="stored.isPending.value && !loaded"
@@ -235,6 +225,19 @@ const EXAMPLE = computed(
           v-if="stored.data.value?.ownerTrusted === false"
           :owner="stored.data.value?.tableOwner"
         />
+        <p
+          v-if="hasDefault"
+          class="notice tone-info"
+          role="status"
+          data-testid="policy-default-partition"
+        >
+          <span aria-hidden="true">&#9432;</span>
+          <span>
+            This table has a default partition. The policy is accepted; a range is created only when
+            the default does not hold rows of it, and a range that it blocks is shown in the plan
+            and in the run. Nothing is moved or deleted.
+          </span>
+        </p>
         <p>
           Partition column
           <code><SafeName :value="table.partitioning?.key ?? ''" :max="60" /></code>

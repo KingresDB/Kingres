@@ -20,6 +20,7 @@ import OwnerNotice from './OwnerNotice.vue'
 import { usePartitionPolicy, usePartitionRuns } from '@/api/queries'
 import { formatDateTime } from '@/lib/format'
 import {
+  DEFAULT_STATE_LABEL,
   HEALTH_PROBLEM_LABEL,
   RUN_STATE,
   TRIGGER_LABEL,
@@ -132,6 +133,16 @@ const retentionText = (x: NonNullable<typeof p.value>) =>
               <code><SafeName :value="p.partitionColumn" :max="60" /></code>
               <span class="muted"> ({{ p.partitionColumnType }})</span>
             </dd>
+            <template v-if="p.defaultPartition">
+              <dt>Default partition</dt>
+              <dd data-testid="policy-default" :data-state="p.defaultPartition.state">
+                <code><SafeName :value="p.defaultPartition.name" :max="60" /></code>:
+                {{ DEFAULT_STATE_LABEL[p.defaultPartition.state] ?? p.defaultPartition.state }}
+                <span v-if="p.defaultPartition.detail" class="muted">
+                  (<SafeName :value="p.defaultPartition.detail" kind="text" :max="300" />)</span
+                >
+              </dd>
+            </template>
             <dt>Owner of the table</dt>
             <dd data-testid="policy-owner">
               <NullableValue :value="p.tableOwner" safe />

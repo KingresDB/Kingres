@@ -6,8 +6,12 @@
 // (4.12 of the query design, 12 of 2b).
 import { describe, expect, it } from 'vitest'
 import {
+  ACTION_KIND_LABEL,
+  DEFAULT_STATE_LABEL,
+  HEALTH_PROBLEM_LABEL,
   actionCounts,
   byPointer,
+  defaultBlocks,
   actionDetailText,
   durationText,
   formOf,
@@ -454,5 +458,22 @@ describe('field errors by JSON pointer (P12W8)', () => {
       stripeRowCount: 'b',
       columnarSortBy: 'c',
     })
+  })
+})
+
+describe('the default partition of a policy (issue 58)', () => {
+  it('names the new health problems and the states', () => {
+    for (const p of ['defaultPartitionHasRows', 'defaultPartitionNotEmpty', 'gapAhead'] as const)
+      expect(HEALTH_PROBLEM_LABEL[p]).toBeTruthy()
+    expect(DEFAULT_STATE_LABEL.hasRows).toMatch(/range to create/)
+    expect(ACTION_KIND_LABEL.gap).toMatch(/No partition/)
+  })
+
+  it('says which states hold a range back', () => {
+    expect(defaultBlocks({ state: 'hasRows' })).toBe(true)
+    expect(defaultBlocks({ state: 'notEmpty' })).toBe(true)
+    expect(defaultBlocks({ state: 'clear' })).toBe(false)
+    expect(defaultBlocks({ state: 'empty' })).toBe(false)
+    expect(defaultBlocks(null)).toBe(false)
   })
 })
