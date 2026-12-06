@@ -435,6 +435,7 @@ None.
 #### Documentation
 
 - `Health.partitionsAhead` (time partitioning, issue 55): the text now says that the value is the duration from now to the end of the unbroken run of partitions that holds now, that the count stops at the first range that no partition holds, and that it is `PT0S` when no partition holds now. The type stays `string | null`; a server that answers with this text never sends `null`. The console shows `PT0S` like `null` (no coverage).
+- `digestId` of the request (`LedgerVerifyRequest`) and of the run record (`LedgerVerification`): the request text says that it names a recorded digest (`kingres.ledger_digest`) to check the chain against, in addition to the chain check, and that null checks no digest; the run record says that `digestId` is the digest the run was checked against, or null. The type is unchanged.
 - `acknowledgeClearPassword` (`NetworkRuleOptions` and `LdapBindSecretWriteRequest`) and `setLdapBindSecret`: the text says what 0.3.1 does, namely that the bind password is sealed in the secret store of every server and that `pg_hba.conf` carries only a reference to it (read at login by the preloaded library `kingres_ldap_password`), and what stays exposed to code that runs as the server user. The member keeps its name, its type and its meaning (the administrator has read what stays exposed); it is still required to be `true`.
 
 ### 0.41.0
