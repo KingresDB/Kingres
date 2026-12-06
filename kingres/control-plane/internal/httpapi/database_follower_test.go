@@ -138,3 +138,30 @@ func TestFollowerAnswersManagedAndAdoptionOfADatabase(t *testing.T) {
 		check("listDatabases", d)
 	}
 }
+
+// The approximate-aggregates setting is a row of the leader's system database as well: a follower shows the leader's value
+// (before this a follower left the member out, so the console showed the setting as off on a follower).
+func TestFollowerAnswersTheApproximateAggregatesOfADatabase(t *testing.T) {
+	fw := &direct{leader: "leader-1"}
+	leader, follower := twoServers(t, fw)
+	leader.mem.DBs = []api.Database{{Name: "shop", Status: "ready", Managed: true,
+		ApproximateAggregates: &api.DatabaseApproximate{Enabled: true, CountDistinct: "hll"}}}
+	follower.mem.DBs = []api.Database{{Name: "shop", Status: "ready"}}
+	check := func(name string, db api.Database) {
+		t.Helper()
+		if db.ApproximateAggregates == nil || !db.ApproximateAggregates.Enabled || db.ApproximateAggregates.CountDistinct != "hll" {
+			t.Errorf("%s: approximateAggregates = %+v, want the leader's (enabled, hll)", name, db.ApproximateAggregates)
+		}
+	}
+	w := follower.do(req{method: "GET", path: "/api/v1/databases/shop", bearer: follower.token(auth.RoleAdmin)})
+	var db api.Database
+	_ = json.Unmarshal(w.Body.Bytes(), &db)
+	check("getDatabase", db)
+	w = follower.do(req{method: "GET", path: "/api/v1/databases", bearer: follower.token(auth.RoleAdmin)})
+	var list api.DatabaseList
+	_ = json.Unmarshal(w.Body.Bytes(), &list)
+	if len(list.Items) != 1 {
+		t.Fatalf("listDatabases: %d %s", w.Code, w.Body)
+	}
+	check("listDatabases", list.Items[0])
+}

@@ -337,6 +337,10 @@ func (s *Server) completeDatabases(c *call, r *http.Request, op string, params m
 		dbs[i].CreatedBy, dbs[i].CreatedAt = l.CreatedBy, l.CreatedAt
 		// The row of the control plane (managed, and how an adopted database came under it, issue 59) is in the leader's system database too.
 		dbs[i].Managed = dbs[i].Managed || l.Managed
+		// The approximate-aggregates setting is recorded in the same system database.
+		if dbs[i].ApproximateAggregates == nil {
+			dbs[i].ApproximateAggregates = l.ApproximateAggregates
+		}
 		if dbs[i].Adoption == nil {
 			dbs[i].Adoption = l.Adoption
 		}
