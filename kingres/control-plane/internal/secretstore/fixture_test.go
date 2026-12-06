@@ -5,6 +5,8 @@ package secretstore
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -346,5 +348,70 @@ func TestRekeyForHook(t *testing.T) {
 		if err := s.Rekey(); err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
+	}
+}
+
+// TestSealBadPlaintextForHook writes v2 ldap.bind files whose sealed document is not in the form the store writes, for t/003_keyformats.pl: the file opens (the AEAD
+// is right) and the reader of the document must refuse it. It does nothing unless KINGRES_BADPT_DIR is set; the store of that directory gets one secret per variant
+// (ids bad-ok, bad-dup, bad-trail, bad-b64, bad-long, bad-extra, bad-escape) and KINGRES_BADPT_MARKERS gets one "id marker" line each. The tuple of every id is
+// servers bad.example.org, scheme ldap, port 389, bind DN cn=b,dc=x, base DN dc=x.
+func TestSealBadPlaintextForHook(t *testing.T) {
+	dir := os.Getenv("KINGRES_BADPT_DIR")
+	if dir == "" {
+		t.Skip("KINGRES_BADPT_DIR is not set")
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, err := s.keyring(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := func(p string) string { return base64.StdEncoding.EncodeToString([]byte(p)) }
+	good := b64("Bad-ok-pw")
+	variants := map[string]string{
+		"bad-ok":     `{"f":{"password":"` + good + `"},"t":"ab12"}`,
+		"bad-dup":    `{"f":{"password":"` + good + `","password":"` + good + `"}}`,
+		"bad-trail":  `{"f":{"password":"` + good + `"}}junk`,
+		"bad-b64":    `{"f":{"password":"!!not base64!!"}}`,
+		"bad-long":   `{"f":{"password":"` + b64(strings.Repeat("p", 1025)) + `"}}`,
+		"bad-extra":  `{"f":{"password":"` + good + `"},"z":1}`,
+		"bad-escape": `{"f":{"password":"\u0041` + good + `"}}`,
+	}
+	var markers strings.Builder
+	for id, pt := range variants {
+		tu := Tuple{SecretID: id, Servers: []string{"bad.example.org"}, Scheme: "ldap", Port: 389, BindDN: "cn=b,dc=x", BaseDN: "dc=x"}
+		canon, err := tu.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := v2aead(ring.current(), KindLDAPBind, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce := make([]byte, a.NonceSize())
+		var out bytes.Buffer
+		out.WriteString(v2Magic)
+		out.WriteByte(v2Version)
+		var n8 [8]byte
+		binary.BigEndian.PutUint32(n8[:4], ring.Current)
+		out.Write(n8[:4])
+		binary.BigEndian.PutUint64(n8[:], 1)
+		out.Write(n8[:])
+		out.WriteByte(byte(len(KindLDAPBind)))
+		out.WriteString(string(KindLDAPBind))
+		binary.BigEndian.PutUint32(n8[:4], uint32(len(canon)))
+		out.Write(n8[:4])
+		out.WriteString(canon)
+		out.Write(nonce)
+		out.Write(a.Seal(nil, nonce, []byte(pt), v2aad(id, KindLDAPBind, SlotActive, 1, ring.Current, canon)))
+		if err := os.WriteFile(filepath.Join(dir, id+".active.sealed"), out.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		markers.WriteString(id + " " + HookMarker(id, canon) + "\n")
+	}
+	if err := os.WriteFile(os.Getenv("KINGRES_BADPT_MARKERS"), []byte(markers.String()), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -836,13 +836,14 @@ klp_ring_from_bytes(const char *buf, size_t len, bool external, KlpRing *r)
  * at work); everything else is final.
  */
 static const char *
-klp_load_ring(int dfd, KlpRing *r)
+klp_load_ring(int dfd, KlpRing *r, bool *retry)
 {
 	char		buf[KLP_MAX_FILE];
 	const char *why = NULL;
 	const char *res;
 	ssize_t		flen;
 
+	*retry = false;
 	memset(buf, 0, sizeof(buf));
 	if (klp_key_file != NULL && klp_key_file[0] != '\0')
 	{
@@ -850,7 +851,11 @@ klp_load_ring(int dfd, KlpRing *r)
 		if (flen < 0)
 			res = why;
 		else
+		{
 			res = klp_ring_from_bytes(buf, (size_t) flen, true, r);
+			/* a file that the administrator replaces without a rename may be seen half written: the caller reads it again */
+			*retry = (res != NULL);
+		}
 	}
 	else
 	{
@@ -1337,6 +1342,7 @@ klp_resolve(const char *dir, const char *name, size_t namelen, const char *digit
 	for (int attempt = 0;; attempt++)
 	{
 		bool		retry = false;
+		bool		ldretry = false;
 
 		if (f->tuple)
 			pfree(f->tuple);
@@ -1382,9 +1388,15 @@ klp_resolve(const char *dir, const char *name, size_t namelen, const char *digit
 			goto done;
 		}
 
-		why = klp_load_ring(dfd, &ring);
+		ldretry = false;
+		why = klp_load_ring(dfd, &ring, &ldretry);
 		if (why != NULL)
 		{
+			if (ldretry && attempt < 2)
+			{
+				pg_usleep(20000);
+				continue;
+			}
 			result = why;
 			goto done;
 		}

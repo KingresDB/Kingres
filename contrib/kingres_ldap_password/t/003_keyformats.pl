@@ -303,6 +303,23 @@ ext_store({ 'store.key' => "$fx/rekeyed/store.key", 'dirsvc.active.sealed' => "$
 $node->start;
 opens('an empty key_file setting means store.key of the directory', $marker, $password);
 
+# 6a. files over the size limit are refused without being read past the buffer, and a sealed file that is a symbolic link is not followed
+{
+	my $big = "KSK2\n" . ('x' x 9000);
+	put_store('store.key' => \$big, 'dirsvc.active.sealed' => "$fx/rekeyed/dirsvc.active.sealed");
+	refused('a key file over 8192 bytes', $marker, 'a file of the store has an impossible size');
+	my $bigsealed = 'KSC2' . ("\x02" x 9000);
+	put_store('store.key' => "$fx/rekeyed/store.key", 'dirsvc.active.sealed' => \$bigsealed);
+	refused('a sealed file over 8192 bytes', $marker, 'a file of the store has an impossible size');
+	put_store('store.key' => "$fx/rekeyed/store.key");
+	my $real = "$tmp/real.sealed";
+	copy("$fx/rekeyed/dirsvc.active.sealed", $real); chmod 0600, $real;
+	symlink($real, "$store/dirsvc.active.sealed") or die;
+	refused('a sealed file that is a symbolic link', $marker, 'a file of the store cannot be opened');
+	unlink $real;
+	put_store('store.key' => "$fx/rekeyed/store.key", 'dirsvc.active.sealed' => "$fx/rekeyed/dirsvc.active.sealed");
+}
+
 # 6b. a login that meets the key file half way through a rekey (a ring that does not hold the key id of the file it has just read) reads again. The key file is
 # swapped in a loop between a ring that does not hold key 2 (for 0.3 ms of every 10) and the one that does; the sealed file is a v2 file under key 2.
 {
@@ -397,6 +414,36 @@ SKIP:
 	opens('live: the key ring that the store left, as an external key file', $lm, 'Live-pw/with"odd\\chars', %lr);
 	is($run->('TestRekeyForHook', KINGRES_REKEY_DIR => $live, KINGRES_REKEY_ROUNDS => 1, KINGRES_REKEY_KEYFILE => $ek), 0, 'the Go store rekeys under an external ring') or BAIL_OUT(slurp_file("$tmp/live.log"));
 	opens('live: after the rekey with the external key file', $lm, 'Live-pw/with"odd\\chars', %lr);
+	$node->stop;
+}
+
+# 7b. v2 files that the Go store seals with a document that is not in the form it writes: the AEAD opens, the reader of the document refuses (a duplicate member,
+# trailing text, bad base64, a password over 1024 bytes, an extra member, an escape), and the form it writes is read
+SKIP:
+{
+	my $gotest = $ENV{KLP_SECRETSTORE_TEST} // '';
+	my $pkgdir = $ENV{KLP_SECRETSTORE_DIR} // '';
+	skip 'KLP_SECRETSTORE_TEST and KLP_SECRETSTORE_DIR are not set', 33 unless -x $gotest && -d $pkgdir;
+	my $bad = "$tmp/badpt";
+	system('rm', '-rf', $bad);
+	mkdir $bad, 0700 or die;
+	chmod 0700, $bad;
+	my $rc = do {
+		local %ENV = (%ENV, KINGRES_BADPT_DIR => $bad, KINGRES_BADPT_MARKERS => "$tmp/badpt.markers");
+		system("cd '$pkgdir' && '$gotest' -test.run '^TestSealBadPlaintextForHook\$' -test.count=1 > '$tmp/badpt.log' 2>&1");
+	};
+	is($rc, 0, 'the Go store seals the variants') or BAIL_OUT(slurp_file("$tmp/badpt.log"));
+	my %m = map { split / / } split /\n/, slurp_file("$tmp/badpt.markers");
+	my %br = (servers => 'bad.example.org', port => 389, scheme => 'ldap', tls => 0, basedn => 'dc=x', binddn => 'cn=b,dc=x');
+	$node->stop;
+	$node->append_conf('postgresql.conf', "kingres_ldap_password.store_dir = '$bad'
+kingres_ldap_password.key_file = ''");
+	$node->start;
+	opens('a document in the form the store writes', $m{'bad-ok'}, 'Bad-ok-pw', %br);
+	for my $v ('bad-dup', 'bad-trail', 'bad-b64', 'bad-long', 'bad-extra', 'bad-escape')
+	{
+		refused("a sealed document with a defect ($v)", $m{$v}, 'the stored secret has an impossible length', %br);
+	}
 	$node->stop;
 }
 

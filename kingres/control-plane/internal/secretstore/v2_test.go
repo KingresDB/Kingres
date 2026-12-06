@@ -1191,3 +1191,23 @@ func TestAnLDAPSecretIsWrittenUnderAKeyRingAndAnExternalKey(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A rekey is refused, before any file is touched, when the guard says an instance still runs an older library.
+func TestRekeyGuardRefusesBeforeTouchingAnyFile(t *testing.T) {
+	st := newStore(t)
+	_ = st.Put(putFor("s-g", KindBackupS3, SlotActive, 1, s3b(), s3Fields("g")))
+	before := mustRead(t, filepath.Join(st.dir, "store.key"))
+	beforeFile := mustRead(t, filepath.Join(st.dir, "s-g.active.sealed"))
+	refuse := errors.New("instance 101 still runs an older library: restart the instance first")
+	st.SetRekeyGuard(func() error { return refuse })
+	if err := st.Rekey(); !errors.Is(err, refuse) {
+		t.Fatalf("%v", err)
+	}
+	if !bytes.Equal(before, mustRead(t, filepath.Join(st.dir, "store.key"))) || !bytes.Equal(beforeFile, mustRead(t, filepath.Join(st.dir, "s-g.active.sealed"))) {
+		t.Fatal("a refused rekey changed a file")
+	}
+	st.SetRekeyGuard(func() error { return nil })
+	if err := st.Rekey(); err != nil {
+		t.Fatal(err)
+	}
+}

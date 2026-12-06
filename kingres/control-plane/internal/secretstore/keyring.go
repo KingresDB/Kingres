@@ -316,6 +316,11 @@ const (
 func (s *Store) Rekey() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.guard != nil {
+		if err := s.guard(); err != nil {
+			return err
+		}
+	}
 	r, err := s.keyring(false)
 	if err != nil {
 		return err
@@ -398,4 +403,11 @@ func (s *Store) step(st rekeyStep) error {
 		return nil
 	}
 	return s.hook(string(st))
+}
+
+// SetRekeyGuard sets the check that Rekey makes before it touches any file (nil: none). Its error is returned as it is.
+func (s *Store) SetRekeyGuard(g func() error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.guard = g
 }
