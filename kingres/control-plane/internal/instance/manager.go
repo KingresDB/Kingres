@@ -96,6 +96,7 @@ type Manager struct {
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
+	started             func(id int) // SetStartedHook
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
@@ -571,6 +572,9 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			return gerr
 		}
 	}
+	if m.started != nil {
+		m.started(id)
+	}
 	return nil
 }
 
@@ -968,6 +972,12 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 // start. The lease manager uses it so that an instance that fenced itself is not
 // started as a primary again without a lease. Call it before the first Start.
 func (m *Manager) SetStartGate(f func(id int) error) { m.gate = f }
+
+// SetStartedHook installs a call that runs after an instance was started by this manager and passed the start gate (an instance found running calls
+// nothing). The lease manager uses it to start the lease watchdog of a primary that was restarted (0.3.1): the watchdog ends with its instance, and a
+// switchover or failover asked right after a planned restart must find it running. The hook runs with the lock of the instance held and must not
+// start, stop or restart an instance. Call it before the first Start.
+func (m *Manager) SetStartedHook(f func(id int)) { m.started = f }
 
 // StopImmediate stops the instance with an immediate shutdown (no checkpoint,
 // recovery on the next start) and waits. It is the fence of the lease protocol:

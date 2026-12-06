@@ -150,8 +150,11 @@ func (m *Manager) Attach(group int32) error {
 	if err := os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("lease: clearing the relinquished marker of shard group %d: %w", group, err)
 	}
-	m.writeWatchdogFile(group)
-	m.ensureWatchdog(group)
+	if m.writeWatchdogFile(group) {
+		m.ensureWatchdog(group)
+	} else {
+		m.c.Log.Warn("the watchdog file of an attached group was not written: the watchdog is started by the next round", "group", group)
+	}
 	return nil
 }
 

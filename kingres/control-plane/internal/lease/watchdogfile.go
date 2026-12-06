@@ -48,14 +48,17 @@ type WatchdogFile struct {
 // offValid is the validMs of an Off file: only a watchdog that ignores Off counts it down.
 const offValid = 24 * time.Hour
 
-func (m *Manager) writeWatchdogFile(group int32) {
+// writeWatchdogFile writes the file the watchdog of the group reads and says whether it wrote a fresh one of an enforced group (the lease it carries is
+// valid, the write succeeded). A caller that starts a watchdog must do it only after true: a watchdog started beside a file that was not written reads the
+// stale one, counts a fresh validity from "seq changed" and outlives the real lease (review M1 of 0.3.1).
+func (m *Manager) writeWatchdogFile(group int32) bool {
 	wf := m.watchdogFile(group)
 	if wf == "" {
-		return
+		return false
 	}
 	if !m.enforced(group) {
 		m.writeWatchdogIdle(wf)
-		return
+		return false
 	}
 	// The state is read and the file is written under one lock (F6-05): a round that took its sequence number before a demotion wrote the file of "not a primary" cannot write after it
 	// and arm the watchdog of an instance that is a standby now. The demotion deletes the state first, so a round that comes after it finds none.
@@ -67,25 +70,27 @@ func (m *Manager) writeWatchdogFile(group int32) {
 		// The state of the group was dropped (a release, an end of adoption, a demotion) between the round that found the lease valid and this write: there
 		// is nothing to write for a lease that is not held any more. Found by a cluster test of the rollback of a map group switchover (a nil dereference).
 		m.mu.Unlock()
-		return
+		return false
 	}
 	rem := (st.validUntil - m.c.Margin - m.c.Clock.Mono()).Milliseconds()
 	m.seq++
 	seq := m.seq
 	m.mu.Unlock()
 	if rem < 1 {
-		return
+		return false
 	}
-	m.writeFile(wf, WatchdogFile{Seq: seq + m.base, ValidMs: rem})
+	return m.writeFile(wf, WatchdogFile{Seq: seq + m.base, ValidMs: rem}) == nil
 }
 
-func (m *Manager) writeFile(wf string, f WatchdogFile) {
+func (m *Manager) writeFile(wf string, f WatchdogFile) error {
 	b, _ := json.Marshal(f)
 	// The sequence only has to differ from every earlier one, also across a
 	// restart of kingresd: the process start time in nanoseconds is its base.
-	if err := pki.WriteFile(filepath.Clean(wf), b, 0o600); err != nil {
+	err := pki.WriteFile(filepath.Clean(wf), b, 0o600)
+	if err != nil {
 		m.c.Log.Warn("writing the watchdog lease file", "error", err)
 	}
+	return err
 }
 
 // writeWatchdogIdle refreshes the file of a group that is not enforced: it stays valid for duration minus
@@ -134,4 +139,26 @@ func (m *Manager) DisarmWatchdog(group int32) {
 // server still lists a standby of the group (a plan push during a hard failover may have emptied the list), and its watchdog file must never be refreshed as idle.
 func (m *Manager) enforced(group int32) bool {
 	return m.c.Enforced(group) || markerExists(m.c.Dir, RelinquishedMarker, group)
+}
+
+// InstanceStarted is called by the instance manager when the primary instance of the group was started (a restart, config.restart, a start after a stop): the
+// lease watchdog ends with its instance, and the next lease round is up to a renewal period away, so a switchover or a failover asked right after the start
+// would find no watchdog (0.3.1; ADR 0064). It starts one at once, and only when this server holds a valid lease of the group and the group is
+// enforced: the file the watchdog reads is written first, with the rest of that lease (never longer), so the new watchdog fences exactly when the one it
+// replaces would have. A group whose lease is not held (lost, relinquished, not yet won) gets none here: the start gate keeps such an instance down, and the round
+// that wins the lease starts the watchdog (afterAcquired). It never starts or stops an instance and takes no lock of the lease manager that a start holds.
+func (m *Manager) InstanceStarted(group int32) {
+	if !m.enforced(group) {
+		return
+	}
+	m.mu.Lock()
+	held := m.groups[group] != nil && m.groups[group].have && !m.groups[group].lost && m.c.Clock.Mono() < m.groups[group].validUntil-m.c.Margin
+	m.mu.Unlock()
+	if !held || markerExists(m.c.Dir, FencedMarker, group) || markerExists(m.c.Dir, RelinquishedMarker, group) {
+		return
+	}
+	// The watchdog is started only after the file it reads was written: beside a stale file it would count a fresh validity from "seq changed".
+	if m.writeWatchdogFile(group) {
+		m.ensureWatchdog(group)
+	}
 }
