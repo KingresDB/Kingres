@@ -8,6 +8,16 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06: phase 8 moved into release 0.4.0, after phase 23 (documents only)
+
+- **What was done.** The owner decided that release 0.4.0 also carries phase 8, after phase 23. Recorded as [ADR 0074](adr/0074-release-0-4-0-also-carries-phase-8-after-phase-23.md), which changes point 6 of ADR 0058 (no fixed release); a dated note in ADR 0058; the architecture's phase 8 paragraph, the status table of `kingres/README.md`, the integration plan and the ADR index follow.
+- **Consequences.** Order of 0.4.0: 22, 23, 8, with 24 as before, 17 last (its figures include phase 8). The extension part P8-1 to P8-3 builds on phase 23's `kingres_shard`; numbers are taken at the merge. 0.4.0 has no date until phase 17's campaign is planned.
+- **How it was verified.** Documents only; links checked by reading.
+- **Still open.** P8-1 to P8-3 are not built; the ledger part and P8-4 are on unmerged branches.
+- **Core patches.** None.
+
+---
+
 ## 2026-12-06 (branch 040-issue-designs): four designs for 0.4.0 from issues 57, 58, 59 and 61 (documents only)
 
 - **What was done.** Four designs, one file each because they share no mechanism (the trusted owners are the control plane's settings, the default partition is an extension version, adoption is a task with its own exclusion, the endpoint is a handler and a generator): [trusted-table-owners-issue57.md](design/trusted-table-owners-issue57.md), [empty-default-partition-issue58.md](design/empty-default-partition-issue58.md), [adopt-database-issue59.md](design/adopt-database-issue59.md), [serve-openapi-issue61.md](design/serve-openapi-issue61.md); ADRs 0068 to 0071 and the index; the integration plan (contract revisions, a migration, `KX022` and `KX023`, the `kingres_timepart` version, the task kind, the alert kind, the settings, matrix rows 19 and 20, ledger items 28 to 30, build item 6a); the 0.4.0 part of architecture.md and the README row. Built on origin/kingres-18 at 7af7c96673 (after ADR 0067).
