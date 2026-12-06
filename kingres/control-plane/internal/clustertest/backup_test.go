@@ -416,6 +416,10 @@ func TestAKilledExecutorAfterTheSystemDatabaseIsBackLeavesARestoreThatEnds(t *te
 	if got := bkRows(t, e.leader, "items"); got != 99 {
 		t.Fatalf("after the restore the cluster has %d rows, want the 99 of the restore point", got)
 	}
+	// the feature is as the point had it: on
+	if st, ov := e.leader.Do("GET", "/backup", nil, nil); st != 200 || ov["enabled"] != true {
+		t.Fatalf("after the restore the overview of backup answers %d %v, want enabled", st, ov)
+	}
 }
 
 // M9, N2. A server that is down when the restore is asked for: the restore is refused or stops before the point of no return, nothing is promoted, and the
