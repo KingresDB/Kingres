@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -32,6 +33,12 @@ const (
 	// ImageCheckValidity is how long a passed check counts for the staged revision and the digest.
 	ImageCheckValidity = time.Hour
 )
+
+// placementReasons are the reasons that the kubelet gives a pod it refuses or removes for the state of the node (resources, labels, eviction), which says nothing about the image.
+var placementReasons = map[string]bool{
+	"OutOfcpu": true, "OutOfmemory": true, "OutOfpods": true, "OutOfephemeral-storage": true, "NodeAffinity": true, "NodeSelectorMismatching": true, "Evicted": true,
+	"UnexpectedAdmissionError": true, "Preempting": true, "Shutdown": true, "Terminated": true, "NodeLost": true,
+}
 
 // imagePullFailures are the reasons of a waiting container that mean the node cannot get or start the image.
 var imagePullFailures = map[string]bool{
@@ -90,6 +97,14 @@ func (r *Reconciler) imageCheck(ctx context.Context, kc *v1.KingresCluster) (boo
 	src.Spec.Version, src.Spec.Image.Digest = u.Target, digest
 	image := builder.Image(src)
 
+	// the pods are made only while the admission policy that narrows them is in force
+	if ok, why, err := r.imageCheckPolicyInForce(ctx); err != nil {
+		return false, 0, err
+	} else if !ok {
+		u.ImageCheck = nil
+		return false, r.updateBlocked(kc, v1.ReasonImageCheckPolicyMissing, why+". Nothing was started"), nil
+	}
+
 	// make the pods that do not exist (a pass that is repeated finds what it made)
 	for _, node := range pods.nodes {
 		pod := builder.ImageCheckPod(kc, u.Revision, node, image)
@@ -99,7 +114,10 @@ func (r *Reconciler) imageCheck(ctx context.Context, kc *v1.KingresCluster) (boo
 		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
 			if apierrors.IsForbidden(err) {
 				u.ImageCheck = nil
-				return false, r.updateBlocked(kc, v1.ReasonImageCheckNotAllowed, "update.imageCheck is Pod but the operator may not create pods: install the operator chart with imageCheck.enabled=true (or set update.imageCheck to Manual and check the image by hand, as the guide says). Nothing was started"), nil
+				if isPolicyDenial(err) {
+					return false, r.updateBlocked(kc, v1.ReasonImageCheckRefusedByPolicy, "the admission policy of the operator chart refused the check pod: "+err.Error()+". Check imageCheck.imageRepository, imageRepositories and pullSecrets of the operator chart against spec.image of the cluster. Nothing was started"), nil
+				}
+				return false, r.updateBlocked(kc, v1.ReasonImageCheckNotAllowed, "update.imageCheck is Pod but the operator may not create pods ("+err.Error()+"): install the operator chart with imageCheck.enabled=true (or set update.imageCheck to Manual and check the image by hand, as the guide says). Nothing was started"), nil
 			}
 			return false, 0, err
 		}
@@ -173,11 +191,14 @@ func imageCheckVerdict(pod *corev1.Pod, digest string) (checkVerdict, string) {
 		if cs != nil && cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
 			return checkFailed, fmt.Sprintf("kingresd -version exited with %d", cs.State.Terminated.ExitCode)
 		}
-		if cs != nil && strings.Contains(cs.ImageID, "sha256:") && !strings.Contains(cs.ImageID, digest) {
+		if cs != nil && strings.Contains(cs.ImageID, "@sha256:") && !strings.Contains(cs.ImageID, digest) {
 			return checkFailed, "the node ran another image than the approved digest (" + cs.ImageID + ")"
 		}
 		return checkPassed, ""
 	case corev1.PodFailed:
+		if placementReasons[pod.Status.Reason] {
+			return checkFailed, fmt.Sprintf("the node could not place the check pod (%s %s): a problem of the node, not of the image", pod.Status.Reason, strings.TrimSpace(pod.Status.Message))
+		}
 		why := pod.Status.Reason
 		if pod.Status.Message != "" {
 			why += " " + pod.Status.Message
@@ -244,4 +265,34 @@ func (r *Reconciler) deleteCheckPods(ctx context.Context, kc *v1.KingresCluster)
 		}
 	}
 	return nil
+}
+
+// isPolicyDenial says that a Forbidden answer is the refusal of a ValidatingAdmissionPolicy (the message names the policy), not a missing right of the Role.
+func isPolicyDenial(err error) bool {
+	return strings.Contains(err.Error(), "ValidatingAdmissionPolicy")
+}
+
+// imageCheckPolicyInForce reads the binding of the admission policy of the operator chart before a check pod is made: the verb create on pods is given only together with the policy, so
+// a missing binding (or one that does not deny) means the chart was changed or the policy removed, and nothing is made. The binding is cluster-scoped; the chart grants get on it by name.
+func (r *Reconciler) imageCheckPolicyInForce(ctx context.Context) (bool, string, error) {
+	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	err := r.reader().Get(ctx, client.ObjectKey{Name: builder.ImageCheckPolicyName}, &b)
+	switch {
+	case apierrors.IsNotFound(err):
+		return false, "update.imageCheck is Pod but the ValidatingAdmissionPolicyBinding " + builder.ImageCheckPolicyName + " does not exist: install the operator chart with imageCheck.enabled=true (the operator makes no pod without the policy that narrows it)", nil
+	case apierrors.IsForbidden(err):
+		return false, "update.imageCheck is Pod but the operator may not read the ValidatingAdmissionPolicyBinding " + builder.ImageCheckPolicyName + " (" + err.Error() + "): install or upgrade the operator chart with imageCheck.enabled=true", nil
+	case err != nil:
+		return false, "", err
+	}
+	deny := false
+	for _, a := range b.Spec.ValidationActions {
+		if a == admissionregistrationv1.Deny {
+			deny = true
+		}
+	}
+	if b.Spec.PolicyName != builder.ImageCheckPolicyName || !deny {
+		return false, "the ValidatingAdmissionPolicyBinding " + builder.ImageCheckPolicyName + " does not bind the policy " + builder.ImageCheckPolicyName + " with the action Deny: the operator makes no pod without it", nil
+	}
+	return true, "", nil
 }

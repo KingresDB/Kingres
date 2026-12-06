@@ -641,4 +641,18 @@ func TestOperatorMayCreatePodsOnlyWithTheImageCheckPolicy(t *testing.T) {
 	if ns := fmt.Sprint(at(b, "spec", "matchResources", "namespaceSelector", "matchExpressions", 0, "values")); ns != "[db dbtest kingres-system]" {
 		t.Errorf("namespaces %s", ns)
 	}
-}
+	// the one cluster-scoped grant: get of the binding of the policy, by name
+	cr := one(t, docs, "ClusterRole")
+	if str(cr, "metadata", "name") != "kingres-operator-image-check" {
+		t.Errorf("cluster role %v", at(cr, "metadata"))
+	}
+	rs := rulesOf(cr)
+	if len(rs) != 1 || !rs[0].has("validatingadmissionpolicybindings") || len(rs[0].verbs) != 1 || rs[0].verbs[0] != "get" || len(rs[0].names) != 1 || rs[0].names[0] != "kingres-operator-image-check" {
+		t.Errorf("the cluster role is not get of the one binding: %+v", rs)
+	}
+	one(t, docs, "ClusterRoleBinding")
+	// a list of repositories and the single value both work
+	docs = mustRenderOp(t, "multi-namespace.yaml", "--set", "imageCheck.enabled=true", "--set", "imageCheck.imageRepository=", "--set", "imageCheck.imageRepositories[0]=a.example/x", "--set", "imageCheck.imageRepositories[1]=b.example/y")
+	if text := fmt.Sprint(at(one(t, docs, "ValidatingAdmissionPolicy"), "spec", "variables")); !strings.Contains(text, "a.example/x") || !strings.Contains(text, "b.example/y") || strings.Contains(text, "kingres/kingres") {
+		t.Errorf("repositories: %s", text)
+	}}

@@ -16,6 +16,12 @@ import (
 
 // The image check of an update (update.imageCheck: Pod; design kubernetes-upgrade-image-run.md, section 14): one short-lived pod per node that hosts a server, pinned to the node, that
 // runs `kingresd -version` of the image the template will get. A node that cannot pull or run the image is found before the first server is restarted.
+// ImageCheckPolicyName is the name of the ValidatingAdmissionPolicy and of its binding that the operator chart renders with imageCheck.enabled; the operator reads the binding before it makes a pod.
+const ImageCheckPolicyName = "kingres-operator-image-check"
+
+// ImageCheckCommand is the command of the check pod; the admission policy requires exactly it.
+var ImageCheckCommand = []string{"/opt/kingres/bin/kingresd", "-version"}
+
 const (
 	// ImageCheckComponent is the value of the component label of a check pod; the admission policy of the operator chart names it.
 	ImageCheckComponent = "image-check"
@@ -77,11 +83,11 @@ func ImageCheckPod(kc *v1.KingresCluster, revision int64, node, image string) *c
 				Name:            "check",
 				Image:           image,
 				ImagePullPolicy: pull,
-				Command:         []string{"/opt/kingres/bin/kingresd", "-version"},
+				Command:         append([]string(nil), ImageCheckCommand...),
 				SecurityContext: containerSecurity(),
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi")},
-					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Mi")},
+					Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
 				},
 			}},
 		},

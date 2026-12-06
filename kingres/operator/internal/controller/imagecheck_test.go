@@ -5,12 +5,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -59,7 +62,18 @@ func ran(digest string) corev1.ContainerStatus {
 
 func (u *upl) imageCheckOn() *upl {
 	u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+	u.binding(admissionregistrationv1.Deny)
 	return u
+}
+
+// binding makes the binding of the admission policy that the chart renders with imageCheck.enabled.
+func (u *upl) binding(actions ...admissionregistrationv1.ValidationAction) {
+	u.t.Helper()
+	b := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: builder.ImageCheckPolicyName},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: builder.ImageCheckPolicyName, ValidationActions: actions}}
+	if err := u.c.Create(context.Background(), b); err != nil {
+		u.t.Fatal(err)
+	}
 }
 
 func (u *upl) clock(t time.Time) { u.r.Now = func() time.Time { return t } }
@@ -291,5 +305,94 @@ func TestImageCheckPassCountsForAnHourThenIsRepeated(t *testing.T) {
 	u.reconcile()
 	if n := len(u.checkPods()); n != 1 {
 		t.Fatalf("the check was not repeated after the hour: %d pods", n)
+	}
+}
+
+func TestImageCheckDistinguishesAPolicyDenialFromAMissingRight(t *testing.T) {
+	for _, c := range []struct{ name, msg, reason, want string }{
+		{"policy", `pods "kdb-imgchk-1-x" is forbidden: ValidatingAdmissionPolicy 'kingres-operator-image-check' with binding 'kingres-operator-image-check' denied request: the check pod runs an image of a repository of imageCheck by digest`, v1.ReasonImageCheckRefusedByPolicy, "denied request: the check pod runs an image"},
+		{"rbac", `pods is forbidden: User "system:serviceaccount:kingres-system:kingres-operator" cannot create resource "pods" in API group "" in the namespace "db"`, v1.ReasonImageCheckNotAllowed, "cannot create resource"},
+	} {
+		u := newUpl(t).imageCheckOn()
+		u.onNodes("node-a")
+		u.clock(waitAt)
+		msg := c.msg
+		u.wrap(interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), errors.New(msg))
+			}
+			return cl.Create(ctx, obj, opts...)
+		}})
+		u.stage()
+		u.approve()
+		u.reconcile()
+		bl := cond(u.get(), v1.ConditionUpdateBlocked)
+		if bl == nil || bl.Reason != c.reason || !strings.Contains(bl.Message, c.want) || len(u.d.Started) != 0 {
+			t.Errorf("%s: %+v started %d", c.name, bl, len(u.d.Started))
+		}
+	}
+}
+
+func TestImageCheckMakesNoPodWithoutTheBindingOfThePolicy(t *testing.T) {
+	// no binding at all
+	u := newUpl(t)
+	u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+	u.onNodes("node-a")
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	bl := cond(u.get(), v1.ConditionUpdateBlocked)
+	if bl == nil || bl.Reason != v1.ReasonImageCheckPolicyMissing || len(u.checkPods()) != 0 || len(u.d.Started) != 0 {
+		t.Fatalf("%+v pods %d", bl, len(u.checkPods()))
+	}
+	// a binding that only warns is no policy
+	u2 := newUpl(t)
+	u2.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+	u2.binding(admissionregistrationv1.Warn)
+	u2.onNodes("node-a")
+	u2.clock(waitAt)
+	u2.stage()
+	u2.approve()
+	u2.reconcile()
+	if bl := cond(u2.get(), v1.ConditionUpdateBlocked); bl == nil || bl.Reason != v1.ReasonImageCheckPolicyMissing || len(u2.checkPods()) != 0 {
+		t.Fatalf("%+v", bl)
+	}
+}
+
+func TestImageCheckVerdictReadsTheImageIDOnlyWhenItNamesADigest(t *testing.T) {
+	pod := func(id string) *corev1.Pod {
+		p := &corev1.Pod{}
+		p.Status.Phase = corev1.PodSucceeded
+		cs := ran(digest1)
+		cs.ImageID = id
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{cs}
+		return p
+	}
+	// the runtime reports the digest of the image configuration (no repository digest): taken at its word
+	if v, why := imageCheckVerdict(pod("sha256:"+strings.Repeat("7", 64)), digest1); v != checkPassed {
+		t.Errorf("a config-digest image id: %v %s", v, why)
+	}
+	if v, _ := imageCheckVerdict(pod(""), digest1); v != checkPassed {
+		t.Error("no image id")
+	}
+	if v, _ := imageCheckVerdict(pod("docker.io/kingres/kingres@"+digest1), digest1); v != checkPassed {
+		t.Error("the approved digest")
+	}
+	if v, why := imageCheckVerdict(pod("docker.io/kingres/kingres@sha256:"+strings.Repeat("9", 64)), digest1); v != checkFailed || !strings.Contains(why, "another image") {
+		t.Errorf("another digest: %v %s", v, why)
+	}
+}
+
+func TestImageCheckReportsAPlacementFailureAsOne(t *testing.T) {
+	p := &corev1.Pod{}
+	p.Status.Phase, p.Status.Reason, p.Status.Message = corev1.PodFailed, "OutOfcpu", "Node didn't have enough resource: cpu"
+	v, why := imageCheckVerdict(p, digest1)
+	if v != checkFailed || !strings.Contains(why, "could not place") || !strings.Contains(why, "not of the image") {
+		t.Errorf("%v %s", v, why)
+	}
+	p.Status.Reason = "Error"
+	if _, why := imageCheckVerdict(p, digest1); strings.Contains(why, "could not place") {
+		t.Errorf("another failure called a placement failure: %s", why)
 	}
 }
