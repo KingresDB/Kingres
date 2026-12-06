@@ -314,10 +314,9 @@ func bkKeepManagersUp(t *testing.T, c *clustertest.Cluster) {
 // bkRestoreOf finds the restore that the task belongs to.
 func bkRestoreOf(t *testing.T, n *clustertest.Node, task any) map[string]any {
 	t.Helper()
-	var found map[string]any
 	var lastSt int
 	var lastBody map[string]any
-	until(t, time.Minute, "the restore of the task", func() bool {
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		st, b := n.Do("GET", "/backup/restores", nil, nil)
 		lastSt, lastBody = st, b
 		if st == 401 {
@@ -325,20 +324,16 @@ func bkRestoreOf(t *testing.T, n *clustertest.Node, task any) map[string]any {
 			n.Login(clustertest.AdminUser, clustertest.AdminPass)
 		}
 		if st != 200 {
-			return false
+			continue
 		}
 		for _, r := range bkItems(b) {
 			if fmt.Sprint(r["taskId"]) == fmt.Sprint(task) {
-				found = r
-				return true
+				return r
 			}
 		}
-		return false
-	})
-	if found == nil {
-		t.Fatalf("no restore of the task: the last answer was %d %v", lastSt, lastBody)
 	}
-	return found
+	t.Fatalf("no restore of task %v: the last answer was %d %v", task, lastSt, lastBody)
+	return nil
 }
 
 // bkRelogin signs the administrator in on every server again: the restored system database holds the sessions of the restore point.
