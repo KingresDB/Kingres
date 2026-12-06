@@ -1194,7 +1194,7 @@ describe('the owners of the tables in the console (contract 0.18.0)', () => {
   })
 
   it('turning it off needs no confirmation', async () => {
-    getState().settings.analytics = { allowNonSuperuserOwners: true }
+    getState().settings.analytics = { allowNonSuperuserOwners: true, trustedOwners: [] }
     const user = userEvent.setup()
     recordBodies('PATCH', '/settings/cluster')
     await renderApp('/settings')
@@ -1239,7 +1239,7 @@ describe('the owners of the tables in the console (contract 0.18.0)', () => {
     expect(
       await dialog.findByText(/this table cannot have a partitioning policy/i),
     ).toBeInTheDocument()
-    expect(dialog.getByText(/analytics\.allowNonSuperuserOwners/)).toBeInTheDocument()
+    expect(dialog.getByText(/analytics\.trustedOwners/)).toBeInTheDocument()
     await user.click(dialog.getByRole('button', { name: /^cancel$/i }))
     await endpoints.updateClusterSettings({ analytics: { allowNonSuperuserOwners: true } })
     await waitFor(() => expect(screen.queryByTestId('owner-not-trusted')).not.toBeInTheDocument(), {

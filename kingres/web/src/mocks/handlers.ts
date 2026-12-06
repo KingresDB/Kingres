@@ -23,6 +23,7 @@ import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
 import { operations, type OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
+import { applyTrustedOwners, trustedOwnersInfo } from './trustedOwners'
 import {
   accepted,
   created,
@@ -560,6 +561,12 @@ const login: Handler = (ctx) => {
 }
 
 /** The address the mock "sees" the request come from (documentation range, never a real host). */
+/** The settings with the read-only list information of the trusted table owners (contract 0.44.0). */
+function withTrustedInfo(s: MockState): S['ClusterSettings'] {
+  const a = s.settings.analytics ?? { allowNonSuperuserOwners: false, trustedOwners: [] }
+  return { ...s.settings, analytics: { ...a, trustedOwnersInfo: trustedOwnersInfo(s) } }
+}
+
 export const MOCK_CLIENT_ADDRESS = '203.0.113.7'
 
 function sessionBody(s: MockState): S['Session'] {
@@ -2953,7 +2960,7 @@ export function createHandlers(): HttpHandler[] {
     },
 
     // --- settings
-    getClusterSettings: (c) => ok(c.s.settings),
+    getClusterSettings: (c) => ok(withTrustedInfo(c.s)),
     updateClusterSettings: (c) => {
       const s = c.s
       const b = body<S['ClusterSettingsUpdateRequest']>(c)
@@ -3004,10 +3011,23 @@ export function createHandlers(): HttpHandler[] {
           field: 'clock.maxDifferenceMs',
           message: 'Between 10 and 600000 milliseconds.',
         })
-      if (b.analytics !== undefined && typeof b.analytics.allowNonSuperuserOwners !== 'boolean')
+      if (
+        b.analytics !== undefined &&
+        b.analytics.allowNonSuperuserOwners !== undefined &&
+        typeof b.analytics.allowNonSuperuserOwners !== 'boolean'
+      )
         errors.push({
           field: 'analytics.allowNonSuperuserOwners',
           message: 'Say true or false.',
+        })
+      if (
+        b.analytics !== undefined &&
+        b.analytics.allowNonSuperuserOwners === undefined &&
+        b.analytics.trustedOwners === undefined
+      )
+        errors.push({
+          field: '/analytics',
+          message: 'allowNonSuperuserOwners or trustedOwners is required',
         })
       const dt = b.dataTransfer
       if (dt !== undefined) {
@@ -3062,8 +3082,14 @@ export function createHandlers(): HttpHandler[] {
           if (window !== undefined) cur.rebalance.automatic.window = window
         }
       }
-      if (b.analytics)
-        cur.analytics = { allowNonSuperuserOwners: b.analytics.allowNonSuperuserOwners === true }
+      if (b.analytics) {
+        if (b.analytics.trustedOwners) applyTrustedOwners(s, b.analytics.trustedOwners)
+        cur.analytics = {
+          ...(cur.analytics ?? { trustedOwners: [] }),
+          allowNonSuperuserOwners:
+            b.analytics.allowNonSuperuserOwners ?? cur.analytics?.allowNonSuperuserOwners ?? false,
+        }
+      }
       if (b.dataTransfer && cur.dataTransfer)
         cur.dataTransfer = {
           ...cur.dataTransfer,
@@ -3084,7 +3110,7 @@ export function createHandlers(): HttpHandler[] {
         const r = accepted(started)
         return { ...r, headers: { ...r.headers, 'Preference-Applied': 'respond-async' } }
       }
-      return ok(cur)
+      return ok(withTrustedInfo(s))
     },
 
     // --- ledger

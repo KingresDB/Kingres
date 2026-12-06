@@ -1141,6 +1141,8 @@ describe('the owners of the tables (contract 0.18.0, items 14 to 16)', () => {
   it('the cluster setting is off by default, and an update needs a boolean', async () => {
     expect((await endpoints.getClusterSettings()).analytics).toEqual({
       allowNonSuperuserOwners: false,
+      trustedOwners: [],
+      trustedOwnersInfo: [],
     })
     const bad = await refused(endpoints.updateClusterSettings({ analytics: {} } as never))
     expect(bad.status).toBe(400)

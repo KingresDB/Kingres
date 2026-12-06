@@ -157,6 +157,7 @@ The numbers below were taken in merge order when the reviewed 0.4.0 branches wer
 | Branch | Contract revision | Migration | Exclusion codes | Other numbers |
 |---|---|---|---|---|
 | `040-credstore` | 0.45.0 (placeholder) -> **0.43.0** (+5 operations, 262) | `0097_credstore` (placeholder) -> **0050_credstore** | none | ADR 0067 kept; `internalapi` calls `/secrets/*` |
+| `040-i57-trusted-owners` | 0.45.0 (placeholder) -> **0.44.0** (fields only, 262 operations) | none | none | ADR 0068 kept |
 
 ## 3. Shared mechanisms and who builds them first
 

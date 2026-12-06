@@ -343,7 +343,7 @@ func (o *Ops) PutPartitionPolicy(ctx context.Context, actor, db, schema, table s
 	} else if running {
 		return out, problem.New(problem.OperationInProgress, "A partition.maintain task is running for this table; its end moves the schedule. Set the policy when it has ended.")
 	}
-	allowed, err := o.nonSuperuserOwnersAllowed(ctx)
+	t, err := o.ownerTrust(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -355,8 +355,8 @@ func (o *Ops) PutPartitionPolicy(ctx context.Context, actor, db, schema, table s
 		if err != nil {
 			return err
 		}
-		if who := untrustedOwner(allowed, w); who != "" {
-			return ownerRefusal(who)
+		if w, ok := untrustedOwner(t, w); ok {
+			return t.ownerRefusal(w)
 		}
 		if _, err := tx.Exec(ctx, `SELECT kingres.timepart_set_policy($1::regclass, $2::interval, $3::interval, $4::interval, $5, $6::interval, $7::text[], $8::jsonb, $9, $10::interval, $11)`,
 			qualified(schema, table), a.every, a.ahead, a.retention, a.action, a.columnar, nullableList(a.sortBy), a.options, a.timezone, a.runEvery, a.enabled); err != nil {

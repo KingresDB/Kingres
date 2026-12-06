@@ -13,6 +13,7 @@ import FormField from '@/components/FormField.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AutoFailoverCounter from '@/components/AutoFailoverCounter.vue'
 import AnchorSettings from '@/components/ledger/AnchorSettings.vue'
+import TrustedOwnersCard from '@/components/settings/TrustedOwnersCard.vue'
 import { AUTO_FAILOVER_REQUIREMENTS } from '@/lib/failover'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import { endpoints } from '@/api/endpoints'
@@ -343,8 +344,14 @@ function submit(): void {
         >
         <p class="hint muted">The first time a feature is enabled, every server needs a restart.</p>
       </fieldset>
+      <TrustedOwnersCard />
       <fieldset data-testid="analytics-settings">
-        <legend>Analytics</legend>
+        <legend>Analytics: global switch (deprecated)</legend>
+        <p class="hint muted" data-testid="allow-non-superuser-owners-deprecated">
+          Deprecated: trusts every role. Prefer the list of trusted table owners above. The switch
+          stays for a cluster that had it on before the list existed; with it on, the list has no
+          effect.
+        </p>
         <label class="check"
           ><input
             v-model="form.nonSuperuserOwners"

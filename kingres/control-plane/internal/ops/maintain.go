@@ -102,7 +102,8 @@ func (o *Ops) PrepareMaintain(ctx context.Context, actor, db, schema, table stri
 	var now, last time.Time
 	var runEverySecs, aheadSecs float64
 	var owner ownerInfo
-	allowed, err := o.nonSuperuserOwnersAllowed(ctx)
+	var partOwners []partitionOwner
+	t, err := o.ownerTrust(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -123,16 +124,30 @@ func (o *Ops) PrepareMaintain(ctx context.Context, actor, db, schema, table stri
 			return err
 		}
 		owner, err = tableOwnerOf(ctx, tx, schema, table)
+		if err != nil {
+			return err
+		}
+		partOwners, err = partitionOwners(ctx, tx, schema, table)
 		return err
 	})
 	if err != nil {
 		return nil, wrap(err)
 	}
-	if who := untrustedOwner(allowed, owner); who != "" {
+	// Every owner that the run touches (the parent and the partitions that another role owns), read in the same transaction as the policy.
+	if w, ok := untrustedOwner(t, owner); ok {
 		if trigger == "schedule" {
-			return nil, &partsched.BlockedError{Msg: ownerNotTrustedText(who)}
+			return nil, &partsched.BlockedError{Msg: t.ownerNotTrustedText(w)}
 		}
-		return nil, ownerRefusal(who)
+		return nil, t.ownerRefusal(w)
+	}
+	for _, po := range partOwners {
+		if t.by(po.Owner) == "" {
+			msg := "partition " + po.Partition + ": " + t.ownerNotTrustedText(po.Owner)
+			if trigger == "schedule" {
+				return nil, &partsched.BlockedError{Msg: msg}
+			}
+			return nil, problem.New(problem.PartitionPolicyConflict, "The policy cannot run: "+msg+".")
+		}
 	}
 	now, last = now.UTC(), last.UTC()
 	at := now
@@ -322,6 +337,12 @@ func (o *Ops) stepMaintainBegin(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	// The rule is read again here: a removal from the list, or a change of an owner, after the task was prepared is honoured before anything is created.
+	if why, err := o.maintainOwnerCheck(ctx, p.Database, p.Schema, p.Table); err != nil {
+		return err
+	} else if why != "" {
+		return &extError{code: problem.PartitionPolicyConflict, msg: "The run cannot begin: " + why}
+	}
 	if run, err := o.runOfTask(ctx, p.Database, env.Task.ID); err != nil {
 		return err
 	} else if run != 0 {
@@ -419,6 +440,13 @@ func (o *Ops) stepMaintainPhase(ctx context.Context, env *task.Env, phase string
 	}
 	if state != "running" {
 		return env.SetDetail(ctx, fmt.Sprintf("Run %d is %s; nothing to do.", run, state))
+	}
+	// Before each phase that drives DDL the trust is read again (a removal from the list, an ALTER OWNER): the run ends as failed, no phase is skipped silently.
+	if why, err := o.maintainOwnerCheck(ctx, p.Database, p.Schema, p.Table); err != nil {
+		return err
+	} else if why != "" {
+		o.failRun(ctx, p.Database, run, errors.New(why))
+		return &extError{code: problem.PartitionPolicyConflict, msg: "The run cannot go on: " + why}
 	}
 	c, err := o.maintainConn(ctx, p.Database)
 	if err != nil {

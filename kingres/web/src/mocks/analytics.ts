@@ -54,6 +54,8 @@ export interface AnalyticsState {
     publication: boolean
     /** The tables are owned by a role that is not a superuser (`tableOwner` analyst); trusted only when the cluster setting is on. */
     untrustedOwner: boolean
+    /** The roles have other attributes on another server group (switch `owner:differs`): adding one is refused with `groups_differ` unless `confirmDifferences` names it. */
+    rolesDiffer: boolean
   }
 }
 
@@ -72,6 +74,7 @@ export function analyticsOf(s: MockState): AnalyticsState {
       runFails: false,
       publication: false,
       untrustedOwner: false,
+      rolesDiffer: false,
     },
   }
   return s.analytics
@@ -438,18 +441,29 @@ function blockersFor(s: MockState, t: Table): Blocker[] {
 }
 
 /** The owner of the tables and whether runs and conversions are allowed for it now (contract 0.18.0). */
-function ownerInfo(s: MockState): { tableOwner: string; ownerTrusted: boolean } {
+function ownerInfo(s: MockState): {
+  tableOwner: string
+  ownerTrusted: boolean
+  ownerTrustedBy: 'superuser' | 'listed' | 'switch' | null
+} {
   const untrusted = analyticsOf(s).knobs.untrustedOwner
-  return {
-    tableOwner: untrusted ? 'analyst' : 'postgres',
-    ownerTrusted: !untrusted || s.settings.analytics?.allowNonSuperuserOwners === true,
-  }
+  const tableOwner = untrusted ? 'analyst' : 'postgres'
+  const by = !untrusted
+    ? 'superuser'
+    : (s.settings.analytics?.trustedOwners ?? []).includes(tableOwner)
+      ? 'listed'
+      : s.settings.analytics?.allowNonSuperuserOwners === true
+        ? 'switch'
+        : null
+  return { tableOwner, ownerTrusted: by !== null, ownerTrustedBy: by }
 }
 const OWNER_TEXT =
-  'The owner of the table is not a superuser, and the code of an owner (an index expression, a check, a default) would run as the service role. Turn on the cluster setting analytics.allowNonSuperuserOwners if you trust this owner.'
+  'The owner of the table is not a superuser, and the code of an owner (an index expression, a check, a default) would run as the service role. Add the owner to the list of trusted owners (cluster setting analytics.trustedOwners) if you trust this owner.'
 function ownerBlockers(s: MockState, object: string): Blocker[] {
   const o = ownerInfo(s)
-  return o.ownerTrusted ? [] : [blocker('owner_not_trusted', object, OWNER_TEXT)]
+  return o.ownerTrusted
+    ? []
+    : [{ ...blocker('owner_not_trusted', object, OWNER_TEXT), owner: o.tableOwner }]
 }
 /** 409 `partition_policy_conflict` for a policy that would run for an owner that is not trusted. */
 function refuseUntrustedOwner(s: MockState): void {
@@ -476,7 +490,7 @@ function storagePreview(
   target: 'heap' | 'columnar',
   blockers: Blocker[],
   partition: boolean,
-  owner: { tableOwner: string; ownerTrusted: boolean },
+  owner: ReturnType<typeof ownerInfo>,
 ): S['TableStoragePreview'] {
   const notes: string[] = []
   const options = !partition && target === 'columnar'
@@ -1332,6 +1346,7 @@ export function applyAnalyticsSwitch(entry: string, s: MockState): void {
   if (entry === 'run:fail') k.runFails = true
   if (entry === 'publication') k.publication = true
   if (entry === 'owner:untrusted') k.untrustedOwner = true
+  if (entry === 'owner:differs') k.rolesDiffer = true
   if (entry === 'old') for (const op of PHASE12_OPERATIONS) mockConfig.unsupported.add(op)
 }
 

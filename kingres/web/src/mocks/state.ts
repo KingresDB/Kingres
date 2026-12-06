@@ -968,7 +968,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         automatic: { ...DEFAULT_AUTOMATIC },
       },
       features: { sharding: true, ledger: true },
-      analytics: { allowNonSuperuserOwners: false },
+      analytics: { allowNonSuperuserOwners: false, trustedOwners: [] },
       clock: { maxDifferenceMs: 1000 },
       restart: { required: false, serverIds: [] },
       dataTransfer: defaultDataTransferSettings(),

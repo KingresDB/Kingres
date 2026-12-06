@@ -121,6 +121,11 @@ func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx c
 	if o == nil {
 		return nil
 	}
+	if err := sched.Add(scheduler.Job{Name: "trusted-owner-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckTrustedOwnerAlerts(ctx, sysAlerts{sys: sys})
+	}}); err != nil {
+		return err
+	}
 	return sched.Add(scheduler.Job{Name: "extension-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
 		return o.CheckExtensionAlerts(ctx, sysAlerts{sys: sys})
 	}})

@@ -130,6 +130,8 @@ type PartitionPolicy struct {
 	// TableOwner and OwnerTrusted (optional) say who owns the table and whether runs are allowed for that owner now.
 	TableOwner   string `json:"tableOwner,omitempty"`
 	OwnerTrusted *bool  `json:"ownerTrusted,omitempty"`
+	// OwnerTrustedBy says who trusts the owner: superuser, listed or switch; nil (null) when nobody does.
+	OwnerTrustedBy *string `json:"ownerTrustedBy,omitempty"`
 }
 
 // PartitionAction is one action of a run or of a plan.
@@ -194,6 +196,8 @@ type TableStoragePreview struct {
 	// TableOwner and OwnerTrusted (optional) say who owns the table and whether the analytics operations may run for that owner now.
 	TableOwner   string `json:"tableOwner,omitempty"`
 	OwnerTrusted *bool  `json:"ownerTrusted,omitempty"`
+	// OwnerTrustedBy says who trusts the owner: superuser, listed or switch; nil (null) when nobody does.
+	OwnerTrustedBy *string `json:"ownerTrustedBy,omitempty"`
 }
 
 // SubjectEscape and SubjectUnescape make a name safe for a segment of the stored subject of an alert (segments are separated by "|").

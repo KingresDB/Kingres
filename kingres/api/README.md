@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.43.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.44.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -168,7 +168,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
-| `secret.rekey` (0.43.0, placeholder) | `secretStore` | the `ServerId` whose store is moved to a new root key: one rekey per server at a time. |
+| `secret.rekey` (0.43.0) | `secretStore` | the `ServerId` whose store is moved to a new root key: one rekey per server at a time. |
 | `ldapSecret.stage`, `ldapSecret.activate`, `ldapSecret.delete` (0.40.0) | `ldapSecret` | the reference name of the stored LDAP bind password: one unfinished task per reference (a second is 409 `operation_in_progress`). `ldapSecret.stage` steps: `Check the servers`, `Store the staged generation on server <id>` for each server; `ldapSecret.activate`: `Check the servers`, `Promote the staged generation on server <id>` for each server, `Record the activated generation`, `Write pg_hba.conf and reload on server <id>` for each server; `ldapSecret.delete`: `Check the rules`, `Delete on server <id>`, `Leave the reminders`. The password is never in the input or in a step. |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
@@ -421,6 +421,27 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
+### 0.44.0
+
+Trusted table owners (issue 57, [ADR 0068](../docs/adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md)). Summary for the panel:
+0 operations added (262 operations, 210 paths): fields only, additive.
+
+#### Breaking
+
+None. `ClusterSettingsUpdateRequest.analytics.allowNonSuperuserOwners` is no longer required to be present in the object (the object needs one of its two members), which only accepts more requests.
+
+#### Additive
+
+- `ClusterSettings.analytics` has `trustedOwners` (the roles whose tables the analytics operations may touch; always present, empty by default) and the read-only `trustedOwnersInfo` (`name`, `exists`, `canLogin`, `identity`, `members`). `allowNonSuperuserOwners` is **deprecated** and keeps its meaning (every role is trusted).
+- `ClusterSettingsUpdateRequest.analytics.trustedOwners` takes `add`, `remove` and `allowGroupRole`; the errors are `validation_failed` with the field `/analytics/trustedOwners/add/<index>` and the codes `not_found`, `already_trusted`, `group_role`, `too_many`, `conflict`. An entry is bound to the identity of the role on each server group, not its name.
+- `ClusterSettingsUpdateRequest.analytics.trustedOwners.confirmDifferences`, the codes `groups_differ` and `not_bound`, and, in the answer, `trustedOwnersInfo[].boundGroups` and `analytics.trustedOwnersWarnings`: an add is refused when the role of the same name has other attributes or memberships on another server group, unless the administrator confirms it by name.
+- `PartitionPolicy` and `TableStoragePreview` have `ownerTrustedBy` (`superuser`, `listed`, `switch` or null); `TableBlocker` has the optional `owner` and the codes `owner_not_trusted` and `trusted_owner_changed`.
+- `AlertKind` has `trustedOwnerMissing` (`critical`; subject `aspect` `role:<name>`).
+- Every change of an analytics setting is audited with the old and the new list (role names and booleans only), and `deleteRole` of a listed role removes it from the list first and says so in its audit event.
+
+#### Documentation
+
+The design is `kingres/docs/design/trusted-table-owners-issue57.md`.
 ### 0.43.0
 
 The shared credential store of 0.4.0 (ADR 0067). Summary for the panel:

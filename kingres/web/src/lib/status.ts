@@ -274,6 +274,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   warmupFailing: 'Warming keeps failing',
   walMoveIncomplete: 'A move of the WAL is not finished',
   walDirectoryUnrecognised: 'The WAL directory is not recognised',
+  trustedOwnerMissing: 'A trusted table owner is no longer the role that was listed',
   packageSetDiffers: 'The servers do not have the same optional packages',
   authMethodUnavailable: 'A server was built without an authentication method that a rule uses',
   kerberosKeytabMissing: 'A server has no usable Kerberos keytab',

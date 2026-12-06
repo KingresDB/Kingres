@@ -122,7 +122,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | Group | Commands |
 |---|---|
 | session | `login`, `logout`, `whoami`, `version` |
-| cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `health live`, `health ready`, `node state` |
+| cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `settings trusted-owners list`, `add`, `remove`, `health live`, `health ready`, `node state` |
 | servers | `server list`, `show`, `add`, `update`, `drain-preview`, `drain`, `remove`, `failover` (graceful is the switchover), `server-group list`, `create`, `delete` |
 | databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive` |
 | schemas, tables | `schema list`, `show`, `distribute`, `undistribute`, `move`; `table list`, `show`, `related`, `partitions`, `distribute`, `reference`, `undistribute`, `alter`, `export`, `import` |
@@ -162,6 +162,8 @@ kingres-cli --json task list --state failed | jq '.items[].id'
 
 `config apply` and `config preview` take changes as `LEVEL[@SCOPE]:NAME=VALUE`; levels are `cluster`, `serverGroup`,
 `server` and `database`.
+
+**Trusted table owners.** `settings trusted-owners list` shows the roles whose tables the analytics operations (conversion between heap and columnar, partition policies and their runs) may touch, whether each still exists, can log in and is still the role that was listed, and who can become it. `add ROLE...` asks you to type each role name (`--yes` is not accepted; a script repeats the names with `--confirm a,b`; `--allow-group-role` confirms a role that cannot log in) and `remove ROLE...` asks a plain confirmation. A listed role is as good as the rights of the service role, a superuser: list only a role that you would give superuser access to. The global setting `analytics.allowNonSuperuserOwners` is deprecated and trusts every role; `cluster settings` shows both. The other members of `updateClusterSettings` are reached with `api call`.
 
 **Transfers.** `table export --out FILE` starts the export, waits for it, downloads the file and compares its
 SHA-256 with the one the server recorded. The whole download happens in `FILE.part`; the name `FILE` appears only
