@@ -2,7 +2,7 @@
  *
  * ser_guard.h
  *	  kingres_shard.serializable_across_groups: a SERIALIZABLE transaction that
- *	  works on more than one shard group (ADR 00XX, issue 54).
+ *	  works on more than one shard group (ADR 0064, issue 54).
  *
  * SPDX-License-Identifier: AGPL-3.0-only
  * Portions Copyright (c) 2026, RooyeKhat Media Co

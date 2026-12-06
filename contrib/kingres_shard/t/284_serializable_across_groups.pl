@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/284_serializable_across_groups.pl: kingres_shard.serializable_across_groups (ADR 00XX, issue 54).
+# t/284_serializable_across_groups.pl: kingres_shard.serializable_across_groups (ADR 0064, issue 54).
 # PostgreSQL finds a serialization anomaly from what one node sees, so a SERIALIZABLE transaction that works on two shard groups can
 # commit a write skew.  The setting says allow / warn (the default: one WARNING per transaction when the work reaches a second group) /
 # refuse (SQLSTATE 0A000, before anything is sent to the second group).  Three nodes, group g on node g + 1; the sessions are on node 1.

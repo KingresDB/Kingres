@@ -30,7 +30,7 @@ const LocalIDBase int64 = 1 << 31
 const MaxLocalAlerts = 200
 
 // LocalStore is the alert store of one server for the time its system database refuses writes (the home instance is a
-// standby, ADR 0063 placeholder): a small file in the data directory of kingresd, written whole at every change. It holds
+// standby, ADR 0065): a small file in the data directory of kingresd, written whole at every change. It holds
 // the same alerts as kingres_cp.alert, and what it holds moves into that table when the table is writable again (Drain).
 type LocalStore struct {
 	path string

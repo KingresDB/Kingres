@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * ser_guard.c
- *	  kingres_shard.serializable_across_groups (ADR 00XX, issue 54).
+ *	  kingres_shard.serializable_across_groups (ADR 0064, issue 54).
  *
  * PostgreSQL finds a serialization anomaly from the reads and writes that one node sees.  The
  * nodes of a cluster do not share them, so two SERIALIZABLE transactions that each read rows on
@@ -212,7 +212,7 @@ ser_xact_callback(XactEvent event, void *arg)
 void
 kingres_shard_ser_guard_init(void)
 {
-	/* SUSET: an application cannot lower what the operator set (ADR 00XX). */
+	/* SUSET: an application cannot lower what the operator set (ADR 0064). */
 	DefineCustomEnumVariable("kingres_shard.serializable_across_groups",
 							 "What a SERIALIZABLE transaction that works on more than one shard group does.",
 							 "allow: nothing. warn: one WARNING for the transaction when its work reaches a second group. refuse: the statement that reaches the second group fails with SQLSTATE 0A000. Serialization anomalies across groups are not detected by PostgreSQL.",

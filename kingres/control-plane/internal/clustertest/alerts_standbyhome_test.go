@@ -18,7 +18,7 @@ import (
 )
 
 // A server whose home instance became a standby (the group it served was switched over) keeps its alerts in its local alert
-// store (ADR 0063, placeholder number): the monitor of that server finds a fault, the alert is listed through REST from every
+// store (ADR 0065): the monitor of that server finds a fault, the alert is listed through REST from every
 // server with the server's id and a cluster-wide id, it is acknowledged through another server, and it is resolved when the
 // fault goes. The log says once that the system database is a standby, and never reports a failed update of the alerts.
 func TestAlertsOfAServerWhoseHomeInstanceIsAStandby(t *testing.T) {

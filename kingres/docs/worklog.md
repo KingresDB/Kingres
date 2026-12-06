@@ -52,7 +52,7 @@ in [dev/documentation.md](dev/documentation.md).
 
 ### What was done
 
-- **Owner decision (2026-12-05):** a setting for a `SERIALIZABLE` transaction that touches more than one shard group, with the values `allow`, `warn` and `refuse`; the default is `warn`, so existing applications keep working and an operator can switch to `refuse`. Design first: [ADR 00XX](adr/00XX-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) (placeholder number; the coordinator numbers it at the merge).
+- **Owner decision (2026-12-05):** a setting for a `SERIALIZABLE` transaction that touches more than one shard group, with the values `allow`, `warn` and `refuse`; the default is `warn`, so existing applications keep working and an operator can switch to `refuse`. Design first: [ADR 0064](adr/0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) (placeholder number; the coordinator numbers it at the merge).
 - `contrib/kingres_shard/src/ser_guard.c` and `.h` (new, one source for PostgreSQL 18 and 19; nothing in `pg_compat.h` was needed): the setting (`PGC_SUSET`, so an application cannot lower what the operator set), the state of the transaction (the first group, whether the warning was given; reset at commit, prepare and abort), the warning and the refusal (SQLSTATE `0A000`), and a hook at the end of the executor that notes the local group when the statement opened a table of the user on a node that holds a shard group (not a reference table, not the `kingres` schema, not a catalog table).
 - The remote side is noted where the remote transaction of a statement of a user is opened: `remote_scan.c` (routed statements), `fragment_scan.c` (scans and pushed fragments), `batch_sender.c` (batched inserts and `COPY`) and `fanout.c` (writes to several groups, not for a reference table). Not noted: the lock of a reference table write, DDL propagation, bucket moves, table operations and every control call (`control_active`).
 - The setting is defined before `MarkGUCPrefixReserved("kingres_shard")`: a setting defined after it is removed from `postgresql.conf` at start ("invalid configuration parameter name ... removing it"), which the first test of the server configuration showed (`t/037`).
@@ -90,12 +90,12 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
-## 2026-12-05 (branch 031-alertstore): the alerts of a server whose home instance is a standby are stored (local file store, ADR 0063 placeholder)
+## 2026-12-05 (branch 031-alertstore): the alerts of a server whose home instance is a standby are stored (local file store, ADR 0065)
 
 ### What was done
 
 - Cause: every server keeps its alerts in `kingres_cp.alert` of the system database its `kingresd` reaches; when that is a standby (the home instance after a switchover or failover of its group, on a server that runs no map primary) every write fails with SQLSTATE 25006, so the alerts of the monitor, its probes and its outages were never stored (0.3.0 only quietened the log). Read: `internal/monitor` (`alerts.go`, `runner.go`, `readonly.go`, `outages.go`), `httpapi/gatherhttp.go` (`listAlerts`, `ackLocal`), `gather` (`AlertID`), design `ha-phase5-part2.md` decision 3.
-- Decision (ADR 0063, placeholder number; alternatives in it): a file store in the data directory (`alerts-local.json`), not a write to the leader (it needs the leader at the moment of the alert, and the alert would carry the leader's ordinal so the acknowledgement path would point at the wrong server) and not memory only. Same rules as the table; bound 200; ids from 2^31 so the cluster-wide id, the merge and the acknowledgement forwarding stay as they are; a drain into the table in one transaction when it is writable; no REST contract change, no migration, so the console and `kingres-cli` need no change.
+- Decision (ADR 0065; alternatives in it): a file store in the data directory (`alerts-local.json`), not a write to the leader (it needs the leader at the moment of the alert, and the alert would carry the leader's ordinal so the acknowledgement path would point at the wrong server) and not memory only. Same rules as the table; bound 200; ids from 2^31 so the cluster-wide id, the merge and the acknowledgement forwarding stay as they are; a drain into the table in one transaction when it is writable; no REST contract change, no migration, so the console and `kingres-cli` need no change.
 - Code: `internal/monitor/localstore.go` (new: `LocalStore`, `OpenLocal`, `ReconcileLocal`, `RecordOutageLocal`, `SetLocal`, `Drain`), `alerts.go` (`makeAlert`/`scanAlertRaw` split out of `scanAlert`; `Reconcile` falls back; `ListAfter` merges and hides the table's copy of a replaced alert; `Acknowledge` routes local ids), `runner.go` (the store, the drain before the reconcile, `DiskFault`), `readonly.go` (the message says the alerts are kept locally), `internal/fault` (`monitorDiskUsedPercent`), `cmd/kingresd/main.go` (opens the store, wires the hook).
 - Cluster test written, not run: `TestAlertsOfAServerWhoseHomeInstanceIsAStandby` in `internal/clustertest/alerts_standbyhome_test.go` (planned switchover of a group, wait until the old server's home instance is in recovery, `monitorDiskUsedPercent` 96 through the fault file, the alert listed with the old server's id from every server once, acknowledged through the leader, resolved after the heal, the log says it once and has no "updating alerts").
 
@@ -108,7 +108,7 @@ in [dev/documentation.md](dev/documentation.md).
 ### Still open
 
 - The cluster test has not been run (no heavy slot): `.\scripts\run-integration.ps1 -Lane <lane> -Install <install> -Packages ./internal/clustertest -Run '^TestAlertsOfAServerWhoseHomeInstanceIsAStandby$'` on both majors, one test at a time.
-- ADR number 0063 is a placeholder.
+- ADR number 0065 (taken at the integration).
 - Alerts raised outside the monitor and the renewal job (the standby bootstrap, leader alerts) are not routed to the store; while the home instance is down its alerts are not listed.
 
 ### Core patches

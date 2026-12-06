@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR 0063: The alerts of a server whose system database is a standby are kept in a local file store
+# ADR 0065: The alerts of a server whose system database is a standby are kept in a local file store
 
-- Status: Accepted for 0.3.1 (decision of the implementing session, in the line of design decision 3 of `ha-phase5-part2.md` and of the owner's rule to act on the recommendation; the number 0063 is a placeholder, the coordinator numbers it at merge)
+- Status: Accepted for 0.3.1 (decision of the implementing session, in the line of design decision 3 of `ha-phase5-part2.md` and of the owner's rule to act on the recommendation)
 - Date: 2026-12-05
 - Source: [../design/ha-phase5-part2.md](../design/ha-phase5-part2.md) (decision 3 of the items to verify, and decision 15 of the open questions), the known issue in [../guide/limitations.md](../guide/limitations.md), the work log entry of 2026-12-04 on the monitor of a server with a standby home instance
 

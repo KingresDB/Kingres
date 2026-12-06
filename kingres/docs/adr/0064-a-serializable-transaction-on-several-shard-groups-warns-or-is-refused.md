@@ -1,11 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR 00XX: A SERIALIZABLE transaction that works on several shard groups warns, or is refused
+# ADR 0064: A SERIALIZABLE transaction that works on several shard groups warns, or is refused
 
 - Status: Accepted (owner decision of 2026-12-05 on issue 54: a setting with the values allow, warn and refuse, default warn)
 - Date: 2026-12-05
 - Source: [0031](0031-what-atomic-visibility-guarantees-and-what-it-does-not.md) (point 3 of the decision, the limits of atomic visibility), [../guide/limitations.md](../guide/limitations.md) ("`SERIALIZABLE` does not detect write skew across shard groups"), issue 54 (found in 0.2.3; the limit exists since 0.1.0)
-- Note: `00XX` is a placeholder; the coordinator numbers this record at the merge.
 
 ## Context
 

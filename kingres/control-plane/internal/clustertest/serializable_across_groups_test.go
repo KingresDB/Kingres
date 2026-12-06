@@ -21,7 +21,7 @@ import (
 )
 
 // Issue 54: two SERIALIZABLE transactions that each read the rows of two shard groups and write different rows both commit, because
-// PostgreSQL finds a serialization anomaly per node (ADR 00XX). The setting kingres_shard.serializable_across_groups says so: with warn
+// PostgreSQL finds a serialization anomaly per node (ADR 0064). The setting kingres_shard.serializable_across_groups says so: with warn
 // (the default) both sessions get one WARNING and both commit, which is the anomaly the setting reports and does not prevent; with refuse
 // the statement that reaches the second group fails with SQLSTATE 0A000 and nothing is written; with allow nothing is said.
 
