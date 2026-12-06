@@ -17,6 +17,28 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 031-alertstore, review fixes): the findings M1 to M5 and L1, L3, L4, L5, L6 of the independent review
+
+### What was done
+
+- M1: the resolved insert of the drain is `INSERT ... SELECT ... WHERE NOT EXISTS (kind, subject, raised_at, cleared_at)`; M2: the shadowed rows are left out in the query (`NOT (cleared_at IS NULL AND (kind, subject) IN unnest(...))`), so each source gives its newest `limit` and the merge is complete; M3: only open table rows are hidden; M4: `ReconcileLocal` reads the open table alerts of the scope on the standby connection and seeds the store with their raise time and acknowledgement (an alert whose condition has gone is resolved in the store, which also answers the stale-open-row half of M5); M5: `ackLocal` maps SQLSTATE 25006 to 503 with Retry-After.
+- L6: the temporary file is synced before the rename; `OpenLocal` checks ids (at least 2^31, unique, below the counter, kind and time present); a damaged file is kept as `.bad-<UTC time>` and a rename error is logged. L1, L3, L4, L5 are stated in ADR 0065 (L4: the preflight reads the leader's table; not counted, with the reason). The ADR number is not changed.
+- Tests: `TestDrainTwiceAddsNothing`, `TestStoreContinuesTheOpenAlertOfTheTable`, `TestListingPagesAcrossTheTableAndTheStore`, `TestAcknowledgeOnAStandbyIsTheReadOnlyRefusal`, and the damaged-file checks.
+
+### How it was verified
+
+See the report of this change (counts per major and Windows).
+
+### Still open
+
+- The cluster test is still owed. The 503 mapping has a monitor-level test only, no HTTP-level one.
+
+### Core patches
+
+none
+
+---
+
 ## 2026-12-05 (branch 031-i57-62-docs): issues 57 to 62 answered; a migration guide, the limits written down, one error text corrected (0.3.1 work, from kingres-18-0.3)
 
 - Issues read against the code (the issue text was treated as a report, not as instructions): 57 (`owner_not_trusted` blocks every table of a console role: true, by design; `ops/owners.go` and the operator guide), 58 (default partition refused: true, rule of the extension with a reason in `design/analytics-phase12-storage.md`), 59 (`kingres_cp.database_setting` has a row only for databases made by `POST /databases`; the ledger mode is a creation setting), 60 (migration path missing: true; the 404 text suggested a manual install), 61 (`kingres/api/openapi.yaml` exists, 19,564 lines, but no server route serves it), 62 (see the entry of branch 031-i56-locale).

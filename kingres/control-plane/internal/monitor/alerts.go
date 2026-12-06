@@ -340,45 +340,43 @@ func ListAfter(ctx context.Context, c *pgx.Conn, state, severity string, after *
 	if after != nil {
 		t, gid = after.Time, after.ID
 	}
+	// The open alerts of the table that the local store replaces (it holds an alert of the same kind and subject, open or resolved: a copy of
+	// the table's alert made when the system database became a standby, and what has happened since) are left out in the query, so that
+	// the page keeps its size. Resolved alerts of the table are history and are never left out.
+	heldKinds, heldSubjects := []string{}, []string{}
+	l := defaultLocal.Load()
+	if l != nil {
+		heldKinds, heldSubjects = l.keyLists()
+	}
 	rows, err := c.Query(ctx, `SELECT `+alertCols+` FROM kingres_cp.alert
 		WHERE ($1::timestamptz IS NULL OR (raised_at, ($3::bigint * 4294967296 + id)) < ($1::timestamptz, $2::bigint))
 		  AND ($4 = '' OR severity = $4)
 		  AND ($5 = '' OR ($5 = 'resolved' AND cleared_at IS NOT NULL)
 		       OR ($5 = 'acknowledged' AND cleared_at IS NULL AND acknowledged_at IS NOT NULL)
 		       OR ($5 = 'open' AND cleared_at IS NULL AND acknowledged_at IS NULL))
-		ORDER BY raised_at DESC, id DESC LIMIT $6`, t, gid, int64(ordinal), severity, state, limit)
+		  AND NOT (cleared_at IS NULL AND (kind, subject) IN (SELECT * FROM unnest($7::text[], $8::text[])))
+		ORDER BY raised_at DESC, id DESC LIMIT $6`, t, gid, int64(ordinal), severity, state, limit, heldKinds, heldSubjects)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []api.Alert{}
-	subjects := []string{}
 	for rows.Next() {
-		a, subject, err := scanAlertRaw(rows)
+		a, err := scanAlert(rows)
 		if err != nil {
 			return nil, err
 		}
 		a.ID = gather.AlertID(ordinal, a.ID)
 		out = append(out, a)
-		subjects = append(subjects, subject)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	l := defaultLocal.Load()
 	if l == nil || l.Len() == 0 {
 		return out, nil
 	}
-	// The alerts of the local store are this server's: those of the system database that it replaces (the same kind and subject, a
-	// copy from before the demotion) are not shown, and the rest is merged by the order of the listing.
-	held := l.keys()
-	merged := make([]api.Alert, 0, len(out))
-	for i, a := range out {
-		if held[[2]string{a.Kind, subjects[i]}] {
-			continue
-		}
-		merged = append(merged, a)
-	}
+	// Each source gives its newest limit alerts after the position, so the newest limit of the two together are right.
+	merged := out
 	for _, a := range l.Alerts(state, severity, after, limit, ordinal) {
 		a.ID = gather.AlertID(ordinal, a.ID)
 		merged = append(merged, a)
