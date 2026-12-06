@@ -10,7 +10,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 ---
 # Source: kingres-operator/templates/crd.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -1092,7 +1092,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 rules:
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters"]
@@ -1202,7 +1202,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 rules:
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters"]
@@ -1312,7 +1312,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 rules:
   - apiGroups: [""]
     resources: ["events"]
@@ -1337,7 +1337,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 subjects:
   - kind: ServiceAccount
     name: kingres-operator
@@ -1358,7 +1358,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 subjects:
   - kind: ServiceAccount
     name: kingres-operator
@@ -1379,7 +1379,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 subjects:
   - kind: ServiceAccount
     name: kingres-operator
@@ -1400,7 +1400,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 spec:
   replicas: 2
   selector:
@@ -1414,7 +1414,7 @@ spec:
         app.kubernetes.io/instance: "kop"
         app.kubernetes.io/part-of: kingresdb
         app.kubernetes.io/managed-by: "Helm"
-        helm.sh/chart: "kingres-operator-0.3.0"
+        helm.sh/chart: "kingres-operator-0.3.1"
     spec:
       serviceAccountName: kingres-operator
       # The operator calls the Kubernetes API.

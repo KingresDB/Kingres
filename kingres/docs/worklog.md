@@ -8,6 +8,14 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-07 (branch 031-int): the release step of 0.3.1 (versions, dates, texts, goldens, upgrade tests)
+
+- **What the release commit changes.** `kingres_version` 0.3.1 (`meson.build`); `version` and `appVersion` 0.3.1 of both Helm charts (gate 3b) and the golden renderings of the chart tests (made again with `go test -update`, helm 3.22.1: only the chart label and the image tags changed, 11 files); the CHANGELOG heading `## [0.3.1] - 2026-12-07` with a new empty `## [Unreleased]` above it, an introduction, "Upgrade" and "Known issues" (write skew across groups, the follower display gap of `approximateAggregates` that 0.4.0 fixes, one intermittent `kingres_timepart` update step on fc44 with PostgreSQL 19, and the issues that are documented only); the current release 0.3.1 in `README.md`, `kingres/README.md`, the guide (`README`, `install`, `quickstart`, `limitations`, `upgrade`, the Kubernetes pages, the operator chapter 15), the developer pages (`getting-started`, `building-extensions`, `releases.md` with the section of 0.3.1), the packaging READMEs and the examples of the upgrade tests on Kubernetes. Upgrades on Kubernetes stay manual (planned for 0.4.0); the operator image `kingres/operator:0.3.1` is on Docker Hub and GitHub Packages with the release.
+- **Upgrade tests, review findings (tests only).** The scripts `test-upgrade-deb.sh`, `-rpm.sh` and `-image.sh` did not check the status of `GET /alerts`; they now do. `check_cluster is clean` could never fail (`|| true`, and a column that does not exist): the query is now `select count(*) from kingres.check_cluster() where check_name <> 'node_unreachable'` and must print 0; a one-node container reports `node_unreachable` for its own host name (seen after the upgrade: the catalog holds the host name of the container, which the instance does not listen on), which is the setup, not the upgrade. The new postmaster is told by the start time (line 3 of `postmaster.pid`), the status of `docker run` is checked, and `--prefix` of the image test must start with `kw`. `preloadDiffers` is a real alert kind (REST contract `AlertKind`), so that check stays. The stale comment of `t/002_ldap_login.pl` stands at the rule it describes.
+- Not done here: the signing, the push, the release pages and the registries (the coordinator); the forward merge of 0.3.1 into the main branches.
+
+---
+
 ## 2026-12-06 (branch 031-int): the 0.3.1 branches merged; numbers taken (0.3.1 integration)
 
 - Merged in order, each its own merge commit, onto `kingres-18-0.3` (b13cdbf108): `031-i57-62-docs`, `031-i55-timepart-gap`, `031-i56-locale`, `031-serializable`, `031-alertstore`, `031-ldap-hook`. Conflicts were only record files (CHANGELOG, work log, ADR index; both sides kept) and `internal/secretstore`.

@@ -56,7 +56,6 @@ $ldap->ldapadd_file("$ldapdir/authdata.ldif");
 $ldap->ldapsetpw('uid=test1,dc=example,dc=net', 'secret1');
 my ($ldap_server, $ldap_port, $ldap_basedn, $ldap_rootdn) = $ldap->prop(qw(server port basedn rootdn));
 
-# the rule below has no ldapscheme and no ldaptls: the scheme is ldap, without startTLS (the renderer of kingresd never writes such a rule; PostgreSQL accepts it)
 my $marker;
 {
 	local $ENV{KINGRES_SEAL_DIR} = $store;
@@ -86,6 +85,8 @@ kingres_ldap_password.store_dir = '$store'
 $node->start;
 $node->safe_psql('postgres', 'CREATE USER test1 SUPERUSER;');
 
+# The rule has no ldapscheme and no ldaptls: the scheme is ldap, without startTLS (the renderer of kingresd never writes such a rule; PostgreSQL accepts it), and
+# the secret was sealed for that scheme (KINGRES_SEAL_SCHEME above).
 sub set_hba
 {
 	my ($bindpw) = @_;
