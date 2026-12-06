@@ -434,6 +434,7 @@ func (o *Ops) snapStepOpenSource(ctx context.Context, env *task.Env) error {
 	if rec == nil || rec.Task != e.task {
 		return nil // the source was opened by an earlier run of this step
 	}
+	o.Fault.ClosurePoint(faultClosureOpenBefore)
 	fp, _ := json.Marshal(rec.FP.Stored())
 	ms := int(time.Since(rec.ClosedAt) / time.Millisecond)
 	if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {

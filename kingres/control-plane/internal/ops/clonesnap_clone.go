@@ -414,6 +414,7 @@ func (o *Ops) cloneStepOpenSource(ctx context.Context, env *task.Env) error {
 	if rec, err := o.readClosure(ctx, e.db); err != nil {
 		return err
 	} else if rec != nil && rec.Task == e.task {
+		o.Fault.ClosurePoint(faultClosureOpenBefore)
 		if err := o.cloneFact(ctx, env.Task.ID, "fingerprint", rec.FP); err != nil {
 			return err
 		}
