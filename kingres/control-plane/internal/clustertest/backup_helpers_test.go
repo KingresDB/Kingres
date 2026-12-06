@@ -53,7 +53,9 @@ func bkNeedHelper(t *testing.T) {
 func bkCluster(t *testing.T) bkEnv {
 	t.Helper()
 	bkNeedHelper(t)
-	c, port, pool := foClusterWith(t, "-lease-duration", "12s", "-lease-renew", "2s", "-lease-margin", "3s")
+	// The lease is long enough for the managers to be restarted by the claim step of a cluster restore: the lease watchdog stops a primary whose lease lapsed, and a restored
+	// instance is started by the restore only (a production lease is longer than the restart of a kingresd that a unit makes).
+	c, port, pool := foClusterWith(t, "-lease-duration", "30s", "-lease-renew", "4s", "-lease-margin", "6s")
 	leader := c.Leader()
 	// The service accepts a directory only below its own data directory (design 8.3, K5), and every server of this test cluster has one of its own. The test builds of
 	// kingresd and kingres-backup also accept the directory KINGRES_TEST_BACKUP_BASE (run-wsl-tests.sh sets it); the file system is the one of the data directories, so the
