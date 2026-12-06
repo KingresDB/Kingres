@@ -70,6 +70,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0061](0061-a-failover-that-paused-for-a-connection-is-repeated-by-the-leader.md) | A failover that paused only because a node could not be reached is repeated by the leader | Accepted | 2026-12-04 | - |
 | [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 | Accepted | 2026-12-04 | - |
 | [0063](0063-change-data-capture-is-one-release-for-six-sources-with-a-bundled-java-runtime-and-a-cutover-for-every-source.md) | Change data capture is one release for six sources, with a bundled Java runtime and a cutover for every source | Accepted | 2026-12-05 | - |
+| [0067](0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md) | One credential store, sealed per server, with each secret bound to where it may be sent | Accepted | 2026-12-05 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
