@@ -1484,6 +1484,7 @@ kingres_shard_recovery_launcher_main(Datum main_arg)
 {
 	TimestampTz next_recovery;
 	TimestampTz next_deadlock;
+	bool		enforce_logged = false;
 
 	pqsignal(SIGHUP, SignalHandlerForConfigReload);
 	pqsignal(SIGTERM, die);
@@ -1525,6 +1526,17 @@ kingres_shard_recovery_launcher_main(Datum main_arg)
 			(void) kingres_shard_av_enforce_seen(true);
 			launch_workers("recovery");
 			now = GetCurrentTimestamp();
+			if (kingres_shard_av_enforce_seen(false) != enforce_logged)
+			{
+				enforce_logged = !enforce_logged;
+				if (enforce_logged)
+					ereport(LOG,
+							(errmsg("kingres_shard recovery: a database is in the mode enforce of atomic visibility, so the passes of recovery run every second")));
+				else
+					ereport(LOG,
+							(errmsg("kingres_shard recovery: no database is in the mode enforce of atomic visibility any more, the passes of recovery run every %d seconds",
+									kingres_shard_recovery_interval)));
+			}
 			next_recovery = TimestampTzPlusMilliseconds(now, recovery_interval_ms());
 		}
 		if (kingres_shard_deadlock_check_interval > 0 && now >= next_deadlock)

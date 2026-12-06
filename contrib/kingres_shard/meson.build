@@ -405,6 +405,7 @@ tests += {
       't/370_av_interface.pl',
       't/371_av_record.pl',
       't/372_av_reader.pl',
+      't/373_av_enforce.pl',
       't/374_av_sender_registry.pl',
     ],
   },

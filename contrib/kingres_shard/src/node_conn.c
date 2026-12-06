@@ -3419,18 +3419,19 @@ precommit(bool parallel)
 			kingres_shard_fault_point("after_first_prepare");
 	}
 	kingres_shard_fault_point("after_prepare");
+	/* the member row of the origin, in this transaction, next to the decision rows (M7) */
+	if (nprepared > 0 && av_record && av_dtx_id != NULL)
+		kingres_shard_av_record_local(av_dtx_id, av_groups, av_ngroups);
+	log_decision();
 	if (nprepared > 0)
 	{
 		/*
-		 * The prepare phase is measured from the first PREPARE to the last answer and judged HERE, at the moment of the decision and before it is
-		 * written (design 4.1, N2): a rollback now cannot undo a transaction that any participant committed.  The overrun is counted in every mode.
+		 * The time from the first PREPARE to here is judged as late as it can be, after the origin's own work (its row, the decision rows) and before
+		 * the commit record: a rollback now cannot undo a transaction that any participant committed (design 4.1, N2).  What is left after this point is
+		 * the write of the commit record itself, which the origin cannot bound (open question B14 of section 21).  An overrun is counted in every mode.
 		 */
 		kingres_shard_av_window_check(av_started, kingres_shard_mono_us());
-		/* the member row of the origin, in this transaction, next to the decision rows (M7) */
-		if (av_record && av_dtx_id != NULL)
-			kingres_shard_av_record_local(av_dtx_id, av_groups, av_ngroups);
 	}
-	log_decision();
 	kingres_shard_fault_point("after_log");
 }
 
