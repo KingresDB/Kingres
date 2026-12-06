@@ -731,7 +731,11 @@ with a default partition the **gate** (`timepart__default_gate`) runs between th
 and the default in `ACCESS EXCLUSIVE`, in the order the attach takes them (so it cannot deadlock the attach), under the same `lock_timeout` and retries as
 the other locks, reads the default, and refuses or goes on to the attach, which finds its locks already held. A writer cannot route a row to the default
 between the check and the attach: it waits. Before the action the run also reads the default with `ACCESS SHARE` only (the step that picks the action), so a
-refused range does not cost a table that is made and rolled back. A table without a default partition does not call the gate.
+refused range does not cost a table that is made and rolled back. **A default that is larger than the setting is never searched for rows of the range by anything**: the
+check, the pre-check of a run, `timepart_default_check` and the console see it as `not_empty` after reading its size and whether it holds a row, so a large default is
+not scanned on every run (with the setting at 0 only an empty default is attached to, and a default of any size is told apart from an empty one by one `EXISTS`).
+For a create action on a table with a default the parent is locked in `SHARE UPDATE EXCLUSIVE` before `CREATE TABLE ... (LIKE parent)`, so that the lock is not an upgrade
+of the `ACCESS SHARE` that statement takes (an upgrade can deadlock with a `DETACH` that is waiting), and the default is read only after that lock is held. A table without a default partition does not call the gate.
 
 **Who waits, and for how long.** While the gate and the attach hold the lock on the default (milliseconds for an empty default, the length of one scan for a
 non-empty one that the setting allows): a writer whose row is routed to the default waits; a writer routed to another partition does not (checked in
@@ -744,7 +748,7 @@ PostgreSQL (`new row for relation ... violates partition constraint`), never sto
 the default runs (a trigger does not fire on a `SELECT`, an expression index is not evaluated by a scan of a plain column, a default or generated column is not
 computed, row-level security is bypassed by the superuser that reads; the test `timepart_default` has a spy for each). The functions that read and lock are
 `SECURITY DEFINER` and refuse a caller that is not a superuser or a member of the role that owns the table (`session_user` is judged); the smallest key found is shown
-only to a caller that can `SELECT` from the default.
+only to a caller that can `SELECT` from the default. Whether a default that the owner of the table cannot read holds rows, and its size, is shown to the owner of the parent (the state is the point of the check); the keys are not.
 
 `kingres.timepart_default_check(rel regclass, as_of timestamptz default now()) returns table (partition_name, range_from, range_to, state, detail)` shows, for
 each partition the plan would create, what a run would meet at this moment: `none` (no default), `empty`, `clear`, `has_rows`, `not_empty` or `unknown`

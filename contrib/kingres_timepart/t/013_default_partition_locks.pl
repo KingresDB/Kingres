@@ -199,6 +199,19 @@ is($ret, 0, 'T58-4: with the size allowed the partition is created (the attach s
 diag("T58-4: the creation of one partition beside a default of $mb MB with 1000000 rows took $ms ms (gate and attach, this machine)");
 is(q1(q{SELECT count(*) FROM big_default}), '1000000', 'T58-4: no row was moved or deleted');
 
+# ---- the parent is locked before the default is read: a DETACH of the default that holds the parent makes the creation wait for the parent (and give up at
+# its lock_timeout with the lock error), it is not read as a table without a default.
+make_table('dt');
+my $dt = bg();
+$dt->query_safe(q{BEGIN; ALTER TABLE dt DETACH PARTITION dt_default;});
+($ret, $out, $err) = run_sql(q{SET lock_timeout = '300ms'; SELECT kingres.create_time_partitions('dt', '1 day', '2026-03-04 UTC', '2026-03-04 UTC');});
+isnt($ret, 0, 'a creation that meets a DETACH of the default does not go on');
+like($err, qr/lock timeout|could not obtain lock/i, '... it says the lock timed out, not something about a missing default') or diag($err);
+$dt->query_safe(q{ROLLBACK;});
+$dt->quit;
+($ret, $out, $err) = run_sql(q{SELECT kingres.create_time_partitions('dt', '1 day', '2026-03-04 UTC', '2026-03-04 UTC');});
+is($ret, 0, 'and goes on once the DETACH is gone') or diag($err);
+
 # ---- T58-5. DETACH ... CONCURRENTLY with a default partition.
 ($ret, $out, $err) = run_sql(q{ALTER TABLE ev DETACH PARTITION ev_p20260301 CONCURRENTLY;});
 isnt($ret, 0, 'T58-5: DETACH PARTITION ... CONCURRENTLY is refused while the parent has a default partition');

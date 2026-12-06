@@ -6999,7 +6999,7 @@ $$;
 -- default runs (a SELECT fires no trigger, evaluates no expression index and no default of a column).  SECURITY DEFINER: the superuser reads what the owner
 -- of a table may not be allowed to read.
 CREATE FUNCTION kingres.timepart__default_state(
-    p_parent oid, p_from_lit text, p_to_lit text, p_scan boolean DEFAULT true,
+    p_parent oid, p_from_lit text, p_to_lit text, p_scan boolean DEFAULT false,
     OUT o_state text, OUT o_default name, OUT o_bytes bigint, OUT o_key text, OUT o_note text)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, kingres, pg_temp
@@ -7028,6 +7028,12 @@ BEGIN
     SELECT i.inhrelid INTO v_d
       FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
      WHERE i.inhparent = p_parent AND pg_get_expr(c.relpartbound, c.oid) = 'DEFAULT';
+    IF v_d IS NULL THEN
+        -- detached since the key was read
+        o_state := 'none';
+        o_default := NULL;
+        RETURN;
+    END IF;
     v_dn := v_d::pg_catalog.regclass::text;
     -- the size of the leaves (a default that is itself partitioned has no storage of its own); a foreign leaf has no size here and is not read
     SELECT coalesce(sum(pg_table_size(t.relid)) FILTER (WHERE c.relkind = 'r'), 0)::bigint,
@@ -7046,7 +7052,7 @@ BEGIN
         RETURN;
     END IF;
     v_max := kingres.timepart__setting_int('kingres_timepart.default_scan_max_mb', 0, 0, 1048576)::bigint * 1048576;
-    IF p_scan OR o_bytes <= v_max THEN
+    IF o_bytes <= v_max THEN
         EXECUTE format('SELECT min(%I)::pg_catalog.text, pg_catalog.bool_or(true) FROM %s WHERE %I >= %L::%s AND %I < %L::%s',
                        v_info.r_keycol, v_dn, v_info.r_keycol, p_from_lit, v_info.r_keytype,
                        v_info.r_keycol, p_to_lit, v_info.r_keytype)
@@ -7109,6 +7115,28 @@ AS $$
     END
 $$;
 
+-- Take the parent in SHARE UPDATE EXCLUSIVE, which the attach takes too, and say whether the table has a default partition (not a distributed one) once the
+-- lock is held.  The create action calls it before CREATE TABLE ... (LIKE parent): that statement reads the parent with ACCESS SHARE, and a lock taken later
+-- would be an upgrade that can deadlock with a DETACH that is waiting.  A table without a default partition is not locked here.
+CREATE FUNCTION kingres.timepart__default_lock(p_parent oid)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, kingres, pg_temp
+AS $$
+DECLARE
+    v_info record;
+BEGIN
+    PERFORM kingres.timepart__require_parent_role(p_parent);
+    SELECT * INTO v_info FROM kingres.timepart__key_info(p_parent);
+    IF v_info.r_default IS NULL OR (SELECT d.r_dist FROM kingres.timepart__dist(p_parent) d) THEN
+        RETURN false;
+    END IF;
+    EXECUTE format('LOCK TABLE ONLY %I.%I IN SHARE UPDATE EXCLUSIVE MODE', v_info.r_schema, v_info.r_table);
+    SELECT * INTO v_info FROM kingres.timepart__key_info(p_parent);
+    RETURN v_info.r_default IS NOT NULL;
+END;
+$$;
+
 -- The gate of a create action, called between CREATE TABLE ... (LIKE ...) and ATTACH PARTITION in the same transaction: it takes the locks that the attach
 -- takes, in the order the attach takes them (the parent in SHARE UPDATE EXCLUSIVE, then the default partition in ACCESS EXCLUSIVE; the caller has set the
 -- lock_timeout), and refuses with SQLSTATE 55000 when the default holds a row of the range or is larger than the setting allows.  The locks are held to the end
@@ -7127,11 +7155,11 @@ DECLARE
     v_s    record;
 BEGIN
     PERFORM kingres.timepart__require_parent_role(p_parent);
-    SELECT * INTO v_info FROM kingres.timepart__key_info(p_parent);
-    IF v_info.r_default IS NULL OR (SELECT d.r_dist FROM kingres.timepart__dist(p_parent) d) THEN
+    -- the parent first (a default that a concurrent DETACH takes away is seen after the lock, not before), then the default
+    IF NOT kingres.timepart__default_lock(p_parent) THEN
         RETURN;
     END IF;
-    EXECUTE format('LOCK TABLE ONLY %I.%I IN SHARE UPDATE EXCLUSIVE MODE', v_info.r_schema, v_info.r_table);
+    SELECT * INTO v_info FROM kingres.timepart__key_info(p_parent);
     SELECT i.inhrelid INTO v_d
       FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
      WHERE i.inhparent = p_parent AND pg_get_expr(c.relpartbound, c.oid) = 'DEFAULT';
@@ -7180,7 +7208,7 @@ BEGIN
     LOOP
         SELECT * INTO v_s FROM kingres.timepart__default_state(
             rel::oid, kingres.timepart__bound_literal(v_info.r_keytype, v_cr.range_from),
-            kingres.timepart__bound_literal(v_info.r_keytype, v_cr.range_to), true);
+            kingres.timepart__bound_literal(v_info.r_keytype, v_cr.range_to), false);
         partition_name := v_cr.part_name;
         range_from := v_cr.range_from;
         range_to := v_cr.range_to;
@@ -7208,6 +7236,8 @@ COMMENT ON FUNCTION kingres.timepart__grid_conflict(oid, interval, text, interva
     'The first hole that a policy would leave in the partitions ahead, with the text that names it and the partitions off the grid';
 COMMENT ON FUNCTION kingres.timepart__default_state(oid, text, text, boolean) IS
     'The state of the default partition of a table for a range: none, empty, clear, has_rows, not_empty or unknown';
+COMMENT ON FUNCTION kingres.timepart__default_lock(oid) IS
+    'Takes the parent in SHARE UPDATE EXCLUSIVE when it has a default partition, and says whether it has one once the lock is held';
 COMMENT ON FUNCTION kingres.timepart__default_gate(oid, text, text, name) IS
     'Locks the parent and the default partition in the order of ATTACH PARTITION and refuses (55000) when the default holds a row of the range or is too large; called between the create and the attach of a new partition';
 COMMENT ON FUNCTION kingres.timepart_default_check(regclass, timestamptz) IS
@@ -7228,8 +7258,8 @@ DECLARE
     v_i     integer;
 BEGIN
     v_stmts := kingres.timepart__create_stmts(p_parent, p_schema, p_name, p_from, p_to, p_am);
-    v_gate := (SELECT k.r_default IS NOT NULL FROM kingres.timepart__key_info(p_parent) k)
-              AND NOT (SELECT d.r_dist FROM kingres.timepart__dist(p_parent) d);
+    -- the parent is locked before CREATE TABLE ... (LIKE parent) when it has a default partition
+    v_gate := kingres.timepart__default_lock(p_parent);
     FOR v_i IN 1..cardinality(v_stmts) LOOP
         IF v_gate AND v_i = cardinality(v_stmts) THEN
             PERFORM kingres.timepart__default_gate(p_parent, p_from, p_to, p_name);
@@ -7692,7 +7722,7 @@ BEGIN
             BEGIN
                 SELECT * INTO v_ds FROM kingres.timepart__default_state(
                     o_parent, kingres.timepart__bound_literal(o_keytype, v_row.range_from),
-                    kingres.timepart__bound_literal(o_keytype, v_row.range_to), true);
+                    kingres.timepart__bound_literal(o_keytype, v_row.range_to), false);
                 IF v_ds.o_state IN ('has_rows', 'not_empty') THEN
                     v_msg := kingres.timepart__default_message(
                         v_ds.o_state, format('%I.%I', v_info.r_schema, v_info.r_table), v_ds.o_default,
@@ -7846,7 +7876,7 @@ BEGIN
                     kingres.timepart__bound_literal(v_s.o_keytype, v_s.o_to),
                     v_s.o_am);
                 -- a table with a default partition: the gate runs between the create and the attach
-                v_gate := (SELECT k.r_default IS NOT NULL FROM kingres.timepart__key_info(v_s.o_parent) k);
+                v_gate := kingres.timepart__default_lock(v_s.o_parent);
                 v_from := kingres.timepart__bound_literal(v_s.o_keytype, v_s.o_from);
                 v_to := kingres.timepart__bound_literal(v_s.o_keytype, v_s.o_to);
             ELSIF v_s.o_kind = 'convert' THEN

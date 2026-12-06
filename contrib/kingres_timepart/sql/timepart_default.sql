@@ -211,10 +211,28 @@ SELECT o_state FROM kingres.timepart__default_state('tp.dd'::regclass::oid, '202
 DROP TABLE kingres.dist_table, kingres.dist_partition;
 DROP TABLE tp.dd;
 
+-- 10. A default that is larger than the setting is not searched for rows of a range by anything that only looks (the check, the pre-check of a run, the
+-- console): its state is not_empty, not has_rows, so a large default is never scanned on every run.  With the size allowed it is searched.
+CREATE TABLE tp.d9 (id int, ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
+CREATE TABLE tp.d9_default PARTITION OF tp.d9 DEFAULT;
+INSERT INTO tp.d9 SELECT i, '2026-03-11 10:00 UTC'::timestamptz FROM generate_series(1, 60000) i;
+SELECT kingres.timepart_set_policy('tp.d9', '1 day', create_ahead => '1 day');
+SELECT pg_total_relation_size('tp.d9_default') > 1048576 AS default_is_over_1mb;
+SET kingres_timepart.default_scan_max_mb = 1;
+SELECT partition_name, state FROM kingres.timepart_default_check('tp.d9', '2026-03-10 05:00 UTC');
+SELECT problem FROM kingres.timepart_check('1 hour', '2026-03-10 05:00 UTC') WHERE table_name = 'd9' AND problem LIKE 'default%';
+\o /dev/null
+CALL kingres.timepart_run('tp.d9', '2026-03-10 05:00 UTC');
+\o
+SELECT kind, partition_name, state, left(detail, 40) AS detail FROM tp.last_actions('tp', 'd9');
+SET kingres_timepart.default_scan_max_mb = 10;
+SELECT partition_name, state FROM kingres.timepart_default_check('tp.d9', '2026-03-10 05:00 UTC');
+RESET kingres_timepart.default_scan_max_mb;
+
 -- clean up what this test made (the policies and the tables)
 SET client_min_messages = warning;
-SELECT count(*) AS dropped FROM (SELECT kingres.timepart_unset_policy(format('tp.%I', t)::regclass) FROM unnest(ARRAY['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8']) t) x;
-DROP TABLE tp.d0, tp.d1, tp.d2, tp.d3, tp.d4, tp.d5, tp.d6, tp.d7, tp.d8;
+SELECT count(*) AS dropped FROM (SELECT kingres.timepart_unset_policy(format('tp.%I', t)::regclass) FROM unnest(ARRAY['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9']) t) x;
+DROP TABLE tp.d0, tp.d1, tp.d2, tp.d3, tp.d4, tp.d5, tp.d6, tp.d7, tp.d8, tp.d9;
 DROP FUNCTION tp.spy_default(), tp.spy_trg(), tp.spy_idx(timestamptz);
 DROP OWNED BY tpd_owner, tpd_other;
 DROP ROLE tpd_owner, tpd_other;

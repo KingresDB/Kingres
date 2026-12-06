@@ -87,7 +87,7 @@ func defaultStateOf(ctx context.Context, q querier, schema, table string, from, 
 	err := q.QueryRow(ctx, `SELECT k.r_default::text, s.o_state, s.o_bytes, s.o_key, s.o_note
 		FROM kingres.timepart__key_info($1::regclass::oid) k,
 		LATERAL kingres.timepart__default_state($1::regclass::oid, kingres.timepart__bound_literal(k.r_keytype, $2::timestamptz),
-			kingres.timepart__bound_literal(k.r_keytype, $3::timestamptz), true) s`, qualified(schema, table), from, to).Scan(&name, &state, &bytes, &key, &note)
+			kingres.timepart__bound_literal(k.r_keytype, $3::timestamptz), false) s`, qualified(schema, table), from, to).Scan(&name, &state, &bytes, &key, &note)
 	if err != nil {
 		return nil, err
 	}
