@@ -13,6 +13,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -62,15 +63,32 @@ func ran(digest string) corev1.ContainerStatus {
 
 func (u *upl) imageCheckOn() *upl {
 	u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
-	u.binding(admissionregistrationv1.Deny)
+	u.policy(admissionregistrationv1.Fail)
+	u.binding(nil, admissionregistrationv1.Deny)
 	return u
 }
 
 // binding makes the binding of the admission policy that the chart renders with imageCheck.enabled.
-func (u *upl) binding(actions ...admissionregistrationv1.ValidationAction) {
+// policy makes the admission policy itself (failurePolicy given; nil is not set).
+func (u *upl) policy(fp admissionregistrationv1.FailurePolicyType) {
+	u.t.Helper()
+	p := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: builder.ImageCheckPolicyName},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{Validations: []admissionregistrationv1.Validation{{Expression: "true"}}}}
+	if fp != "" {
+		p.Spec.FailurePolicy = &fp
+	}
+	if err := u.c.Create(context.Background(), p); err != nil {
+		u.t.Fatal(err)
+	}
+}
+
+func (u *upl) binding(ns *metav1.LabelSelector, actions ...admissionregistrationv1.ValidationAction) {
 	u.t.Helper()
 	b := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: builder.ImageCheckPolicyName},
 		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: builder.ImageCheckPolicyName, ValidationActions: actions}}
+	if ns != nil {
+		b.Spec.MatchResources = &admissionregistrationv1.MatchResources{NamespaceSelector: ns}
+	}
 	if err := u.c.Create(context.Background(), b); err != nil {
 		u.t.Fatal(err)
 	}
@@ -349,7 +367,8 @@ func TestImageCheckMakesNoPodWithoutTheBindingOfThePolicy(t *testing.T) {
 	// a binding that only warns is no policy
 	u2 := newUpl(t)
 	u2.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
-	u2.binding(admissionregistrationv1.Warn)
+	u2.policy(admissionregistrationv1.Fail)
+	u2.binding(nil, admissionregistrationv1.Warn)
 	u2.onNodes("node-a")
 	u2.clock(waitAt)
 	u2.stage()
@@ -394,5 +413,74 @@ func TestImageCheckReportsAPlacementFailureAsOne(t *testing.T) {
 	p.Status.Reason = "Error"
 	if _, why := imageCheckVerdict(p, digest1); strings.Contains(why, "could not place") {
 		t.Errorf("another failure called a placement failure: %s", why)
+	}
+}
+
+// The policy itself and the namespace that the binding covers are read as well; an API that the cluster does not serve is an answer, not an error.
+func TestImageCheckReadsThePolicyAndTheNamespaceOfTheBinding(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(u *upl)
+		want  string
+	}{
+		{"a policy that fails open", func(u *upl) { u.policy(admissionregistrationv1.Ignore); u.binding(nil, admissionregistrationv1.Deny) }, "failurePolicy Fail"},
+		{"a policy without failurePolicy", func(u *upl) { u.policy(""); u.binding(nil, admissionregistrationv1.Deny) }, "failurePolicy Fail"},
+		{"no policy", func(u *upl) { u.binding(nil, admissionregistrationv1.Deny) }, "ValidatingAdmissionPolicy kingres-operator-image-check does not exist"},
+		{"a binding for other namespaces", func(u *upl) {
+			u.policy(admissionregistrationv1.Fail)
+			u.binding(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpIn, Values: []string{"other"}}}}, admissionregistrationv1.Deny)
+		}, "does not select the namespace db"},
+		{"a binding by a label that is not the namespace name", func(u *upl) {
+			u.policy(admissionregistrationv1.Fail)
+			u.binding(&metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}}, admissionregistrationv1.Deny)
+		}, "does not select the namespace db"},
+	}
+	for _, c := range cases {
+		u := newUpl(t)
+		u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+		c.setup(u)
+		u.onNodes("node-a")
+		u.clock(waitAt)
+		u.stage()
+		u.approve()
+		u.reconcile()
+		bl := cond(u.get(), v1.ConditionUpdateBlocked)
+		if bl == nil || bl.Reason != v1.ReasonImageCheckPolicyMissing || !strings.Contains(bl.Message, c.want) || len(u.checkPods()) != 0 || len(u.d.Started) != 0 {
+			t.Errorf("%s: %+v", c.name, bl)
+		}
+	}
+	// a selector that selects the namespace is fine
+	u := newUpl(t)
+	u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+	u.policy(admissionregistrationv1.Fail)
+	u.binding(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "kubernetes.io/metadata.name", Operator: metav1.LabelSelectorOpIn, Values: []string{"db", "x"}}}}, admissionregistrationv1.Deny)
+	u.onNodes("node-a")
+	u.clock(waitAt)
+	u.stage()
+	u.approve()
+	u.reconcile()
+	if len(u.checkPods()) != 1 {
+		t.Errorf("a binding that selects the namespace: %+v", cond(u.get(), v1.ConditionUpdateBlocked))
+	}
+}
+
+func TestImageCheckWithoutTheAdmissionAPIIsAnAnswerNotAnError(t *testing.T) {
+	u := newUpl(t)
+	u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+	u.onNodes("node-a")
+	u.clock(waitAt)
+	u.wrap(interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok {
+			return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "admissionregistration.k8s.io", Kind: "ValidatingAdmissionPolicy"}}
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	u.r.Reader = u.r.Client // the policy is read with the reader that does not use the cache
+	u.stage()
+	u.approve()
+	u.reconcile()
+	bl := cond(u.get(), v1.ConditionUpdateBlocked)
+	if bl == nil || bl.Reason != v1.ReasonImageCheckPolicyMissing || !strings.Contains(bl.Message, "does not serve the API") || len(u.checkPods()) != 0 {
+		t.Fatalf("%+v", bl)
 	}
 }

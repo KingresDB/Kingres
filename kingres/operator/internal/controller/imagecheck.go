@@ -15,6 +15,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -98,7 +100,7 @@ func (r *Reconciler) imageCheck(ctx context.Context, kc *v1.KingresCluster) (boo
 	image := builder.Image(src)
 
 	// the pods are made only while the admission policy that narrows them is in force
-	if ok, why, err := r.imageCheckPolicyInForce(ctx); err != nil {
+	if ok, why, err := r.imageCheckPolicyInForce(ctx, kc); err != nil {
 		return false, 0, err
 	} else if !ok {
 		u.ImageCheck = nil
@@ -272,16 +274,40 @@ func isPolicyDenial(err error) bool {
 	return strings.Contains(err.Error(), "ValidatingAdmissionPolicy")
 }
 
-// imageCheckPolicyInForce reads the binding of the admission policy of the operator chart before a check pod is made: the verb create on pods is given only together with the policy, so
-// a missing binding (or one that does not deny) means the chart was changed or the policy removed, and nothing is made. The binding is cluster-scoped; the chart grants get on it by name.
-func (r *Reconciler) imageCheckPolicyInForce(ctx context.Context) (bool, string, error) {
-	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
-	err := r.reader().Get(ctx, client.ObjectKey{Name: builder.ImageCheckPolicyName}, &b)
+// imageCheckPolicyInForce reads the admission policy of the operator chart and its binding before a check pod is made: the verb create on pods is given only together with the policy, so a
+// missing policy or binding (or one that does not deny, does not fail closed, has no validation, or does not cover the namespace of the cluster) means the chart was changed or the policy
+// removed, and nothing is made. Both are cluster-scoped; the chart grants get on them by name. An API that the cluster does not serve (Kubernetes without ValidatingAdmissionPolicy) is the same
+// answer, not an error.
+func (r *Reconciler) imageCheckPolicyInForce(ctx context.Context, kc *v1.KingresCluster) (bool, string, error) {
+	const hint = ": install the operator chart with imageCheck.enabled=true (the operator makes no pod without the policy that narrows it)"
+	name := builder.ImageCheckPolicyName
+	var pol admissionregistrationv1.ValidatingAdmissionPolicy
+	err := r.reader().Get(ctx, client.ObjectKey{Name: name}, &pol)
 	switch {
 	case apierrors.IsNotFound(err):
-		return false, "update.imageCheck is Pod but the ValidatingAdmissionPolicyBinding " + builder.ImageCheckPolicyName + " does not exist: install the operator chart with imageCheck.enabled=true (the operator makes no pod without the policy that narrows it)", nil
+		return false, "update.imageCheck is Pod but the ValidatingAdmissionPolicy " + name + " does not exist" + hint, nil
 	case apierrors.IsForbidden(err):
-		return false, "update.imageCheck is Pod but the operator may not read the ValidatingAdmissionPolicyBinding " + builder.ImageCheckPolicyName + " (" + err.Error() + "): install or upgrade the operator chart with imageCheck.enabled=true", nil
+		return false, "update.imageCheck is Pod but the operator may not read the ValidatingAdmissionPolicy " + name + " (" + err.Error() + ")" + hint, nil
+	case meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err):
+		return false, "update.imageCheck is Pod but this cluster does not serve the API admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (" + err.Error() + "): the check needs Kubernetes 1.30 or newer; use update.imageCheck: Manual", nil
+	case err != nil:
+		return false, "", err
+	}
+	if pol.Spec.FailurePolicy == nil || *pol.Spec.FailurePolicy != admissionregistrationv1.Fail {
+		return false, "the ValidatingAdmissionPolicy " + name + " does not have failurePolicy Fail: a policy that lets a pod through when it cannot be evaluated is no confinement" + hint, nil
+	}
+	if len(pol.Spec.Validations) == 0 {
+		return false, "the ValidatingAdmissionPolicy " + name + " has no validation" + hint, nil
+	}
+	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	err = r.reader().Get(ctx, client.ObjectKey{Name: name}, &b)
+	switch {
+	case apierrors.IsNotFound(err):
+		return false, "update.imageCheck is Pod but the ValidatingAdmissionPolicyBinding " + name + " does not exist" + hint, nil
+	case apierrors.IsForbidden(err):
+		return false, "update.imageCheck is Pod but the operator may not read the ValidatingAdmissionPolicyBinding " + name + " (" + err.Error() + ")" + hint, nil
+	case meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err):
+		return false, "update.imageCheck is Pod but this cluster does not serve the API admissionregistration.k8s.io/v1 ValidatingAdmissionPolicyBinding (" + err.Error() + ")", nil
 	case err != nil:
 		return false, "", err
 	}
@@ -291,8 +317,15 @@ func (r *Reconciler) imageCheckPolicyInForce(ctx context.Context) (bool, string,
 			deny = true
 		}
 	}
-	if b.Spec.PolicyName != builder.ImageCheckPolicyName || !deny {
-		return false, "the ValidatingAdmissionPolicyBinding " + builder.ImageCheckPolicyName + " does not bind the policy " + builder.ImageCheckPolicyName + " with the action Deny: the operator makes no pod without it", nil
+	if b.Spec.PolicyName != name || !deny {
+		return false, "the ValidatingAdmissionPolicyBinding " + name + " does not bind the policy " + name + " with the action Deny: the operator makes no pod without it", nil
+	}
+	// the binding covers the namespace of the cluster: its namespace selector, if there is one, is evaluated against the label that every namespace has
+	if mr := b.Spec.MatchResources; mr != nil && mr.NamespaceSelector != nil {
+		sel, serr := metav1.LabelSelectorAsSelector(mr.NamespaceSelector)
+		if serr != nil || !sel.Matches(labels.Set{"kubernetes.io/metadata.name": kc.Namespace}) {
+			return false, "the namespace selector of the ValidatingAdmissionPolicyBinding " + name + " does not select the namespace " + kc.Namespace + " (only the label kubernetes.io/metadata.name is considered): list the namespace of the cluster in managedClusters of the operator chart", nil
+		}
 	}
 	return true, "", nil
 }

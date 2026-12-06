@@ -16,7 +16,9 @@ import (
 )
 
 // The admission policy of the image check (deploy/helm/kingres-operator/templates/imagecheckpolicy.yaml) is rendered by helm and every expression is evaluated with cel-go (as the policy of the
-// StatefulSets is, admission_test.go) against the pod that ImageCheckPod makes, which it must accept, and against pods that each break one rule, which it must refuse.
+// StatefulSets is, admission_test.go) against the pod that ImageCheckPod makes (with the owner reference that the controller adds), which it must accept, and against pods that each break one
+// rule, which it must refuse with the full message of that rule. The evaluation is on dynamic objects: the cost and the typing of the expressions against the Pod schema of a real API server are
+// not covered here (owed on kind).
 
 func renderImageCheckPolicy(t *testing.T) policy {
 	t.Helper()
@@ -65,29 +67,69 @@ func specOf(o map[string]any) map[string]any { return o["spec"].(map[string]any)
 func ctr(o map[string]any) map[string]any {
 	return specOf(o)["containers"].([]any)[0].(map[string]any)
 }
-func csc(o map[string]any) map[string]any { return ctr(o)["securityContext"].(map[string]any) }
+func csc(o map[string]any) map[string]any  { return ctr(o)["securityContext"].(map[string]any) }
+func sctx(o map[string]any) map[string]any { return specOf(o)["securityContext"].(map[string]any) }
+func metaOf(o map[string]any) map[string]any { return o["metadata"].(map[string]any) }
+func labelsOf(o map[string]any) map[string]any {
+	return metaOf(o)["labels"].(map[string]any)
+}
+func annotationsOf(o map[string]any) map[string]any {
+	return metaOf(o)["annotations"].(map[string]any)
+}
+
+// withOwner is the pod as the controller leaves it: the owner reference that SetControllerReference adds.
+func withOwner(o map[string]any) map[string]any {
+	metaOf(o)["ownerReferences"] = []any{map[string]any{"apiVersion": "db.kingresdb.com/v1alpha1", "kind": "KingresCluster", "name": "rel", "uid": "u", "controller": true, "blockOwnerDeletion": true}}
+	return o
+}
+
+// The messages of the policy, in full: a mutant must be refused with the message of the rule it breaks (a substring would let a rule go unnoticed behind another).
+const (
+	msgOneContainer = "the check pod has exactly one container"
+	msgVolume       = "the check pod has no volume"
+	msgToken        = "the check pod mounts no service account token"
+	msgNode         = "the check pod is pinned to a node and never restarts"
+	msgDeadline     = "the check pod ends within its deadline of at most 600 seconds"
+	msgLabels       = "the check pod carries exactly the six labels of the operator's check pod"
+	msgAnnotations  = "the check pod carries exactly the three annotations of the operator's check pod"
+	msgOwner        = "the check pod is named <cluster>-imgchk-..., owned by that KingresCluster, and has no finalizer"
+	msgImage        = "the check pod runs an image of a repository of imageCheck by digest, with no environment"
+	msgHostNS       = "the check pod may not use the host namespaces"
+	msgPrivileged   = "the check pod has no host port, is not privileged and adds no capability"
+	msgCommand      = "the check pod runs exactly kingresd -version"
+	msgCtrFields    = "the check container sets no probe, lifecycle, mount, device, working directory, stdin, tty, port, envFrom, resize policy or restart policy"
+	msgPriority     = "the check pod has no priority class and no priority"
+	msgPodSC        = "the check pod has the pod security context of the operator's check pod and no other"
+	msgCtrSC        = "the check container has the container security context of the operator's check pod and no other"
+	msgLimits       = "the check container has a cpu and a memory limit"
+	msgAccount      = "the check pod runs under the default service account and sets neither hostUsers nor shareProcessNamespace"
+	msgPlacement    = "the check pod sets no placement or runtime field beyond its node name"
+	msgTolerations  = "the check pod has no tolerations except the two that the API server adds"
+	msgPullSecrets  = "the check pod uses only the pull secrets that imageCheck.pullSecrets lists"
+)
 
 func TestImageCheckPolicyAcceptsThePodThatTheBuilderMakes(t *testing.T) {
 	p := renderImageCheckPolicy(t)
-	if len(p.Spec.Validations) < 16 {
-		t.Fatalf("only %d validations", len(p.Spec.Validations))
+	if len(p.Spec.Validations) != 21 {
+		t.Fatalf("%d validations", len(p.Spec.Validations))
 	}
-	if applies, refused := p.decide(t, realCheckPod(t), opUser); !applies || len(refused) != 0 {
+	if applies, refused := p.decide(t, withOwner(realCheckPod(t)), opUser); !applies || len(refused) != 0 {
 		t.Fatalf("applies %v, refused %v", applies, refused)
 	}
 	// as the API server leaves it after its own admission (default service account, the two tolerations, priority 0, defaulted fields)
-	defaulted := realCheckPod(t)
+	defaulted := withOwner(realCheckPod(t))
 	s := specOf(defaulted)
-	s["serviceAccountName"], s["priority"], s["schedulerName"], s["dnsPolicy"] = "default", float64(0), "default-scheduler", "ClusterFirst"
+	s["serviceAccountName"], s["serviceAccount"], s["priority"], s["schedulerName"], s["dnsPolicy"], s["preemptionPolicy"] = "default", "default", float64(0), "default-scheduler", "ClusterFirst", "PreemptLowerPriority"
 	s["tolerations"] = []any{
 		map[string]any{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": float64(300)},
 		map[string]any{"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": float64(300)},
 	}
+	ctr(defaulted)["terminationMessagePath"], ctr(defaulted)["terminationMessagePolicy"] = "/dev/termination-log", "File"
 	if applies, refused := p.decide(t, defaulted, opUser); !applies || len(refused) != 0 {
 		t.Fatalf("a pod with the defaults of the API server: applies %v, refused %v", applies, refused)
 	}
 	// another allowed repository, by the list
-	other := realCheckPod(t)
+	other := withOwner(realCheckPod(t))
 	ctr(other)["image"] = "registry.example/team/kingres:0.4.0-pg19@" + checkDigest
 	if _, refused := p.decide(t, other, opUser); len(refused) != 0 {
 		t.Fatalf("an image of the listed repository: %v", refused)
@@ -96,7 +138,7 @@ func TestImageCheckPolicyAcceptsThePodThatTheBuilderMakes(t *testing.T) {
 
 func TestImageCheckPolicyAppliesOnlyToTheOperator(t *testing.T) {
 	p := renderImageCheckPolicy(t)
-	bad := realCheckPod(t)
+	bad := withOwner(realCheckPod(t))
 	specOf(bad)["hostNetwork"] = true
 	if applies, _ := p.decide(t, bad, "system:serviceaccount:kingres-system:somebody-else"); applies {
 		t.Error("the policy applies to another user")
@@ -106,81 +148,175 @@ func TestImageCheckPolicyAppliesOnlyToTheOperator(t *testing.T) {
 	}
 }
 
-// Each mutant breaks one rule; the policy must refuse it, with the message of that rule.
+// Each mutant breaks one rule; the policy must refuse it with the full message of that rule.
 func TestImageCheckPolicyRefusesWhatItSays(t *testing.T) {
 	p := renderImageCheckPolicy(t)
+	put := func(get func(map[string]any) map[string]any, k string, v any) func(map[string]any) {
+		return func(o map[string]any) { get(o)[k] = v }
+	}
+	del := func(get func(map[string]any) map[string]any, k string) func(map[string]any) {
+		return func(o map[string]any) { delete(get(o), k) }
+	}
+	spec := func(k string, v any) func(map[string]any) { return put(specOf, k, v) }
+	cf := func(k string, v any) func(map[string]any) { return put(ctr, k, v) }
+	cs := func(k string, v any) func(map[string]any) { return put(csc, k, v) }
+	ps := func(k string, v any) func(map[string]any) { return put(sctx, k, v) }
+	md := func(k string, v any) func(map[string]any) { return put(metaOf, k, v) }
+	label := func(k, v string) func(map[string]any) { return func(o map[string]any) { labelsOf(o)[k] = v } }
+	owner := func(k string, v any) func(map[string]any) {
+		return func(o map[string]any) { metaOf(o)["ownerReferences"].([]any)[0].(map[string]any)[k] = v }
+	}
+	obj := map[string]any{"x": "y"}
+	probe := func() map[string]any {
+		return map[string]any{"exec": map[string]any{"command": []any{"/bin/sh"}}}
+	}
 	cases := []struct {
 		name   string
 		mutate func(o map[string]any)
 		want   string
 	}{
-		{"privileged", func(o map[string]any) { csc(o)["privileged"] = true }, "not privileged"},
-		{"added capability", func(o map[string]any) {
-			csc(o)["capabilities"] = map[string]any{"drop": []any{"ALL"}, "add": []any{"NET_ADMIN"}}
-		}, "adds no capability"},
-		{"privilege escalation", func(o map[string]any) { csc(o)["allowPrivilegeEscalation"] = true }, "no privilege escalation"},
-		{"capabilities not dropped", func(o map[string]any) { csc(o)["capabilities"] = map[string]any{"drop": []any{"NET_RAW"}} }, "drops all capabilities"},
-		{"no container security context", func(o map[string]any) { delete(ctr(o), "securityContext") }, "drops all capabilities"},
-		{"container may run as root", func(o map[string]any) { csc(o)["runAsNonRoot"] = false }, "non-root"},
-		{"pod may run as root", func(o map[string]any) { specOf(o)["securityContext"] = map[string]any{"runAsNonRoot": false} }, "runs as non-root"},
-		{"no pod security context", func(o map[string]any) { delete(specOf(o), "securityContext") }, "runs as non-root"},
-		{"command changed", func(o map[string]any) { ctr(o)["command"] = []any{"/bin/sh", "-c", "id"} }, "exactly kingresd -version"},
-		{"command without the flag", func(o map[string]any) { ctr(o)["command"] = []any{"/opt/kingres/bin/kingresd"} }, "exactly kingresd -version"},
-		{"no command", func(o map[string]any) { delete(ctr(o), "command") }, "exactly kingresd -version"},
-		{"args", func(o map[string]any) { ctr(o)["args"] = []any{"-listen", "0.0.0.0:1"} }, "exactly kingresd -version"},
-		{"priorityClassName", func(o map[string]any) { specOf(o)["priorityClassName"] = "system-node-critical" }, "priority"},
-		{"priority", func(o map[string]any) { specOf(o)["priority"] = float64(2000000000) }, "priority"},
-		{"volume", func(o map[string]any) {
-			specOf(o)["volumes"] = []any{map[string]any{"name": "h", "hostPath": map[string]any{"path": "/"}}}
-		}, "no volume"},
-		{"hostNetwork", func(o map[string]any) { specOf(o)["hostNetwork"] = true }, "host namespaces"},
-		{"hostPID", func(o map[string]any) { specOf(o)["hostPID"] = true }, "host namespaces"},
-		{"hostPort", func(o map[string]any) {
-			ctr(o)["ports"] = []any{map[string]any{"containerPort": float64(80), "hostPort": float64(80)}}
-		}, "no host port"},
-		{"hostUsers", func(o map[string]any) { specOf(o)["hostUsers"] = false }, "hostUsers"},
-		{"shareProcessNamespace", func(o map[string]any) { specOf(o)["shareProcessNamespace"] = true }, "shareProcessNamespace"},
-		{"another repository", func(o map[string]any) { ctr(o)["image"] = "evil.example/kingres:1@" + checkDigest }, "repository"},
-		{"a repository that only starts the same", func(o map[string]any) { ctr(o)["image"] = "kingres/kingres-evil:1@" + checkDigest }, "repository"},
-		{"a tag without a digest", func(o map[string]any) { ctr(o)["image"] = "kingres/kingres:0.4.0-pg18" }, "repository"},
-		{"no limits", func(o map[string]any) { delete(ctr(o), "resources") }, "cpu and a memory limit"},
-		{"no cpu limit", func(o map[string]any) {
-			ctr(o)["resources"] = map[string]any{"limits": map[string]any{"memory": "64Mi"}}
-		}, "cpu and a memory limit"},
-		{"no memory limit", func(o map[string]any) { ctr(o)["resources"] = map[string]any{"limits": map[string]any{"cpu": "100m"}} }, "cpu and a memory limit"},
-		{"a toleration", func(o map[string]any) { specOf(o)["tolerations"] = []any{map[string]any{"operator": "Exists"}} }, "tolerations"},
-		{"a toleration of a taint", func(o map[string]any) {
-			specOf(o)["tolerations"] = []any{map[string]any{"key": "node-role.kubernetes.io/control-plane", "effect": "NoSchedule"}}
-		}, "tolerations"},
-		{"init container", func(o map[string]any) { specOf(o)["initContainers"] = []any{ctr(o)} }, "exactly one container"},
-		{"a second container", func(o map[string]any) { specOf(o)["containers"] = append(specOf(o)["containers"].([]any), ctr(o)) }, "exactly one container"},
-		{"environment", func(o map[string]any) { ctr(o)["env"] = []any{map[string]any{"name": "A", "value": "b"}} }, "no environment"},
-		{"service account token", func(o map[string]any) { specOf(o)["automountServiceAccountToken"] = true }, "no service account token"},
-		{"another service account", func(o map[string]any) { specOf(o)["serviceAccountName"] = "rel" }, "default service account"},
-		{"another pull secret", func(o map[string]any) {
-			specOf(o)["imagePullSecrets"] = []any{map[string]any{"name": "kdb-admin-bootstrap"}}
-		}, "pull secrets"},
-		{"restart policy Always", func(o map[string]any) { specOf(o)["restartPolicy"] = "Always" }, "never restarts"},
-		{"no node", func(o map[string]any) { delete(specOf(o), "nodeName") }, "pinned to a node"},
-		{"no label", func(o map[string]any) { o["metadata"].(map[string]any)["labels"] = map[string]any{} }, "carries the label"},
+		// containers
+		{"init container", func(o map[string]any) { specOf(o)["initContainers"] = []any{ctr(o)} }, msgOneContainer},
+		{"ephemeral container", func(o map[string]any) { specOf(o)["ephemeralContainers"] = []any{ctr(o)} }, msgOneContainer},
+		{"a second container", func(o map[string]any) { specOf(o)["containers"] = append(specOf(o)["containers"].([]any), ctr(o)) }, msgOneContainer},
+		{"command changed", cf("command", []any{"/bin/sh", "-c", "id"}), msgCommand},
+		{"command without the flag", cf("command", []any{"/opt/kingres/bin/kingresd"}), msgCommand},
+		{"no command", del(ctr, "command"), msgCommand},
+		{"args", cf("args", []any{"-listen", "0.0.0.0:1"}), msgCommand},
+		{"environment", cf("env", []any{map[string]any{"name": "A", "value": "b"}}), msgImage},
+		{"envFrom", cf("envFrom", []any{map[string]any{"secretRef": map[string]any{"name": "s"}}}), msgCtrFields},
+		{"envFrom is also an environment", cf("envFrom", []any{map[string]any{"secretRef": map[string]any{"name": "s"}}}), msgImage},
+		{"liveness probe", cf("livenessProbe", probe()), msgCtrFields},
+		{"readiness probe", cf("readinessProbe", probe()), msgCtrFields},
+		{"startup probe", cf("startupProbe", probe()), msgCtrFields},
+		{"lifecycle", cf("lifecycle", map[string]any{"postStart": probe()}), msgCtrFields},
+		{"volume mounts", cf("volumeMounts", []any{map[string]any{"name": "v", "mountPath": "/x"}}), msgCtrFields},
+		{"volume devices", cf("volumeDevices", []any{map[string]any{"name": "v", "devicePath": "/dev/x"}}), msgCtrFields},
+		{"working directory", cf("workingDir", "/"), msgCtrFields},
+		{"stdin", cf("stdin", true), msgCtrFields},
+		{"stdinOnce", cf("stdinOnce", true), msgCtrFields},
+		{"tty", cf("tty", true), msgCtrFields},
+		{"a port", cf("ports", []any{map[string]any{"containerPort": float64(80)}}), msgCtrFields},
+		{"a host port", cf("ports", []any{map[string]any{"containerPort": float64(80), "hostPort": float64(80)}}), msgPrivileged},
+		{"resize policy", cf("resizePolicy", []any{map[string]any{"resourceName": "cpu", "restartPolicy": "NotRequired"}}), msgCtrFields},
+		{"container restart policy", cf("restartPolicy", "Always"), msgCtrFields},
+		{"another repository", cf("image", "evil.example/kingres:1@"+checkDigest), msgImage},
+		{"a repository that only starts the same", cf("image", "kingres/kingres-evil:1@"+checkDigest), msgImage},
+		{"a tag without a digest", cf("image", "kingres/kingres:0.4.0-pg18"), msgImage},
+		{"no limits", del(ctr, "resources"), msgLimits},
+		{"no cpu limit", cf("resources", map[string]any{"limits": map[string]any{"memory": "64Mi"}}), msgLimits},
+		{"no memory limit", cf("resources", map[string]any{"limits": map[string]any{"cpu": "100m"}}), msgLimits},
+		// container security context
+		{"privileged", cs("privileged", true), msgPrivileged},
+		{"added capability", cs("capabilities", map[string]any{"drop": []any{"ALL"}, "add": []any{"NET_ADMIN"}}), msgPrivileged},
+		{"privilege escalation", cs("allowPrivilegeEscalation", true), msgCtrSC},
+		{"capabilities not dropped", cs("capabilities", map[string]any{"drop": []any{"NET_RAW"}}), msgCtrSC},
+		{"no container security context", del(ctr, "securityContext"), msgCtrSC},
+		{"container may run as root", cs("runAsNonRoot", false), msgCtrSC},
+		{"container user 0", cs("runAsUser", float64(0)), msgCtrSC},
+		{"container group 0", cs("runAsGroup", float64(0)), msgCtrSC},
+		{"writable root file system", cs("readOnlyRootFilesystem", false), msgCtrSC},
+		{"container seccomp unconfined", cs("seccompProfile", map[string]any{"type": "Unconfined"}), msgCtrSC},
+		{"no container seccomp", del(csc, "seccompProfile"), msgCtrSC},
+		{"procMount Unmasked", cs("procMount", "Unmasked"), msgCtrSC},
+		{"container AppArmor", cs("appArmorProfile", map[string]any{"type": "Unconfined"}), msgCtrSC},
+		{"container SELinux", cs("seLinuxOptions", map[string]any{"type": "spc_t"}), msgCtrSC},
+		{"container Windows options", cs("windowsOptions", map[string]any{"runAsUserName": "x"}), msgCtrSC},
+		// pod security context
+		{"pod may run as root", ps("runAsNonRoot", false), msgPodSC},
+		{"no pod security context", del(specOf, "securityContext"), msgPodSC},
+		{"pod user 0", ps("runAsUser", float64(0)), msgPodSC},
+		{"pod group 0", ps("runAsGroup", float64(0)), msgPodSC},
+		{"pod seccomp unconfined", ps("seccompProfile", map[string]any{"type": "Unconfined"}), msgPodSC},
+		{"no pod seccomp", del(sctx, "seccompProfile"), msgPodSC},
+		{"pod AppArmor", ps("appArmorProfile", map[string]any{"type": "Unconfined"}), msgPodSC},
+		{"fsGroup", ps("fsGroup", float64(0)), msgPodSC},
+		{"fsGroupChangePolicy", ps("fsGroupChangePolicy", "Always"), msgPodSC},
+		{"pod SELinux", ps("seLinuxOptions", map[string]any{"type": "spc_t"}), msgPodSC},
+		{"seLinuxChangePolicy", ps("seLinuxChangePolicy", "Recursive"), msgPodSC},
+		{"supplementalGroups", ps("supplementalGroups", []any{float64(0)}), msgPodSC},
+		{"supplementalGroupsPolicy", ps("supplementalGroupsPolicy", "Merge"), msgPodSC},
+		{"sysctls", ps("sysctls", []any{map[string]any{"name": "net.ipv4.ip_forward", "value": "1"}}), msgPodSC},
+		{"pod Windows options", ps("windowsOptions", map[string]any{"hostProcess": true}), msgPodSC},
+		// the pod
+		{"volume", spec("volumes", []any{map[string]any{"name": "h", "hostPath": map[string]any{"path": "/"}}}), msgVolume},
+		{"service account token", spec("automountServiceAccountToken", true), msgToken},
+		{"restart policy Always", spec("restartPolicy", "Always"), msgNode},
+		{"no node", del(specOf, "nodeName"), msgNode},
+		{"no deadline", del(specOf, "activeDeadlineSeconds"), msgDeadline},
+		{"a long deadline", spec("activeDeadlineSeconds", float64(86400)), msgDeadline},
+		{"hostNetwork", spec("hostNetwork", true), msgHostNS},
+		{"hostPID", spec("hostPID", true), msgHostNS},
+		{"hostIPC", spec("hostIPC", true), msgHostNS},
+		{"priorityClassName", spec("priorityClassName", "system-node-critical"), msgPriority},
+		{"priority", spec("priority", float64(2000000000)), msgPriority},
+		{"another service account", spec("serviceAccountName", "rel"), msgAccount},
+		{"another deprecated service account", spec("serviceAccount", "rel"), msgAccount},
+		{"hostUsers", spec("hostUsers", false), msgAccount},
+		{"shareProcessNamespace", spec("shareProcessNamespace", true), msgAccount},
+		{"node selector", spec("nodeSelector", map[string]any{"a": "b"}), msgPlacement},
+		{"affinity", spec("affinity", obj), msgPlacement},
+		{"runtime class", spec("runtimeClassName", "gvisor"), msgPlacement},
+		{"host aliases", spec("hostAliases", []any{map[string]any{"ip": "1.2.3.4", "hostnames": []any{"x"}}}), msgPlacement},
+		{"DNS config", spec("dnsConfig", obj), msgPlacement},
+		{"readiness gates", spec("readinessGates", []any{map[string]any{"conditionType": "x"}}), msgPlacement},
+		{"overhead", spec("overhead", map[string]any{"cpu": "1"}), msgPlacement},
+		{"topology spread", spec("topologySpreadConstraints", []any{obj}), msgPlacement},
+		{"setHostnameAsFQDN", spec("setHostnameAsFQDN", true), msgPlacement},
+		{"scheduling gates", spec("schedulingGates", []any{map[string]any{"name": "x"}}), msgPlacement},
+		{"resource claims", spec("resourceClaims", []any{map[string]any{"name": "x"}}), msgPlacement},
+		{"hostname", spec("hostname", "x"), msgPlacement},
+		{"subdomain", spec("subdomain", "x"), msgPlacement},
+		{"pod-level resources", spec("resources", map[string]any{"limits": map[string]any{"cpu": "1"}}), msgPlacement},
+		{"a Windows pod", spec("os", map[string]any{"name": "windows"}), msgPlacement},
+		{"DNS policy None", spec("dnsPolicy", "None"), msgPlacement},
+		{"another scheduler", spec("schedulerName", "evil-scheduler"), msgPlacement},
+		{"a toleration", spec("tolerations", []any{map[string]any{"operator": "Exists"}}), msgTolerations},
+		{"a toleration of a taint", spec("tolerations", []any{map[string]any{"key": "node-role.kubernetes.io/control-plane", "effect": "NoSchedule"}}), msgTolerations},
+		{"another pull secret", spec("imagePullSecrets", []any{map[string]any{"name": "kdb-admin-bootstrap"}}), msgPullSecrets},
+		// metadata
+		{"an extra label", label("x", "y"), msgLabels},
+		{"a missing label", func(o map[string]any) { delete(labelsOf(o), "db.kingresdb.com/update-revision") }, msgLabels},
+		{"another component", label("app.kubernetes.io/component", "server"), msgLabels},
+		{"no labels", md("labels", map[string]any{}), msgLabels},
+		{"an extra annotation", func(o map[string]any) { annotationsOf(o)["x"] = "y" }, msgAnnotations},
+		{"a missing annotation", func(o map[string]any) { delete(annotationsOf(o), "linkerd.io/inject") }, msgAnnotations},
+		{"the node annotation does not name the node", func(o map[string]any) { annotationsOf(o)["db.kingresdb.com/image-check-node"] = "node-b" }, msgAnnotations},
+		{"no owner", del(metaOf, "ownerReferences"), msgOwner},
+		{"another kind of owner", owner("kind", "ConfigMap"), msgOwner},
+		{"an owner that does not control", owner("controller", false), msgOwner},
+		{"two owners", func(o map[string]any) {
+			metaOf(o)["ownerReferences"] = append(metaOf(o)["ownerReferences"].([]any), metaOf(o)["ownerReferences"].([]any)[0])
+		}, msgOwner},
+		{"a finalizer", md("finalizers", []any{"x"}), msgOwner},
+		{"a generated name", md("generateName", "x-"), msgOwner},
+		{"a name of another cluster", md("name", "other-imgchk-1-abcd"), msgOwner},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			o := realCheckPod(t)
+			o := withOwner(realCheckPod(t))
 			c.mutate(o)
 			applies, refused := p.decide(t, o, opUser)
 			if !applies {
 				t.Fatal("the policy does not apply")
 			}
-			found := false
 			for _, m := range refused {
-				if strings.Contains(m, c.want) {
-					found = true
+				if m == c.want {
+					return
 				}
 			}
-			if !found {
-				t.Errorf("not refused with %q: %v", c.want, refused)
-			}
+			t.Errorf("not refused with %q: %v", c.want, refused)
 		})
 	}
+	// every rule of the policy is the message of at least one mutant, so none is dead
+	used := map[string]bool{}
+	for _, c := range cases {
+		used[c.want] = true
+	}
+	for _, v := range p.Spec.Validations {
+		if !used[v.Message] {
+			t.Errorf("no mutant is refused by the rule %q", v.Message)
+		}
+	}
+	t.Logf("%d mutants, %d rules", len(cases), len(p.Spec.Validations))
 }

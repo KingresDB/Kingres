@@ -64,7 +64,7 @@ func ImageCheckPod(kc *v1.KingresCluster, revision int64, node, image string) *c
 	labels[LabelUpdateRevision] = fmt.Sprint(revision)
 	return &corev1.Pod{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
-		ObjectMeta: metav1.ObjectMeta{Name: ImageCheckPodName(kc.Name, revision, node), Namespace: kc.Namespace, Labels: labels, Annotations: map[string]string{"db.kingresdb.com/image-check-node": node}},
+		ObjectMeta: metav1.ObjectMeta{Name: ImageCheckPodName(kc.Name, revision, node), Namespace: kc.Namespace, Labels: labels, Annotations: map[string]string{"db.kingresdb.com/image-check-node": node, "sidecar.istio.io/inject": "false", "linkerd.io/inject": "disabled"}},
 		Spec: corev1.PodSpec{
 			NodeName:                      node,
 			RestartPolicy:                 corev1.RestartPolicyNever,

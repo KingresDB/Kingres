@@ -647,7 +647,7 @@ func TestOperatorMayCreatePodsOnlyWithTheImageCheckPolicy(t *testing.T) {
 		t.Errorf("cluster role %v", at(cr, "metadata"))
 	}
 	rs := rulesOf(cr)
-	if len(rs) != 1 || !rs[0].has("validatingadmissionpolicybindings") || len(rs[0].verbs) != 1 || rs[0].verbs[0] != "get" || len(rs[0].names) != 1 || rs[0].names[0] != "kingres-operator-image-check" {
+	if len(rs) != 1 || !rs[0].has("validatingadmissionpolicybindings") || !rs[0].has("validatingadmissionpolicies") || len(rs[0].verbs) != 1 || rs[0].verbs[0] != "get" || len(rs[0].names) != 1 || rs[0].names[0] != "kingres-operator-image-check" {
 		t.Errorf("the cluster role is not get of the one binding: %+v", rs)
 	}
 	one(t, docs, "ClusterRoleBinding")
