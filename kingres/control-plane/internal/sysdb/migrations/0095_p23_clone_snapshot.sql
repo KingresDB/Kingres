@@ -150,7 +150,7 @@ LANGUAGE sql IMMUTABLE AS $$
         WHEN kind IN ('server.remove', 'server.leave') AND COALESCE(input ->> 'serverDown', '') = 'true' THEN false
         ELSE kind IN ('rebalance', 'server.add', 'server.remove', 'server.leave', 'schema.distribute', 'schema.move', 'schema.undistribute', 'bucket.split',
                       'table.distribute', 'table.undistribute', 'table.alter', 'table.partition', 'database.import',
-                      'cluster.upgrade', 'wal.move', 'backup.run', 'backup.verify', 'backup.restore.cluster', 'backup.restore.instance')
+                      'cluster.upgrade', 'wal.move', 'backup.run', 'backup.verify', 'backup.restore.cluster', 'backup.restore.instance', 'backup.restore.rollback')
     END
 $$;
 
