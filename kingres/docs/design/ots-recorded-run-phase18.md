@@ -50,7 +50,7 @@ What a run proves, and what it does not: it shows that the library's requests ar
 |---|---|
 | `submit -dir DIR [-n 2] [-calendar URL ...] [-source URL ...]` | starts a run: N random digests through the product's target to the calendars; writes the manifest, the notes, the receipts and the pending proofs |
 | `upgrade -dir DIR` | upgrades every entry that is not anchored (one pass; run it again later); records each pass as an event; writes `headers.txt` and `header-sources.json` for the heights it checked |
-| `verify -dir DIR -table FILE [-table FILE ...]` | offline check of every proof against the tables (the run's own `headers.txt` is added); exit 0 all verified, 1 a failure, 3 some entry is still pending |
+| `verify -dir DIR -table FILE [-table FILE ...]` | offline check of every proof against the tables (the run's own `headers.txt` is read by the check, see below); exit 0 all verified, 1 a failure, 3 some entry is still pending; the run's own `headers.txt` is read by the check itself and a row counts only when `header-sources.json` holds at least two answers from distinct hosts with the same id and header, none that differ, and the header passes the work rule of its height (`CheckHeaderAt`); an entry is verified only when every Bitcoin attestation it holds matched, and a submission that failed is reported as failed |
 | `headers -table FILE [-go claims.go] [-record FILE] [-depth 144] [-height N ...]` | the refresh of the table of real headers (section 4) |
 
 The run needs nothing but the Go toolchain and network access to the calendars and to the explorers. No credentials are used or stored. `submit` and `upgrade` are the manual step of a release: the tests of the repository never touch the network.

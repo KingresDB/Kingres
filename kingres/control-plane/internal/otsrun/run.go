@@ -95,7 +95,7 @@ func (o *Options) sources() []Source {
 	}
 	var out []Source
 	for _, b := range list {
-		out = append(out, Source{Base: b, HC: o.HC})
+		out = append(out, Source{Base: b, HC: o.HC, Insecure: o.AllowInsecure})
 	}
 	return out
 }
@@ -369,23 +369,116 @@ type Result struct {
 	Heights []uint64
 }
 
+// runHeaders reads headers.txt of the run and keeps only the rows that
+// header-sources.json backs: at least MinAgree answers from sources of
+// distinct hosts, all with the same id and the same raw header, no answer that
+// says something else, and a header that passes the work rule of its height.
+// bad names, for every other row, why it is not used.
+func runHeaders(dir string) (rows []Header, bad map[uint64]string, err error) {
+	bad = map[uint64]string{}
+	b, err := os.ReadFile(filepath.Join(dir, "headers.txt"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, bad, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	hs, err := ParseTable(string(b))
+	if err != nil {
+		return nil, nil, fmt.Errorf("headers.txt: %w", err)
+	}
+	var f answersFile
+	if sb, err := os.ReadFile(filepath.Join(dir, "header-sources.json")); err == nil {
+		if err := json.Unmarshal(sb, &f); err != nil {
+			return nil, nil, fmt.Errorf("header-sources.json: %w", err)
+		}
+	}
+	for _, h := range hs {
+		hosts := map[string]bool{}
+		why := ""
+		for _, a := range f.Heights[fmt.Sprint(h.Height)] {
+			if a.Error != "" || a.ID == "" {
+				continue
+			}
+			if a.ID != h.ID || a.Header != hex.EncodeToString(h.Raw) {
+				why = fmt.Sprintf("source %s says another header", a.Source)
+				break
+			}
+			id, ierr := IdentityOfBase(a.Source)
+			if ierr != nil {
+				why = ierr.Error()
+				break
+			}
+			hosts[id] = true
+		}
+		if why == "" && len(hosts) < MinAgree {
+			why = fmt.Sprintf("only %d source host(s) in header-sources.json agree, %d needed", len(hosts), MinAgree)
+		}
+		if why == "" {
+			if _, werr := ots.CheckHeaderAt(h.Raw, h.Height); werr != nil {
+				why = werr.Error()
+			}
+		}
+		if why != "" {
+			bad[h.Height] = why
+			continue
+		}
+		rows = append(rows, h)
+	}
+	return rows, bad, nil
+}
+
 // Verify checks every proof of the run offline: nothing is fetched. The digest
 // of each proof must be the digest of the saved note, every operation is
 // recomputed, and every Bitcoin attestation is checked against the header of
-// its height in table (the table of the repository and the headers.txt of the
-// run).
+// its height: from table (the table of the repository, given by the caller) or
+// from headers.txt of the run, which counts only where header-sources.json
+// backs it (see runHeaders). Every header also passes the work rule of its
+// height (ots.CheckHeaderAt), not only the difficulty-1 limit.
+//
+// An entry is "verified" only when it has at least one Bitcoin attestation and
+// every Bitcoin attestation it holds matched a header; "failed" when one did
+// not match, was backed by no source, or the entry never reached a calendar;
+// "pending" when nothing is proved yet or a header is missing. A pending
+// calendar attestation next to a verified Bitcoin one does not change that.
 func Verify(dir string, table []Header) ([]Result, error) {
 	m, err := readManifest(dir)
 	if err != nil {
 		return nil, err
 	}
+	own, bad, err := runHeaders(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range table {
+		for _, o := range own {
+			if o.Height == h.Height && (o.ID != h.ID || !bytesEqual(o.Raw, h.Raw)) {
+				bad[h.Height] = "headers.txt of the run contradicts the table"
+			}
+		}
+	}
 	src := NewTableSource(table)
+	for _, h := range own {
+		if _, contradicted := bad[h.Height]; !contradicted {
+			src[h.Height] = h.Raw
+		}
+	}
 	var out []Result
 	for _, e := range m.Entries {
 		r := Result{ID: e.ID}
 		fail := func(f string, a ...any) {
 			r.Status = "failed"
 			r.Lines = append(r.Lines, fmt.Sprintf(f, a...))
+		}
+		if e.State == "failed" {
+			fail("the submission failed: no calendar accepted this digest, there is no proof")
+			for _, ev := range e.Events {
+				if ev.Note != "" {
+					r.Lines = append(r.Lines, "submit: "+ev.Note)
+				}
+			}
+			out = append(out, r)
+			continue
 		}
 		note, err := os.ReadFile(filepath.Join(dir, "notes", e.ID+".txt"))
 		if err != nil {
@@ -421,10 +514,18 @@ func Verify(dir string, table []Header) ([]Result, error) {
 			case ots.AttPending:
 				pending++
 			case ots.AttBitcoin:
+				if why, isBad := bad[l.Att.Height]; isBad {
+					fail("height %d: the header of headers.txt is not accepted: %s", l.Att.Height, why)
+					continue
+				}
 				hd, err := src.Header(context.Background(), l.Att.Height)
 				if err != nil {
 					missing++
 					r.Lines = append(r.Lines, fmt.Sprintf("height %d: no header in the table", l.Att.Height))
+					continue
+				}
+				if _, err := ots.CheckHeaderAt(hd, l.Att.Height); err != nil {
+					fail("height %d: the header does not pass the work rule: %v", l.Att.Height, err)
 					continue
 				}
 				res, err := ots.CheckAgainstHeader(f.Root, l.Att.Height, hd)
@@ -439,8 +540,11 @@ func Verify(dir string, table []Header) ([]Result, error) {
 		}
 		switch {
 		case r.Status == "failed":
-		case matched > 0:
+		case matched > 0 && missing == 0:
 			r.Status = "verified"
+		case missing > 0 && matched > 0:
+			r.Status = "pending"
+			r.Lines = append(r.Lines, fmt.Sprintf("%d Bitcoin attestation(s) have no header: not verified", missing))
 		case pending > 0 && missing == 0:
 			r.Status = "pending"
 			r.Lines = append(r.Lines, fmt.Sprintf("%d pending attestation(s), no Bitcoin attestation yet", pending))

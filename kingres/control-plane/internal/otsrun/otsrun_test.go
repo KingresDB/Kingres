@@ -97,7 +97,7 @@ func newExplorer(t *testing.T, table string, tip uint64) *fakeExplorer {
 	return f
 }
 
-func (f *fakeExplorer) source() Source { return Source{Base: f.srv.URL + "/api"} }
+func (f *fakeExplorer) source() Source { return Source{Base: f.srv.URL + "/api", Insecure: true} }
 
 func TestParseTableChecksEveryRow(t *testing.T) {
 	good := realTable(t)
@@ -144,7 +144,7 @@ func TestCrossNeedsTwoAgreeingSources(t *testing.T) {
 	}
 	// one source tells another header (a real header of another height, with its own id): refused
 	b.down, c.down = false, false
-	other := a.byH[358391].Raw
+	other := a.byH[978834].Raw
 	c.lie[912095] = other
 	if _, _, err = Cross(ctx, []Source{a.source(), b.source(), c.source()}, 912095); err == nil || !strings.Contains(err.Error(), "disagree") {
 		t.Fatalf("a source that disagrees did not stop the cross-check: %v", err)
@@ -309,5 +309,54 @@ func TestSubmitRefusesBadCounts(t *testing.T) {
 		if _, err := Submit(context.Background(), t.TempDir(), n, Options{}); err == nil {
 			t.Fatalf("count %d accepted", n)
 		}
+	}
+}
+
+func TestSourcesAreDistinctHostsOverHTTPSWithoutForeignRedirects(t *testing.T) {
+	ctx := context.Background()
+	tab := realTable(t)
+	a := newExplorer(t, tab, 912239)
+	// the same server twice (two spellings of one host) is one source, not two
+	same := a.source()
+	again := Source{Base: same.Base + "/", Insecure: true}
+	if _, _, err := Cross(ctx, []Source{same, again}, 912095); err == nil || !strings.Contains(err.Error(), "one source") {
+		t.Fatalf("one host twice was accepted: %v", err)
+	}
+	for _, base := range []string{"https://BlockStream.info/api", "https://blockstream.info./api/"} {
+		if _, _, err := Cross(ctx, []Source{{Base: "https://blockstream.info/api"}, {Base: base}}, 912095); err == nil || !strings.Contains(err.Error(), "one source") {
+			t.Fatalf("%s: %v", base, err)
+		}
+	}
+	// plain http is refused unless the test switch is on
+	if _, _, err := Cross(ctx, []Source{{Base: a.srv.URL + "/api"}, {Base: "https://mempool.space/api"}}, 912095); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("http was accepted: %v", err)
+	}
+	// a redirect to another host is not followed
+	target := newExplorer(t, tab, 912239)
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.srv.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(redir.Close)
+	if _, err := (Source{Base: redir.URL + "/api", Insecure: true}).Header(ctx, 912095); err == nil || !strings.Contains(err.Error(), "same host") {
+		t.Fatalf("a redirect to another host was followed: %v", err)
+	}
+	// Refresh refuses the same configuration
+	if _, _, _, err := Refresh(ctx, tab, []Source{same, again}, DefaultDepth, nil, time.Now()); err == nil {
+		t.Fatal("refresh accepted one host twice")
+	}
+}
+
+func TestTwoLyingSourcesCannotPutAnEasyHeaderIntoTheTable(t *testing.T) {
+	ctx := context.Background()
+	tab := realTable(t)
+	a, b := newExplorer(t, tab, 912239), newExplorer(t, tab, 912239)
+	hs, _ := ParseTable(tab)
+	raw := append([]byte(nil), hs[len(hs)-1].Raw...)
+	raw[72], raw[73], raw[74], raw[75] = 0xff, 0xff, 0x00, 0x1d // difficulty 1
+	for _, e := range []*fakeExplorer{a, b} {
+		e.lie[912095] = raw
+	}
+	if _, _, err := Cross(ctx, []Source{a.source(), b.source()}, 912095); err == nil {
+		t.Fatal("two sources agreeing on a header without the work were believed")
 	}
 }

@@ -46,6 +46,9 @@ func Refresh(ctx context.Context, table string, sources []Source, depth uint64, 
 	if len(sources) < MinAgree {
 		return "", nil, rec, fmt.Errorf("at least %d sources are needed", MinAgree)
 	}
+	if _, err := distinct(sources); err != nil {
+		return "", nil, rec, err
+	}
 	old, err := ParseTable(table)
 	if err != nil {
 		return "", nil, rec, err

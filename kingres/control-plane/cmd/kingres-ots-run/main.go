@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -88,12 +87,11 @@ func run(args []string) int {
 		}
 		var all []otsrun.Header
 		seen := map[uint64]string{}
-		for _, t := range append(tables, filepath.Join(*dir, "headers.txt")) {
+		// the run's own headers.txt is read by Verify, which uses a row only
+		// where header-sources.json backs it
+		for _, t := range tables {
 			b, err := os.ReadFile(t)
 			if err != nil {
-				if t == filepath.Join(*dir, "headers.txt") {
-					continue
-				}
 				return fail(err)
 			}
 			hs, err := otsrun.ParseTable(string(b))

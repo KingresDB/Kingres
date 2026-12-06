@@ -8,7 +8,10 @@
 // proof and the evidence, and verifies them offline. Block headers are never
 // taken from one source: a header is accepted only when at least two
 // independent public sources return the same 80 bytes, and the header is
-// itself checked (its hash is the block id, its work meets its own target).
+// itself checked (its hash is the block id, its work meets its own target and
+// the work floor of its height). Sources are told apart by host: two
+// spellings of one host are one source, a base must be https, and a redirect
+// to another host is refused.
 package otsrun
 
 import (
@@ -19,11 +22,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/anchor/ots"
 )
 
 // DefaultSources are public Esplora-compatible explorers run by different
@@ -65,6 +71,48 @@ func HeaderID(raw []byte) string {
 type Source struct {
 	Base string // for instance https://blockstream.info/api
 	HC   *http.Client
+	// Insecure admits an http base and tells sources apart by host and port
+	// (tests against local fakes only).
+	Insecure bool
+}
+
+// Identity is the normalized host of the source: two sources with the same
+// identity are one source, however the base is spelled. The base must be an
+// https URL (http only when Insecure).
+func (s Source) Identity() (string, error) {
+	u, err := url.Parse(s.Base)
+	if err != nil || u.Hostname() == "" {
+		return "", fmt.Errorf("source %q: not a URL with a host", s.Base)
+	}
+	if u.Scheme != "https" && !(s.Insecure && u.Scheme == "http") {
+		return "", fmt.Errorf("source %q: the scheme must be https", s.Base)
+	}
+	id := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if s.Insecure {
+		id += ":" + u.Port()
+	}
+	return id, nil
+}
+
+// IdentityOfBase is Identity for a recorded base (used by Verify, https only).
+func IdentityOfBase(base string) (string, error) { return Source{Base: base}.Identity() }
+
+// distinct checks that every source is acceptable and that no two share an
+// identity; it returns the identities in order.
+func distinct(sources []Source) ([]string, error) {
+	seen := map[string]string{}
+	ids := make([]string, len(sources))
+	for i, s := range sources {
+		id, err := s.Identity()
+		if err != nil {
+			return nil, err
+		}
+		if o, dup := seen[id]; dup {
+			return nil, fmt.Errorf("sources %q and %q are the same host %q: they are one source, not two", o, s.Base, id)
+		}
+		seen[id], ids[i] = s.Base, id
+	}
+	return ids, nil
 }
 
 func (s Source) get(ctx context.Context, path string) (string, error) {
@@ -73,9 +121,19 @@ func (s Source) get(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("User-Agent", "kingres-ots-run")
-	hc := s.HC
-	if hc == nil {
-		hc = http.DefaultClient
+	base := http.DefaultClient
+	if s.HC != nil {
+		base = s.HC
+	}
+	// a redirect may stay on the same host and scheme; never leave it (a
+	// source that sends us elsewhere is not the source we counted)
+	hc := *base
+	first := req.URL
+	hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) > 3 || !strings.EqualFold(r.URL.Host, first.Host) || r.URL.Scheme != first.Scheme {
+			return fmt.Errorf("%s: redirected to %s, which is not the same host", s.Base, r.URL.Host)
+		}
+		return nil
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -125,6 +183,12 @@ func (s Source) Header(ctx context.Context, height uint64) (Header, error) {
 	if got := HeaderID(raw); got != id {
 		return Header{}, fmt.Errorf("%s: the header at %d hashes to %s, not the id %s the source named", s.Base, height, got, id)
 	}
+	// the work: a header that does not meet its own target, or whose target
+	// is far easier than the chain at that height, is refused here, so two
+	// lying sources cannot put a cheap header into a table
+	if _, err := ots.CheckHeaderAt(raw, height); err != nil {
+		return Header{}, fmt.Errorf("%s: the header at %d: %w", s.Base, height, err)
+	}
 	return Header{Height: height, ID: id, Raw: raw}, nil
 }
 
@@ -151,6 +215,9 @@ type Answer struct {
 // A source that fails is recorded and ignored; a source that disagrees makes
 // the whole height an error (the refresh stops: someone is wrong).
 func Cross(ctx context.Context, sources []Source, height uint64) (Header, []Answer, error) {
+	if _, err := distinct(sources); err != nil {
+		return Header{}, nil, err
+	}
 	answers := make([]Answer, len(sources))
 	hs := make([]Header, len(sources))
 	oks := make([]bool, len(sources))
