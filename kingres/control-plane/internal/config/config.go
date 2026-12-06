@@ -21,10 +21,14 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// certDNSRE is a DNS host name for certificate-dns-names (the same shape as pki accepts).
+var certDNSRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 
 // Config is the complete runtime configuration of kingresd. It is parsed
 // once in main and passed to constructors; nothing reads it globally.
@@ -110,6 +114,9 @@ type Config struct {
 	// ServerHost is the host name this server registers in the cluster
 	// catalog; it is the server id. Empty means the machine's host name.
 	ServerHost string
+	// CertificateDNSNames are further DNS names that the PostgreSQL server certificate of every server carries besides its own name and localhost: on Kubernetes the names of the client Service,
+	// so that sslmode=verify-full works through it. Only the server that holds the CA uses them (it signs); at most 8, each a host name.
+	CertificateDNSNames []string
 	// CertificateLifetime is the validity of the server certificates that the
 	// CA of this server signs (it only matters on the server that holds the
 	// CA). CertificateRenewFraction is the part of the lifetime that a
@@ -353,6 +360,23 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.InternalListen })},
 	{key: "server-host", env: "KINGRES_SERVER_HOST", usage: "host name this server registers in the cluster catalog (default: the machine's host name)",
 		apply: str(func(c *Config) *string { return &c.ServerHost })},
+	{key: "certificate-dns-names", env: "KINGRES_CERTIFICATE_DNS_NAMES", usage: "further DNS names (comma-separated, at most 8) that the PostgreSQL server certificates signed by this server carry besides the server id and localhost, for example the names of a Kubernetes client Service so that sslmode=verify-full works through it (default none)",
+		apply: func(c *Config, v string) error {
+			c.CertificateDNSNames = nil
+			for _, f := range strings.Split(v, ",") {
+				if f = strings.TrimSpace(f); f == "" {
+					continue
+				}
+				if !certDNSRE.MatchString(f) {
+					return fmt.Errorf("invalid DNS name %q in certificate-dns-names", f)
+				}
+				c.CertificateDNSNames = append(c.CertificateDNSNames, strings.ToLower(f))
+			}
+			if len(c.CertificateDNSNames) > 8 {
+				return fmt.Errorf("at most 8 names in certificate-dns-names")
+			}
+			return nil
+		}},
 	{key: "certificate-lifetime", env: "KINGRES_CERTIFICATE_LIFETIME", usage: "validity of the server certificates this server's CA signs (default 8760h; at least 5s, shorter values are for tests)",
 		apply: func(c *Config, v string) error {
 			if err := dur(func(c *Config) *time.Duration { return &c.CertificateLifetime })(c, v); err != nil {

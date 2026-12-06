@@ -199,7 +199,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	svc, err := cluster.New(cluster.Config{
 		DataDir: cfg.DataDir, BinDir: binDir, SocketDir: cfg.SocketDir, PGPort: cfg.PGPort, PGListen: cfg.PGListen,
 		ServerHost: serverHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile, Logger: log,
-		InternalPort: internalPort, Version: version, CertificateLifetime: cfg.CertificateLifetime, Fault: faultHook,
+		InternalPort: internalPort, Version: version, CertificateLifetime: cfg.CertificateLifetime, CertificateDNSNames: cfg.CertificateDNSNames, Fault: faultHook,
 	}, node)
 	if err != nil {
 		return fmt.Errorf("preparing instance management: %w", err)

@@ -56,7 +56,7 @@ func (s *Service) RenewalCSR() ([]byte, error) {
 	if err != nil {
 		return nil, ErrNoCertificate
 	}
-	return pki.CSRFromKey(key, s.ServerNames())
+	return pki.CSRFromKey(key, s.RequestNames())
 }
 
 // InstallRenewed replaces this server's certificate by a renewed one after

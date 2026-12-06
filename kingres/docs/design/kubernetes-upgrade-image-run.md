@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # The upgrade of a KingresDB cluster on Kubernetes: the image run and the operator's part
 
-Status: proposed, 2026-12-05. Written before the code ([ADR 0016](../adr/0016-go-backend-react-frontend-openapi-first.md)); the code of this increment follows it. ADR: [NNNN-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md](../adr/NNNN-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md) (the number is a placeholder; the coordinator numbers it at the merge). The owner's questions are in section 12 and are marked **[Owner]**; nothing in them is decided here.
+Status: accepted; the owner answered Q1 to Q8 on 2026-12-06 (section 12) and chose to build `update.imageCheck: Pod` in 0.4.0 (section 14). Proposed 2026-12-05. Written before the code ([ADR 0016](../adr/0016-go-backend-react-frontend-openapi-first.md)); the code of this increment follows it. ADR: [NNNN-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md](../adr/NNNN-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md) (the number is a placeholder; the coordinator numbers it at the merge). The owner's questions and answers are in section 12.
 
 Builds on: [kubernetes-phase21.md](kubernetes-phase21.md) (section 15 and the requirements A1 to A4 of 15.1, the decision R-P21-4 and the fallback of 15.3), [cluster-upgrade-phase19.md](cluster-upgrade-phase19.md) (the run, P1 to P14, pause and resume, the frozen step list, section 9 and 12), [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md), the guides [kubernetes.md](../guide/kubernetes.md) and [upgrade.md](../guide/upgrade.md), the code of `kingres/operator`, `kingres/control-plane/internal/clusterupgrade`, `upgradesvc`, `upgradebackend` and `upgradepeer`.
 
@@ -19,7 +19,7 @@ Builds on: [kubernetes-phase21.md](kubernetes-phase21.md) (section 15 and the re
 9. The REST contract grows additively (section 5); the placeholder revision is `0.91.0`. The run's state lives in the task row and in the existing `cluster_upgrade_state`; one migration (placeholder number `0990`) extends the exclusions `KX011` and `KX012` of migrations 0048 and 0049 to the new kind, which they name by kind.
 10. Every restart of the operator, of the leader, of the pod that is deleted, and every stale read is safe, because the guard of the delete is re-read just before it and a delete is made at most once per attempt (section 6.3).
 11. What is tested here: the step list, the await step, the preflight variant, the start refusals, the awaiting marker, and the operator's whole state machine with fakes and the fake Kubernetes client. What is **owed** and needs a heavy slot: the kind cluster test (T7 and T35 of the Kubernetes design) on both majors, with a kill of the operator after each deletion (section 11).
-12. Judgement of the release line (section 13): **0.4.0**, not 0.3.1, because it adds a task kind and additive REST fields (the 0.2.x patch releases kept the contract), and its end-to-end proof needs kind runs on both majors. The decision is the owner's.
+12. Judgement of the release line (section 13, decided by the owner on 2026-12-06): **0.4.0**, not 0.3.1, because it adds a task kind and additive REST fields (the 0.2.x patch releases kept the contract), and its end-to-end proof needs kind runs on both majors.
 
 ## 2. What exists and what is missing (read from the tree of 0.3.0)
 
@@ -77,7 +77,7 @@ It is `install` without the helper. Per call:
 2. The same pre-step checks as the package run's install: a cancel that arrived is taken; `leaderOrder` (a failover that moved the manager leader onto a server that is not last pauses the run once, with the marker, exactly as in the package run); a server that is stopped on purpose or does not answer pauses the run before anything is awaited (P1 of the phase 19 design, kept: a new pod would lose a stopped state, so the run refuses first and names the server).
 3. `MarkMixed(target)` (idempotent). From here the cluster is `mixed`, the routing settings are off and the restore point exists (the steps before it ran).
 4. **Publish the wait.** The step ends with `task.Later(poll, reason)` where the reason carries the marker `[awaiting <server id> since <RFC3339 time>]` just before the wait stamp the run already keeps (`[wait await-image/<id> began <time>]`; the two times are the same). `since` is the identity of the attempt: a pause or a resume replaces the detail, so a resumed run publishes a new `since` and an old reading can never match it.
-5. Each later call reads the server again; when it reports the target, done. After `Timing.AwaitTimeout` (new, default **30 minutes**: pulling an image and a restart of a pod take longer than a package install; **[Owner]** Q5) the run **pauses** with the reason "server S did not run the new image within 30m0s (...)", the next server is not touched. The operator never resumes it (section 6.5).
+5. Each later call reads the server again; when it reports the target, done. After `Timing.AwaitTimeout` (new, default **30 minutes**: pulling an image and a restart of a pod take longer than a package install; decided by the owner on 2026-12-06, Q5) the run **pauses** with the reason "server S did not run the new image within 30m0s (...)", the next server is not touched. The operator never resumes it (section 6.5).
 
 The marker is read by `clusterupgrade.ParseAwaiting(detail)`; `GET /upgrade` and `getTask` give it as the field `awaiting` (section 7). It is published **only** by this step, only while the step waits, so it is empty while the run is paused, cancelled, failed or done (the detail is replaced on every pause, and the task state is not running), and it appears only after steps 1 to 3 of the run (the state is `mixed` and the routing settings are off). This is A3 of the Kubernetes design ("a guard, not a hint").
 
@@ -87,7 +87,7 @@ The marker is read by `clusterupgrade.ParseAwaiting(detail)`; `GET /upgrade` and
 
 `Wait for <server>` is unchanged: every instance running, every standby in sync and back in the synchronous set, the standby of the server's own group streaming and in sync, the leases held, and the server's own `kingresd` at the target version. The rest of the run (migrate, point of no return, extensions, routing back, visibility, primaries, final check, clear `mixed`) is the same code. A run that failed before the first await ends with the state `none`; after it the state stays `mixed` until a run of the same target ends it or an administrator declares it consistent (phase 19, section 12).
 
-The build commit check that A3 asked for is **not built**: the signed manifest has no commit field (`upgradestore.Manifest`) and `Health` reads the version only. **[Owner]** Q3.
+The build commit check that A3 asked for is **not built yet** (Q3, decided by the owner on 2026-12-06): it needs a field that the signed manifest of today does not carry (`upgradestore.Manifest`), and `Health` reads the version only. The owner's reading: `build_commit` goes into the signed manifest in the release **after** the one that ships this, and `Wait` checks it then. What is built now is only what keeps that possible: the strict parser of the control plane (`upgradestore.ParseManifest`) and the strict parser of the verifier accept an optional `build_commit` key (a lowercase hex commit id of 7 to 64 characters), ignore it when absent, and nothing reads it yet; there is no `Wait` check. A release that carries the key and a `kingresd` that does not know it would otherwise be refused as an unknown key, which is why the parsers come first.
 
 ### 4.4 The preflight for the image variant
 
@@ -208,8 +208,7 @@ Control plane (host, PostgreSQL only where a test already needs it): the step li
 
 ## 8. What is not built and why
 
-- The check that the new image reports the manifest's build commit (Q3).
-- `update.imageCheck: Pod` (the operator running a pod per node): the value stays in the CRD and is refused at validation ("not built; use Manual") until its admission policy is designed; `Manual` is the only mode.
+- The check that the new image reports the manifest's build commit (Q3: in the release after the one that ships this; only the optional key in the parsers is built now).
 - A second approval path from the console to the resource (the console never writes the custom resource).
 - Any automatic mode (K-m), any rollback, any change of the PostgreSQL major.
 
@@ -225,19 +224,58 @@ The released contract, migrations, extension versions and the package run are by
 
 `deploy/test/upgrade/test-operator-upgrade.sh` for kind (written, **not run**; a slot is needed): three servers on the older image, the approval, the run, the operator killed after each deletion, a pod deleted by hand during the run, an image that cannot be pulled, a downgrade, a missing confirmation; on PostgreSQL 18 and 19. The pair of images is built from the release tags of two versions that both carry the run, so it cannot run before the release after this one exists, or with two images built from this branch with different `kingres_version`.
 
-## 12. Questions for the project owner
+## 12. Questions for the project owner, and the answers
 
-| # | Question | Recommendation |
-|---|---|---|
-| Q1 | The release line: 0.3.1 or 0.4.0? | **0.4.0** (section 13) |
-| Q2 | May the operator call `fetchUpgradeRelease` when `fetchEnabled` is already on, or must the release always be put in the store by a person? | Call it only when `fetchEnabled` is on; never change the setting |
-| Q3 | Add an optional `build_commit` to the signed manifest (a new key for both strict parsers, the control plane's and the verifier's) so that `Wait` checks that the new image is the release's? Without it the trust anchor is the digest the person approved | Yes, in the release after the one that ships this, optional in the parsers first |
-| Q4 | Publish the registry digest of each release image in the release notes and the signed note, as a second anchor a person can copy into `spec.image.digest`? | Yes: a person should not have to take the digest from the registry they are checking |
-| Q5 | The await timeout: 30 minutes, then the run pauses | 30 minutes |
-| Q6 | Is `kingres_admin` for the operator's account acceptable for `startUpgrade` (it already has it for scale and formation), or does the project want a narrower role for the operator? | Keep; a narrower role is a separate change of the role model |
-| Q7 | The operator never pauses, resumes or cancels, and never rolls back. Confirm | Confirm |
-| Q8 | `update.imageCheck: Pod` stays unbuilt in this increment | Confirm |
+**Decided by the owner on 2026-12-06.** Every answer below is the owner's; where it differs from the recommendation, the answer stands.
+
+| # | Question | Recommendation | Decided by the owner on 2026-12-06 |
+|---|---|---|---|
+| Q1 | The release line: 0.3.1 or 0.4.0? | **0.4.0** (section 13) | **0.4.0.** The branch is for the 0.4.0 line; section 13 and the documents say so |
+| Q2 | May the operator call `fetchUpgradeRelease` when `fetchEnabled` is already on, or must the release always be put in the store by a person? | Call it only when `fetchEnabled` is on; never change the setting | **Yes, as recommended.** The operator calls it only when `fetchEnabled` is already on and never changes the setting (4.5) |
+| Q3 | Add an optional `build_commit` to the signed manifest so that `Wait` checks that the new image is the release's? | Yes, in the release after the one that ships this, optional in the parsers first | **Yes, as recommended:** `build_commit` goes into the signed manifest in the release **after** the one that ships this. Built now: only the optional key in the strict parsers (4.3); no `Wait` check |
+| Q4 | Publish the registry digest of each release image in the release notes and the signed note? | Yes | **Yes.** The release helpers produce and record the Docker Hub and ghcr.io digest of every release image, in the release notes and in the signed note (section 15) |
+| Q5 | The await timeout | 30 minutes, then the run pauses | **30 minutes, then the run pauses** (4.2; `DefaultAwaitTimeout`, tested) |
+| Q6 | Is `kingres_admin` acceptable for the operator's account? | Keep | **Keep `kingres_admin`.** A narrower role is a separate change of the role model |
+| Q7 | The operator never pauses, resumes or cancels, and never rolls back | Confirm | **Confirmed** (6.5, the closed table) |
+| Q8 | `update.imageCheck: Pod` stays unbuilt in this increment | Confirm | **Not as recommended: build it in 0.4.0.** Designed in section 14 and implemented |
+| Extra | (not a question) the PostgreSQL server certificate on port 5432 | | **The certificate names the client Service too**, so that an application can use `sslmode=verify-full` from 0.4.0 (section 16) |
 
 ## 13. Does it fit 0.3.1?
 
-**Judgement: it belongs in 0.4.0.** For 0.3.1: the 0.3.x line is a patch line (the 0.2.x patches kept the contract byte for byte and added no task kind); the upgrade into the first release that has the run is manual in any case, so a 0.3.1 would give no one an operator upgrade before 0.3.1 to 0.3.2; the end-to-end proof (kind on both majors, the operator killed after each delete) is heavy and not run yet; and the change touches the preflight and the task kinds of the upgrade that 0.3.0 has just released. Against: the earlier it ships the earlier the first operator-driven step is possible. If the owner wants it in 0.3.1 anyway, what changes is only the contract revision (a new 0.41.x or 0.42.0) and the owed kind run, which then becomes a gate of 0.3.1.
+**Decided by the owner on 2026-12-06: it belongs in 0.4.0.** The reasons that were given: the 0.3.x line is a patch line (the 0.2.x patches kept the contract byte for byte and added no task kind); the upgrade into the first release that has the run is manual in any case, so a 0.3.1 would give no one an operator upgrade before 0.3.1 to 0.3.2; the end-to-end proof (kind on both majors, the operator killed after each delete) is heavy; and the change touches the preflight and the task kinds of the upgrade that 0.3.0 has just released. The first operator-driven upgrade is therefore from 0.4.0 to the release after it. The contract revision is a placeholder (0.91.0) and the migration number a placeholder (0990); the coordinator numbers both at the merge.
+
+## 14. `update.imageCheck: Pod` (built in 0.4.0)
+
+The failure to avoid is an `ImagePullBackOff` after the first server was restarted (kubernetes-phase21.md 15.2). With `update.imageCheck: Manual` (the default) the guide gives a command and the run's own await timeout is the net. With `Pod` the operator makes the check itself, **before the start**, so that a node that cannot run the image stops the update while nothing was touched.
+
+**When.** In the pass that carries a staged update, after the approval is complete, the release is in the store and the preflight of `kingresd` has passed, and **before** `startUpgrade`. A refused or blocked update never creates a pod.
+
+**Which nodes.** The nodes that host a pod of this cluster now (the `spec.nodeName` of the pods of the cluster), one check pod per distinct node. A new pod can later land on another node (a re-schedule); the run's await timeout stays the net for that, and the guide says so.
+
+**What the pod runs.** One container of the image the template will get: `builder.Image` of the target version and the approved digest (`repository:<version>-pg<major>[-variant]@sha256:...`), the pull policy and the `imagePullSecrets` of the cluster's own template, and the command `kingresd -version` (it prints the version and exits; nothing is opened, nothing is mounted). The pod is pinned to the node by `spec.nodeName`, so the kubelet of that node pulls the image, which is what is being checked. No volume, no service account token (`automountServiceAccountToken: false`), no service links, no host namespace, no host port, the same non-root user and the same container security context as the servers (read-only root, no privilege escalation, all capabilities dropped, runtime default seccomp), requests of 10m and 16Mi and a memory limit of 64Mi, `restartPolicy: Never` and `activeDeadlineSeconds` equal to the timeout. The pod is named `<cluster>-imgchk-<revision>-<8 hex of the node name hash>`, carries the labels `app.kubernetes.io/component: image-check` and `db.kingresdb.com/update-revision`, and has the resource as its controller owner, so deleting the resource deletes it.
+
+**Which digest, and what passes.** Without a digest in `spec.image.digest` the check is refused ("a tag alone is refused" holds already: the approval needs the digest). A node passes when the pod ends `Succeeded` (exit 0 of `kingresd -version`) **and** the `imageID` of the container status names the approved digest (a runtime that reports no digest in `imageID` passes on the pod's success, because the image was asked for by digest and a runtime refuses another content). The version string is not compared with a log: the operator copies no log (K6) and the digest fixes the content. A node fails when a container waits with `ErrImagePull`, `ImagePullBackOff`, `InvalidImageName`, `CreateContainerConfigError`, or `ErrImageNeverPull`, when the pod ends `Failed`, when the pod is `Unschedulable` for good (the node is gone), or when the timeout (**10 minutes**) passes.
+
+**Failure means no start.** Any failing node gives the condition `UpdateBlocked` with the reason `ImageCheckFailed` and a message that names each node and its reason (the container's own waiting message, which is the registry's answer and holds no secret), the update stays `Staged`, and **no `startUpgrade` is sent**. The failed pods are deleted and the check is repeated no sooner than **2 minutes** later, so a person who fixes the registry or the pull secret needs to do nothing else.
+
+**What is remembered.** `status.update.imageCheck` (`phase` `Running`, `Passed` or `Failed`; `revision`; `imageDigest`; `startedAt`; `finishedAt`; `message`). A pass counts for the staged revision, the digest and **one hour**; after that it is repeated before the start. The record is cleared when the update ends or a new revision is staged. The check pods are deleted as soon as the result is recorded and again when the update ends.
+
+**RBAC.** The operator's Role has no `create` on `pods` today (no pod is created by the operator itself, K4). The chart value `imageCheck.enabled` (default **false**) adds exactly the verb `create` on `pods` and, together with it, renders a `ValidatingAdmissionPolicy` (CEL, no webhook) that lets the operator's service account create **only** a pod that has one container, no volume, no service account token, no host namespace, no host port, no privilege and no added capability, a node name, the restart policy `Never`, the label `app.kubernetes.io/component: image-check`, and a container image that starts with the repository of the chart value `imageCheck.imageRepository` (default `kingres/kingres`) and has a digest. The binding covers the namespaces of the managed clusters. `update.imageCheck: Pod` on a resource while the chart does not allow it gives `UpdateBlocked` with the reason `ImageCheckNotAllowed` ("the operator may not create pods: install the operator chart with imageCheck.enabled=true"); the update does not start. The operator also reads and deletes pods already.
+
+**What it widens, said plainly.** With `imageCheck.enabled` the operator can create a pod of the policy's shape in its namespaces (a short-lived pod that runs `kingresd -version` of an image of the chosen repository). The policy narrows a bug or a stolen token, not the operator's own code (Th10); the render test and a CEL test say what it allows.
+
+**Not built:** reading the version from a log; a check on nodes that do not host a pod yet; a check of the node's architecture beyond what the pull and the run prove.
+
+## 15. The registry digest of every release image (Q4)
+
+The release process gets the digest of each image from the registry, **after** the push, and records it:
+
+- `maint`-style release helpers are not in the tree for every release, so the part that lasts is `kingres/packaging/release/registry-digests.sh`: for each image reference it asks the registry for the manifest-list digest (`docker buildx imagetools inspect <ref> --format '{{json .Manifest.Digest}}'`), refuses a missing or malformed digest, and writes `image-digests.txt` (one line `<registry>/<repository>:<tag> sha256:<hex>`) in a fixed order, for Docker Hub (`docker.io/kingres/kingres`, `docker.io/kingres/operator`) and ghcr.io (`ghcr.io/kingresdb/...`) on both majors.
+- `kingres/packaging/release/release-notes.sh` (new; the notes of a release were written by hand) and the existing release steps append that file to the release notes under "Image digests" and to the signed note (`kingres-upgrade-<version>.md`, which is in the signed sums), so that a person copies the digest from the signed note into `spec.image.digest` and does not need the registry they are checking.
+- `docs/dev/releases.md` has the step, after the push of the images and before the signing, and the test of the helper is in `test-release`.
+
+The digest is the anchor of the **image**; the manifest is the anchor of the **release** (3, 4.3).
+
+## 16. The PostgreSQL server certificate names the client Service (extra decision)
+
+The certificate that the cluster's own CA issues for port 5432 names the pods only (`<pod>.kingres-hl.<namespace>.svc` and the short forms), so an application that connects through the client Service (`<name>-client`) could use `sslmode=verify-ca` but not `verify-full`: the name it dials is not in the certificate. From 0.4.0 the certificate also names `<name>-client`, `<name>-client.<namespace>`, `<name>-client.<namespace>.svc` and `<name>-client.<namespace>.svc.cluster.local`, and the guides say that `verify-full` works against the client Service. An existing cluster gets the new names when its certificates are next issued (a rotation, or a scale that issues a new pod's certificate): the guide says how to force it.

@@ -321,3 +321,26 @@ func TestNetworkPolicyAdmitsTheOperatorFromItsNamespace(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// The PostgreSQL certificate names the client Service in every form an application uses, so that sslmode=verify-full works through it.
+func TestClientServiceNamesAreInTheEnvironment(t *testing.T) {
+	kc := cluster(nil)
+	kc.Name, kc.Namespace = "kdb", "shop"
+	want := "kdb-client,kdb-client.shop,kdb-client.shop.svc,kdb-client.shop.svc.cluster.local"
+	if got := ClientServiceDNSNames(kc); got != want {
+		t.Fatalf("%q", got)
+	}
+	sts, err := StatefulSet(kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "KINGRES_CERTIFICATE_DNS_NAMES" {
+			if e.Value != want {
+				t.Errorf("%q", e.Value)
+			}
+			return
+		}
+	}
+	t.Fatal("KINGRES_CERTIFICATE_DNS_NAMES is not set")
+}

@@ -87,11 +87,11 @@ func (s *Service) PrepareMember(version string) (wire.PrepareResponse, error) {
 	keyPath := filepath.Join(dir, pki.ServerKeyFile)
 	var csr []byte
 	if key, err := os.ReadFile(keyPath); err == nil { //nolint:gosec // fixed name below the pki directory
-		if csr, err = pki.CSRFromKey(key, s.ServerNames()); err != nil {
+		if csr, err = pki.CSRFromKey(key, s.RequestNames()); err != nil {
 			return wire.PrepareResponse{}, err
 		}
 	} else {
-		key, c, err := pki.NewKeyAndCSR(s.ServerNames())
+		key, c, err := pki.NewKeyAndCSR(s.RequestNames())
 		if err != nil {
 			return wire.PrepareResponse{}, err
 		}

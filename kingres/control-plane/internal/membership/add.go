@@ -153,7 +153,7 @@ func (m *Manager) introduce(ctx context.Context, in introduction) (string, error
 	if err != nil {
 		return "", errors.New("this server does not hold the cluster certificate authority")
 	}
-	names := pki.Names{CommonName: in.ServerID, DNS: []string{"localhost"}, IPs: []net.IP{net.ParseIP("127.0.0.1")}}
+	names := m.Svc.CertificateNames(in.ServerID, []net.IP{net.ParseIP("127.0.0.1")})
 	if err := names.Validate(); err != nil {
 		return "", err
 	}

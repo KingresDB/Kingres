@@ -87,3 +87,18 @@ func TestTrustedProxies(t *testing.T) {
 		t.Errorf("%v %v", cfg.TrustedProxies, err)
 	}
 }
+
+func TestCertificateDNSNames(t *testing.T) {
+	cfg, err := load(t, map[string]string{"KINGRES_CERTIFICATE_DNS_NAMES": "kdb-client, kdb-client.db.svc.cluster.local,KDB-client.db"})
+	if err != nil || len(cfg.CertificateDNSNames) != 3 || cfg.CertificateDNSNames[2] != "kdb-client.db" {
+		t.Fatalf("%+v %v", cfg.CertificateDNSNames, err)
+	}
+	for _, bad := range []string{"bad name", "a_b", "-x", "x,*.y", "a,b,c,d,e,f,g,h,i"} {
+		if _, err := load(t, map[string]string{"KINGRES_CERTIFICATE_DNS_NAMES": bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if cfg, err := load(t, nil); err != nil || len(cfg.CertificateDNSNames) != 0 {
+		t.Errorf("default: %v %v", cfg.CertificateDNSNames, err)
+	}
+}

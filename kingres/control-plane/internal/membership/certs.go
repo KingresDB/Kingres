@@ -161,7 +161,7 @@ func (m *Manager) issueRenewal(ctx context.Context, id, csr string) (issued, err
 			return issued{}, problem.New(problem.Unprocessable, "The certificate request uses another key than the server was admitted with.")
 		}
 	}
-	names := pki.Names{CommonName: id, DNS: []string{"localhost"}, IPs: serverIPs()}
+	names := m.Svc.CertificateNames(id, serverIPs())
 	crt, serial, err := ca.Sign([]byte(csr), names, time.Now())
 	if err != nil {
 		return issued{}, problem.New(problem.Unprocessable, "The certificate request was refused.")
