@@ -102,7 +102,8 @@ func (o *Ops) PrepareMaintain(ctx context.Context, actor, db, schema, table stri
 	var now, last time.Time
 	var runEverySecs, aheadSecs float64
 	var owner ownerInfo
-	allowed, err := o.nonSuperuserOwnersAllowed(ctx)
+	var partOwners []partitionOwner
+	t, err := o.ownerTrust(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -123,16 +124,30 @@ func (o *Ops) PrepareMaintain(ctx context.Context, actor, db, schema, table stri
 			return err
 		}
 		owner, err = tableOwnerOf(ctx, tx, schema, table)
+		if err != nil {
+			return err
+		}
+		partOwners, err = partitionOwners(ctx, tx, schema, table)
 		return err
 	})
 	if err != nil {
 		return nil, wrap(err)
 	}
-	if who := untrustedOwner(allowed, owner); who != "" {
+	// Every owner that the run touches (the parent and the partitions that another role owns), read in the same transaction as the policy.
+	if w, ok := untrustedOwner(t, owner); ok {
 		if trigger == "schedule" {
-			return nil, &partsched.BlockedError{Msg: ownerNotTrustedText(who)}
+			return nil, &partsched.BlockedError{Msg: t.ownerNotTrustedText(w)}
 		}
-		return nil, ownerRefusal(who)
+		return nil, t.ownerRefusal(w)
+	}
+	for _, po := range partOwners {
+		if t.by(po.Owner) == "" {
+			msg := "partition " + po.Partition + ": " + t.ownerNotTrustedText(po.Owner)
+			if trigger == "schedule" {
+				return nil, &partsched.BlockedError{Msg: msg}
+			}
+			return nil, problem.New(problem.PartitionPolicyConflict, "The policy cannot run: "+msg+".")
+		}
 	}
 	now, last = now.UTC(), last.UTC()
 	at := now

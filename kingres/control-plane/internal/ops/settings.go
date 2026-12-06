@@ -28,6 +28,8 @@ import (
 func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.ClusterSettingsUpdateRequest) (*task.Task, error) {
 	var errs []problem.FieldError
 	set := map[string]any{}
+	var prep *trustedPrep
+	var switchAsked, switchWant bool
 	if v := req.DefaultReplicaCount; v != nil {
 		if *v < 0 || *v > 3 {
 			errs = append(errs, field("/defaultReplicaCount", "must be 0 to 3", "out_of_range"))
@@ -124,10 +126,20 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 		}
 	}
 	if a := req.Analytics; a != nil {
-		if a.AllowNonSuperuserOwners == nil {
-			errs = append(errs, field("/analytics", "allowNonSuperuserOwners is required", "required"))
-		} else {
+		if a.AllowNonSuperuserOwners == nil && a.TrustedOwners == nil {
+			errs = append(errs, field("/analytics", "allowNonSuperuserOwners or trustedOwners is required", "required"))
+		}
+		if a.AllowNonSuperuserOwners != nil {
 			set[settingNonSuperuserOwners] = *a.AllowNonSuperuserOwners
+			switchAsked, switchWant = true, *a.AllowNonSuperuserOwners
+		}
+		if a.TrustedOwners != nil {
+			p, perrs, err := o.validateTrustedOwners(ctx, a.TrustedOwners)
+			if err != nil {
+				return nil, err
+			}
+			errs = append(errs, perrs...)
+			prep = p
 		}
 	}
 	if d := req.DataTransfer; d != nil {
@@ -150,7 +162,7 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 	if len(errs) > 0 {
 		return nil, problem.Validation("The settings are invalid.", errs...)
 	}
-	if len(set) == 0 && !wantShard && !wantLedger {
+	if len(set) == 0 && prep == nil && !wantShard && !wantLedger {
 		return nil, problem.Validation("The settings update is empty.", field("/", "at least one property is required", "required"))
 	}
 	if wantShard || wantLedger {
@@ -159,12 +171,38 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 		}
 	}
 	err := wrap(o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		// The analytics settings change under one lock, which also covers a list that does not exist yet (a row that is not there cannot be locked); the audit gets the values
+		// that this change replaced, read in the same transaction.
+		var swBefore bool
+		if switchAsked || prep != nil {
+			if err := lockTrustedOwners(ctx, tx); err != nil {
+				return err
+			}
+			all, _, err := readTrustSettings(ctx, tx)
+			if err != nil {
+				return err
+			}
+			swBefore = all
+		}
 		for k, v := range set {
 			j, _ := json.Marshal(v)
 			if _, err := tx.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ($1, $2)
 				ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, k, j); err != nil {
 				return err
 			}
+		}
+		if prep != nil {
+			before, after, added, removed, rebound, err := applyTrustedOwners(ctx, tx, prep)
+			if err != nil {
+				return err
+			}
+			swAfter := swBefore
+			if switchAsked {
+				swAfter = switchWant
+			}
+			noteTrustChange(ctx, switchAsked, swBefore, swAfter, true, before, after, added, removed, rebound, swAfter)
+		} else if switchAsked {
+			noteTrustChange(ctx, true, swBefore, switchWant, false, nil, nil, nil, nil, nil, switchWant)
 		}
 		return nil
 	}))

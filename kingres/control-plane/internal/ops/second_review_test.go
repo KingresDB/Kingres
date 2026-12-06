@@ -22,17 +22,18 @@ import (
 // The tests of the fixes of the second independent review of phase 12 (P12D-01 to P12D-09).
 
 func TestUntrustedOwner(t *testing.T) {
-	su, app := ownerInfo{"postgres", true}, ownerInfo{"app_owner", false}
-	if got := untrustedOwner(false, su, su); got != "" {
-		t.Errorf("superusers are trusted: %q", got)
+	su, app := ownerInfo{"postgres", true, 10}, ownerInfo{"app_owner", false, 16400}
+	none := ownerTrust{}
+	if _, bad := untrustedOwner(none, su, su); bad {
+		t.Errorf("superusers are trusted")
 	}
-	if got := untrustedOwner(false, su, app); got != "app_owner" {
-		t.Errorf("one owner that is not a superuser: %q", got)
+	if w, bad := untrustedOwner(none, su, app); !bad || w.Name != "app_owner" {
+		t.Errorf("one owner that is not a superuser: %+v", w)
 	}
-	if got := untrustedOwner(true, app); got != "" {
-		t.Errorf("the setting on trusts every owner: %q", got)
+	if _, bad := untrustedOwner(ownerTrust{All: true}, app); bad {
+		t.Errorf("the switch on trusts every owner")
 	}
-	if txt := ownerNotTrustedText("app_owner"); !strings.Contains(txt, "analytics.allowNonSuperuserOwners") || !strings.Contains(txt, `"app_owner"`) {
+	if txt := none.ownerNotTrustedText(app); !strings.Contains(txt, "analytics.trustedOwners") || !strings.Contains(txt, `"app_owner"`) {
 		t.Errorf("the text names the role and the setting: %s", txt)
 	}
 }
@@ -69,7 +70,7 @@ func TestIntegrationANonSuperuserOwnerIsRefusedUnlessTheSettingIsOn(t *testing.T
 	}
 	now := time.Now()
 	_, err = o.PrepareMaintain(ctx, "admin", "postgres", "public", "ev", &now, "manual")
-	if p := wantCode(t, err, problem.PartitionPolicyConflict); !strings.Contains(p.Detail, "analytics.allowNonSuperuserOwners") {
+	if p := wantCode(t, err, problem.PartitionPolicyConflict); !strings.Contains(p.Detail, "analytics.trustedOwners") {
 		t.Errorf("the refusal names the setting: %s", p.Detail)
 	}
 	_, err = o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "ev", dailyPolicy())
@@ -137,10 +138,8 @@ func TestIntegrationAConversionOfANonSuperuserOwnerIsRefusedUnlessTheSettingIsOn
 // P12D-04: the setting is a cluster setting that the API accepts and a read gives back.
 func TestUpdateClusterSettingsAcceptsTheAnalyticsSetting(t *testing.T) {
 	o := &Ops{}
-	_, err := o.UpdateClusterSettings(context.Background(), "admin", api.ClusterSettingsUpdateRequest{Analytics: &struct {
-		AllowNonSuperuserOwners *bool `json:"allowNonSuperuserOwners,omitempty"`
-	}{}})
-	wantCode(t, err, problem.ValidationFailed) // the flag is required inside the object
+	_, err := o.UpdateClusterSettings(context.Background(), "admin", api.ClusterSettingsUpdateRequest{Analytics: &api.AnalyticsSettingsUpdate{}})
+	wantCode(t, err, problem.ValidationFailed) // the switch or the list is required inside the object
 }
 
 // P12D-02: begin_run raises before any run exists. The failure is on the policy: four ticks make one task, and the schedule moved.

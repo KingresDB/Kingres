@@ -1,0 +1,748 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package ops
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
+)
+
+// The list of trusted table owners (issue 57, ADR 0068, design trusted-table-owners-issue57.md).
+//
+// The cluster setting analytics.trustedOwners is a JSON array of entries {name, oids}: the role name and, for each server group, the OID that the role had on that group
+// when it was listed (role OIDs differ between groups and are the same on the instances of one group). The check compares the OID of the owner of a table, so a role that
+// was dropped and made again under the same name is not trusted, and a role that was renamed is. A group without a recorded OID trusts nothing until it is recorded.
+
+// settingTrustedOwners is the key of the list in kingres_cp.cluster_setting.
+const settingTrustedOwners = "analytics.trustedOwners"
+
+// maxTrustedOwners is the largest list: a list that long is a decision to rethink the roles.
+const maxTrustedOwners = 64
+
+// trustedOwnersLock is the key of the advisory lock that serialises the changes of the analytics settings (a row that does not exist yet cannot be locked).
+const trustedOwnersLock = "kingres_cp.cluster_setting:analytics.trustedOwners"
+
+// AlertTrustedOwnerMissing is the alert of a listed role whose identity is missing or changed on some group.
+const AlertTrustedOwnerMissing = "trustedOwnerMissing"
+
+// trustedEntry is one entry of the list.
+type trustedEntry struct {
+	Name string            `json:"name"`
+	OIDs map[string]uint32 `json:"oids"`
+}
+
+func decodeEntries(raw []byte) []trustedEntry {
+	var es []trustedEntry
+	if len(raw) == 0 || json.Unmarshal(raw, &es) != nil {
+		return nil // a value that cannot be read trusts nobody
+	}
+	out := es[:0]
+	for _, e := range es {
+		if e.Name != "" {
+			if e.OIDs == nil {
+				e.OIDs = map[string]uint32{}
+			}
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func encodeEntries(es []trustedEntry) []byte {
+	sort.Slice(es, func(i, j int) bool { return es[i].Name < es[j].Name })
+	if es == nil {
+		es = []trustedEntry{}
+	}
+	b, _ := json.Marshal(es)
+	return b
+}
+
+func entryNames(es []trustedEntry) []string {
+	out := make([]string, 0, len(es))
+	for _, e := range es {
+		out = append(out, e.Name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// readTrustSettings reads the switch and the list in the system database. A system database without the table or the keys means off and empty.
+func readTrustSettings(ctx context.Context, x execer) (all bool, entries []trustedEntry, err error) {
+	var have bool
+	if err := x.QueryRow(ctx, `SELECT pg_catalog.to_regclass('kingres_cp.cluster_setting') IS NOT NULL`).Scan(&have); err != nil || !have {
+		return false, nil, err
+	}
+	rows, err := x.Query(ctx, `SELECT key, value::text FROM kingres_cp.cluster_setting WHERE key = ANY($1)`, []string{settingNonSuperuserOwners, settingTrustedOwners})
+	if err != nil {
+		return false, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return false, nil, err
+		}
+		switch k {
+		case settingNonSuperuserOwners:
+			all = v == "true"
+		case settingTrustedOwners:
+			entries = decodeEntries([]byte(v))
+		}
+	}
+	return all, entries, rows.Err()
+}
+
+// sqlRunner runs a read-only statement on one server's instance and returns the rows as values.
+type sqlRunner func(ctx context.Context, sql string) ([][]any, error)
+
+func (o *Ops) localRunner() sqlRunner {
+	return func(ctx context.Context, sql string) ([][]any, error) {
+		var out [][]any
+		err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, sql)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				v, err := rows.Values()
+				if err != nil {
+					return err
+				}
+				out = append(out, v)
+			}
+			return rows.Err()
+		})
+		return out, err
+	}
+}
+
+func (o *Ops) remoteRunner(server string) sqlRunner {
+	return func(ctx context.Context, sql string) ([][]any, error) {
+		if o.Remote == nil {
+			return nil, errors.New("this server cannot read other servers")
+		}
+		return o.Remote.Query(ctx, server, sysdb.Database, sql)
+	}
+}
+
+// groupKeyVia is the key of the group of the instance that run reads: the shard group when the system database has the sharding catalogue, else the server
+// (a server of a cluster without sharding is its own group; a primary that moved to another server shows as a group without a recorded OID until it is recorded).
+func groupKeyVia(ctx context.Context, run sqlRunner, server string) (string, error) {
+	rows, err := run(ctx, `SELECT pg_catalog.to_regclass('kingres.local_node') IS NOT NULL AND pg_catalog.to_regclass('kingres.node') IS NOT NULL`)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 1 && len(rows[0]) == 1 {
+		if b, _ := rows[0][0].(bool); b {
+			g, err := run(ctx, `SELECT n.group_id FROM kingres.local_node l JOIN kingres.node n ON n.node_id = l.node_id LIMIT 1`)
+			if err != nil {
+				return "", err
+			}
+			if len(g) == 1 && len(g[0]) == 1 {
+				return "g" + fmt.Sprint(g[0][0]), nil
+			}
+		}
+	}
+	return "s:" + server, nil
+}
+
+// ownerTrust reads the trust rule of the moment: the switch, the list and the group of this instance, in one picture. Without a connection to the system database the
+// rule is "nobody but superusers".
+func (o *Ops) ownerTrust(ctx context.Context) (ownerTrust, error) {
+	t := ownerTrust{byOID: map[uint32]string{}, names: map[string]bool{}}
+	if o.Service == nil {
+		return t, nil
+	}
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		all, entries, err := readTrustSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		t.All = all
+		if len(entries) == 0 {
+			return nil
+		}
+		key, err := groupKeyVia(ctx, o.localRunner(), o.ServerHost)
+		if err != nil {
+			return err
+		}
+		t.Group = key
+		for _, e := range entries {
+			t.names[e.Name] = true
+			if oid := e.OIDs[key]; oid != 0 {
+				t.byOID[oid] = e.Name
+			}
+		}
+		return nil
+	})
+	return t, wrap(err)
+}
+
+// --------------------------------------------------------------------- audit notes
+
+// AuditNotes collects details that an operation adds to its audit event (role names and booleans only). The handler puts one in the context and copies it into the event
+// when the call ends, whether it succeeded or not.
+type AuditNotes struct {
+	mu sync.Mutex
+	m  map[string]any
+}
+
+// Details returns a copy of what was noted.
+func (a *AuditNotes) Details() map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[string]any, len(a.m))
+	for k, v := range a.m {
+		out[k] = v
+	}
+	return out
+}
+
+type auditNotesKey struct{}
+
+// WithAuditNotes returns a context that carries notes.
+func WithAuditNotes(ctx context.Context) (context.Context, *AuditNotes) {
+	a := &AuditNotes{m: map[string]any{}}
+	return context.WithValue(ctx, auditNotesKey{}, a), a
+}
+
+func auditNote(ctx context.Context, k string, v any) {
+	if a, ok := ctx.Value(auditNotesKey{}).(*AuditNotes); ok {
+		a.mu.Lock()
+		a.m[k] = v
+		a.mu.Unlock()
+	}
+}
+
+// --------------------------------------------------------------------- the views of the servers
+
+// serverView is what one server's instance says about roles.
+type serverView struct {
+	server string
+	key    string
+	byName map[string]uint32
+	byOID  map[uint32]string
+}
+
+// views reads, on this server and on every other, the roles with these names and these OIDs. A server that cannot be read is listed in unread and trusts nothing.
+func (o *Ops) views(ctx context.Context, names []string, oids []uint32) (views []serverView, unread []string) {
+	runners := []struct {
+		server string
+		run    sqlRunner
+	}{{o.ServerHost, o.localRunner()}}
+	for _, s := range o.others(ctx) {
+		runners = append(runners, struct {
+			server string
+			run    sqlRunner
+		}{s.ID, o.remoteRunner(s.ID)})
+	}
+	var conds []string
+	for _, n := range names {
+		lit, err := sqlx.QuoteLiteral(n)
+		if err != nil {
+			continue
+		}
+		conds = append(conds, "rolname = "+lit)
+	}
+	for _, id := range oids {
+		conds = append(conds, "oid = "+strconv.FormatUint(uint64(id), 10))
+	}
+	for _, r := range runners {
+		v := serverView{server: r.server, byName: map[string]uint32{}, byOID: map[uint32]string{}}
+		key, err := groupKeyVia(ctx, r.run, r.server)
+		if err != nil {
+			unread = append(unread, r.server)
+			continue
+		}
+		v.key = key
+		if len(conds) > 0 {
+			rows, err := r.run(ctx, `SELECT rolname::text, oid::int8 FROM pg_catalog.pg_roles WHERE `+strings.Join(conds, " OR "))
+			if err != nil {
+				unread = append(unread, r.server)
+				continue
+			}
+			for _, row := range rows {
+				n, _ := row[0].(string)
+				id, _ := row[1].(int64)
+				v.byName[n], v.byOID[uint32(id)] = uint32(id), n
+			}
+		}
+		views = append(views, v)
+	}
+	return views, unread
+}
+
+// --------------------------------------------------------------------- the change
+
+type roleFact struct {
+	Exists, Super, CanLogin bool
+}
+
+// roleFacts reads the facts of roles on this instance.
+func (o *Ops) roleFacts(ctx context.Context, names []string) (map[string]roleFact, error) {
+	out := map[string]roleFact{}
+	if len(names) == 0 {
+		return out, nil
+	}
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT rolname::text, rolsuper, rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = ANY($1)`, names)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n string
+			var f roleFact
+			if err := rows.Scan(&n, &f.Super, &f.CanLogin); err != nil {
+				return err
+			}
+			f.Exists = true
+			out[n] = f
+		}
+		return rows.Err()
+	})
+	return out, wrap(err)
+}
+
+// trustedPrep is a validated change of the list.
+type trustedPrep struct {
+	add, remove []string
+	entries     map[string]trustedEntry // the entries to put for the added names, with the OIDs read now
+}
+
+// validateTrustedOwners checks the request against the rules of section 4 of the design and reads the identity of every added role on every server.
+func (o *Ops) validateTrustedOwners(ctx context.Context, u *api.TrustedOwnersUpdate) (*trustedPrep, []problem.FieldError, error) {
+	var errs []problem.FieldError
+	const base = "/analytics/trustedOwners"
+	if len(u.Add) == 0 && len(u.Remove) == 0 {
+		return nil, []problem.FieldError{field(base, "add or remove is required", "required")}, nil
+	}
+	p := &trustedPrep{entries: map[string]trustedEntry{}}
+	seen := map[string]bool{}
+	for i, n := range u.Add {
+		f := fmt.Sprintf("%s/add/%d", base, i)
+		if _, err := sqlx.NewIdent(n); err != nil {
+			errs = append(errs, field(f, "is not a valid role name", "pattern"))
+			continue
+		}
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		p.add = append(p.add, n)
+	}
+	removing := map[string]bool{}
+	for i, n := range u.Remove {
+		f := fmt.Sprintf("%s/remove/%d", base, i)
+		if _, err := sqlx.NewIdent(n); err != nil {
+			errs = append(errs, field(f, "is not a valid role name", "pattern"))
+			continue
+		}
+		if !removing[n] {
+			removing[n] = true
+			p.remove = append(p.remove, n)
+		}
+	}
+	for i, n := range u.Add {
+		if removing[n] {
+			errs = append(errs, field(fmt.Sprintf("%s/add/%d", base, i), "the same role is in add and in remove", "conflict"))
+		}
+	}
+	facts, err := o.roleFacts(ctx, p.add)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, n := range u.Add {
+		f := fmt.Sprintf("%s/add/%d", base, i)
+		r, ok := facts[n]
+		switch {
+		case !ok:
+			if _, e := sqlx.NewIdent(n); e == nil {
+				errs = append(errs, field(f, "no such role", "not_found"))
+			}
+		case r.Super:
+			errs = append(errs, field(f, "a superuser is trusted already", "already_trusted"))
+		case isClusterRole(n):
+			errs = append(errs, field(f, "a cluster role is a group of people: trusting it trusts every member", "group_role"))
+		case !r.CanLogin && !u.AllowGroupRole:
+			errs = append(errs, field(f, "the role cannot log in, so it is a group: trusting it trusts every member; send allowGroupRole true if that is meant", "group_role"))
+		}
+	}
+	sort.Strings(p.add)
+	sort.Strings(p.remove)
+	if len(errs) > 0 {
+		return nil, errs, nil
+	}
+	if len(p.add) > 0 {
+		views, _ := o.views(ctx, p.add, nil)
+		for _, n := range p.add {
+			e := trustedEntry{Name: n, OIDs: map[string]uint32{}}
+			for _, v := range views {
+				if oid := v.byName[n]; oid != 0 {
+					if _, dup := e.OIDs[v.key]; !dup {
+						e.OIDs[v.key] = oid
+					}
+				}
+			}
+			p.entries[n] = e
+		}
+	}
+	return p, nil, nil
+}
+
+// applyTrustedOwners runs inside the transaction of UpdateClusterSettings, after the advisory lock was taken: it reads the list, applies the change and writes it.
+func applyTrustedOwners(ctx context.Context, tx pgx.Tx, p *trustedPrep) (before, after []trustedEntry, added, removed, rebound []string, err error) {
+	_, before, err = readTrustSettings(ctx, tx)
+	if err != nil {
+		return
+	}
+	cur := map[string]trustedEntry{}
+	for _, e := range before {
+		cur[e.Name] = e
+	}
+	for _, n := range p.remove {
+		if _, ok := cur[n]; ok {
+			delete(cur, n)
+			removed = append(removed, n)
+		}
+	}
+	for _, n := range p.add {
+		ne := p.entries[n]
+		if old, ok := cur[n]; ok {
+			if !sameOIDs(old.OIDs, ne.OIDs) {
+				rebound = append(rebound, n)
+			}
+		} else {
+			added = append(added, n)
+		}
+		cur[n] = ne
+	}
+	if len(cur) > maxTrustedOwners {
+		err = problem.Validation("The settings are invalid.", field("/analytics/trustedOwners/add", fmt.Sprintf("the list may have at most %d entries; use the cluster rules of the roles instead of a long list", maxTrustedOwners), "too_many"))
+		return
+	}
+	after = make([]trustedEntry, 0, len(cur))
+	for _, e := range cur {
+		after = append(after, e)
+	}
+	raw := encodeEntries(after)
+	_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, settingTrustedOwners, string(raw))
+	return
+}
+
+func sameOIDs(a, b map[string]uint32) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func lockTrustedOwners(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1))`, trustedOwnersLock)
+	return err
+}
+
+// noteTrustChange puts the details of a change of the analytics settings into the audit event.
+func noteTrustChange(ctx context.Context, switchAsked bool, swBefore, swAfter bool, listAsked bool, before, after []trustedEntry, added, removed, rebound []string, switchOn bool) {
+	d := map[string]any{}
+	if listAsked {
+		l := map[string]any{"added": emptyNames(added), "removed": emptyNames(removed), "before": entryNames(before), "after": entryNames(after), "switchOn": switchOn}
+		if len(rebound) > 0 {
+			l["rebound"] = rebound
+		}
+		d["trustedOwners"] = l
+	}
+	if switchAsked {
+		d["allowNonSuperuserOwners"] = map[string]any{"before": swBefore, "after": swAfter}
+	}
+	auditNote(ctx, "analytics", d)
+}
+
+func emptyNames(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// dropTrustedEntryFirst removes the entries of a role that is about to be dropped (by name, or by its OID on this group), as its own step: a failure of the drop then leaves a
+// role that is not trusted, never a trusted name without a role.
+func (o *Ops) dropTrustedEntryFirst(ctx context.Context, role string) error {
+	if o.Service == nil {
+		return nil
+	}
+	var removed []string
+	var before, after []trustedEntry
+	var sw bool
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		if err := lockTrustedOwners(ctx, tx); err != nil {
+			return err
+		}
+		all, entries, err := readTrustSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		sw = all
+		if len(entries) == 0 {
+			return nil
+		}
+		key, err := groupKeyVia(ctx, o.localRunner(), o.ServerHost)
+		if err != nil {
+			return err
+		}
+		var oid uint32
+		var id int64
+		if tx.QueryRow(ctx, `SELECT oid::int8 FROM pg_catalog.pg_roles WHERE rolname = $1`, role).Scan(&id) == nil {
+			oid = uint32(id)
+		}
+		before = entries
+		for _, e := range entries {
+			if e.Name == role || (oid != 0 && e.OIDs[key] == oid) {
+				removed = append(removed, e.Name)
+				continue
+			}
+			after = append(after, e)
+		}
+		if len(removed) == 0 {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+			settingTrustedOwners, string(encodeEntries(after)))
+		return err
+	})
+	if err != nil {
+		return wrap(err)
+	}
+	if len(removed) > 0 {
+		sort.Strings(removed)
+		auditNote(ctx, "trustedOwnerRemoved", removed)
+		auditNote(ctx, "analytics", map[string]any{"trustedOwners": map[string]any{"added": []string{}, "removed": removed, "before": entryNames(before), "after": entryNames(after), "switchOn": sw}})
+	}
+	return nil
+}
+
+// --------------------------------------------------------------------- the read
+
+// TrustedOwnersView returns the listed names and what is true of each listed role now, for GET /settings/cluster. The identity is the one on this server's group.
+func (o *Ops) TrustedOwnersView(ctx context.Context) ([]string, []api.TrustedOwnerInfo, error) {
+	names := []string{}
+	infos := []api.TrustedOwnerInfo{}
+	if o == nil || o.Service == nil {
+		return names, infos, nil
+	}
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		_, entries, err := readTrustSettings(ctx, tx)
+		if err != nil || len(entries) == 0 {
+			return err
+		}
+		key, err := groupKeyVia(ctx, o.localRunner(), o.ServerHost)
+		if err != nil {
+			return err
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+		for _, e := range entries {
+			names = append(names, e.Name)
+			in := api.TrustedOwnerInfo{Name: e.Name, Members: []string{}}
+			var oid int64
+			var login bool
+			byName := tx.QueryRow(ctx, `SELECT oid::int8, rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = $1`, e.Name).Scan(&oid, &login) == nil
+			rec := e.OIDs[key]
+			var holder string
+			if rec != 0 {
+				_ = tx.QueryRow(ctx, `SELECT rolname::text FROM pg_catalog.pg_roles WHERE oid = $1::int8::oid`, int64(rec)).Scan(&holder)
+			}
+			switch {
+			case rec == 0:
+				in.Identity = "pending"
+			case holder == e.Name:
+				in.Identity = "ok"
+			case holder != "":
+				in.Identity = "renamed"
+			case byName:
+				in.Identity = "changed"
+			default:
+				in.Identity = "missing"
+			}
+			who := e.Name
+			if holder != "" {
+				who = holder
+				in.Exists = true
+				_ = tx.QueryRow(ctx, `SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = $1`, holder).Scan(&in.CanLogin)
+			} else if byName {
+				in.Exists, in.CanLogin = true, login
+			}
+			if in.Exists {
+				rows, err := tx.Query(ctx, `WITH RECURSIVE m(member) AS (
+					SELECT a.member FROM pg_catalog.pg_auth_members a JOIN pg_catalog.pg_roles r ON r.oid = a.roleid WHERE r.rolname = $1
+					UNION SELECT a.member FROM pg_catalog.pg_auth_members a JOIN m ON a.roleid = m.member)
+					SELECT r.rolname::text FROM m JOIN pg_catalog.pg_roles r ON r.oid = m.member ORDER BY 1 LIMIT 51`, who)
+				if err != nil {
+					return err
+				}
+				for rows.Next() {
+					var n string
+					if err := rows.Scan(&n); err != nil {
+						rows.Close()
+						return err
+					}
+					in.Members = append(in.Members, n)
+				}
+				rows.Close()
+				if len(in.Members) > 50 {
+					in.Members, in.MembersMore = in.Members[:50], true
+				}
+			}
+			infos = append(infos, in)
+		}
+		return nil
+	})
+	return names, infos, wrap(err)
+}
+
+// --------------------------------------------------------------------- the alert
+
+// CheckTrustedOwnerAlerts raises the critical alert trustedOwnerMissing for every listed role whose identity is missing or changed on a server that can be read, clears it
+// when the identity is right again or the entry is gone, and records the OID of a group that has none (a group that joined after the role was listed). It never
+// overwrites an OID that is recorded.
+func (o *Ops) CheckTrustedOwnerAlerts(ctx context.Context, sink partsched.Alerts) error {
+	if o.Service == nil {
+		return nil
+	}
+	var entries []trustedEntry
+	if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		var err error
+		_, entries, err = readTrustSettings(ctx, tx)
+		return err
+	}); err != nil {
+		return wrap(err)
+	}
+	names := entryNames(entries)
+	var oids []uint32
+	for _, e := range entries {
+		for _, id := range e.OIDs {
+			oids = append(oids, id)
+		}
+	}
+	want := map[string]string{}
+	allRead := true
+	var fill map[string]map[string]uint32 // name -> group -> oid
+	if len(entries) > 0 {
+		views, unread := o.views(ctx, names, oids)
+		allRead = len(unread) == 0
+		for _, e := range entries {
+			var bad []string
+			for _, v := range views {
+				rec := e.OIDs[v.key]
+				if rec == 0 {
+					if id := v.byName[e.Name]; id != 0 {
+						if fill == nil {
+							fill = map[string]map[string]uint32{}
+						}
+						if fill[e.Name] == nil {
+							fill[e.Name] = map[string]uint32{}
+						}
+						if _, dup := fill[e.Name][v.key]; !dup {
+							fill[e.Name][v.key] = id
+						}
+					}
+					continue
+				}
+				if v.byOID[rec] == "" {
+					bad = append(bad, v.server)
+				}
+			}
+			if len(bad) > 0 {
+				sort.Strings(bad)
+				want["role:"+api.SubjectEscape(e.Name)] = fmt.Sprintf("The role %q is on the list of trusted table owners, but the role that was listed no longer exists on server %s (it was dropped, or dropped and made again): "+
+					"it is trusted nowhere there. Remove it from the list, and add it again if the new role is to be trusted.", e.Name, strings.Join(bad, ", "))
+			}
+		}
+	}
+	var first error
+	if len(fill) > 0 {
+		if err := o.recordMissingOIDs(ctx, fill); err != nil {
+			first = err
+		}
+	}
+	open, err := sink.Open(ctx, []string{AlertTrustedOwnerMissing})
+	if err != nil {
+		return err
+	}
+	subs := make([]string, 0, len(want))
+	for s := range want {
+		subs = append(subs, s)
+	}
+	sort.Strings(subs)
+	for _, s := range subs {
+		if err := sink.Raise(ctx, AlertTrustedOwnerMissing, "critical", s, want[s]); err != nil && first == nil {
+			first = err
+		}
+	}
+	for _, a := range open {
+		if _, ok := want[a.Subject]; ok {
+			continue
+		}
+		// the entry is gone, or the identity is right on every server that could be read; an unread server keeps what was open
+		stillListed := false
+		for _, n := range names {
+			if "role:"+api.SubjectEscape(n) == a.Subject {
+				stillListed = true
+			}
+		}
+		if stillListed && !allRead {
+			continue
+		}
+		if err := sink.Clear(ctx, a.Kind, a.Subject); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// recordMissingOIDs adds the OID of groups that have none, under the lock of the list and without touching a recorded OID.
+func (o *Ops) recordMissingOIDs(ctx context.Context, fill map[string]map[string]uint32) error {
+	return wrap(o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		if err := lockTrustedOwners(ctx, tx); err != nil {
+			return err
+		}
+		_, entries, err := readTrustSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		changed := false
+		for i, e := range entries {
+			for g, id := range fill[e.Name] {
+				if e.OIDs[g] == 0 {
+					entries[i].OIDs[g] = id
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, settingTrustedOwners, string(encodeEntries(entries)))
+		return err
+	}))
+}

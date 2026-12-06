@@ -200,9 +200,7 @@ type ClusterSettingsUpdateRequest struct {
 		MaxDifferenceMs *int `json:"maxDifferenceMs,omitempty"`
 	} `json:"clock,omitempty"`
 	// Analytics is added in contract 0.17.0.
-	Analytics *struct {
-		AllowNonSuperuserOwners *bool `json:"allowNonSuperuserOwners,omitempty"`
-	} `json:"analytics,omitempty"`
+	Analytics *AnalyticsSettingsUpdate `json:"analytics,omitempty"`
 	// DataTransfer is added in contract 0.19.0.
 	DataTransfer *DataTransferSettingsUpdate `json:"dataTransfer,omitempty"`
 }

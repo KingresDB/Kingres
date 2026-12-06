@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.45.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -419,6 +419,27 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.45.0
+
+Trusted table owners (issue 57, [ADR 0068](../docs/adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md)). The number 0.45.0 is a placeholder that the coordinator replaces at the merge. Summary for the panel:
+0 operations added (257 operations, 205 paths): fields only, additive.
+
+#### Breaking
+
+None. `ClusterSettingsUpdateRequest.analytics.allowNonSuperuserOwners` is no longer required to be present in the object (the object needs one of its two members), which only accepts more requests.
+
+#### Additive
+
+- `ClusterSettings.analytics` has `trustedOwners` (the roles whose tables the analytics operations may touch; always present, empty by default) and the read-only `trustedOwnersInfo` (`name`, `exists`, `canLogin`, `identity`, `members`). `allowNonSuperuserOwners` is **deprecated** and keeps its meaning (every role is trusted).
+- `ClusterSettingsUpdateRequest.analytics.trustedOwners` takes `add`, `remove` and `allowGroupRole`; the errors are `validation_failed` with the field `/analytics/trustedOwners/add/<index>` and the codes `not_found`, `already_trusted`, `group_role`, `too_many`, `conflict`. An entry is bound to the identity of the role on each server group, not its name.
+- `PartitionPolicy` and `TableStoragePreview` have `ownerTrustedBy` (`superuser`, `listed`, `switch` or null); `TableBlocker` has the optional `owner` and the codes `owner_not_trusted` and `trusted_owner_changed`.
+- `AlertKind` has `trustedOwnerMissing` (`critical`; subject `aspect` `role:<name>`).
+- Every change of an analytics setting is audited with the old and the new list (role names and booleans only), and `deleteRole` of a listed role removes it from the list first and says so in its audit event.
+
+#### Documentation
+
+The design is `kingres/docs/design/trusted-table-owners-issue57.md`.
 
 ### 0.41.0
 

@@ -98,6 +98,7 @@ func (s *Server) getClusterSettings(_ *call, w http.ResponseWriter, r *http.Requ
 		v.Restart.ServerIDs = []string{}
 	}
 	s.showMaxAtomic(&v)
+	s.showTrustedOwners(r.Context(), &v)
 	s.writeJSON(w, r, http.StatusOK, v)
 	return nil
 }
