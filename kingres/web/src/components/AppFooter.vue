@@ -13,6 +13,11 @@ import { useQuery } from '@tanstack/vue-query'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import { safeText } from '@/lib/safe-text'
+import { API_BASE_PATH } from '@/api/client'
+
+// The pages after the sign-in set this: the description of the API needs a session, so the pages
+// without one (sign-in, first-run wizard) do not show the link.
+defineProps<{ apiDescription?: boolean }>()
 
 const REPOSITORY = 'https://github.com/KingresDB/Kingres'
 const LICENCE = 'https://www.gnu.org/licenses/agpl-3.0.html'
@@ -51,6 +56,14 @@ const versionText = computed(() => {
         >AGPL-3.0<span class="sr-only"> (licence text, opens in a new tab)</span></a
       >
     </span>
+    <a
+      v-if="apiDescription"
+      :href="`${API_BASE_PATH}/openapi.yaml`"
+      target="_blank"
+      rel="noopener noreferrer"
+      data-testid="openapi-link"
+      >API description (OpenAPI)<span class="sr-only"> (opens in a new tab)</span></a
+    >
     <span class="source">
       <a :href="sourceUrl" target="_blank" rel="noopener noreferrer" data-testid="source-link"
         >Source code<span class="sr-only"> (opens in a new tab)</span></a

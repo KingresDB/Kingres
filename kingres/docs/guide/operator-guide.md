@@ -74,6 +74,16 @@ Every server serves the console on its console address (default `127.0.0.1:8091`
 
 Everything the console does is an API call; the contract is `kingres/api/openapi.yaml`, so every operation in this guide can be scripted.
 
+**The API reference (OpenAPI).** A server serves the description of its own API: `GET /api/v1/openapi.yaml` (the document of record) and `GET /api/v1/openapi.json` (the same document as JSON, for tools that do not read YAML). It is the contract of the build that answers, with its revision in `info.version`, so it never describes a version other than the one you run. It needs a sign-in, any of the four cluster roles (an anonymous request is 401), and it is not available while the server is uninitialized or its system database is stopped (the release page of the version carries the same `openapi.yaml`). From a terminal:
+
+```
+curl -s -H "Authorization: Bearer $KINGRES_TOKEN" https://db1.example.com:8443/api/v1/openapi.yaml -o openapi.yaml
+kingres-cli openapi --out openapi.yaml            # --format json for the JSON form
+kingres-cli openapi --check                       # fails when the server's contract is not the one this kingres-cli was built against
+```
+
+The answer has a strong `ETag` and `Cache-Control: private, no-cache`, so a client that sends `If-None-Match` gets 304 while the build is unchanged; `Accept-Encoding: gzip` receives the compressed document. During a rolling upgrade two servers answer with two revisions (`info.version` says which); the console links the document in its footer. `kingresd -print-openapi` prints the document of an installed build without a configuration.
+
 The table page (`/databases/<name>/tables/<schema>/<table>`) has the dialogs that distribute a table, turn it back into an ordinary one, alter its distribution, and create, attach, detach and drop partitions (phase 9, increment 9.7). Each dialog shows a preview of what the change would do before it starts ([section 5](#5-table-lifecycle)). The Distribute dialog lists the related tables that foreign keys link to the table, and a badge on a row of the tables list, and a line on the table page, say which long operation runs on the table ([section 5](#5-table-lifecycle)).
 
 ## 2a. The command line, `kingres-cli`

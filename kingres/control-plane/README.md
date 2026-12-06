@@ -469,10 +469,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.41.0** of the contract (257 operations, 205
+The server implements revision **0.61.0** of the contract (259 operations, 207
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **257 of 257 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **259 of 259 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -503,6 +503,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
 | Warm-up (0.41.0) | `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`, `checkSetupMemory`, `setWarmupDatabase`, `putWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `getWarmupReport`, `refreshWarmupReport`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `moveWalDirectory`, `getWalDirectory`, `getHostReport`, `refreshHostReport` |  |
+| Reference (0.61.0, a placeholder number) | `getOpenApiYaml`, `getOpenApiJson` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |
 

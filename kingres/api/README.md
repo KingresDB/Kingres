@@ -2,8 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
-Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
+`openapi.yaml` (OpenAPI 3.1, version 0.61.0) is the contract between the Go backend (`kingresd`) and the
+Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
 npx --yes @redocly/cli@latest lint kingres/api/openapi.yaml     # from the repository root
@@ -419,6 +419,26 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.61.0
+
+The OpenAPI document served by the server (issue 61; 0.61.0 is a placeholder number, the integration takes the next free revision). Summary for the panel:
+2 operations added (259 operations, 207 paths): the tag `Reference` with `getOpenApiYaml` (`GET /openapi.yaml`) and `getOpenApiJson` (`GET /openapi.json`).
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `getOpenApiYaml` returns the document of record of the build of the server that answers, byte for byte (`application/yaml`); `getOpenApiJson` returns the same document converted once to JSON. Both need a sign-in, any role (`kingres_stats` and up: all four cluster roles); they are not public. `HEAD` is not offered.
+- Each representation has a strong `ETag` (`"sha256-<hex>"`, suffix `-gzip` for the gzip variant), `Cache-Control: private, no-cache`, `Vary: Accept-Encoding` and answers `If-None-Match` with 304 and a `Range` request with 206; `Accept-Encoding: gzip` receives the embedded compressed bytes with `Content-Encoding: gzip`.
+- During a rolling upgrade two servers answer with two revisions; `info.version` says which. The release page of a version carries the same YAML file (from 0.3.1) and `kingresd -print-openapi` prints it.
+- The revision is additive: no schema and no existing operation changes. `kingres-cli openapi` fetches the document (`--format`, `--out`, `--check`).
+
+#### Documentation
+
+- The operator guide says where to fetch the document and how; the limitations and the migration guide no longer say that a server does not serve it.
 
 ### 0.41.0
 

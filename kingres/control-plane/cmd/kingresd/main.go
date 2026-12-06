@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/apidoc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
@@ -90,7 +91,7 @@ func main() {
 // ready is not nil, the listen address is sent on it once the server accepts
 // connections (used by tests).
 func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, ready chan<- string) error {
-	// Two modes are not settings: -version prints and exits; -stop-instances
+	// Three modes are not settings: -version and -print-openapi print and exit; -stop-instances
 	// stops the managed instances (used as ExecStop by the service unit).
 	var rest []string
 	stopOnly := false
@@ -98,6 +99,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		switch a {
 		case "-version", "--version":
 			fmt.Fprintf(os.Stdout, "kingresd %s (contract %s, commit %s)\n", version, contractRevision, commit)
+			return config.ErrHelp
+		case "-print-openapi", "--print-openapi":
+			// The OpenAPI document of this build, as the server serves it; the release gate compares its checksum with the attached file.
+			doc, err := apidoc.YAML()
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stdout.Write(doc); err != nil {
+				return err
+			}
 			return config.ErrHelp
 		case "-stop-instances", "--stop-instances":
 			stopOnly = true

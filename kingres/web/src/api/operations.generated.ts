@@ -105,6 +105,8 @@ export const operations = {
   getLedgerVerification: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/ledger/verifications/{verificationId}' },
   getNetworkAccess: { role: 'kingres_admin', method: 'GET', path: '/settings/network-access' },
   getNodeState: { role: 'none', method: 'GET', path: '/setup/state' },
+  getOpenApiJson: { role: 'kingres_stats', method: 'GET', path: '/openapi.json' },
+  getOpenApiYaml: { role: 'kingres_stats', method: 'GET', path: '/openapi.yaml' },
   getPartitionPolicy: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partition-policy' },
   getPartitionPolicyRun: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partition-policy/runs/{runId}' },
   getPreloadLibraries: { role: 'kingres_readonly', method: 'GET', path: '/cluster/preload' },

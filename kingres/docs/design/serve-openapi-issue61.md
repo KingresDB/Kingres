@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Serving the OpenAPI document from kingresd (issue 61)
 
-Status: design, written 2026-12-06 after the owner's decision of the same day (serve the contract from `kingresd`, a new endpoint, in release 0.4.0; from 0.3.1 the file is attached to every release page). Nothing of it is built. It is one of four designs that come from GitHub issues ([ADR 0071](../adr/0071-kingresd-serves-the-openapi-document-of-its-own-version.md)). The contract revision is a placeholder taken at the merge from [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md) (sections 2.3 and 6.3). What is marked **[Needs verification]** was not settled by reading the tree and names the test that settles it.
+Status: design, written 2026-12-06 after the owner's decision of the same day (serve the contract from `kingresd`, a new endpoint, in release 0.4.0; from 0.3.1 the file is attached to every release page). Built on branch `040-i61-openapi` (2026-12-06; the contract revision is a placeholder, see the work log). Two differences from the text below: the operations need `kingres_stats`, the lowest role, because `kingres_readonly` would have refused the monitoring role although the owner decided "any role"; and the release script does not yet compare the attached file (a manual step, see [../dev/releases.md](../dev/releases.md)). It is one of four designs that come from GitHub issues ([ADR 0071](../adr/0071-kingresd-serves-the-openapi-document-of-its-own-version.md)). The contract revision is a placeholder taken at the merge from [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md) (sections 2.3 and 6.3). What is marked **[Needs verification]** was not settled by reading the tree and names the test that settles it.
 
 ## 1. What the issue asks, and what the owner decided
 
@@ -118,4 +118,4 @@ The owner answered the questions of this design on 2026-12-06, each as the desig
 
 | Id | Decision |
 |---|---|
-| Q61-1 | **Decided: the endpoint needs a sign-in, any role** (`kingres_readonly` and up); option B (public) and option C (a switch) are not built. |
+| Q61-1 | **Decided: the endpoint needs a sign-in, any role** (`kingres_stats` and up: all four cluster roles, the lowest role is the monitoring one; the text above that says `kingres_readonly` was corrected when it was built); option B (public) and option C (a switch) are not built. |

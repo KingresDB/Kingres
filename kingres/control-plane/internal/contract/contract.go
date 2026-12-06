@@ -10,7 +10,7 @@
 // regenerates it in memory and fails when the checked-in file is stale.
 package contract
 
-//go:generate go run ./gen -spec ../../../api/openapi.yaml -out operations_gen.go
+//go:generate go run ./gen -spec ../../../api/openapi.yaml -out operations_gen.go -gz ../apidoc/openapi.yaml.gz
 
 // BasePath is the URL prefix of every API operation.
 const BasePath = "/api/v1"

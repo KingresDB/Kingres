@@ -47,6 +47,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/openapi.yaml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the OpenAPI document of this server (YAML)
+         * @description Added in 0.61.0 (a placeholder number; the integration takes the next free revision). The OpenAPI 3.1 document of record (`kingres/api/openapi.yaml` of the build), byte for byte.
+         *     The document is the one of the build of the server that answers (its `info.version` is the revision that the server implements), so
+         *     during a rolling upgrade two servers can answer with two revisions; the release page of a version carries the same YAML file.
+         *     Signed in, any role (`kingres_stats` and up: all four cluster roles): an anonymous request is 401. A server that is not initialized, or whose system
+         *     database is stopped, answers 503 like every operation outside Health and Setup. `HEAD` is not offered.
+         *     The answer has a strong `ETag` for each representation (`"sha256-<hex>"`, with the suffix `-gzip` for the gzip variant) and
+         *     `Cache-Control: private, no-cache`, so a client revalidates and gets 304 after an unchanged build. A client that sends
+         *     `Accept-Encoding: gzip` receives the embedded compressed bytes with `Content-Encoding: gzip` (`Vary: Accept-Encoding`);
+         *     byte ranges are served.
+         */
+        get: operations["getOpenApiYaml"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/openapi.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the OpenAPI document of this server (JSON)
+         * @description Added in 0.61.0 (a placeholder number; the integration takes the next free revision). The same document as `getOpenApiYaml`, converted once to JSON for tools that do not read YAML; the YAML is the document of record.
+         *     The document is the one of the build of the server that answers (its `info.version` is the revision that the server implements), so
+         *     during a rolling upgrade two servers can answer with two revisions; the release page of a version carries the same YAML file.
+         *     Signed in, any role (`kingres_stats` and up: all four cluster roles): an anonymous request is 401. A server that is not initialized, or whose system
+         *     database is stopped, answers 503 like every operation outside Health and Setup. `HEAD` is not offered.
+         *     The answer has a strong `ETag` for each representation (`"sha256-<hex>"`, with the suffix `-gzip` for the gzip variant) and
+         *     `Cache-Control: private, no-cache`, so a client revalidates and gets 304 after an unchanged build. A client that sends
+         *     `Accept-Encoding: gzip` receives the embedded compressed bytes with `Content-Encoding: gzip` (`Vary: Accept-Encoding`);
+         *     byte ranges are served.
+         */
+        get: operations["getOpenApiJson"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/login": {
         parameters: {
             query?: never;
@@ -14106,6 +14162,88 @@ export interface operations {
             };
             405: components["responses"]["MethodNotAllowed"];
             429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getOpenApiYaml: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An `ETag` received earlier; the answer is 304 when it still matches. */
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The document of this server's build. */
+            200: {
+                headers: {
+                    /** @description The strong validator of this representation. */
+                    ETag?: string;
+                    /** @description private, no-cache */
+                    "Cache-Control"?: string;
+                    /** @description gzip, when the request accepted it. */
+                    "Content-Encoding"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/yaml": string;
+                };
+            };
+            /** @description The representation of the `If-None-Match` ETag is still current; no body. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getOpenApiJson: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description An `ETag` received earlier; the answer is 304 when it still matches. */
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The document of this server's build. */
+            200: {
+                headers: {
+                    /** @description The strong validator of this representation. */
+                    ETag?: string;
+                    /** @description private, no-cache */
+                    "Cache-Control"?: string;
+                    /** @description gzip, when the request accepted it. */
+                    "Content-Encoding"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description The representation of the `If-None-Match` ETag is still current; no body. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Added
+
+- **A server serves the OpenAPI document of its own version** ([issue 61](https://github.com/KingresDB/Kingres/issues/61), [ADR 0071](docs/adr/0071-kingresd-serves-the-openapi-document-of-its-own-version.md)). `GET /api/v1/openapi.yaml` returns the document of record, `GET /api/v1/openapi.json` the same document as JSON; both are in the new tag `Reference` of the contract (placeholder revision 0.61.0: two operations, 259 operations and 207 paths; the integration takes the next free number). They need a sign-in, any of the four cluster roles (an anonymous request is 401), carry a strong `ETag` and `Cache-Control: private, no-cache` (a conditional request gets 304), and send the embedded gzip bytes to a client that accepts gzip. The bytes are the file `kingres/api/openapi.yaml` of the build: `go generate ./internal/contract` writes a deterministic compressed copy that `kingresd` embeds, and tests fail when it is stale. `kingresd -print-openapi` prints it. `kingres-cli openapi [--format yaml|json] [--out FILE] [--check]` fetches it; `--check` tells whether the server and the program speak the same contract. The console links the document in the footer of the pages after the sign-in.
+
 ### Documentation
 
 - **Known issue of 0.3.0 and earlier: `SERIALIZABLE` does not detect write skew across shard groups** ([issue 54](https://github.com/KingresDB/Kingres/issues/54); found in 0.2.3, the limit exists since 0.1.0). Two `SERIALIZABLE` transactions that read rows on two groups and each write a different one of them can both commit. Nothing warns or refuses in 0.3.0. [docs/guide/limitations.md](docs/guide/limitations.md) has the example and the two workarounds (keep the rows in one group, or make every such transaction write one common row). The released section `[0.3.0]` is not changed, because the release script takes its notes from it and the tags name that text.

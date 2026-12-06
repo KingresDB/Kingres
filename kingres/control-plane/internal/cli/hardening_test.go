@@ -729,7 +729,7 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 	// must be added to this list.
 	covered := map[string]bool{"login": true, "logout": true, "task wait": true, "table import": true, "table export": true, "export download": true,
 		"database export": true, "database import": true, "database validate-archive": true, "config preview": true, "config apply": true,
-		"ledger proof": true, "query": true, "api call": true, "api list": true, "version": true, "upgrade upload add": true}
+		"ledger proof": true, "query": true, "openapi": true, "api call": true, "api list": true, "version": true, "upgrade upload add": true}
 	specNames := map[string]bool{}
 	for _, s := range specs {
 		specNames[s.Name] = true

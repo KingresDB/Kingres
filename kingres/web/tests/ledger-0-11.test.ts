@@ -142,8 +142,8 @@ describe('words of 0.11.0', () => {
     }
   })
 
-  it('the 28 operations are in the contract: 257 in all (0.41.0, with the 14 of phase 15, the 6 of phase 18, resumeTask, the 20 of phase 19, the 7 of phase 16 and the 31 of phase 20)', () => {
-    expect(Object.keys(operations)).toHaveLength(257)
+  it('the 28 operations are in the contract: 259 in all (0.61.0, a placeholder number, with the 2 of issue 61 and, below them, the 14 of phase 15, the 6 of phase 18, resumeTask, the 20 of phase 19, the 7 of phase 16 and the 31 of phase 20)', () => {
+    expect(Object.keys(operations)).toHaveLength(259)
     for (const a of NEW_ACTIONS) expect(a in operations, a).toBe(true)
   })
 })
