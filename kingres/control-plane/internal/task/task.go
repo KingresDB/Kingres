@@ -263,6 +263,8 @@ type Env struct {
 	eng     *Engine
 	lease   Lease
 	guard   *leaseGuard
+	// detachedLease is the length of the lease of the row that a run with no engine writes (NewDetachedEnv).
+	detachedLease time.Duration
 }
 
 // leaseSlack is added to the length that ExtendLease derives, so that the time the run trusts its lease covers what was asked with some room.
