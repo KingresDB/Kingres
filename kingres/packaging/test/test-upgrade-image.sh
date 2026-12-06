@@ -93,7 +93,8 @@ note "restart the container (the restart of the instances that the guide asks fo
 docker restart "${name}" >/dev/null
 check "the panel answers after the restart" wait_api
 check "the database answers after the restart" wait_db
-check "the running instance has the library in its preload list (SHOW)" sh -c 'docker exec -e PGPASSWORD="$2" "$1" psql -X -h 127.0.0.1 -p 5432 -U "$3" -d postgres -Atc "show shared_preload_libraries" | grep -q kingres_ldap_password' _ "${name}" "${FLOW_PASSWORD}" "${FLOW_ADMIN}"
+# the service role (a superuser) reads the setting; the administrator of the cluster does not have pg_read_all_settings
+check "the running instance has the library in its preload list (SHOW)" sh -c 'docker exec "$1" sh -c "PGPASSWORD=\"$(cat /var/lib/kingres/service-credentials)\" psql -X -h 127.0.0.1 -p 5432 -U kingresd -d postgres -Atc \"show shared_preload_libraries\"" | grep -q kingres_ldap_password' _ "${name}"
 flow_login || exit 1
 flow_check_data "after the restart"
 alerts="$(api_body "$(api GET /alerts?state=open\&limit=200)")"
