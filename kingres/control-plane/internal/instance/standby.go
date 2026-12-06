@@ -250,6 +250,7 @@ func (m *Manager) SyncAccess(ctx context.Context, from, to int, osUser string) (
 	if _, err := m.Managed(to); err != nil {
 		return false, err
 	}
+	defer hbaLock(dst)()
 	q, err := hbaName(osUser)
 	if err != nil {
 		return false, err

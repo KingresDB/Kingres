@@ -791,6 +791,7 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	cur, _ := m.Settings(id)
 	text = withBackupAccessRule(text, cur.Backup != nil && !cur.Backup.Off, m.IsCopy(id))
 	data, _ := m.DataDir(id)
+	defer hbaLock(data)()
 	removeStaleHBATemps(data)
 	if !m.IsWritable(id) {
 		dropHold(data) // a standby has no hold: the rules written for it are the rules
@@ -860,6 +861,7 @@ func (m *Manager) LogDir(id int) (string, error) {
 func writeAtomic(path string, b []byte) error {
 	// A file that can hold a secret (pg_hba.conf and its copies hold the bind password of an ldap rule): a stale temp file is removed first, never written over
 	// (its mode would stay), the new one is made with O_EXCL and 0600, written and fsynced, renamed, and the directory is fsynced (design 4.3a A.5).
+	defer pathLock(path)()
 	tmp := path + ".tmp"
 	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
 		return err

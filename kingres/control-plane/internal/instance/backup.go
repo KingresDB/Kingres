@@ -103,6 +103,7 @@ func (m *Manager) SetBackupAccess(id int, on bool) error {
 	if err != nil {
 		return err
 	}
+	defer hbaLock(data)()
 	src := filepath.Join(data, hbaBackupName)
 	if _, err := os.Stat(src); err != nil { // not held: the rules in force are the rules
 		src = filepath.Join(data, "pg_hba.conf")
