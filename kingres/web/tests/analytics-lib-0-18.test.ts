@@ -250,6 +250,9 @@ describe('the health line', () => {
     expect(healthText({ partitionsAhead: null, ok: false, problems: ['aheadLow'] }, 'P7D')).toBe(
       'No partition ahead yet.',
     )
+    expect(healthText({ partitionsAhead: 'PT0S', ok: false, problems: ['aheadLow'] }, 'P7D')).toBe(
+      'No partition ahead yet.',
+    )
   })
 })
 

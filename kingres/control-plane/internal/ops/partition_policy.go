@@ -291,9 +291,12 @@ func readPolicy(ctx context.Context, tx pgx.Tx, schema, table string) (api.Parti
 	// health
 	out.Health = api.PartitionPolicyHealth{Problems: []string{}}
 	// the partitions of a distributed table are rows of the catalog of the sharding extension and not tables here, so they are read the way the policy reads them
-	if err := tx.QueryRow(ctx, `SELECT (SELECT greatest(max(c.hi) - now(), interval '0') FROM kingres.timepart__children($1::regclass::oid) c WHERE NOT c.is_default)::text`, qualified(schema, table)).Scan(&out.Health.PartitionsAhead); err != nil {
+	// The count stops at the first hole: partitions after a range that no partition holds are not ahead of the writes that reach the hole.
+	ahead, err := partitionsAhead(ctx, tx, schema, table, out.Timezone)
+	if err != nil {
 		return out, err
 	}
+	out.Health.PartitionsAhead = &ahead
 	rows, err := tx.Query(ctx, `SELECT c.problem FROM kingres.timepart_check() c WHERE c.schema_name = $1 AND c.table_name = $2`, schema, table)
 	if err != nil {
 		return out, err
@@ -358,6 +361,18 @@ func (o *Ops) PutPartitionPolicy(ctx context.Context, actor, db, schema, table s
 		if _, err := tx.Exec(ctx, `SELECT kingres.timepart_set_policy($1::regclass, $2::interval, $3::interval, $4::interval, $5, $6::interval, $7::text[], $8::jsonb, $9, $10::interval, $11)`,
 			qualified(schema, table), a.every, a.ahead, a.retention, a.action, a.columnar, nullableList(a.sortBy), a.options, a.timezone, a.runEvery, a.enabled); err != nil {
 			return policySQLError(err)
+		}
+		// A policy that is switched on and whose first run would leave a range with no partition is refused, and the transaction, with the policy, is rolled back.
+		// A policy that is off is accepted, so that a table can be repaired with a policy in place; the check is made again when it is switched on, and the create
+		// phase of every run makes it too.
+		if a.enabled {
+			var now time.Time
+			if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+				return err
+			}
+			if err := checkStoredPolicyNoGap(ctx, tx, schema, table, now.UTC()); err != nil {
+				return err
+			}
 		}
 		// A new policy is due now; a policy that is replaced is due now too, so that the new settings act at the next tick.
 		if _, err := tx.Exec(ctx, `UPDATE kingres.timepart_policy SET next_run_at = now() WHERE schema_name = $1 AND table_name = $2`, schema, table); err != nil {
@@ -436,12 +451,18 @@ func (o *Ops) PlanPartitionPolicy(ctx context.Context, db, schema, table string,
 		}
 		var rows pgx.Rows
 		var err error
+		var every, ahead, tz string
+		var creates []span
 		if hyp == nil {
-			if _, err := readPolicy(ctx, tx, schema, table); err != nil {
+			var pol api.PartitionPolicy
+			pol, err = readPolicy(ctx, tx, schema, table)
+			if err != nil {
 				return err
 			}
+			every, ahead, tz = pol.PartitionEvery, pol.CreateAhead, pol.Timezone
 			rows, err = tx.Query(ctx, `SELECT seq, kind, partition_name::text, range_from, range_to, reason FROM kingres.timepart_plan($1::regclass, $2)`, qualified(schema, table), asOf)
 		} else {
+			every, ahead, tz = hyp.every, hyp.ahead, hyp.timezone
 			rows, err = tx.Query(ctx, `SELECT pr.seq, pr.kind, pr.part_name::text, pr.range_from, pr.range_to, pr.reason
 				FROM kingres.timepart__plan_rows($1::regclass::oid, $2::interval, $3, $4::interval, $5::interval, $6, $7::interval, $8) pr ORDER BY pr.seq`,
 				qualified(schema, table), hyp.every, hyp.timezone, hyp.ahead, hyp.retention, hyp.action, hyp.columnar, asOf)
@@ -462,8 +483,16 @@ func (o *Ops) PlanPartitionPolicy(ctx context.Context, db, schema, table string,
 			x.State = "planned"
 			x.RangeFrom, x.RangeTo = utc(from), utc(to)
 			out.Actions = append(out.Actions, x)
+			if x.Kind == "create" && from != nil && to != nil {
+				creates = append(creates, span{Lo: *from, Hi: *to})
+			}
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		// A plan that would create the cells after a range that no partition holds is refused, not shown as if it were sound.
+		return checkNoGap(ctx, tx, schema, table, every, ahead, tz, asOf, creates)
 	})
 	return out, err
 }

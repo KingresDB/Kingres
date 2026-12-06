@@ -425,6 +425,21 @@ func (o *Ops) stepMaintainPhase(ctx context.Context, env *task.Env, phase string
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	if phase == "create" {
+		// A policy whose creations would leave a range with no partition fails the run before it creates anything (issue 55).
+		var asOf time.Time
+		if err := c.QueryRow(ctx, `SELECT as_of FROM kingres.timepart_run_data WHERE run_id = $1`, run).Scan(&asOf); err != nil {
+			return err
+		}
+		if err := checkStoredPolicyNoGap(ctx, c, p.Schema, p.Table, asOf); err != nil {
+			var pr *problem.Problem
+			if errors.As(err, &pr) {
+				o.failRun(ctx, p.Database, run, errors.New(pr.Detail))
+				return &extError{code: problem.PartitionPolicyConflict, msg: pr.Detail}
+			}
+			return err
+		}
+	}
 	if _, err := c.Exec(ctx, `CALL kingres.timepart_run_phase($1, $2)`, run, phase); err != nil {
 		if ctx.Err() == nil {
 			o.failRun(ctx, p.Database, run, err)
