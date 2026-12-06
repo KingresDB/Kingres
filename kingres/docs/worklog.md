@@ -35,6 +35,50 @@ None.
 
 ---
 
+## 2026-12-06 (branch p22-impl): the branch is up to date with kingres-18 (release 0.3.0) and the cluster tests of backup and restore ran for the first time, on PostgreSQL 18 and 19
+
+Not landed. The numbers stay the placeholders of the integration plan (contract 0.42.0, migrations 0090 and 0091, exclusion codes KX013 to KX016).
+
+### What was done
+
+- **The merge.** `kingres-18` at the release 0.3.0 (the commit of the tag `kingres-0.3.0-pg18`) was merged into the branch. Conflicts were in `CHANGELOG.md` (the branch's two entries under `[Unreleased]` kept, the 0.3.0 section above them), the two tables of `README.md` and of the guide index (the rows of 0.3.0 with the row of phase 22 as the branch has it), `packaging/README.md` (the backup helper named beside the upgrade helper), `packaging/test/test-image.sh` (both checks; the check of the backup helper had a literal `\n` where its line continuation was meant) and this log. Checks after the merge: `go build ./...`, `go vet ./...` and `go test ./...` in `kingres/control-plane` on Windows (all packages ok), the contract check (0.42.0, 298 operations, 236 paths), `npm run api:check`, `typecheck`, `lint` and `vitest` (143 files, 2383 tests) in `kingres/web`.
+- **The cluster tests of backup (`internal/clustertest/backup_test.go`, 15 tests) were run for the first time**, one at a time, on private copies of the complete installs of the 0.3.0 gate (`inst-ext` of both majors), with the test build of `kingresd` and `kingres-backup`, ports 48200 to 48799. A directory repository only (the S3 client has the fake server of `fakes3_test.go`; no test of the 15 uses a bucket, so no real S3 server was started). The first run found eleven faults, in the product code and in the tests, and they are fixed on the branch:
+  1. **The replication rule of the backup connection was a scram rule on an instance that is a copy** (a standby, or a promoted standby). A copy has the service password of its source, so the first backup after a switchover failed with `pg_basebackup: fe_sendauth: no password supplied`. The rule is now a peer rule (`local replication kingresd peer map=kingres_standby`) on a copy, both where the rules of an instance are written (`withBackupAccessRule` takes `isCopy`) and where a standby takes the rules of its primary (`SyncAccess`). Tests: `TestTheReplicationRuleOfACopyIsPeerAndNotScram`, `TestSyncedRulesGiveTheCopyAPeerReplicationRule`.
+  2. **The restore point was taken in the database `postgres`**, which has no sharding extension (the extension is in the system database and in the databases of the users); every restore point failed with `no_sharding`. `mapSession` now opens the system database, where the restore point of the upgrade (phase 19) is taken as well.
+  3. **The steps of a cluster restore after the stop read the system database**, which is one of the stopped instances (the map group). The repository specification and the servers of the primaries are now read before the stop and kept in the journal (`Journal.Repo`, `Journal.Primaries`); `TestAClusterRestoreReadsTheRepositoryAndThePrimariesFromItsJournalAfterTheStop`. This is not enough for the whole restore, see "Not fixed".
+  4. **The restore command could not read the test base** (it runs in the clean environment of the instance manager): the test builds pass `KINGRES_TEST_BACKUP_BASE` through `instance.AddTestEnv`.
+  5. to 11. **Faults of the tests**: the repository directory must lie below the data directory of the server, and each server of a test cluster has its own, so the test builds of `kingresd` and `kingres-backup` (tag `kingres_testhooks`) accept the one extra base `KINGRES_TEST_BACKUP_BASE` that `run-wsl-tests.sh` sets (`repo.AllowExtraBase`, `TestAnExtraBaseAllowsADirectoryOutsideTheBaseAndNothingElse`); a repository is probed only after the switch-on (409 `backup_disabled` before); the archive is looked at in the repository itself, because the catalogue knows a lineage only after the first backup or a rebuild; the lease watchdog of a primary ends with its instance and is started again only when the lease is acquired, so after the restart that `archive_mode` needs the test restarts `kingresd` where the lock of the watchdog is free (otherwise every switchover answers 409 `cluster_inconsistent`, no watchdog: this holds for any planned restart of a primary in 0.3.0 as well, see "Not fixed"); the verification request names its level; the restore of a table or a database uses a local table of group 0 (a distributed table is not built); the role of the restore test gets the right to create in the public schema; the directory of the public-key repository is made first; and the run root is short (a scratch directory of a verification must fit a unix socket path of 92 bytes).
+
+### Results (one test per run)
+
+| Test | PostgreSQL 18 | PostgreSQL 19 |
+|---|---|---|
+| `TestBackupEnableArchivesAcrossAFailover` | pass | pass |
+| `TestIncrementalChainIsRecordedAndVerifies` | pass | pass |
+| `TestTwoRestorePointsAtOnceAreSerialised` | pass | pass |
+| `TestRestoreTableComesBackUnderANewName` | pass | pass |
+| `TestRestoreDatabaseComesBackUnderANewName` | pass | pass |
+| `TestARestoreOfATableOrDatabaseNeedsTheRightToReadWhatIsRestored` | pass | pass |
+| `TestRestoreInstanceToTheEndOfItsWal` | pass | pass |
+| `TestAClusterRestoreWithAServerDownChangesNothing` | pass | pass |
+| `TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups` | pass | pass |
+| `TestRestoreClusterInPlaceKeepsWhatWasBeforeThePoint`, `TestSequencesAreRaisedInTheirOwnDirectionAfterAClusterRestore`, `TestARollbackOfARunningOrFinishedRestoreIsRefused`, `TestAKilledExecutorLeavesThePausedRestoreThatARollbackEnds`, `TestAPausedRestoreIsResumedAndTwoRollbacksAtOnceAreRefusedOnce` | blocked (below) | not run |
+| `TestRestoreReportsTheLedgerEntriesThatWentBack` | skipped by design (no ledger adapter of the cluster hooks) | skipped |
+
+Nine of fifteen pass on each major (the PostgreSQL 19 runs of the second group were made after every fix of the list above).
+
+### Not fixed (a decision is needed)
+
+- **The restore of a cluster stops after its stop step.** The task engine records every step in the system database, which the restore has just stopped, so the next step ends with `failed to connect to kingres_system: connection refused` (`a backup task ended with an error`), the journal on the disk stays at the step `stop`, and the five tests above wait for a task that never ends. The design says the journal is the truth and the row is rewritten by Reconcile at the claim of the map group; the engine does not keep going when it cannot write the row. Options: the steps from the stop to the claim run as one engine step (the journal holds the progress), or the engine ignores the failures of its own store after the mark `committed` for the kinds that keep a journal. Not made here: it changes the shape of the task of a cluster restore (design 13.2) or the engine.
+- **The watchdog of a primary is not started again after a planned restart of that primary** (`internal/lease`, `afterAcquired` starts it only when the lease is acquired; `kingres-watchdog` ends when its instance stops). A switchover or a failover is then refused until `kingresd` is restarted. The same holds after `config.restart` in 0.3.0; it is not specific to backup, so it belongs on the list of the next maintenance release.
+- **The restore of a distributed table (and of a database that holds one) is not built** (known: the planner names one group for a table or database restore); the two tests use a local table.
+
+### What is owed before the phase can land in 0.4.0
+
+The decision for the cluster restore above and the five tests that wait for it; the real S3 run (MinIO or another store: the 15 tests use a directory); `TestWalDeviceAllowance` on a real shared device; the ledger adapter of the cluster hooks and its test; the distributed table restore; the three phase 22 migrations and the contract number are placeholders until the coordinator numbers them.
+
+---
+
 ## 2026-12-05 (branch p22-impl): the WAL allowance composes, the join and the pages count it, the restore of a cluster ends an unfinished upgrade, the console
 
 ### What was done
