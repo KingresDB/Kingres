@@ -33,7 +33,6 @@ checks this file against a table of exactly these verbs.
 {{- $cm := list -}}
 {{- $get := list -}}
 {{- $upd := list -}}
-{{- $del := list -}}
 {{- $certs := list -}}
 {{- $cons := list -}}
 {{- $mws := list -}}
@@ -45,7 +44,6 @@ checks this file against a table of exactly these verbs.
 {{- $get = concat $get (list (printf "%s-admin-bootstrap" $p) (printf "%s-operator" $p) (printf "%s-formation" $p) (printf "%s-metrics" $p) (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name) (printf "%s-ca-bundle" $c.name)) -}}
 {{- if $c.tlsSecretName -}}{{- $get = append $get $c.tlsSecretName -}}{{- end -}}
 {{- $upd = concat $upd (list (printf "%s-rest-tls" $c.name) (printf "%s-rest-ca" $c.name) (printf "%s-operator" $p) (printf "%s-ca-bundle" $c.name)) -}}
-{{- $del = append $del (printf "%s-admin-bootstrap" $p) -}}
 {{- $certs = append $certs (printf "%s-rest" $c.name) -}}
 {{- $cons = append $cons (printf "%s-console" $c.name) -}}
 {{- $mws = append $mws (printf "%s-console-allow" $c.name) -}}
@@ -57,8 +55,7 @@ checks this file against a table of exactly these verbs.
 {{- $cons = $cons | uniq | sortAlpha -}}
 {{- $mws = $mws | uniq | sortAlpha -}}
 {{- $get = $get | uniq | sortAlpha -}}
-{{- $upd = $upd | uniq | sortAlpha -}}
-{{- $del = $del | uniq | sortAlpha }}
+{{- $upd = $upd | uniq | sortAlpha }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -171,10 +168,6 @@ rules:
     resources: ["secrets"]
     resourceNames: {{ $upd | toJson }}
     verbs: ["update"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: {{ $del | toJson }}
-    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]

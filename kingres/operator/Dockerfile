@@ -16,6 +16,7 @@ LABEL org.opencontainers.image.title="KingresDB operator" \
       org.opencontainers.image.description="The operator of KingresDB on Kubernetes" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="https://github.com/KingresDB/Kingres" \
       org.opencontainers.image.vendor="RooyeKhat Media Co" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.kingres.version="${VERSION}"

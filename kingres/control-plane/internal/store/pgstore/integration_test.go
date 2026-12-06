@@ -121,6 +121,8 @@ func TestIntegrationServers(t *testing.T) {
 
 func TestIntegrationClusterSummaryAndSettings(t *testing.T) {
 	s := newTestStore(t)
+	// What the catalog says, with every primary taken to be up (the fixture has primaries at addresses nothing listens on; the next test looks at those).
+	s.probe = func(context.Context, string, int) error { return nil }
 	sum, err := s.ClusterSummary(ctx(t))
 	if err != nil {
 		t.Fatal(err)
@@ -870,5 +872,29 @@ func TestIntegrationExternalAuthRole(t *testing.T) {
 		if r.ExternalAuth {
 			t.Errorf("%s is marked by a store that cannot read pg_authid", name)
 		}
+	}
+}
+
+// The fixture catalog calls the primary of group 1 (127.0.0.3:5999) active, and nothing listens there: the group's bucket is unavailable and the cluster is critical,
+// where the catalog alone said "degraded" (issue 65: a shard primary that was down left the overall status "healthy").
+func TestIntegrationClusterSummarySeesAnUnreachablePrimary(t *testing.T) {
+	s := newTestStore(t)
+	clock := time.Now()
+	s.now = func() time.Time { return clock }
+	// The age of an answer of the probe is read on the monotonic clock (Store.mono), not on s.now: the test moves both.
+	var mono time.Duration
+	s.mono = func() time.Duration { return mono }
+	// One refused connection is not enough (two in a row make a primary down): the first look still says what the catalog says.
+	if first, err := s.ClusterSummary(ctx(t)); err != nil || first.Buckets.Unavailable != 0 {
+		t.Fatalf("after one failed probe: %v %+v", err, first.Buckets)
+	}
+	clock = clock.Add(primaryProbeTTL + time.Second)
+	mono += primaryProbeTTL + time.Second
+	sum, err := s.ClusterSummary(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Buckets.Unavailable != 1 || sum.Buckets.UnderReplicated != 0 || sum.Health != "critical" || !sum.MapGroupAvailable {
+		t.Errorf("buckets = %+v, health = %s, mapGroupAvailable = %v", sum.Buckets, sum.Health, sum.MapGroupAvailable)
 	}
 }

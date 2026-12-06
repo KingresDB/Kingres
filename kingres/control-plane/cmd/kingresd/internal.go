@@ -106,11 +106,15 @@ func serveInternal(ctx context.Context, d internalDeps) {
 	}
 	me := d.serverHost
 	instanceDown := func() bool { return d.ops != nil && d.ops.LocalInstanceDown() }
+	var memberCheck *memberChecker
+	if d.members != nil {
+		memberCheck = newMemberChecker(me, d.leaders.Current, leaderOf(d), d.members.IsMember, d.members.AskMember)
+	}
 	member := func(ctx context.Context, peer string) (bool, error) {
-		if d.members == nil {
+		if memberCheck == nil {
 			return false, nil
 		}
-		return memberChecker(me, leaderOf(d), d.members.IsMember, d.members.AskMember)(ctx, peer)
+		return memberCheck.Check(ctx, peer)
 	}
 	be := internalapi.Backend{
 		// While this server's instance is stopped on purpose nothing can be read to check a

@@ -6153,6 +6153,8 @@ export interface components {
              */
             defaultReplicaCount?: number;
             defaultDurability?: components["schemas"]["Durability"];
+            /** @description Added in 0.42.0 (release 0.3.1). Network access rules that are stored as part of revision 1, after the default rules (password logins from the local machine), so that the first clients can connect without a step in the console. Absent or empty: only the default rules. They are narrow because they are written before an administrator can look at them: `type` must be `hostssl` (a TLS connection), `method` `scram-sha-256` or `cert`, `address` a network in CIDR notation of at least /8 (IPv4) or /32 (IPv6), never `all`, and no `options`; any other rule is 400 `validation_failed` on `/networkRules/N/...`. Anything else is set with `replaceNetworkAccess` after the setup. A server that joins the cluster receives the rules from the cluster; `joinCluster` has no such member. */
+            networkRules?: components["schemas"]["NetworkAccessRule"][];
         };
         /**
          * @description Settings for joining this server to an existing cluster. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
@@ -10760,7 +10762,7 @@ export interface components {
             bindDn?: string;
             /** @description ldap search and bind: the reference of the stored bind password (0.40.0, see `setLdapBindSecret`). The password is never part of a rule. */
             bindPasswordRef?: string;
-            /** @description ldap search and bind: must be true on the rule that first names a reference (0.40.0; the wording was revised in 0.41.1, the name and the meaning are unchanged): the administrator has read that the bind password is sealed in the secret store of every server and referenced from `pg_hba.conf`, which never holds it, and that code that runs as the server user can still read the store. Rules that were stored before need not repeat it. */
+            /** @description ldap search and bind: must be true on the rule that first names a reference (0.40.0; the wording was revised in 0.42.0, the name and the meaning are unchanged): the administrator has read that the bind password is sealed in the secret store of every server and referenced from `pg_hba.conf`, which never holds it, and that code that runs as the server user can still read the store. Rules that were stored before need not repeat it. */
             acknowledgeClearPassword?: boolean;
         };
         /** @description Added in 0.40.0. Where a stored bind password may be sent: the directory servers, the scheme, the port, startTls, the bind DN and the base DN. A rule that names the reference must carry exactly this tuple (host names compare lower-cased, the port default made explicit); every server checks it again at render, from the authenticated sealed file. */
@@ -10798,7 +10800,7 @@ export interface components {
             startTls?: boolean;
             bindDn: string;
             baseDn?: string;
-            /** @description Must be true: the administrator has read that the password is sealed in the secret store of every server and referenced from `pg_hba.conf`, which never holds it, and that code that runs as the server user can still read the store (the name is kept from 0.40.0; the wording was revised in 0.41.1). */
+            /** @description Must be true: the administrator has read that the password is sealed in the secret store of every server and referenced from `pg_hba.conf`, which never holds it, and that code that runs as the server user can still read the store (the name is kept from 0.40.0; the wording was revised in 0.42.0). */
             acknowledgeClearPassword: boolean;
         };
         /** @description Added in 0.40.0. The request of `activateLdapBindSecret`. */

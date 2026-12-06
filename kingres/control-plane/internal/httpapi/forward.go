@@ -85,6 +85,9 @@ var leaderBoundReads = map[string]bool{
 	"listLdapBindSecrets": true, "getLdapBindSecretStatus": true,
 	// The package state of every server is read by the leader from the servers (ops.packageStates): a follower would show a partial page (security review of increment 11, L7).
 	"getServerPackages": true,
+	// The network rules and their revision, the extra preload libraries (cluster_setting) and the actors of the ledger client keys are rows of the leader's system
+	// database: a follower has none of them (the first read answered 503 there, and a read that finds a stale row would show a wrong answer).
+	"getNetworkAccess": true, "getPreloadLibraries": true, "listLedgerClientKeys": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating
