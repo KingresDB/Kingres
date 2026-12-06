@@ -6,9 +6,9 @@ package instance
 import (
 	"bytes"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
-	"net"
 	"strconv"
 	"strings"
 	"time"
