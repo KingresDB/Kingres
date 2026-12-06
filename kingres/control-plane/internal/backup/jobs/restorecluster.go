@@ -279,7 +279,7 @@ func (r *rcRun) forEach(ctx context.Context, order []restoreplan.GroupPlan, step
 		return err
 	}
 	for _, g := range order {
-		rep, err := r.t.Restore.RestoreStep(ctx, prim[g.GroupID], r.req(g, step, spec))
+		rep, err := r.t.restoreStepWait(ctx, prim[g.GroupID], r.req(g, step, spec))
 		if err != nil {
 			return fmt.Errorf("%s of group %d on %s: %w", step, g.GroupID, prim[g.GroupID], err)
 		}
@@ -570,7 +570,7 @@ func (t *Tasks) rcStandbys(ctx context.Context, env *task.Env) error {
 		q := r.req(g, restoreinst.StepRelease, spec)
 		q.StandbysOnly = true
 		for _, s := range servers {
-			if _, err := t.Restore.RestoreStep(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
+			if _, err := t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
 				return fmt.Errorf("releasing the standbys of group %d on %s: %w", g.GroupID, s, err)
 			}
 		}
@@ -701,7 +701,7 @@ func (t *Tasks) rcFinish(ctx context.Context, env *task.Env) error {
 	for _, g := range r.groups {
 		q := r.req(g, restoreinst.StepRelease, spec)
 		for _, s := range servers {
-			if _, err := t.Restore.RestoreStep(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
+			if _, err := t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
 				return fmt.Errorf("taking the restoring mark off the instances of group %d on %s: %w", g.GroupID, s, err)
 			}
 		}

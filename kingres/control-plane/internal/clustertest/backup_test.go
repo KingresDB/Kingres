@@ -271,6 +271,10 @@ func TestRestoreClusterInPlaceKeepsWhatWasBeforeThePoint(t *testing.T) {
 		if s, _ := tk["state"].(string); s == "done" || s == "failed" {
 			break
 		}
+		if _, ok := tk["state"]; !ok {
+			// the restored system database holds the sessions of the restore point: a task that cannot be read is read again after a sign-in
+			_ = e.leader.Login(clustertest.AdminUser, clustertest.AdminPass)
+		}
 		// The part of the restore in which the system database is stopped cannot be read through the API: the journal on the disk says that it is on. After it the
 		// task is readable again, and the clients stay out until the last step opens the cluster.
 		done := bkJournalDone(e.leader)

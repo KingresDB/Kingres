@@ -109,7 +109,31 @@ func bkProbe(t *testing.T, n *clustertest.Node, repo int64) any {
 // bkWaitTask waits for a task to be done and fails with its error when it ends otherwise.
 func bkWaitTask(t *testing.T, n *clustertest.Node, id any, d time.Duration) map[string]any {
 	t.Helper()
-	return n.WaitTaskDone(id, d)
+	deadline := time.Now().Add(d)
+	for {
+		b := bkTaskRelog(n, id)
+		switch b["state"] {
+		case "done":
+			return b
+		case "failed":
+			t.Fatalf("task %v ended failed: %v", id, b["error"])
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task %v did not finish: %v", id, b)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// bkTaskRelog reads a task and, when it cannot be read (the restored system database holds the sessions of the restore point), signs in again and reads it once more.
+func bkTaskRelog(n *clustertest.Node, id any) map[string]any {
+	b := bkTask(n, id)
+	if _, ok := b["state"]; !ok {
+		if n.Login(clustertest.AdminUser, clustertest.AdminPass) {
+			b = bkTask(n, id)
+		}
+	}
+	return b
 }
 
 // bkTask reads a task.
@@ -123,7 +147,7 @@ func bkWaitState(t *testing.T, n *clustertest.Node, id any, d time.Duration, sta
 	t.Helper()
 	var last map[string]any
 	until(t, d, fmt.Sprintf("task %v to be %v", id, states), func() bool {
-		last = bkTask(n, id)
+		last = bkTaskRelog(n, id)
 		s, _ := last["state"].(string)
 		for _, w := range states {
 			if s == w {
