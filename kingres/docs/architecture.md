@@ -1214,6 +1214,19 @@ The table is kept as the record of the options that were considered.
 
 Not a design decision but still open: a legal review of the name and of the trademark policy before any public release.
 
+### Issues 57, 58, 59 and 61: four designs for release 0.4.0 (added 2026-12-06)
+
+**Designs:** [design/trusted-table-owners-issue57.md](design/trusted-table-owners-issue57.md), [design/empty-default-partition-issue58.md](design/empty-default-partition-issue58.md), [design/adopt-database-issue59.md](design/adopt-database-issue59.md) and [design/serve-openapi-issue61.md](design/serve-openapi-issue61.md), with [ADR 0068](adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md) to [ADR 0071](adr/0071-kingresd-serves-the-openapi-document-of-its-own-version.md). They come from four GitHub issues of a user of 0.2.3 and from the owner's decisions of 2026-12-06; **none is built**. They are independent of phases 22 to 25 and of each other, not on the critical path of 0.4.0, and take their numbers at merge from the integration plan.
+
+| Issue | Decision of the owner (2026-12-06) | What the design adds |
+|---|---|---|
+| 57 | A cluster setting lists the trusted table owners, empty by default, every change audited, in 0.4.0 | `analytics.trustedOwners` changed by add and remove; the global switch kept and deprecated (**proposal**, question Q57-1); the audit of the switch gets old and new values; `kingres-cli settings trusted-owners` |
+| 58 | A default partition that is empty at run time is accepted; the run is refused when the default holds rows of the new range; a new `kingres_timepart` version | the gate and the checks of the extension, SQL only on both majors; the release is a **proposal** (0.4.0, Q58-2) and so is joining the leftovers of issue 55 (`timepart_check`, the alert, runs from SQL) |
+| 59 | An explicit adopt-database operation, designed and reviewed, in 0.4.0 | preflight, the registry row and a record of the adoption, the ledger optional, never sharding; never holds up a failover; two exclusion rows; `database.adopt` |
+| 61 | Serve the contract from `kingresd` in 0.4.0 | `GET /api/v1/openapi.yaml` and `.json` of the running build, a generated gzip copy, tests that make it the file of the release; signed-in by default (**proposal**, Q61-1) |
+
+**The owner answered all seven questions on 2026-12-06, each as the design recommended:** Q57-1 keep the switch, deprecated; Q58-1 a default with rows outside the range is refused, allowed by a size setting (default 0); Q58-2 release 0.4.0 with the issue 55 leftovers in the same `kingres_timepart` version; Q58-3 only the blocked range and the ranges after it; Q59-1 a database with the ledger is accepted, with three checks; Q59-2 no way back in 0.4.0; Q61-1 signed in, any role. None of the four designs stores a credential, so none uses the credential store of [ADR 0067](adr/0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md).
+
 ## Conclusion
 
 Taken together, the evidence gives a simple conclusion: the main value of KingresDB lies in thin, maintainable added logic, not in a deep fork. The experience of Postgres-XL, Greenplum and Timescale shows that the real cost of any sharding fork is "tracking upstream", and the combination of sharding and a ledger is an open design space: no source was found for cross-shard inclusion proofs in PostgreSQL systems, so the aggregate-digest design above is a design proposal, not a proven solution, and it can become a product differentiator, provided it is validated early with a prototype.
