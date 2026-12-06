@@ -32,6 +32,7 @@
 #include "miscadmin.h"
 #include "utils/builtins.h"
 #include "utils/jsonb.h"
+#include "utils/numeric.h"
 #include "utils/snapmgr.h"
 #include "utils/xid8.h"
 
@@ -119,6 +120,18 @@ text_int64(const char *v)
 	return v == NULL ? 0 : pg_strtoint64(v);
 }
 
+static int
+cand_cmp(const void *a, const void *b)
+{
+	return strcmp(((const AvCand *) a)->id, ((const AvCand *) b)->id);
+}
+
+static int
+str_cmp(const void *a, const void *b)
+{
+	return strcmp(*(char *const *) a, *(char *const *) b);
+}
+
 void
 kingres_shard_av_parse_report(const char *const *v, AvReport *r)
 {
@@ -165,6 +178,12 @@ kingres_shard_av_parse_report(const char *const *v, AvReport *r)
 		r->pend[i].nparts = parse_parts(parts[i], r->pend[i].parts);
 	}
 	r->inc = split_array(v[17], &r->ninc);
+	strlcpy(r->window_action, v[18] == NULL ? "" : v[18], sizeof(r->window_action));
+	/* sorted, so that the validation looks a row up in log time (M3) */
+	if (r->ncands > 1)
+		qsort(r->cands, r->ncands, sizeof(AvCand), cand_cmp);
+	if (r->ninc > 1)
+		qsort(r->inc, r->ninc, sizeof(char *), str_cmp);
 }
 
 /* ------------------------------------------------------------------------
@@ -196,6 +215,8 @@ kingres_shard_av_evidence(AvReport **reps, int nreps, int slop_ms, int *bad_grou
 			why = "its clock jumped";
 		else if (!r->recording)
 			why = "it does not record";
+		else if (strcmp(r->window_action, "rollback") != 0)
+			why = "its dtx_window_action is not rollback, so its transactions are not bounded";
 		if (why != NULL)
 		{
 			*bad_group = r->group;
@@ -226,25 +247,30 @@ find_rep(AvReport **reps, int nreps, int group)
 static bool
 has_cand(const AvReport *r, const char *id)
 {
-	int			i;
+	AvCand		key;
 
-	for (i = 0; i < r->ncands; i++)
-		if (strcmp(r->cands[i].id, id) == 0)
-			return true;
-	return false;
+	if (r->ncands == 0)
+		return false;
+	key.id = (char *) id;
+	return bsearch(&key, r->cands, r->ncands, sizeof(AvCand), cand_cmp) != NULL;
 }
 
 static bool
 is_incident(AvReport **reps, int nreps, const char *id)
 {
 	int			i;
-	int			j;
 
 	for (i = 0; i < nreps; i++)
-		for (j = 0; j < reps[i]->ninc; j++)
-			if (strcmp(reps[i]->inc[j], id) == 0)
-				return true;
+		if (reps[i]->ninc > 0 && bsearch(&id, reps[i]->inc, reps[i]->ninc, sizeof(char *), str_cmp) != NULL)
+			return true;
 	return false;
+}
+
+/* the origin group that the name of a transaction carries: kingres_h<group>_... */
+static int
+id_origin_group(const char *id)
+{
+	return (strncmp(id, "kingres_h", 9) == 0) ? atoi(id + 9) : -1;
 }
 
 int
@@ -264,7 +290,12 @@ kingres_shard_av_validate(AvReport **reps, int nreps, int64 wt_us, List **violat
 		{
 			AvCand	   *c = &r1->cands[j];
 
-			if (c->age_us > wt_us / 2)
+			/*
+			 * A seed is a row not older than Wt / 2.  The row of the ORIGIN is the youngest row of its transaction (it is written just before the decision), so
+			 * when the origin stalled between its last check and its commit it is the one that is still young: its bound is the whole window of the report, the
+			 * participants' rows being older than it by the prepare phase (H1).
+			 */
+			if (c->age_us > (id_origin_group(c->id) == r1->group ? wt_us : wt_us / 2))
 				continue;
 			if (is_incident(reps, nreps, c->id))
 				continue;
@@ -388,4 +419,95 @@ kingres_internal_av_latest(PG_FUNCTION_ARGS)
 	PopActiveSnapshot();
 	result = DirectFunctionCall1(jsonb_in, CStringGetDatum(text));
 	PG_RETURN_DATUM(result);
+}
+
+/*
+ * kingres.internal_av_validate(reports jsonb, wt_us bigint) returns text
+ *
+ * The evidence checks and the validation of design 4.3 as a function of reports given as data, for the tests: a JSON array of objects with the columns of
+ * kingres.av_report() as keys (strings, numbers or booleans; arrays in their text form "{a,b}").  Answers "evidence: <reason> (group n)" when a check fails, else the
+ * violations "V:<id>@<group>" and the questions "U:<id>@<group>" (the unresolved lookups, asked of the group) separated by semicolons; "ok" for neither.
+ */
+PG_FUNCTION_INFO_V1(kingres_internal_av_validate);
+
+static const char *const av_col_names[AV_REPORT_NCOLS] = {
+	"group_id", "mono_now", "boot_id", "ready", "ready_now", "ready_age_ms", "cluster_ready", "settings_hash", "expected_hash", "young",
+	"clock_anomaly", "recording", "cand_ids", "cand_parts", "cand_ages", "pend_ids", "pend_parts", "inc_ids", "window_action"
+};
+
+Datum
+kingres_internal_av_validate(PG_FUNCTION_ARGS)
+{
+	Jsonb	   *jb = PG_GETARG_JSONB_P(0);
+	int64		wt = PG_GETARG_INT64(1);
+	JsonbIterator *it;
+	JsonbValue	v;
+	JsonbIteratorToken tok;
+	AvReport  **reps = palloc(sizeof(AvReport *) * 64);
+	int			nreps = 0;
+	List	   *violations = NIL;
+	List	   *unresolved = NIL;
+	StringInfoData out;
+	ListCell   *lc;
+	int			bad_group;
+	bool		only_young;
+	const char *why;
+
+	if (!superuser())
+		ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE), errmsg("permission denied for function internal_av_validate")));
+	it = JsonbIteratorInit(&jb->root);
+	while ((tok = JsonbIteratorNext(&it, &v, true)) != WJB_DONE)
+	{
+		const char *vals[AV_REPORT_NCOLS];
+		int			i;
+
+		if (tok != WJB_ELEM || v.type != jbvBinary)
+			continue;
+		if (nreps >= 64)
+			elog(ERROR, "at most 64 reports");
+		for (i = 0; i < AV_REPORT_NCOLS; i++)
+		{
+			JsonbValue	key;
+			JsonbValue *kv;
+
+			key.type = jbvString;
+			key.val.string.val = (char *) av_col_names[i];
+			key.val.string.len = strlen(av_col_names[i]);
+			kv = findJsonbValueFromContainer(v.val.binary.data, JB_FOBJECT, &key);
+
+			vals[i] = NULL;
+			if (kv == NULL)
+				continue;
+			if (kv->type == jbvString)
+				vals[i] = pnstrdup(kv->val.string.val, kv->val.string.len);
+			else if (kv->type == jbvNumeric)
+				vals[i] = DatumGetCString(DirectFunctionCall1(numeric_out, NumericGetDatum(kv->val.numeric)));
+			else if (kv->type == jbvBool)
+				vals[i] = kv->val.boolean ? "t" : "f";
+		}
+		reps[nreps] = palloc(sizeof(AvReport));
+		kingres_shard_av_parse_report(vals, reps[nreps]);
+		nreps++;
+	}
+	initStringInfo(&out);
+	why = kingres_shard_av_evidence(reps, nreps, kingres_shard_av_slop, &bad_group, &only_young);
+	if (why != NULL)
+	{
+		appendStringInfo(&out, "evidence: %s (group %d)", why, bad_group);
+		PG_RETURN_TEXT_P(cstring_to_text(out.data));
+	}
+	(void) kingres_shard_av_validate(reps, nreps, wt, &violations, &unresolved);
+	foreach(lc, violations)
+	{
+		AvViolation *x = (AvViolation *) lfirst(lc);
+
+		appendStringInfo(&out, "%sV:%s@%d", out.len > 0 ? ";" : "", x->id, x->group);
+	}
+	foreach(lc, unresolved)
+	{
+		AvUnresolved *x = (AvUnresolved *) lfirst(lc);
+
+		appendStringInfo(&out, "%sU:%s@%d", out.len > 0 ? ";" : "", x->id, x->group);
+	}
+	PG_RETURN_TEXT_P(cstring_to_text(out.len > 0 ? out.data : "ok"));
 }

@@ -94,6 +94,7 @@ int			kingres_shard_dtx_window_action = KS_AV_ACTION_COUNT;
 int			kingres_shard_dtx_member_retention = 60000;
 int			kingres_shard_dtx_member_max_rows = 5000000;
 int			kingres_shard_av_max_parts = 16;
+int			kingres_shard_av_max_report_rows = 100000;
 bool		kingres_shard_av_strict = false;
 bool		kingres_shard_av_avoid_repartition = true;
 
@@ -143,8 +144,12 @@ static void av_shmem_startup(void);
 static shmem_request_hook_type av_prev_shmem_request_hook = NULL;
 static shmem_startup_hook_type av_prev_shmem_startup_hook = NULL;
 
-void
-kingres_shard_av_init(void)
+/*
+ * A new instance life: a random boot id and the start time.  Called when the library is loaded and again by the shared memory start-up, which is run again
+ * after a crash of a backend (the postmaster restarts without loading the library again): a restart after a crash is a start of the instance (M2).
+ */
+static void
+av_new_boot(void)
 {
 	uint64		id = 0;
 
@@ -155,6 +160,12 @@ kingres_shard_av_init(void)
 		id = 1;
 	av_boot_id = (int64) id;
 	av_start_us = kingres_shard_mono_us();
+}
+
+void
+kingres_shard_av_init(void)
+{
+	av_new_boot();
 
 	/* the counters and the clock state in shared memory, and the watcher of the clocks and of the recovery state */
 	av_prev_shmem_request_hook = shmem_request_hook;
@@ -257,6 +268,13 @@ kingres_shard_av_init(void)
 							 true,
 							 PGC_USERSET, 0,
 							 NULL, NULL, NULL);
+	DefineCustomIntVariable("kingres_shard.av_max_report_rows",
+							"The most member rows one report of atomic visibility may list.",
+							"A group that has more recent rows than this fails the statement as evidence missing instead of sending an unbounded report.",
+							&kingres_shard_av_max_report_rows,
+							100000, 10, 10000000,
+							PGC_SIGHUP, 0,
+							NULL, NULL, NULL);
 	DefineCustomIntVariable("kingres_shard.av_max_parts",
 							"The most participant groups of a recorded distributed transaction (they are written into the 200 character gid).",
 							NULL,
@@ -399,6 +417,8 @@ av_shmem_startup(void)
 	if (av_prev_shmem_startup_hook)
 		av_prev_shmem_startup_hook();
 	av_shared = ShmemInitStruct("kingres_shard atomic visibility", sizeof(AvShared), &found);
+	/* the instance starts here, again after a crash: a new boot id, and everything that was measured before is gone */
+	av_new_boot();
 	if (!found)
 	{
 		memset(av_shared, 0, sizeof(AvShared));
@@ -408,6 +428,9 @@ av_shmem_startup(void)
 		pg_atomic_init_u64(&av_shared->last_overrun_mono, 0);
 		pg_atomic_init_u32(&av_shared->enforce_seen, 0);
 		SpinLockInit(&av_shared->mutex);
+		/* young for Wt + dtx_window from the start, and the last-prepare mark is now: after a crash nothing before it can be told */
+		av_shared->young_until = kingres_shard_mono_us() + kingres_shard_av_wt_us() + (int64) kingres_shard_dtx_window * 1000;
+		pg_atomic_write_u64(&av_shared->last_prepare_mono, (uint64) kingres_shard_mono_us());
 	}
 }
 
@@ -725,7 +748,14 @@ av_insert_member(const char *dtx_id, const int *groups, int ngroups)
 	PopActiveSnapshot();
 	/* the mark of the report (design 4.1, last-prepare mark): set by every participant, the origin included (M7) */
 	if (av_shared != NULL)
-		pg_atomic_write_u64(&av_shared->last_prepare_mono, (uint64) kingres_shard_mono_us());
+	{
+		uint64		now = (uint64) kingres_shard_mono_us();
+		uint64		old = pg_atomic_read_u64(&av_shared->last_prepare_mono);
+
+		/* the mark only moves forward, whatever the order of the writers (L4) */
+		while (old < now && !pg_atomic_compare_exchange_u64(&av_shared->last_prepare_mono, &old, now))
+			;
+	}
 }
 
 void
@@ -744,7 +774,7 @@ kingres_shard_av_window_check(int64 started_us, int64 ended_us)
 	kingres_shard_av_bump(KS_AVC_WINDOW_OVERRUN, 1);
 	if (av_shared != NULL)
 		pg_atomic_write_u64(&av_shared->last_overrun_mono, (uint64) ended_us);
-	if (kingres_shard_av_recording() && kingres_shard_dtx_window_action == KS_AV_ACTION_ROLLBACK)
+	if (kingres_shard_av_recording() && (kingres_shard_av_mode == KS_AV_ENFORCE || kingres_shard_dtx_window_action == KS_AV_ACTION_ROLLBACK))
 		ereport(ERROR,
 				(errcode(ERRCODE_KINGRES_AV_UNAVAILABLE),
 				 errmsg("the prepare phase of this distributed transaction took %d ms, longer than kingres_shard.dtx_window (%d ms)",
@@ -756,6 +786,39 @@ kingres_shard_av_window_check(int64 started_us, int64 ended_us)
 /* ------------------------------------------------------------------------
  * SQL functions
  * ---------------------------------------------------------------------- */
+
+/*
+ * M5: a node session may write the member row of ITS OWN distributed transaction only.  The name carries the pid of the origin backend; the remote transaction
+ * carries the label "<origin node>:<origin pid>:<start>" that the origin sent with SET LOCAL kingres_shard.forward_dtx (node_conn.c).  They must name the same pid.
+ */
+static bool
+av_record_pid_ok(const char *dtx_id, const char *label)
+{
+	char	   *copy = pstrdup(dtx_id);
+	char	   *tok[6];
+	int			n = 0;
+	char	   *p = copy;
+	const char *c1;
+	const char *c2;
+
+	while (n < 6)
+	{
+		tok[n++] = p;
+		p = strchr(p, '_');
+		if (p == NULL)
+			break;
+		*p++ = '\0';
+	}
+	if (n < 4 || label == NULL || label[0] == '\0')
+		return false;
+	c1 = strchr(label, ':');
+	if (c1 == NULL)
+		return false;
+	c2 = strchr(c1 + 1, ':');
+	if (c2 == NULL)
+		return false;
+	return (int) (c2 - c1 - 1) == (int) strlen(tok[3]) && strncmp(c1 + 1, tok[3], c2 - c1 - 1) == 0;
+}
 
 /* kingres.internal_av_record(dtx_id text, parts int[]): the member row of a participant, in its transaction, just before its PREPARE TRANSACTION. */
 Datum
@@ -771,6 +834,10 @@ kingres_internal_av_record(PG_FUNCTION_ARGS)
 		ereport(ERROR,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied for function internal_av_record")));
+	if (!superuser() && !av_record_pid_ok(dtx_id, GetConfigOption("kingres_shard.forward_dtx", true, false)))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("the member row is not of a transaction of this session")));
 	if (strncmp(dtx_id, "kingres_h", 9) != 0 || ARR_NDIM(arr) != 1 || ARR_HASNULL(arr) || ARR_ELEMTYPE(arr) != INT4OID)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -863,4 +930,34 @@ Datum
 kingres_internal_av_session_ok(PG_FUNCTION_ARGS)
 {
 	PG_RETURN_BOOL(kingres_shard_av_session_ok());
+}
+
+/* kingres.internal_av_record_check(dtx_id text, label text): the rule of M5 as a function, for the tests (superusers only). */
+PG_FUNCTION_INFO_V1(kingres_internal_av_record_check);
+
+Datum
+kingres_internal_av_record_check(PG_FUNCTION_ARGS)
+{
+	char	   *dtx_id = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	char	   *label = text_to_cstring(PG_GETARG_TEXT_PP(1));
+
+	if (!superuser())
+		ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE), errmsg("permission denied for function internal_av_record_check")));
+	PG_RETURN_BOOL(av_record_pid_ok(dtx_id, label));
+}
+
+/*
+ * The origin has committed locally and is about to send the COMMIT PREPARED of the participants (design 4.1, H1).  When more than dtx_window has passed since its
+ * first PREPARE, the rows of the participants are older than the bound the readers rely on, and a round of a reader that straddles this commit could be accepted: the
+ * origin then waits av_slop before the participants commit, so that such a round is longer than the slop and is refused.  Counted.
+ */
+void
+kingres_shard_av_after_decision(int64 started_us)
+{
+	int64		now = kingres_shard_mono_us();
+
+	if (!kingres_shard_av_recording() || started_us == 0 || now - started_us <= (int64) kingres_shard_dtx_window * 1000)
+		return;
+	kingres_shard_av_bump(KS_AVC_COMMIT_OVERRUN, 1);
+	pg_usleep((long) kingres_shard_av_slop * 1000L);
 }

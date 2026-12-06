@@ -499,6 +499,8 @@ av_acquire(AvTarget *t, int nt, AvReport **reps, Snapshot *local_snap, int64 *sp
 	for (i = 0; i < nt; i++)
 		if (!t[i].local)
 			kingres_shard_helper_send_begin(t[i].kc, rsql);
+	/* a point of the tests: the local snapshot is taken after this, the others were taken at the sends */
+	kingres_shard_fault_point("av_acquire_gap");
 	for (i = 0; i < nt; i++)
 		if (t[i].local)
 		{
@@ -510,6 +512,30 @@ av_acquire(AvTarget *t, int nt, AvReport **reps, Snapshot *local_snap, int64 *sp
 		if (!t[i].local)
 			reps[i] = av_remote_report(&t[i], kingres_shard_helper_collect(t[i].kc));
 	*span_us = kingres_shard_mono_us() - t0;
+}
+
+/* is id an element of the text array "{a,b}" (the ids contain no comma, quote or brace) */
+static bool
+av_array_has(const char *arr, const char *id)
+{
+	size_t		n = strlen(id);
+	const char *p = arr;
+
+	while (*p != '\0')
+	{
+		const char *start;
+
+		while (*p == '{' || *p == ',' || *p == '"')
+			p++;
+		start = p;
+		while (*p != '\0' && *p != ',' && *p != '}' && *p != '"')
+			p++;
+		if ((size_t) (p - start) == n && strncmp(start, id, n) == 0)
+			return true;
+		while (*p == '}' || *p == '"')
+			p++;
+	}
+	return false;
 }
 
 /* the unresolved lookups of step 3: one more question to the group, in the snapshot it holds; found ids make violations (id, pending_at) */
@@ -588,7 +614,7 @@ av_lookups(AvTarget *t, int nt, Snapshot local_snap, List *unresolved, List **vi
 		{
 			AvUnresolved *u = (AvUnresolved *) lfirst(lc);
 
-			if (u->group == t[i].group && strstr(found, u->id) != NULL)
+			if (u->group == t[i].group && av_array_has(found, u->id))
 			{
 				AvViolation *v = palloc(sizeof(AvViolation));
 
@@ -636,6 +662,10 @@ av_protocol(AvInfo *info, bool enforce, Snapshot *local_snap)
 	while ((g = bms_next_member(info->groups, g)) >= 0)
 		av_target_for(cat, g, &t[i++]);
 
+	/* the coordinator must bound its own writers too: in enforce the window is enforced whatever the setting says, but a node that says count is not what the cluster expects (C1) */
+	if (enforce && kingres_shard_dtx_window_action != KS_AV_ACTION_ROLLBACK)
+		av_fail(ERRCODE_KINGRES_AV_EVIDENCE_MISSING, KS_AVC_ERR_EVIDENCE, "kingres_shard.dtx_window_action of this node is not rollback", NULL);
+
 	for (;;)
 	{
 		int64		span;
@@ -664,6 +694,25 @@ av_protocol(AvInfo *info, bool enforce, Snapshot *local_snap)
 		av_acquire(t, nt, reps, local_snap, &span);
 
 		/* the evidence (step 2) */
+		/*
+		 * The settings of the coordinator itself: it is a node of the cluster too, and the reports only speak for the groups of the statement (M4).  The report of
+		 * each group carries the hash the cluster expects; this node's own must be that one.
+		 */
+		for (i = 0; i < nt; i++)
+		{
+			char		mine[33];
+
+			kingres_shard_av_settings_hash(true, mine);
+			if (reps[i]->expected_hash[0] != '\0' && strcmp(mine, reps[i]->expected_hash) != 0)
+			{
+				av_release_round(local_snap);
+				if (!enforce)
+					return false;
+				av_fail(ERRCODE_KINGRES_AV_EVIDENCE_MISSING, KS_AVC_ERR_EVIDENCE,
+						"the settings of this node (the coordinator of the statement) are not the ones the cluster expects",
+						psprintf("This node's settings hash is %s and the expected one is %s.", mine, reps[i]->expected_hash));
+			}
+		}
 		for (i = 0; i < nt; i++)
 		{
 			if (boots[i] != 0 && boots[i] != reps[i]->boot_id)
@@ -692,6 +741,7 @@ av_protocol(AvInfo *info, bool enforce, Snapshot *local_snap)
 				av_sleep_ms(100);
 				stmt_start += 100 * 1000;	/* the wait for a young node has a budget of its own (design 4.3 step 2, N6) */
 				av_stmt.waited_us += 100 * 1000;
+				rounds--;				/* a wait for a young node is not a round (M1) */
 				continue;
 			}
 			av_fail(ERRCODE_KINGRES_AV_EVIDENCE_MISSING, KS_AVC_ERR_EVIDENCE,
@@ -990,6 +1040,8 @@ av_subxact_callback(SubXactEvent event, SubTransactionId mySubid, SubTransaction
 	{
 		av_stmt.active = false;
 		av_stmt.qd = NULL;
+		/* the helper transactions of a statement that failed in a subtransaction end here too (L5): nothing may throw, the call never does */
+		kingres_shard_helper_end_all();
 	}
 }
 

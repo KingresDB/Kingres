@@ -323,7 +323,7 @@ parse_gid(const char *gid, ParsedGid *out)
  * that became visible in between (review finding S2-01).
  */
 static bool
-decision_logged(const char *gid)
+decision_logged(const char *gid, int64 *age_ms)
 {
 	Oid			argtypes[1] = {TEXTOID};
 	Datum		values[1];
@@ -331,11 +331,20 @@ decision_logged(const char *gid)
 
 	values[0] = CStringGetTextDatum(gid);
 	PushActiveSnapshot(GetLatestSnapshot());
-	if (SPI_execute_with_args("SELECT 1 FROM " KINGRES_SHARD_SCHEMA ".dtx_log WHERE gid OPERATOR(pg_catalog.=) $1",
+	if (SPI_execute_with_args("SELECT (pg_catalog.date_part('epoch', pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) prepared_at) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8 FROM " KINGRES_SHARD_SCHEMA ".dtx_log WHERE gid OPERATOR(pg_catalog.=) $1",
 							  1, argtypes, values, NULL, true, 1) != SPI_OK_SELECT)
 		elog(ERROR, "could not read kingres.dtx_log");
 	PopActiveSnapshot();
 	found = (SPI_processed > 0);
+	*age_ms = 0;
+	if (found)
+	{
+		bool		isnull;
+		Datum		d = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull);
+
+		if (!isnull)
+			*age_ms = DatumGetInt64(d);
+	}
 	return found;
 }
 
@@ -358,6 +367,8 @@ decision_logged(const char *gid)
 static bool
 origin_decision(const char *gid, uint64 fxid, int pid, bool earlier_timeline, bool *commit)
 {
+	int64		age_ms = 0;
+
 	/*
 	 * (a)  A transaction of an earlier timeline is over by definition: the
 	 * backend that ran it was on the primary that lost the group (or on this
@@ -368,7 +379,14 @@ origin_decision(const char *gid, uint64 fxid, int pid, bool earlier_timeline, bo
 	if (!earlier_timeline && xid_possibly_running(fxid, pid))
 		return false;
 	/* (b), strictly after (a) */
-	*commit = decision_logged(gid);
+	*commit = decision_logged(gid, &age_ms);
+	/*
+	 * Atomic visibility (design 4.1, H1): while a database records, a decision that is younger than av_slop is not carried out by recovery.  The origin
+	 * itself waits that long after its commit before it sends COMMIT PREPARED when its prepare-to-commit time went over dtx_window, so that a round of a
+	 * reader that straddles the commit is longer than the slop and is refused; recovery must not undo that wait.
+	 */
+	if (*commit && kingres_shard_av_recording() && age_ms < kingres_shard_av_slop)
+		return false;
 	return true;
 }
 

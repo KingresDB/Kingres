@@ -3177,6 +3177,9 @@ log_decision(void)
  *
  * The first phase of the commit; see the file header.
  */
+/* the time of the first PREPARE of the distributed transaction that is committing, when it is recorded; 0 otherwise (atomic visibility, H1) */
+static int64 av_tx_started = 0;
+
 static void
 precommit(bool parallel)
 {
@@ -3266,6 +3269,22 @@ precommit(bool parallel)
 	 * the bound on the number of participants come before anything is prepared: a transaction is never half recorded.
 	 */
 	av_record = kingres_shard_av_recording();
+	av_tx_started = 0;
+	/*
+	 * A node that this call is adding to the cluster has no extension yet, no catalog row and so no member row: a transaction that has such a participant is not
+	 * recorded at all (L3), instead of listing a participant that writes no evidence.
+	 */
+	if (av_record)
+	{
+		hash_seq_init(&scan, conn_hash);
+		while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+			if (kc->xact_depth > 0 && kc->wrote && kc->new_node)
+			{
+				av_record = false;
+				hash_seq_term(&scan);
+				break;
+			}
+	}
 	if (av_record)
 	{
 		const KsCatalog *cat = kingres_shard_catalog();
@@ -3335,6 +3354,8 @@ precommit(bool parallel)
 
 	kingres_shard_fault_point("before_prepare");
 	av_started = kingres_shard_mono_us();
+	if (av_record)
+		av_tx_started = av_started;
 	hash_seq_init(&scan, conn_hash);
 	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
 	{
@@ -3478,6 +3499,8 @@ postcommit(void)
 	{
 		int			nleft = 0;
 
+		av_tx_started = 0;
+
 		hash_seq_init(&scan, conn_hash);
 		while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
 		{
@@ -3490,6 +3513,16 @@ postcommit(void)
 				 errdetail("The transaction is committed on this node, but the standby has not acknowledged the decision (the wait was cancelled or the backend is terminating), so the %d prepared transaction(s) on the other nodes stay prepared.", nleft),
 				 errhint("Recovery commits them once the decision is on the standby, or rolls them back if a standby that does not have it is promoted; the outcome is decided by recovery, not by this session.")));
 		return;
+	}
+
+	/*
+	 * H1: the local commit is done.  When the time since the first PREPARE went over dtx_window the participants' rows are older than the readers' bound, and the
+	 * origin waits av_slop before it lets the participants commit, so that a round of a reader that straddles this commit is longer than the slop and is refused.
+	 */
+	if (av_tx_started != 0)
+	{
+		kingres_shard_av_after_decision(av_tx_started);
+		av_tx_started = 0;
 	}
 
 	hash_seq_init(&scan, conn_hash);

@@ -22,7 +22,7 @@
 #define AV_MAX_PARTS 16
 
 /* the columns of kingres.av_report(), in order */
-#define AV_REPORT_NCOLS 18
+#define AV_REPORT_NCOLS 19
 
 /* a member row visible under the snapshot of the group, young enough to be in the window: the dtx_id, its participants (group ids) and its age */
 typedef struct AvCand
@@ -55,6 +55,7 @@ typedef struct AvReport
 	bool		recording;
 	char		settings_hash[48];
 	char		expected_hash[48];
+	char		window_action[16];	/* the dtx_window_action of the node: a covered statement needs rollback everywhere (C1) */
 	int			ncands;
 	AvCand	   *cands;
 	int			npend;

@@ -58,6 +58,7 @@ extern int	kingres_shard_dtx_window_action;
 extern int	kingres_shard_dtx_member_retention; /* ms */
 extern int	kingres_shard_dtx_member_max_rows;
 extern int	kingres_shard_av_max_parts;
+extern int	kingres_shard_av_max_report_rows;
 extern bool kingres_shard_av_strict;
 extern bool kingres_shard_av_avoid_repartition;
 
@@ -91,6 +92,7 @@ typedef enum KsAvCounter
 	KS_AVC_ERR_NOT_COVERED,
 	KS_AVC_SHADOW_VIOLATIONS,
 	KS_AVC_WINDOW_OVERRUN,
+	KS_AVC_COMMIT_OVERRUN,		/* origin: more than dtx_window from the first PREPARE to its commit (dtx_commit_overrun_total) */
 	KS_AVC_NCOUNTERS
 } KsAvCounter;
 
@@ -125,6 +127,9 @@ extern void kingres_shard_av_record_local(const char *dtx_id, const int *groups,
 
 /* The origin measured the prepare phase of a transaction: counts an overrun and, with the action rollback, refuses the transaction. */
 extern void kingres_shard_av_window_check(int64 started_us, int64 ended_us);
+
+/* After the local commit of a recorded transaction, before COMMIT PREPARED: waits av_slop when the time since the first PREPARE went over dtx_window (H1). */
+extern void kingres_shard_av_after_decision(int64 started_us);
 
 /* The participant list as the component of a gid, "p1.2.3" (groups in ascending order), and as an array literal "{1,2,3}". */
 extern char *kingres_shard_av_parts_component(const int *groups, int ngroups);
