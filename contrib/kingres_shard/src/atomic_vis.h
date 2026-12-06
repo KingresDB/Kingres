@@ -59,6 +59,7 @@ extern int	kingres_shard_dtx_member_retention; /* ms */
 extern int	kingres_shard_dtx_member_max_rows;
 extern int	kingres_shard_av_max_parts;
 extern int	kingres_shard_av_max_report_rows;
+extern int	kingres_shard_av_sightings;
 extern bool kingres_shard_av_strict;
 extern bool kingres_shard_av_avoid_repartition;
 

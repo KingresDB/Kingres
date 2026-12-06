@@ -33,6 +33,7 @@
 
 #include "access/heapam.h"
 #include "access/table.h"
+#include "access/twophase.h"
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "catalog/indexing.h"
@@ -96,6 +97,7 @@ int			kingres_shard_dtx_member_retention = 60000;
 int			kingres_shard_dtx_member_max_rows = 5000000;
 int			kingres_shard_av_max_parts = 16;
 int			kingres_shard_av_max_report_rows = 100000;
+int			kingres_shard_av_sightings = 0;
 bool		kingres_shard_av_strict = false;
 bool		kingres_shard_av_avoid_repartition = true;
 
@@ -276,6 +278,13 @@ kingres_shard_av_init(void)
 							100000, 10, 10000000,
 							PGC_SIGHUP, 0,
 							NULL, NULL, NULL);
+	DefineCustomIntVariable("kingres_shard.av_sightings",
+							"The slots of the table in which recovery remembers when it first saw a decision of a distributed transaction.",
+							"0: at least 256 and four for each prepared transaction the node allows.  A smaller table makes recovery slower when many decided transactions wait, never wrong.",
+							&kingres_shard_av_sightings,
+							0, 0, 10000000,
+							PGC_POSTMASTER, 0,
+							NULL, NULL, NULL);
 	DefineCustomIntVariable("kingres_shard.av_max_parts",
 							"The most participant groups of a recorded distributed transaction (they are written into the 200 character gid).",
 							NULL,
@@ -382,8 +391,6 @@ kingres_av_set_kill(PG_FUNCTION_ARGS)
 /* ------------------------------------------------------------------------
  * Shared memory: the counters, the mark of the last member row and the clock state
  * ---------------------------------------------------------------------- */
-#define AV_SIGHTINGS 256
-
 typedef struct AvShared
 {
 	pg_atomic_uint64 counters[KS_AVC_NCOUNTERS];
@@ -396,12 +403,28 @@ typedef struct AvShared
 	int64		div_prev;		/* CLOCK_BOOTTIME - CLOCK_MONOTONIC at the last tick */
 	bool		have_div;
 	bool		seen_recovery;
-	/* the first time (kingres_shard_mono_us) that recovery saw the decision of a gid as committed; a small table, the oldest entry is replaced (M-A) */
-	uint64		sight_hash[AV_SIGHTINGS];
-	int64		sight_time[AV_SIGHTINGS];
 } AvShared;
 
 static AvShared *av_shared = NULL;
+
+/*
+ * The first time (kingres_shard_mono_us) that recovery saw the decision of a gid as committed (M-A).  The table has one slot for each gid that can be waiting: at least
+ * 256 and four for each prepared transaction that this node allows (max_prepared_transactions), or kingres_shard.av_sightings when that is set.  Guarded by av_shared->mutex.
+ */
+typedef struct AvSight
+{
+	uint64		hash;
+	int64		time;			/* 0: the slot is free */
+} AvSight;
+
+static AvSight *av_sights = NULL;
+static int	av_nsights = 0;
+
+static int
+av_sights_wanted(void)
+{
+	return kingres_shard_av_sightings > 0 ? kingres_shard_av_sightings : Max(256, 4 * max_prepared_xacts);
+}
 
 
 /* the divergence of the two clocks that makes a node report clock_anomaly (design 4.1 "Clock") */
@@ -412,7 +435,7 @@ av_shmem_request(void)
 {
 	if (av_prev_shmem_request_hook)
 		av_prev_shmem_request_hook();
-	RequestAddinShmemSpace(MAXALIGN(sizeof(AvShared)));
+	RequestAddinShmemSpace(add_size(MAXALIGN(sizeof(AvShared)), MAXALIGN(mul_size(sizeof(AvSight), av_sights_wanted()))));
 }
 
 static void
@@ -423,6 +446,10 @@ av_shmem_startup(void)
 
 	if (av_prev_shmem_startup_hook)
 		av_prev_shmem_startup_hook();
+	av_nsights = av_sights_wanted();
+	av_sights = ShmemInitStruct("kingres_shard atomic visibility sightings", mul_size(sizeof(AvSight), av_nsights), &found);
+	if (!found)
+		memset(av_sights, 0, mul_size(sizeof(AvSight), av_nsights));
 	av_shared = ShmemInitStruct("kingres_shard atomic visibility", sizeof(AvShared), &found);
 	/* the instance starts here, again after a crash: a new boot id, and everything that was measured before is gone */
 	av_new_boot();
@@ -799,6 +826,20 @@ kingres_shard_av_window_check(int64 started_us, int64 ended_us)
  * forward_auth.c): the origin passes it in the batch of the PREPARE.  A session that does not have the key (a user whose statement runs in a session that another
  * node opened, which can set every user setting) cannot write the row of a transaction it did not start.  The participants in the array must be the ones the name says.
  */
+/* the tags are compared in constant time: the answer does not say how many characters were right */
+static bool
+av_ct_equal(const char *a, const char *b)
+{
+	size_t		la = strlen(a);
+	size_t		lb = strlen(b);
+	size_t		i;
+	unsigned char diff = (la != lb);
+
+	for (i = 0; i < KS_GID_TAG_CHARS; i++)
+		diff |= (unsigned char) ((i < la ? a[i] : 0) ^ (i < lb ? b[i] : 0));
+	return diff == 0;
+}
+
 static void
 av_record_check_tag(const char *dtx_id, const char *tag, ArrayType *arr)
 {
@@ -811,11 +852,16 @@ av_record_check_tag(const char *dtx_id, const char *tag, ArrayType *arr)
 	int			ng;
 	bool		ok;
 
-	if (!(kingres_shard_gid_tag(dtx_id, want) && strcmp(want, tag) == 0) &&
-		!(kingres_shard_gid_tag_previous(dtx_id, want) && strcmp(want, tag) == 0))
-		ereport(ERROR,
-				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-				 errmsg("the member row is not of a distributed transaction of this cluster")));
+	{
+		char		prev[KS_GID_TAG_CHARS + 1];
+		bool		ok_cur = kingres_shard_gid_tag(dtx_id, want) && av_ct_equal(want, tag);
+		bool		ok_prev = kingres_shard_gid_tag_previous(dtx_id, prev) && av_ct_equal(prev, tag);
+
+		if (!(ok_cur | ok_prev))
+			ereport(ERROR,
+					(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+					 errmsg("the member row is not of a distributed transaction of this cluster")));
+	}
 	/* the name is kingres_h<og>_<tli>_<pid>_<xid>_p<g1>.<g2>...: the array holds those groups, in that order */
 	copy = pstrdup(dtx_id);
 	p = copy;
@@ -994,29 +1040,48 @@ kingres_shard_av_decision_age_ms(const char *gid)
 {
 	uint64		h = DatumGetUInt64(hash_any_extended((const unsigned char *) gid, strlen(gid), 0x8f1bbcdc));
 	int64		now = kingres_shard_mono_us();
+	int64		keep_us = (int64) 2 * kingres_shard_av_slop * 1000;
 	int64		age = 0;
 	int			i;
-	int			oldest = 0;
+	int			free_slot = -1;
+	int			old_slot = -1;
 	bool		found = false;
 
-	if (av_shared == NULL)
+	if (av_shared == NULL || av_sights == NULL)
 		return 1 << 30;
 	SpinLockAcquire(&av_shared->mutex);
-	for (i = 0; i < AV_SIGHTINGS; i++)
+	for (i = 0; i < av_nsights; i++)
 	{
-		if (av_shared->sight_time[i] != 0 && av_shared->sight_hash[i] == h)
+		if (av_sights[i].time == 0)
 		{
-			age = (now - av_shared->sight_time[i]) / 1000;
+			if (free_slot < 0)
+				free_slot = i;
+			continue;
+		}
+		if (av_sights[i].hash == h)
+		{
+			age = (now - av_sights[i].time) / 1000;
 			found = true;
 			break;
 		}
-		if (av_shared->sight_time[i] < av_shared->sight_time[oldest])
-			oldest = i;
+		/* a slot may be taken over only when its entry is older than 2 * av_slop: it has been through its wait and its gid is committed (or gone) by now */
+		if (now - av_sights[i].time > keep_us && (old_slot < 0 || av_sights[i].time < av_sights[old_slot].time))
+			old_slot = i;
 	}
 	if (!found)
 	{
-		av_shared->sight_hash[oldest] = h;
-		av_shared->sight_time[oldest] = now;
+		/*
+		 * An entry that is younger than 2 * av_slop is never evicted: a table that is full of waiting gids must not forget the ones that are about to be
+		 * released (a pass that evicted them would start their wait again for ever).  When no slot can be had the new gid is not recorded and waits: it is
+		 * recorded by a later pass, when the ones ahead of it have been released and have aged.
+		 */
+		int			slot = (free_slot >= 0) ? free_slot : old_slot;
+
+		if (slot >= 0)
+		{
+			av_sights[slot].hash = h;
+			av_sights[slot].time = now;
+		}
 	}
 	SpinLockRelease(&av_shared->mutex);
 	return age;
