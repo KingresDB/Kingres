@@ -35,6 +35,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
@@ -214,7 +215,13 @@ type Ops struct {
 	revokeOverride func(ctx context.Context, db, lang string) error
 	// SecretStore is the sealed store of this server (the stored LDAP bind password, phase 16; nil: this server holds none). Alerts raises and clears alerts for the
 	// jobs and the tasks of the leader (nil: none). The rest are the leader lock of the generation numbers and the seams of the tests.
-	SecretStore           *secretstore.Store
+	SecretStore *secretstore.Store
+	// Creds is the leader's side of the shared credential store of 0.4.0 (internal/credsvc; nil: the store is not run on this server) and CredRekey asks one server to move
+	// its secrets to a new root key (this server or another one over the internal API).
+	Creds *credsvc.Service
+	// CredOwners is the registry that the owners of the secrets (phases 22, 24 and 16) register their providers in.
+	CredOwners            *credsvc.OwnerRegistry
+	CredRekey             func(ctx context.Context, server string) error
 	Alerts                partsched.Alerts
 	secretMu              sync.Mutex
 	ldap                  ldapTLS

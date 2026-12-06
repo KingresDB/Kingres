@@ -69,6 +69,7 @@ describe('contract 0.4.0', () => {
       '0.41.0', // Warm-up (phase 20)
       '0.41.1', // (never published: folded into 0.42.0)
       '0.42.0', // release 0.3.1: network rules in the setup request, corrected texts
+      '0.43.0', // the shared credential store
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
     // listFailoverReports, getFailoverReport, resetAutoFailoverCounter): 104. 0.11.0 added the 28 operations of the ledger of
@@ -110,6 +111,7 @@ describe('contract 0.4.0', () => {
       '0.41.0': 257,
       '0.41.1': 257,
       '0.42.0': 257,
+      '0.43.0': 262,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

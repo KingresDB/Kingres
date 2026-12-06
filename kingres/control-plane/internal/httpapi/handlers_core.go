@@ -59,6 +59,9 @@ func (s *Server) handlers() map[string]handlerFunc {
 	for k, v := range s.ldapSecretHandlers() {
 		m[k] = v
 	}
+	for k, v := range s.credStoreHandlers() {
+		m[k] = v
+	}
 	for k, v := range s.upgradeHandlers() {
 		m[k] = v
 	}

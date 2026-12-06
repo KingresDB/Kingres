@@ -1049,6 +1049,27 @@ export const endpoints = {
         body: serverId ? { serverId } : {},
       }),
     ),
+  // --- the shared credential store (0.43.0). Metadata only: no operation returns or accepts a secret.
+  listSecrets: () => j(api.GET('/secrets')),
+  getSecret: (secretId: string) =>
+    j(api.GET('/secrets/{secretId}', { params: { path: { secretId } } })),
+  discardStagedSecret: (secretId: string, generation?: number) =>
+    j(
+      api.DELETE('/secrets/{secretId}/staged', {
+        params: { path: { secretId }, query: generation ? { generation } : {} },
+      }),
+    ),
+  confirmSecretRotated: (secretId: string, serverId?: string) =>
+    j(
+      api.POST('/secrets/{secretId}/rotation-confirmation', {
+        params: { path: { secretId } },
+        body: serverId ? { serverId } : {},
+      }),
+    ),
+  rekeyServerStore: async (serverId: string): Promise<Task> =>
+    (await j(
+      api.POST('/servers/{serverId}/secret-store/rekey', { params: { path: { serverId } } }),
+    )) as Task,
   listDatabaseExtensions: (databaseName: string) =>
     j(api.GET('/databases/{databaseName}/extensions', { params: { path: { databaseName } } })),
   getDatabaseExtensionCatalogue: (databaseName: string) =>

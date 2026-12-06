@@ -22,6 +22,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extgate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
@@ -49,6 +50,8 @@ type Manager struct {
 	Ops *ops.Ops
 	// Warmup answers the internal calls of Warm-up (phase 20); nil answers 501 not_available.
 	Warmup WarmupServer
+	// Cred is the store of this server for the shared credential store of 0.4.0 (internal calls /secrets/*); nil answers 501 not_available.
+	Cred *credsvc.Local
 	// Wal answers the internal calls of the WAL root (phase 20); nil answers 501 not_available.
 	Wal     WalServer
 	Peers   *peers.Directory

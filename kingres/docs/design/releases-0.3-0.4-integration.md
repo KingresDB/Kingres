@@ -150,6 +150,14 @@ The only key written by more than one phase is none; `restoreEpoch` is written b
 
 **Other shared files** (each phase adds, none edits another's lines): `internal/internalapi/internalapi.go` and `internal-api.md` (a block of calls at the end; the internal protocol version stays 1 unless phase 19's rule on a bump applies), `internal/ops/fanout.go` (`ApplyLocal`), `internal/ops/ext_preload.go` (`ActiveFor`, `preloadHazardKinds`), the list `giveWayKinds` of phase 20, the router and the navigation of `kingres/web`, `ServerDetailPage.vue` (a card component each), the registry of `internal/cli` commands (a file each, one line in the registry), `kingres/packaging` (3.7), the work log and the wiki.
 
+### 2.4 Numbers taken in the 0.4.0 integration branch
+
+The numbers below were taken in merge order when the reviewed 0.4.0 branches were merged into the integration branch, above those of release 0.3.1 (contract 0.42.0, ADRs 0062, 0064, 0065, 0072, 0073, no migration). They replace the placeholders of the branches and of the tables above; a branch that is merged later takes the next free number after the last row here.
+
+| Branch | Contract revision | Migration | Exclusion codes | Other numbers |
+|---|---|---|---|---|
+| `040-credstore` | 0.45.0 (placeholder) -> **0.43.0** (+5 operations, 262) | `0097_credstore` (placeholder) -> **0050_credstore** | none | ADR 0067 kept; `internalapi` calls `/secrets/*` |
+
 ## 3. Shared mechanisms and who builds them first
 
 ### 3.1 Summary

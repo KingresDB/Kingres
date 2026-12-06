@@ -38,8 +38,8 @@ func TestRoutingMatchesContract(t *testing.T) {
 	for _, op := range doc.Operations {
 		want[op.Method+" /api/v1"+op.Path] = op.ID
 	}
-	if len(want) != 257 {
-		t.Errorf("contract has %d operations, this test was written for 257", len(want))
+	if len(want) != 262 {
+		t.Errorf("contract has %d operations, this test was written for 262", len(want))
 	}
 	got := map[string]string{}
 	for _, r := range e.srv.Routes() {
@@ -326,6 +326,9 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	}
 	for id := range e.srv.ldapSecretHandlers() {
 		mutating[id] = true // need the servers and the system database; the answers are validated against the contract in ldapsecret_http_test.go, the flows in the unit tests of package ops
+	}
+	for id := range e.srv.credStoreHandlers() {
+		mutating[id] = true // need the leader's system database and the servers; validated in credstore_http_test.go and by the cluster tests of package clustertest
 	}
 	for id := range e.srv.serverGroupHandlers() {
 		mutating[id] = true // need the system database; validated in cmd/kingresd/servergroups_e2e_test.go

@@ -134,6 +134,19 @@ func addSecretAlertJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx con
 		return nil
 	}
 	o.Alerts = sysAlerts{sys: sys}
+	// The shared credential store: the leader brings the servers level and raises the alerts every minute (and at its start), and checks the database roles that can
+	// read the files every hour.
+	o.SetCredAlerts(sysAlerts{sys: sys})
+	if err := sched.Add(scheduler.Job{Name: "credential-store-reconcile", Every: time.Minute, Jitter: 0.1, Run: func(ctx context.Context, term scheduler.Term) error {
+		return o.CredReconcile(ctx, int64(term))
+	}}); err != nil {
+		return err
+	}
+	if err := sched.Add(scheduler.Job{Name: "credential-store-roles", Every: time.Hour, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CredCheckRoles(ctx)
+	}}); err != nil {
+		return err
+	}
 	if err := sched.Add(scheduler.Job{Name: "ldap-secret-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
 		return o.CheckSecretAlerts(ctx, sysAlerts{sys: sys})
 	}}); err != nil {

@@ -138,7 +138,11 @@ type Config struct {
 	// means <DataDir>/ledger/keys. LedgerKeyPassphraseFile names the file with the passphrase that seals the key
 	// files; empty keeps them in clear text, like ca.key. The passphrase is read from the file, never from the
 	// environment or the command line.
-	LedgerKeysDir           string
+	LedgerKeysDir string
+	// SecretsKeyFile names the file that holds the root key of the secrets store of this server (the setting secrets.keyFile of the design, the key secrets-key-file of
+	// the config file): a systemd credential, a Kubernetes Secret, a file on a volume of its own. Empty: the default file <data-dir>/secrets/store.key, made by the
+	// server. A named file is never made by the server; if it is missing every secret is unreadable on this server. Config file only.
+	SecretsKeyFile          string
 	LedgerKeyPassphraseFile string
 	// LedgerPublicationListen is the address of the HTTP listener that serves the publication of the ledger (design 4.5; empty: no listener).
 	// With LedgerPublicationTLSCert and LedgerPublicationTLSKey it serves TLS; without them plain HTTP, and the console warns.
@@ -271,6 +275,8 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.LedgerKeysDir })},
 	{key: "ledger-key-passphrase-file", env: "KINGRES_LEDGER_KEY_PASSPHRASE_FILE", usage: "file (mode 0600) with the passphrase that seals the signing key files of the ledger; without it the key files are in clear text",
 		apply: str(func(c *Config) *string { return &c.LedgerKeyPassphraseFile })},
+	{key: "secrets-key-file", env: "KINGRES_SECRETS_KEY_FILE", fileOnly: true, usage: "config file only: file that holds the root key of the secrets store of this server (the setting secrets.keyFile; a systemd credential, a mounted Secret, a file on another volume; mode 0600 owned by the service user, or a root file of mode 0640 in its group). Default: <data-dir>/secrets/store.key, made by the server. A named file is never made",
+		apply: str(func(c *Config) *string { return &c.SecretsKeyFile })},
 	{key: "ledger-publication-listen", env: "KINGRES_LEDGER_PUBLICATION_LISTEN", usage: "address (host:port) of the listener that serves the published ledger (tiles, checkpoints; public, no authentication); empty: no listener",
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationListen })},
 	{key: "ledger-publication-tls-cert", env: "KINGRES_LEDGER_PUBLICATION_TLS_CERT", usage: "TLS certificate file of the publication listener (with ledger-publication-tls-key)",
@@ -524,6 +530,9 @@ func applyFile(cfg *Config, path string) error {
 // Validate checks cross-field constraints and fills derived defaults.
 func (c *Config) Validate() error {
 	var errs []error
+	if c.SecretsKeyFile != "" && !filepath.IsAbs(c.SecretsKeyFile) && !strings.HasPrefix(c.SecretsKeyFile, "/") {
+		errs = append(errs, fmt.Errorf("secrets-key-file %q must be an absolute path", c.SecretsKeyFile))
+	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("listen %q is not host:port: %w", c.Listen, err))
 	}

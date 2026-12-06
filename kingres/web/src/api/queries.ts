@@ -153,6 +153,7 @@ export const keys = {
   extensionCatalog: ['extensions', 'catalog'] as const,
   serverPackages: ['servers', 'packages'] as const,
   ldapSecrets: ['ldapBindSecrets'] as const,
+  storedSecrets: ['storedSecrets'] as const,
   extensionPackages: ['extensions', 'packages'] as const,
   extensionCatalogue: (name: string) => ['extensions', 'catalogue', name] as const,
   featureSet: (name: string) => ['extensions', 'features', name] as const,

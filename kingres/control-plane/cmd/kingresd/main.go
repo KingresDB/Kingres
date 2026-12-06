@@ -32,6 +32,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
@@ -216,7 +217,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
 	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
 	instance.SetLdapSecretDir(filepath.Join(cfg.DataDir, "secrets")) // the library of the stored bind password reads the store from here (written to every instance file)
-	secrets, serr := secretstore.Open(filepath.Join(cfg.DataDir, "secrets"))
+	secrets, serr := secretstore.OpenWith(filepath.Join(cfg.DataDir, "secrets"), secretstore.Options{KeyFile: cfg.SecretsKeyFile})
 	if serr != nil {
 		log.Error("the store of the secrets could not be opened; stored bind passwords are not available on this server", "error", serr.Error())
 	} else if err := secrets.RemoveStaleTemps(); err != nil {
@@ -481,6 +482,37 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.Members = members
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout
 		deps.PeerUptime = members.PeerUptime
+	}
+	// The shared credential store (0.4.0, ADR 0067): the receiving side of this server for the internal calls, and the leader's service. The owners of the secrets
+	// (phases 22, 24 and 16) register their providers in opsSvc.CredOwners and open their kinds with secretstore.SetKindAvailable.
+	if opsSvc != nil && svc.Enabled() && secrets != nil {
+		owners := &credsvc.OwnerRegistry{}
+		var cpeers credsvc.Peers = credsvc.NoPeers{}
+		if members != nil {
+			cpeers = membership.CredPeers{M: members}
+		}
+		local, cerr := opsSvc.StartCredStore(secrets, cpeers, owners, []string{cfg.DataDir})
+		if cerr != nil {
+			log.Warn("the store of the secrets did not start cleanly", "error", cerr.Error())
+		}
+		if members != nil {
+			members.Cred = local
+		}
+		opsSvc.CredOwners = owners
+		// kingres_secret_state, kingres_secret_uses_total and kingres_secret_push_seconds (the labels are kinds and states, never an id or a value)
+		prevMetrics := deps.ExtraMetrics
+		deps.ExtraMetrics = func(w io.Writer) {
+			if prevMetrics != nil {
+				prevMetrics(w)
+			}
+			opsSvc.Creds.Metrics(w)
+		}
+		opsSvc.CredRekey = func(ctx context.Context, server string) error {
+			if server == serverHost || members == nil {
+				return secrets.Rekey()
+			}
+			return membership.CredPeers{M: members}.Rekey(ctx, server)
+		}
 	}
 	var cfgp *configParts
 	if opsSvc != nil && svc.Enabled() {
