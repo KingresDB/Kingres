@@ -201,3 +201,20 @@ func TestAcceptsGzipTokens(t *testing.T) {
 		}
 	}
 }
+
+// OPTIONS is a method the contract does not list: the router answers 405 with Allow, with or without a session, and never the document.
+func TestOptionsOnTheDocumentLeaksNothing(t *testing.T) {
+	e := newEnv(t)
+	e.initialize()
+	for _, p := range []string{yamlPath, jsonPath} {
+		for _, bearer := range []string{"", e.token(auth.RoleAdmin)} {
+			w := e.do(req{method: "OPTIONS", path: p, bearer: bearer})
+			if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "GET" {
+				t.Errorf("OPTIONS %s (bearer %v): %d Allow %q", p, bearer != "", w.Code, w.Header().Get("Allow"))
+			}
+			if bytes.Contains(w.Body.Bytes(), []byte("openapi: 3.1.0")) || bytes.HasPrefix(w.Body.Bytes(), []byte(`{"openapi"`)) {
+				t.Errorf("OPTIONS %s returned the document", p)
+			}
+		}
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -222,6 +223,11 @@ func writeNode(buf *bytes.Buffer, n *yaml.Node) error {
 	case yaml.AliasNode:
 		return writeNode(buf, n.Alias)
 	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if k := n.Content[i]; k.Tag == "!!merge" || (k.Kind == yaml.ScalarNode && k.Value == "<<" && k.Style == 0) {
+				return fmt.Errorf("line %d: the YAML merge key << is not supported (the contract does not use it)", k.Line)
+			}
+		}
 		buf.WriteByte('{')
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			if i > 0 {
@@ -272,6 +278,7 @@ func writeNode(buf *bytes.Buffer, n *yaml.Node) error {
 
 // IsGzip reports whether the Accept-Encoding header value accepts gzip (a "gzip" or "*" token whose quality is not 0).
 func IsGzip(acceptEncoding string) bool {
+	explicit, star := -1, false // explicit: -1 not named, 0 refused, 1 accepted
 	for _, part := range strings.Split(acceptEncoding, ",") {
 		fields := strings.Split(strings.TrimSpace(part), ";")
 		name := strings.ToLower(strings.TrimSpace(fields[0]))
@@ -285,13 +292,22 @@ func IsGzip(acceptEncoding string) bool {
 				q = strings.TrimSpace(f[2:])
 			}
 		}
-		if q == "0" || q == "0.0" || q == "0.00" || q == "0.000" {
-			if name == "gzip" {
-				return false
-			}
-			continue
+		ok := true
+		if v, err := strconv.ParseFloat(q, 64); err != nil || v <= 0 {
+			ok = false
 		}
-		return true
+		if name == "gzip" {
+			explicit = 0
+			if ok {
+				explicit = 1
+			}
+		} else if ok {
+			star = true
+		}
 	}
-	return false
+	// An explicit gzip entry decides, whatever order it has against "*".
+	if explicit >= 0 {
+		return explicit == 1
+	}
+	return star
 }

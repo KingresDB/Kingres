@@ -176,3 +176,21 @@ func TestETagsAreStrongAndStable(t *testing.T) {
 		t.Error("the two documents share an ETag")
 	}
 }
+
+func TestYAMLToJSONRefusesTheMergeKey(t *testing.T) {
+	_, err := YAMLToJSON([]byte("base: &b {a: 1}\nuse:\n  <<: *b\n  c: 2\n"))
+	if err == nil || !strings.Contains(err.Error(), "merge key") {
+		t.Fatalf("merge key: %v", err)
+	}
+	if _, err := YAMLToJSON([]byte("a: {\"<<\": 1}\n")); err != nil {
+		t.Errorf("a quoted key << is plain text: %v", err)
+	}
+}
+
+func TestIsGzipExplicitEntryWinsOverStar(t *testing.T) {
+	for in, want := range map[string]bool{"*, gzip;q=0": false, "gzip;q=0, *": false, "*;q=0, gzip": true, "gzip, *;q=0": true, "gzip;q=abc": false} {
+		if got := IsGzip(in); got != want {
+			t.Errorf("IsGzip(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
