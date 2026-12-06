@@ -274,7 +274,20 @@ type verifyParams struct {
 	Database string   `json:"database"`
 	Scope    string   `json:"scope"`
 	Checks   []string `json:"checks,omitempty"`
+	// DigestID is the recorded digest (kingres.ledger_digest) the chain is checked against, or nil for a run against none.
+	DigestID *int64 `json:"digestId,omitempty"`
 }
+
+// CodeDigestCheck is the code of a verification task that failed because the chain does not match the digest it was asked to be checked
+// against (or the digest could not be read). The run's record then says failed, with one inconsistency that names the digest.
+const CodeDigestCheck = "ledger_digest_check_failed"
+
+// digestFailure is the failure of the check against a recorded digest. It keeps its code through the other findings of the run.
+type digestFailure struct{ msg string }
+
+func (e *digestFailure) Error() string       { return e.msg }
+func (e *digestFailure) TaskCode() string    { return CodeDigestCheck }
+func (e *digestFailure) TaskRetryable() bool { return false }
 
 // PrepareVerification validates a verification request.
 func (o *Ops) PrepareVerification(ctx context.Context, db string, req api.LedgerVerifyRequest) (any, error) {
@@ -289,8 +302,8 @@ func (o *Ops) PrepareVerification(ctx context.Context, db string, req api.Ledger
 	default:
 		return nil, problem.Validation("The request is invalid.", field("/scope", "must be full or sinceLastVerified", "enum"))
 	}
-	if req.DigestID != nil {
-		return nil, problem.New(problem.UnsupportedOp, "Verifying against a recorded digest is not supported yet.")
+	if req.DigestID != nil && *req.DigestID < 1 {
+		return nil, problem.Validation("The request is invalid.", field("/digestId", "must be the id of a recorded digest (1 or more), or absent", "min"))
 	}
 	seen := map[string]bool{}
 	for _, ck := range req.Checks {
@@ -312,12 +325,26 @@ func (o *Ops) PrepareVerification(ctx context.Context, db string, req api.Ledger
 		if err := needRecords(ctx, tx); err != nil {
 			return err
 		}
-		return needCurrentLedger(ctx, tx)
+		if err := needCurrentLedger(ctx, tx); err != nil {
+			return err
+		}
+		if req.DigestID == nil {
+			return nil
+		}
+		// The digest must be a record of this database: the row is read now, so that an id that does not exist is refused before a task starts.
+		var found bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM kingres.ledger_digest WHERE digest_id = $1)", *req.DigestID).Scan(&found); err != nil {
+			return err
+		}
+		if !found {
+			return problem.Validation("The request is invalid.", field("/digestId", "no digest with this id is recorded for this database", "unknown_digest"))
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, wrap(err)
 	}
-	return verifyParams{Database: db, Scope: scope, Checks: req.Checks}, nil
+	return verifyParams{Database: db, Scope: scope, Checks: req.Checks, DigestID: req.DigestID}, nil
 }
 
 func (o *Ops) stepVerifyChain(ctx context.Context, env *task.Env) error {
@@ -365,6 +392,15 @@ func (o *Ops) stepVerifyChain(ctx context.Context, env *task.Env) error {
 	if err := needCurrentLedger(ctx, c); err != nil {
 		return err
 	}
+	// Against a recorded digest: ledger_verify_digest recomputes the chain up to the height of the digest and compares its block hash. A call that
+	// cannot be made fails the task here, before any record is written; a digest that does not match is told after the record is made, so that the
+	// run is on the list and says failed.
+	var digestErr error
+	if p.DigestID != nil {
+		if digestErr, err = checkAgainstDigest(ctx, c, *p.DigestID); err != nil {
+			return err
+		}
+	}
 	var id int64
 	if err := c.QueryRow(ctx, "SELECT kingres.ledger_verify_recorded($1, NULL)", from).Scan(&id); err != nil {
 		return err
@@ -378,9 +414,36 @@ func (o *Ops) stepVerifyChain(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	if state != "clean" {
-		return fmt.Errorf("the verification found %d problem(s); see kingres.ledger_verification %d", problems, id)
+		perr := fmt.Errorf("the verification found %d problem(s); see kingres.ledger_verification %d", problems, id)
+		if digestErr != nil {
+			return &digestFailure{msg: perr.Error() + "; " + digestErr.Error()}
+		}
+		return perr
 	}
-	return nil
+	return digestErr
+}
+
+// checkAgainstDigest checks the chain against the recorded digest id. The first result is the finding (the chain does not match the digest, or
+// the digest is no longer recorded); the second is an error that kept the check from running at all.
+func checkAgainstDigest(ctx context.Context, c execer, id int64) (finding error, err error) {
+	var (
+		doc    []byte
+		height int64
+	)
+	switch err := c.QueryRow(ctx, "SELECT digest, height FROM kingres.ledger_digest WHERE digest_id = $1", id).Scan(&doc, &height); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return &digestFailure{msg: fmt.Sprintf("digest %d is no longer recorded, so the chain was not checked against it", id)}, nil
+	case err != nil:
+		return nil, err
+	}
+	var ok bool
+	if err := c.QueryRow(ctx, "SELECT kingres.ledger_verify_digest($1::jsonb)", string(doc)).Scan(&ok); err != nil {
+		return nil, err
+	}
+	if !ok {
+		return &digestFailure{msg: fmt.Sprintf("the chain does not match digest %d (height %d): the block hash of that height differs, a block up to it does not verify, or the chain is shorter than the digest", id, height)}, nil
+	}
+	return nil, nil
 }
 
 // stepLedgerRetire is the first step of dropDatabase: the publication of the chains of the database ends with a final round, the
@@ -440,11 +503,14 @@ func (o *Ops) stepVerifyLedger(ctx context.Context, env *task.Env) error {
 	if len(anchorFindings) > 0 {
 		parts = append(parts, fmt.Sprintf("the check of the anchors found %d problem(s): %s", len(anchorFindings), strings.Join(anchorFindings, "; ")))
 	}
+	var df *digestFailure
 	switch {
 	case len(parts) == 0:
 		return nil
 	case chainErr != nil && len(parts) == 1:
 		return chainErr
+	case chainErr != nil && errors.As(chainErr, &df):
+		return &digestFailure{msg: chainErr.Error() + "; " + strings.Join(parts[1:], "; ")}
 	case chainErr != nil:
 		return fmt.Errorf("%w; %s", chainErr, strings.Join(parts[1:], "; "))
 	}

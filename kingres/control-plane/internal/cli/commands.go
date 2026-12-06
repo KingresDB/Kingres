@@ -173,7 +173,7 @@ var specs = []Spec{
 	{Name: "ledger checkpoints", Short: "the aggregate checkpoints of the ledger of a database", Op: "listLedgerAggregates", Args: []ArgSpec{dbArg}, Paged: true},
 	{Name: "ledger blocks", Short: "ledger blocks", Op: "listLedgerBlocks", Args: []ArgSpec{dbArg}, Paged: true, Flags: []FlagSpec{qs("shard-group", "shardGroupId", "only this shard group")}},
 	{Name: "ledger verify", Short: "start a verification of the ledger", Op: "startLedgerVerification", Async: true, Args: []ArgSpec{dbArg}, SendBody: true,
-		Flags: []FlagSpec{bf("scope", "scope", "string", "full or sinceLastVerified"), bf("digest-id", "digestId", "int", "check against this digest"),
+		Flags: []FlagSpec{bf("scope", "scope", "string", "full or sinceLastVerified"), bf("digest-id", "digestId", "int", "also check the chain against this recorded digest (an id from ledger digests); a digest kept outside the database is checked with kingres-verify"),
 			bf("checks", "checks", "list", "checks to run, comma separated: chain, publication, anchors (anchors verifies the anchors on the server and stores a report)")}},
 	{Name: "ledger check-reports", Short: "stored results of the ledger checks (anchors, publication audit)", Op: "listLedgerCheckReports", Args: []ArgSpec{dbArg}, Paged: true,
 		Cols:  []Col{{Head: "id", Path: "id"}, {Head: "kind", Path: "kind"}, {Head: "source", Path: "source"}, {Head: "result", Path: "result"}, {Head: "task", Path: "taskId"}, {Head: "finished", Path: "finishedAt"}, {Head: "summary", Path: "summary"}},
