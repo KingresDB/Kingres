@@ -1225,7 +1225,7 @@ Not a design decision but still open: a legal review of the name and of the trad
 | 59 | An explicit adopt-database operation, designed and reviewed, in 0.4.0 | preflight, the registry row and a record of the adoption, the ledger optional, never sharding; never holds up a failover; two exclusion rows; `database.adopt` |
 | 61 | Serve the contract from `kingresd` in 0.4.0 | `GET /api/v1/openapi.yaml` and `.json` of the running build, a generated gzip copy, tests that make it the file of the release; signed-in by default (**proposal**, Q61-1) |
 
-**Open questions for the owner** (all with a conservative default in the design): Q57-1, Q58-1, Q58-2, Q58-3, Q59-1, Q59-2, Q61-1. None of the four designs stores a credential, so none uses the credential store of [ADR 0067](adr/0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md).
+**The owner answered all seven questions on 2026-12-06, each as the design recommended:** Q57-1 keep the switch, deprecated; Q58-1 a default with rows outside the range is refused, allowed by a size setting (default 0); Q58-2 release 0.4.0 with the issue 55 leftovers in the same `kingres_timepart` version; Q58-3 only the blocked range and the ranges after it; Q59-1 a database with the ledger is accepted, with three checks; Q59-2 no way back in 0.4.0; Q61-1 signed in, any role. None of the four designs stores a credential, so none uses the credential store of [ADR 0067](adr/0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md).
 
 ## Conclusion
 

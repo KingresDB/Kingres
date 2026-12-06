@@ -71,7 +71,7 @@ Key `analytics.trustedOwners` in `kingres_cp.cluster_setting`, a JSON array of r
 The switch `analytics.allowNonSuperuserOwners` **stays and keeps its meaning**: on means every owner is trusted. It is **deprecated**: the contract description, the console and the guide say that it trusts every role, that the list is the narrower way, and that the switch is meant for the cluster that had it on before 0.4.0. Reasons for keeping instead of replacing it:
 
 - a cluster that turned it on in 0.2 or 0.3 would otherwise lose the conversions and the scheduled runs at the upgrade, which is a behaviour change a patch of the security model should not make silently (the standing rule that nothing fails by itself);
-- the removal is a decision of the owner (question Q57-1); this design keeps the conservative default, which is to keep.
+- the owner decided on 2026-12-06 (Q57-1) to keep it, deprecated; its removal is a later decision.
 
 **The two together:** the effective rule is "superuser or listed or switch". With the switch on, the list does not narrow anything; the console says so on the card of the list ("the global switch is on: every owner is trusted, the list has no effect") and the alert `trustedOwnersIgnored` is **not** added (no new alert for a state the administrator chose and sees on the page). The audit of a change of the list while the switch is on says `switchOn: true` in its details.
 
@@ -175,3 +175,11 @@ The CLI gets what it lacks: a command for the settings of the cluster that is mo
 | Phase 22 (backup and restore) and phase 23 (clone) | the cluster setting is a row of `cluster_setting` in the system database; a cluster restore brings the list of the restore point back with it (the list is not re-checked against the roles of the restored cluster; the alert `trustedOwnerMissing` finds a name whose role is gone). A clone of a database does not copy the list (it is cluster-wide) |
 | Phase 20 (warm-up) and phase 24 | none |
 | The integration plan | an entry in 2.3 (contract revision; alert kind `trustedOwnerMissing`; the setting key), no migration, no exclusion row (the setting changes no task), build order in 6.3 |
+
+## Owner decisions of 2026-12-06 (Q57-1)
+
+The owner answered the questions of this design on 2026-12-06, each as the design recommended. The ids are kept for traceability; where the text above says "default of this design", "proposal" or "question", the answer below is now the decision.
+
+| Id | Decision |
+|---|---|
+| Q57-1 | **Decided: the global switch `analytics.allowNonSuperuserOwners` is kept, deprecated.** It keeps its meaning (every owner trusted); the contract, the console and the guide mark it deprecated and point to the list; its removal is a later decision. |

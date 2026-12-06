@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0070: An explicit adopt-database operation registers a database that SQL made
 
-- Status: Accepted; the parts marked proposed are not decided (owner decision of 2026-12-06 on the operation; the ledger-present case and a way back are Q59-1 and Q59-2)
+- Status: Accepted (owner decision of 2026-12-06 on the operation, and the answers of the same day to Q59-1 and Q59-2, see the note at the end)
 - Date: 2026-12-06
 - Source: [../design/adopt-database-issue59.md](../design/adopt-database-issue59.md); GitHub issue 59; `control-plane/internal/ops/databases.go`, `ops/approx.go`; [ADR 0058](0058-release-0-4-0-carries-phases-22-23-24-and-17.md)
 
@@ -23,7 +23,7 @@ The control plane keeps the settings of a database (sharding, the ledger mode, d
 - Moving a database in place becomes possible without a dump and restore; the 0.3.1 path (make it with the control plane and restore) stays documented.
 - Phases 22, 23 and 24 must answer an unmanaged database with a sentence that points to adoption (an item in the integration plan's ledger of what each design relies on).
 - One migration (one table), one contract revision, two exclusion codes, one task kind, two internal calls; no change of an existing table.
-- There is no way back in 0.4.0 (question Q59-2).
+- There is no way back in 0.4.0 (decided 2026-12-06, Q59-2).
 - **[Needs verification]** (tests V59-1 to V59-5): where a plain `CREATE DATABASE` lands in a cluster of several groups and what each server lists; that no registration other than the row is needed by the ledger rounds; a failover during every step; that every operation that reads the row works on an adopted database; what the failover does with a database that exists on some groups only (V59-1b); a hostile database (V59-6). An adopted database that has the ledger can no longer be cloned (phase 23).
 
 ## Alternatives considered
@@ -32,3 +32,5 @@ The control plane keeps the settings of a database (sharding, the ledger mode, d
 - **Make every operation work without a row**: two meanings for every operation and a guessed ledger mode.
 - **Enable the ledger directly on an unmanaged database**: the control plane would not know the extension is there; the row is the precondition.
 - **`adopt: true` on `POST /databases`**: create and adopt differ in every step.
+
+Note, 2026-12-06: the owner answered Q59-1 (a database that already has the ledger is accepted, with the three checks) and Q59-2 (no way back in 0.4.0).

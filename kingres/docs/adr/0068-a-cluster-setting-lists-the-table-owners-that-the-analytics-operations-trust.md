@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0068: A cluster setting lists the table owners that the analytics operations trust
 
-- Status: Accepted; the parts marked proposed are not decided (owner decision of 2026-12-06 on the list, its default and its audit; the fate of the switch is the owner's question Q57-1)
+- Status: Accepted (owner decision of 2026-12-06 on the list, its default and its audit; the fate of the switch was decided on 2026-12-06, see the note at the end)
 - Date: 2026-12-06
 - Source: [../design/trusted-table-owners-issue57.md](../design/trusted-table-owners-issue57.md); GitHub issue 57; `control-plane/internal/ops/owners.go`; no section of architecture.md (the analytics operations are phase 12, [ADR 0044](0044-untrusted-languages-are-registry-entries-that-need-their-package-and-are-audited.md) is the nearest decision on running other people's code as the service role)
 
@@ -15,7 +15,7 @@ The conversion of a table to columnar storage and the runs of a time-partitionin
 1. KingresDB has a cluster setting, `analytics.trustedOwners`, a list of role names. It is **empty by default**, an empty list means nobody is trusted, and **every change is audited** with the old and the new list. It ships in release 0.4.0 (owner decision).
 2. An owner is trusted when it is a superuser, or is on the list **with the identity it had when it was listed** (an entry is bound to the role's OID on each group, so a role that is dropped and made again under the same name is not trusted), or the global switch is on. Trusting an owner is, for its tables, as good as giving it the rights of the service role, and the console and the guide say so. What trust allows is exactly what the switch allows today (the conversion of a table and of a partition, the policy that is enabled, its runs by hand and by the scheduler) and nothing else.
 3. The list is changed by `add` and `remove` members in `PATCH /settings/cluster`, by `kingres_admin` (the role that already decides the switch). Superusers, the four cluster roles and roles that cannot log in (unless confirmed) are refused as entries. The match is by exact name, never by group or pattern.
-4. The global switch **stays and is deprecated** (proposal, question Q57-1): it keeps its meaning, so no cluster loses a conversion or a scheduled run at the upgrade, and its removal is a later decision.
+4. The global switch **stays and is deprecated** (decided 2026-12-06, Q57-1): it keeps its meaning, so no cluster loses a conversion or a scheduled run at the upgrade, and its removal is a later decision.
 5. The audit of a change of the switch also gets its old and new value (a gap today). A role dropped through the control plane leaves the list first, as its own audited step; an entry whose identity is missing or changed trusts nothing and raises the critical alert `trustedOwnerMissing`.
 6. The check covers every owner that an action touches (the parent and the partitions), and is read at the start of each call, so a removal takes effect at the next action.
 7. The extension `kingres_timepart` does not change; the control plane remains the one place that decides.
@@ -34,3 +34,5 @@ The conversion of a table to columnar storage and the runs of a time-partitionin
 - **A per-database list**: narrower, but the owner decided one cluster setting; it can come later.
 - **Replace the switch at once**: changes a running cluster's behaviour at the upgrade; left to a later decision.
 - **A list of bare names**: a role dropped by SQL and made again by anyone with CREATEROLE would be trusted at once; the list therefore also records the OID of each group.
+
+Note, 2026-12-06: the owner answered Q57-1: the global switch is kept, deprecated. Nothing in this ADR is open any more except the [Needs verification] tests.

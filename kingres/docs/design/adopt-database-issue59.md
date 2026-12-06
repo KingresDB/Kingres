@@ -184,3 +184,12 @@ Each of these designs states, today, that it reads the row; none says what it an
 ## 15. Not done
 
 No sharding at adoption; no distribution of tables; no un-adopt; no import of a database that has `kingres_shard`; no step that moves or deletes data or creates a database; no creation of the analytics extensions.
+
+## Owner decisions of 2026-12-06 (Q59-1, Q59-2)
+
+The owner answered the questions of this design on 2026-12-06, each as the design recommended. The ids are kept for traceability; where the text above says "default of this design", "proposal" or "question", the answer below is now the decision.
+
+| Id | Decision |
+|---|---|
+| Q59-1 | **Decided: a database that already has `kingres_ledger` is accepted, with the three checks** (`ledger_stale`, `ledger_chain_shared`, `ledger_verify_failed`); the chain is kept and the mode must be `optIn`. |
+| Q59-2 | **Decided: no way back (no operation that releases a database from the control plane) in 0.4.0.** |

@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # An empty DEFAULT partition is accepted by the partition policy, and what the gaps of 0.3.1 left for the same extension version (issue 58, with the rest of issue 55)
 
-Status: design, written 2026-12-06 after the owner's decision of the same day (a DEFAULT partition that is empty at run time is accepted; a run is refused when the default holds rows of the new range; this needs a new `kingres_timepart` version with an upgrade script, built and tested on PostgreSQL 18 and 19 from one source). **The release was not set by the owner; this design proposes 0.4.0 and says so (question Q58-2).** Nothing of it is built. It is one of four designs that come from GitHub issues (see [ADR 0069](../adr/0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md)). the extension version and the contract revision are placeholders taken at the merge from [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md) (sections 2.3 and 6.3). What is marked **[Needs verification]** was not settled by reading the tree (PostgreSQL's own behaviour included) and names the test that settles it.
+Status: design, written 2026-12-06 after the owner's decision of the same day (a DEFAULT partition that is empty at run time is accepted; a run is refused when the default holds rows of the new range; this needs a new `kingres_timepart` version with an upgrade script, built and tested on PostgreSQL 18 and 19 from one source). **The release was set by the owner on 2026-12-06 (Q58-2): 0.4.0, with the issue 55 leftovers in the same version.** Nothing of it is built. It is one of four designs that come from GitHub issues (see [ADR 0069](../adr/0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md)). the extension version and the contract revision are placeholders taken at the merge from [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md) (sections 2.3 and 6.3). What is marked **[Needs verification]** was not settled by reading the tree (PostgreSQL's own behaviour included) and names the test that settles it.
 
 ## 1. What the issue asks, and what the owner decided
 
@@ -10,7 +10,7 @@ The report (issue 58, version 0.2.3): a range-partitioned table `rd` has an empt
 
 0.3.1 documents the rule and the workaround (detach or drop the default, use `createAhead`; [guide/limitations.md](../guide/limitations.md) on the branch `031-i57-62-docs`). The owner decided for 0.4.0-or-later: **accept a default partition that is empty at run time; refuse the run when the default holds rows of the new range.** The decision does not say what a default that holds rows **outside** the new range does (question Q58-1; the conservative default of this design refuses it) and does not set the release.
 
-The same extension version also takes the part of issue 55 that 0.3.1 left (section 9), as a proposal.
+The same extension version also takes the part of issue 55 that 0.3.1 left (section 9), (decided by the owner on 2026-12-06 as question Q58-2, see the last section).
 
 ## 2. Facts of the tree (checked 2026-12-06 at `97ae5d9407`; line numbers are those of `contrib/kingres_timepart/kingres_timepart--0.4.sql`, the install script generated from 0.3 and the 0.3--0.4 upgrade script)
 
@@ -124,7 +124,7 @@ In a run the text is the `detail` of the action (`failed`). The console and `kin
 - **Distributed tables.** The distributed path creates a partition on every node with `kingres.create_partition` of `kingres_shard` (F12), and the leaves are checked by that function, not by `ATTACH PARTITION` in this extension. Whether a default on a distributed table behaves the same on every node is not known and is not designed here: the refusal stays for them (message and hint updated to say so), and the question is left to a later change that tests it ([Needs verification, test T58-7]).
 - **A default that is added after the policy** (F5) is the case this design makes first class: the run's own checks replace the accident of PostgreSQL's error.
 
-## 9. What 0.3.1 left of issue 55, and the proposal to join it to the same version
+## 9. What 0.3.1 left of issue 55, joined to the same version (decided, Q58-2)
 
 0.3.1 closes the gap in the control plane only (F13). Three things need the extension and are proposed for the **same new version**, because they are in the same functions (`timepart_check`, `timepart_plan`, `timepart_begin_run`) and one upgrade script is cheaper and safer than two (**proposal**; question Q58-2 asks the owner):
 
@@ -175,3 +175,13 @@ A table with **both** a default and a hole is the worst case: the rows of the ho
 | Phase 20 (warm-up) | none; its resolver already keeps the default partition ([`warmup/local/resolve.go:311`](../../control-plane/internal/warmup/local/resolve.go)) |
 | Phase 22, 23 | a backup or a clone carries the extension's tables; the policy of a table with a default is restored as it was. No change |
 | Issue 55 (0.3.1) | the Go guard stays as the fallback and as the second implementation of the differential test |
+
+## Owner decisions of 2026-12-06 (Q58-1, Q58-2, Q58-3)
+
+The owner answered the questions of this design on 2026-12-06, each as the design recommended. The ids are kept for traceability; where the text above says "default of this design", "proposal" or "question", the answer below is now the decision.
+
+| Id | Decision |
+|---|---|
+| Q58-1 | **Decided: a default that holds rows but none in the new range is refused by default, and allowed by `kingres_timepart.default_scan_max_mb` (default 0).** |
+| Q58-2 | **Decided: the new `kingres_timepart` version ships in release 0.4.0, and the leftovers of issue 55 (`timepart_check`, the `partitionsAheadLow` alert, runs started from SQL) are in the same version.** The release is the owner's decision, not a proposal. |
+| Q58-3 | **Decided: a blocked range stops only the creation of that range and of the ranges after it;** retention and conversion go on; the run is `partial` (section 7). |

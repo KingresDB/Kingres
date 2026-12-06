@@ -38,9 +38,9 @@ The document describes itself: both operations are in it, with the responses tha
 
 **What the JSON is.** The same document, converted once from the embedded YAML (the YAML parser of the module, `go.yaml.in/yaml/v3`, `control-plane/go.mod:8`), with the keys in the order of the file. It is a convenience for tools that do not read YAML; the YAML is the document of record and the release page carries it. **[Needs verification, test T61-2]:** that the JSON, parsed, equals the YAML parsed, on the whole file (the YAML has no anchors or tags that JSON cannot carry; the mechanical check is a deep comparison, and `check-contract.mjs` is run against the JSON too).
 
-## 4. Authentication (a proposal for the owner, question Q61-1)
+## 4. Authentication (decided 2026-12-06, Q61-1: signed in, any role)
 
-**The default of this design: signed in, any role.** `security` is the same as every other operation (session cookie or bearer token), `x-required-role: kingres_readonly`, so the four cluster roles read it and a person without a login does not. Reasons: it reveals no more than the console already shows a signed-in person; it adds **no unauthenticated surface** to a server that is reachable on its port (the standing rule that nothing is opened without the owner's decision); a 1 MB answer to anyone is the one public endpoint that costs a megabyte, and the public rate limiter would have to carry it; and the revision in `info.version` is a fingerprint of the exact build that an attacker would otherwise read without signing in. The document itself is public on GitHub (the release page and the repository), so the secrecy of the shape is not the point; the point is not to add an open endpoint.
+**Decided (Q61-1, 2026-12-06): signed in, any role.** `security` is the same as every other operation (session cookie or bearer token), `x-required-role: kingres_readonly`, so the four cluster roles read it and a person without a login does not. Reasons: it reveals no more than the console already shows a signed-in person; it adds **no unauthenticated surface** to a server that is reachable on its port (the standing rule that nothing is opened without the owner's decision); a 1 MB answer to anyone is the one public endpoint that costs a megabyte, and the public rate limiter would have to carry it; and the revision in `info.version` is a fingerprint of the exact build that an attacker would otherwise read without signing in. The document itself is public on GitHub (the release page and the repository), so the secrecy of the shape is not the point; the point is not to add an open endpoint.
 
 The alternative (question Q61-1, option B) is **no authentication**, `security: []`, like the probes, with the public rate limit: easier for a tool in a pipeline that has no login and for a developer who wants to point a generator at a server. The cost is the fingerprint and the open endpoint. A middle option (C) is signed-in by default and public by a switch of `kingresd` (a setting that is off by default): not recommended, because it adds a setting for a decision the owner can make once.
 
@@ -111,3 +111,11 @@ This is the standing rule (every change of the REST API also changes `kingres-cl
 | The integration plan | an entry in 2.3 (contract revision, no migration, no exclusion row: the operation is a read), build order in 6.3; the contract generator is a file every phase's regeneration already runs |
 | Phases 22 to 25 and the other issue designs | each adds operations to the contract: the regeneration writes the embedded copy, and the test of section 5 makes a forgotten regeneration fail at the first test run |
 | 0.3.1 | the release page already carries the file (F10); this design adds the check of section 5, "The release" |
+
+## Owner decisions of 2026-12-06 (Q61-1)
+
+The owner answered the questions of this design on 2026-12-06, each as the design recommended. The ids are kept for traceability; where the text above says "default of this design", "proposal" or "question", the answer below is now the decision.
+
+| Id | Decision |
+|---|---|
+| Q61-1 | **Decided: the endpoint needs a sign-in, any role** (`kingres_readonly` and up); option B (public) and option C (a switch) are not built. |
