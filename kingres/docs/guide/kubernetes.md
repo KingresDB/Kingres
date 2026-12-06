@@ -55,7 +55,7 @@ The pods start empty. The formation Job then initialises server 0 and joins the 
 kubectl -n db port-forward svc/kdb-console 8091:8091     # https://localhost:8091, the certificate has the name localhost
 ```
 
-`kingres-cli` uses the same address with `KINGRES_URL=https://localhost:8091` and `KINGRES_CA_FILE` set to the CA. PostgreSQL clients use the Service `kdb-client`, port 5432. **Two gates must both admit them:** the NetworkPolicy (`networkPolicy.clientSelectors`, the pods that may reach the port) and the network access rules of the cluster (the default rules admit loopback only; from 0.3.1 `initial.networkRules` adds a TLS password rule for a network when the cluster is made). The certificate has the names of `kdb-client` from 0.3.1. See [kubernetes-howto.md](kubernetes-howto.md) section 5.3.
+`kingres-cli` uses the same address with `KINGRES_URL=https://localhost:8091` and `KINGRES_CA_FILE` set to the CA. PostgreSQL clients use the Service `kdb-client`, port 5432. **Two gates must both admit them:** the NetworkPolicy (`networkPolicy.clientSelectors`, the pods that may reach the port) and the network access rules of the cluster (the default rules admit loopback only; from 0.3.1 `initial.networkRules` adds a TLS password rule for a network when the cluster is made). The REST certificate has the names of `kdb-client` from 0.3.1, but PostgreSQL serves a certificate of the cluster's own CA with the pod names (`verify-full` against `kdb-client` does not work). See [kubernetes-howto.md](kubernetes-howto.md) section 5.3.
 
 ## Memory
 

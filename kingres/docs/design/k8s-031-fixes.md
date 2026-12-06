@@ -12,6 +12,8 @@ The four things were found by writing the how-to guide against the code of the t
 
 An existing cluster: the operator compares the names of the leaf with the wanted names (`sameNames`) and reissues the leaf at its next pass; cert-manager reissues when the `Certificate` object changes (`helm upgrade`). The servers read the new files at their next certificate reload. A certificate that the person made (`tls.mode: secret`, the chart's own Secret) is the person's: the guide lists the names to put in it.
 
+**Found on kind while the guide was run, and corrected here:** this fix does **not** reach PostgreSQL clients. After the formation each server serves on 5432 a certificate of the cluster's own CA (`pki/server.crt`, issued with the pod name, `localhost` and `127.0.0.1`), not the REST certificate; `sslmode=verify-full` against `<name>-client` still fails with "does not match host name", in 0.3.1 as in 0.3.0, and `verify-ca` (with `pki/ca.crt`, not `<name>-ca`) and `verify-full` against a pod name work. The Service does not serve port 8091, so the names in the REST certificate only matter to something that terminates or re-encrypts REST in front of it. Making the Service name part of the PostgreSQL certificate needs a setting in kingresd for extra names of the server certificate (the CSR names are checked by the cluster CA) and is **not done**; the names stay in the REST certificate because they are harmless and cheap. The decision is the owner's.
+
 ## 2. The first administrator's Secret is kept
 
 The operator made `<prefix>-admin-bootstrap` when it was absent and deleted it when the formation completed (design 13.3). A person who had not read it in that minute had no password. **Decision: the operator keeps it, and never deletes it.**
