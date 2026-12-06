@@ -35,7 +35,7 @@ func Ingress(kc *v1.KingresCluster) *networkingv1.Ingress {
 		ann["nginx.ingress.kubernetes.io/affinity"] = "cookie"
 		ann["nginx.ingress.kubernetes.io/session-cookie-secure"] = "true"
 		ann["nginx.ingress.kubernetes.io/session-cookie-samesite"] = "Strict"
-		ann["nginx.ingress.kubernetes.io/whitelist-source-range"] = strings.Join(ing.AllowedSourceRanges, ",")
+		ann["nginx.ingress.kubernetes.io/whitelist-source-range"] = strings.Join(v1.MaskedRangeList(ing.AllowedSourceRanges), ",")
 		if ing.VerifyBackend {
 			ann["nginx.ingress.kubernetes.io/proxy-ssl-verify"] = "on"
 			ann["nginx.ingress.kubernetes.io/proxy-ssl-secret"] = kc.Namespace + "/" + CABundleName(kc)
@@ -124,7 +124,7 @@ func Middleware(kc *v1.KingresCluster) *unstructured.Unstructured {
 		return nil
 	}
 	ranges := make([]any, 0, len(ing.AllowedSourceRanges))
-	for _, r := range ing.AllowedSourceRanges {
+	for _, r := range v1.MaskedRangeList(ing.AllowedSourceRanges) {
 		ranges = append(ranges, r)
 	}
 	l := map[string]any{}

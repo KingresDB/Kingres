@@ -420,3 +420,20 @@ func TestARefusedFieldIsNamedInTheError(t *testing.T) {
 		t.Fatalf("the error does not name the field: %q", ae.Error())
 	}
 }
+
+func TestServerTextIsCleanedAndCutByCharacter(t *testing.T) {
+	long := strings.Repeat("\u00e9", 400)
+	if got := clean(long, 300); len([]rune(got)) != 300 || !strings.HasPrefix(got, "\u00e9") {
+		t.Errorf("cut mid-character or wrong length: %d runes", len([]rune(got)))
+	}
+	if got := clean("a\nb\x1b[31mc\r\td", 50); strings.ContainsAny(got, "\n\r\t\x1b") {
+		t.Errorf("control characters stay: %q", got)
+	}
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {400, `{"code":"validation_failed","detail":"x\ny","errors":[{"field":"/a","message":"line1\nline2"}]}`, nil},
+	})
+	_, err := c.Login(context.Background(), "x", "u", "p")
+	if err == nil || strings.ContainsAny(err.Error(), "\n\r") {
+		t.Errorf("a line break reaches the log: %q", err)
+	}
+}

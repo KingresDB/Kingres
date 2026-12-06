@@ -152,7 +152,7 @@ seccompProfile:
 kingres.cidrHostBits: the argument is a network in CIDR form that has already passed the shape check. It prints the network that
 the person meant (the host bits cleared, for example 10.1.0.0/16 for 10.1.2.3/16) when the address has host bits set, and nothing
 when it has none. IPv4 and IPv6 are done by arithmetic on the octets and the groups (Helm has no network functions). An IPv6 address
-with an IPv4 tail (::ffff:1.2.3.4) is not judged. Every CIDR value of the chart goes through this one helper (validate.yaml).
+with an IPv4 tail (::ffff:1.2.3.4) is not judged (the value is passed on as written; kingresd still masks it). Every CIDR value of the chart goes through this one helper (validate.yaml).
 */ -}}
 {{- define "kingres.cidrHostBits" -}}
 {{- $parts := splitList "/" . -}}
@@ -217,4 +217,24 @@ with an IPv4 tail (::ffff:1.2.3.4) is not judged. Every CIDR value of the chart 
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{- /*
+kingres.cidrNet: the network to use for one range value. A CIDR with host bits set (10.42.7.9/16) gives the network (10.42.0.0/16);
+anything else (a network without host bits, a bare address) is returned as it is. kingresd masks KINGRES_TRUSTED_PROXIES and nginx
+masks its source ranges, so a value with host bits has always worked: the chart does not refuse it (the refusal is for
+initial.networkRules, which kingresd refuses) but renders the network and says so in NOTES.txt.
+*/ -}}
+{{- define "kingres.cidrNet" -}}
+{{- $v := toString . -}}
+{{- $fix := "" -}}
+{{- if regexMatch "^[0-9a-fA-F:.]+/[0-9]+$" $v -}}{{- $fix = include "kingres.cidrHostBits" $v -}}{{- end -}}
+{{- if $fix -}}{{- $fix -}}{{- else -}}{{- $v -}}{{- end -}}
+{{- end -}}
+
+{{- /* kingres.netsJoined: the networks of a list of range values, comma separated (see kingres.cidrNet). */ -}}
+{{- define "kingres.netsJoined" -}}
+{{- $o := list -}}
+{{- range . -}}{{- $o = append $o (include "kingres.cidrNet" .) -}}{{- end -}}
+{{- join "," $o -}}
 {{- end -}}

@@ -96,11 +96,7 @@ func TestIngressRules(t *testing.T) {
 		"not an address": func(c *KingresCluster) {
 			c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"controller.example.com/16"}
 		},
-		"a wide v6 proxy": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
-		"proxy host bits": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"10.42.7.9/16"} },
-		"source host bits": func(c *KingresCluster) {
-			c.Spec.Services.Console.Ingress.AllowedSourceRanges = []string{"192.0.2.7/24"}
-		},
+		"a wide v6 proxy":                     func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = []string{"fd00::/16"} },
 		"generic without the acknowledgement": func(c *KingresCluster) { c.Spec.Services.Console.Ingress.Preset = "generic" },
 		"no policy":                           func(c *KingresCluster) { c.Spec.NetworkPolicy.Enabled = false },
 		"17 proxies":                          func(c *KingresCluster) { c.Spec.Services.Console.Ingress.TrustedProxyRanges = make([]string, 17) },
@@ -226,5 +222,21 @@ func TestInitialNetworkRulesAccepted(t *testing.T) {
 	kc.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.244.0.0/16", Description: "pods"}, {Source: "fd00:10::/48"}, {Source: "10.0.0.0/8"}}
 	if p := kc.Validate(nil); len(p) != 0 {
 		t.Fatalf("refused: %v", p)
+	}
+}
+
+// A range of the Ingress with host bits set is not refused (kingresd and nginx mask it); the condition RangesMasked says so.
+func TestIngressRangesWithHostBitsAreAcceptedAndReported(t *testing.T) {
+	kc := valid()
+	kc.Spec.Services.Console.Ingress = IngressSpec{
+		Enabled: true, ClassName: "nginx", Preset: "nginx", Host: "h.example.com", TLSSecretName: "t",
+		AllowedSourceRanges: []string{"192.0.2.7/24", "198.51.100.7"}, TrustedProxyRanges: []string{"10.42.7.9/16"},
+	}
+	if p := kc.Validate(nil); len(p) != 0 {
+		t.Fatalf("refused: %v", p)
+	}
+	got := strings.Join(kc.MaskedRanges(), "; ")
+	if got != "allowedSourceRanges 192.0.2.7/24: 192.0.2.0/24; trustedProxyRanges 10.42.7.9/16: 10.42.0.0/16" {
+		t.Errorf("%q", got)
 	}
 }

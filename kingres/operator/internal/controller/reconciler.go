@@ -291,6 +291,12 @@ func (r *Reconciler) specConditions(kc *v1.KingresCluster) {
 		r.setCondition(kc, v1.ConditionAutoFailoverOff, metav1.ConditionTrue, "Default",
 			"automatic failover is off, as in the product (K-i); switch it on in the console")
 	}
+	if m := kc.MaskedRanges(); len(m) > 0 && s.Services.Console.Ingress.Enabled {
+		r.setCondition(kc, v1.ConditionRangesMasked, metav1.ConditionTrue, "HostBitsMasked",
+			"a range of the console Ingress has host bits set and its network was used ("+strings.Join(m, "; ")+"): write the network in the resource")
+	} else {
+		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionRangesMasked)
+	}
 	kc.Status.AutoFailover.Enabled = s.Initial.AutoFailover
 }
 

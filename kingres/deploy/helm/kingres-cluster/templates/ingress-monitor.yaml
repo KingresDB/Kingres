@@ -31,7 +31,7 @@ spec:
   ipAllowList:
     sourceRange:
       {{- range $ing.allowedSourceRanges }}
-      - {{ . | quote }}
+      - {{ include "kingres.cidrNet" . | quote }}
       {{- end }}
 ---
 {{- end }}
@@ -51,7 +51,7 @@ metadata:
     nginx.ingress.kubernetes.io/affinity: "cookie"
     nginx.ingress.kubernetes.io/session-cookie-secure: "true"
     nginx.ingress.kubernetes.io/session-cookie-samesite: "Strict"
-    nginx.ingress.kubernetes.io/whitelist-source-range: {{ join "," $ing.allowedSourceRanges | quote }}
+    nginx.ingress.kubernetes.io/whitelist-source-range: {{ include "kingres.netsJoined" $ing.allowedSourceRanges | quote }}
     {{- if $ing.verifyBackend }}
     nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"
     nginx.ingress.kubernetes.io/proxy-ssl-secret: {{ printf "%s/%s" .Release.Namespace $ing.verifyBackendCaSecret | quote }}

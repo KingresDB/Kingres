@@ -431,6 +431,9 @@ const (
 	ConditionPdbOverride      = "PdbOverrideNeeded"
 	ConditionCertExpiring     = "CertificateExpiring"
 	ConditionAutoFailoverOff  = "AutoFailoverOff"
+	// ConditionRangesMasked (reason HostBitsMasked) says that a range of the console Ingress has host bits set and the operator used its
+	// network instead; write the network in the resource.
+	ConditionRangesMasked = "RangesMasked"
 	// ConditionUpgradeUnsupported says that the operator does not upgrade a
 	// cluster: phase 19's image variant is not there (R-P21-4, design 15.3).
 	ConditionUpgradeUnsupported = "UpgradeUnsupported"
