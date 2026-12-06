@@ -80,8 +80,10 @@ type DatabaseInspection struct {
 	SearchPathObjects []string `json:"searchPathObjects,omitempty"`
 	// EventTriggers are the event triggers (login ones included) that no extension owns (at most 20).
 	EventTriggers []InspectedEventTrigger `json:"eventTriggers,omitempty"`
-	LedgerPresent bool                    `json:"ledgerPresent"`
-	LedgerVersion string                  `json:"ledgerVersion,omitempty"`
+	// EventTriggersMore: there are more than 20; the preflight refuses (a list that is cut is not a list that was looked at).
+	EventTriggersMore bool   `json:"eventTriggersMore,omitempty"`
+	LedgerPresent     bool   `json:"ledgerPresent"`
+	LedgerVersion     string `json:"ledgerVersion,omitempty"`
 	// LedgerLibrary is the newest version of the extension that this server has installed.
 	LedgerLibrary string `json:"ledgerLibrary,omitempty"`
 	// LedgerChainID is the identity of the chain, in hex.
@@ -93,12 +95,14 @@ type DatabaseInspection struct {
 	ChainSharedWith []string `json:"chainSharedWith,omitempty"`
 }
 
-// InspectedEventTrigger is an event trigger of the database that no extension owns. FunctionOwnerSuper says whether the function that it runs is owned by a
-// superuser (a function that another role owns can be replaced by that role, and it runs as the superuser that causes the event).
+// InspectedEventTrigger is an event trigger of the database that no extension owns. Safe says whether it can be left in a database that the control plane will
+// manage: its function is owned by a superuser, has no search_path setting of its own, and lives in pg_catalog or in the schema of an extension, which a superuser owns
+// and in which no role that is not a superuser may create objects. Anything else (a function in public, in a schema that somebody else owns or can write to, or one that
+// another role could replace) would run as the superuser that causes the event, with code that a tenant controls.
 type InspectedEventTrigger struct {
-	Name               string `json:"name"`
-	Event              string `json:"event"`
-	FunctionOwnerSuper bool   `json:"functionOwnerSuper"`
+	Name  string `json:"name"`
+	Event string `json:"event"`
+	Safe  bool   `json:"safe"`
 }
 
 // DatabaseInspector reads another server for an adoption (the internal call POST /database/inspect of the leader). A server that cannot be reached gives an error
@@ -145,14 +149,50 @@ UNION ALL
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::pg_catalog.regclass AND d.objid = t.oid AND d.deptype = 'e')
   ORDER BY 1 LIMIT 20)`
 
-// eventTriggersSQL lists the event triggers that no extension owns, with whether the function that each runs is owned by a superuser.
+// eventTriggersSQL lists the event triggers that no extension owns, with whether each is safe (InspectedEventTrigger). It reads one more row than the limit, so that
+// more than eventTriggerLimit triggers can be told from exactly that many.
+const eventTriggerLimit = 20
+
 const eventTriggersSQL = `
-SELECT e.evtname::pg_catalog.text, e.evtevent::pg_catalog.text, coalesce(r.rolsuper, false)
+SELECT e.evtname::pg_catalog.text, e.evtevent::pg_catalog.text,
+       (coalesce(r.rolsuper, false)
+        AND (n.nspname = 'pg_catalog' OR EXISTS (SELECT 1 FROM pg_catalog.pg_extension x WHERE x.extnamespace = n.oid)
+             OR EXISTS (SELECT 1 FROM pg_catalog.pg_depend dn WHERE dn.classid = 'pg_catalog.pg_namespace'::pg_catalog.regclass AND dn.objid = n.oid AND dn.deptype = 'e'))
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(coalesce(p.proconfig, '{}'::pg_catalog.text[])) c WHERE c LIKE 'search\_path=%')
+        AND coalesce(sr.rolsuper, false)
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
+                         WHERE a.privilege_type = 'CREATE'
+                           AND (a.grantee = 0 OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles g WHERE g.oid = a.grantee AND g.rolsuper))))
   FROM pg_catalog.pg_event_trigger e
   LEFT JOIN pg_catalog.pg_proc p ON p.oid = e.evtfoid
+  LEFT JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
   LEFT JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+  LEFT JOIN pg_catalog.pg_roles sr ON sr.oid = n.nspowner
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_event_trigger'::pg_catalog.regclass AND d.objid = e.oid AND d.deptype = 'e')
- ORDER BY 1 LIMIT 20`
+ ORDER BY 1 LIMIT 21`
+
+// readEventTriggers reads the event triggers that no extension owns; more is true when there are more than eventTriggerLimit (only the first eventTriggerLimit are returned).
+func readEventTriggers(ctx context.Context, q interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}) (list []InspectedEventTrigger, more bool, err error) {
+	rows, err := q.Query(ctx, eventTriggersSQL)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e InspectedEventTrigger
+		if err := rows.Scan(&e.Name, &e.Event, &e.Safe); err != nil {
+			return nil, false, err
+		}
+		if len(list) == eventTriggerLimit {
+			more = true
+			continue
+		}
+		list = append(list, e)
+	}
+	return list, more, rows.Err()
+}
 
 // ForeignConnector opens a service connection to a database that the service role does not trust, with event triggers switched off in the startup
 // parameters (cluster.Service.ForeignConn). Every connection that an adoption opens to the database that is looked at, and to every other database for the
@@ -344,20 +384,8 @@ func (o *Ops) inspectInside(ctx context.Context, db string, out *DatabaseInspect
 		if err := spRows.Err(); err != nil {
 			return err
 		}
-		etRows, err := tx.Query(ctx, eventTriggersSQL)
+		out.EventTriggers, out.EventTriggersMore, err = readEventTriggers(ctx, tx)
 		if err != nil {
-			return err
-		}
-		for etRows.Next() {
-			var e InspectedEventTrigger
-			if err := etRows.Scan(&e.Name, &e.Event, &e.FunctionOwnerSuper); err != nil {
-				etRows.Close()
-				return err
-			}
-			out.EventTriggers = append(out.EventTriggers, e)
-		}
-		etRows.Close()
-		if err := etRows.Err(); err != nil {
 			return err
 		}
 		out.LedgerVersion, out.LedgerPresent = have[extguard.Ledger]

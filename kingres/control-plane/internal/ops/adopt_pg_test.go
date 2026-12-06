@@ -621,7 +621,10 @@ func (e *adoptEnv) eventTriggerDatabase(t *testing.T, name string) *pgx.Conn {
 	c := e.sqlMade(t, name)
 	for _, s := range []string{
 		`CREATE TABLE public.calls (app text)`,
-		`CREATE FUNCTION public.log_event() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.calls VALUES (current_setting('application_name')); END $$`,
+		// the schema of an extension (made by it, owned by the superuser, closed to other roles): the one place where a function of an event trigger may stay
+		`CREATE SCHEMA evsafe`,
+		`CREATE EXTENSION pg_trgm SCHEMA evsafe`,
+		`CREATE FUNCTION evsafe.log_event() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.calls VALUES (current_setting('application_name')); END $$`,
 	} {
 		if _, err := c.Exec(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -638,8 +641,8 @@ func TestIntegrationAdoptionRunsNoEventTriggerOfTheDatabase(t *testing.T) {
 	ctx := context.Background()
 	c := e.eventTriggerDatabase(t, "kexp")
 	for _, s := range []string{
-		`CREATE EVENT TRIGGER ddl_log ON ddl_command_start EXECUTE FUNCTION public.log_event()`,
-		`CREATE EVENT TRIGGER login_log ON login EXECUTE FUNCTION public.log_event()`,
+		`CREATE EVENT TRIGGER ddl_log ON ddl_command_start EXECUTE FUNCTION evsafe.log_event()`,
+		`CREATE EVENT TRIGGER login_log ON login EXECUTE FUNCTION evsafe.log_event()`,
 	} {
 		if _, err := c.Exec(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -671,7 +674,7 @@ func TestIntegrationAdoptionRunsNoEventTriggerOfTheDatabase(t *testing.T) {
 	if !errors.As(err, &p) || p.Code != problem.ValidationFailed {
 		t.Fatalf("without the acknowledgement: %v", err)
 	}
-	tk := e.run(t, "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", Ledger: &api.AdoptLedger{Mode: "optIn"}, Acknowledge: []string{checkEventTriggerThere, checkSearchPathObjects}})
+	tk := e.run(t, "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", Ledger: &api.AdoptLedger{Mode: "optIn"}, Acknowledge: []string{checkEventTriggerThere, checkExtensionUnlisted}})
 	if tk.State != task.Done {
 		t.Fatalf("task %s: %+v", tk.State, tk.Error)
 	}
@@ -690,14 +693,14 @@ func TestIntegrationAdoptionRefusesAnEventTriggerOfAFunctionThatAnotherRoleOwns(
 	ctx := context.Background()
 	c := e.eventTriggerDatabase(t, "kexp")
 	for _, s := range []string{
-		`ALTER FUNCTION public.log_event() OWNER TO app`,
-		`CREATE EVENT TRIGGER ddl_log ON ddl_command_end EXECUTE FUNCTION public.log_event()`,
+		`ALTER FUNCTION evsafe.log_event() OWNER TO app`,
+		`CREATE EVENT TRIGGER ddl_log ON ddl_command_end EXECUTE FUNCTION evsafe.log_event()`,
 	} {
 		if _, err := c.Exec(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
 		}
 	}
-	_, _, err := e.o.PrepareAdoptDatabase(ctx, "adm", "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", Acknowledge: []string{checkSearchPathObjects, checkEventTriggerThere}})
+	_, _, err := e.o.PrepareAdoptDatabase(ctx, "adm", "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", Acknowledge: []string{checkExtensionUnlisted, checkEventTriggerThere}})
 	refusedWith(t, err, checkEventTriggerUnsafe)
 	var n int
 	if err := c.QueryRow(ctx, `SELECT count(*) FROM public.calls WHERE app = 'adopt-foreign'`).Scan(&n); err != nil || n != 0 {
@@ -860,5 +863,95 @@ func TestIntegrationAdoptionFailsAtTheNextStepWhenAnInstanceChanged(t *testing.T
 	}
 	if n := e.count(t, `SELECT count(*) FROM kingres_cp.database_setting`); n != 0 {
 		t.Errorf("registered: %d", n)
+	}
+}
+
+// An event trigger may stay only when its function is a superuser's, has no search_path of its own, and lives in pg_catalog or in the schema of an extension that is closed to
+// other roles; a function in public, a schema that other roles may write to, a search_path setting, and more than 20 triggers are all refusals.
+func TestIntegrationAdoptionJudgesEventTriggersByWhereTheirFunctionIs(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	c := e.eventTriggerDatabase(t, "kexp")
+	exec := func(s string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	state := func(what string, wantUnsafe bool) {
+		t.Helper()
+		pf, err := e.o.GetDatabaseAdoption(ctx, "kexp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := has(codes(pf, api.AdoptionRefuse), checkEventTriggerUnsafe); got != wantUnsafe {
+			t.Fatalf("%s: event_trigger_unsafe %v, want %v: %+v", what, got, wantUnsafe, pf.Checks)
+		}
+		if !wantUnsafe && !has(codes(pf, api.AdoptionWarn), checkEventTriggerThere) {
+			t.Fatalf("%s: no warning to acknowledge: %+v", what, pf.Checks)
+		}
+	}
+	exec(`CREATE EVENT TRIGGER base_log ON ddl_command_start EXECUTE FUNCTION evsafe.log_event()`)
+	state("a function of an extension's schema, owned by a superuser", false)
+
+	exec(`ALTER FUNCTION evsafe.log_event() SET search_path = pg_catalog`)
+	state("a function with a search_path of its own", true)
+	exec(`ALTER FUNCTION evsafe.log_event() RESET search_path`)
+	state("the search_path is gone", false)
+
+	exec(`GRANT CREATE ON SCHEMA evsafe TO PUBLIC`)
+	state("a schema that every role may write to", true)
+	exec(`REVOKE CREATE ON SCHEMA evsafe FROM PUBLIC`)
+	state("the schema is closed again", false)
+
+	exec(`CREATE FUNCTION public.pub_event() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN NULL; END $$`)
+	exec(`CREATE EVENT TRIGGER pub_t ON ddl_command_end EXECUTE FUNCTION public.pub_event()`)
+	state("a function in public, owned by a superuser", true)
+	exec(`DROP EVENT TRIGGER pub_t`)
+	state("the trigger in public is gone", false)
+
+	for i := 0; i < 21; i++ {
+		exec(fmt.Sprintf(`CREATE EVENT TRIGGER more_%d ON sql_drop EXECUTE FUNCTION evsafe.log_event()`, i))
+	}
+	state("more than 20 event triggers", true)
+}
+
+// L4 of the re-review: a warning that was not there when the request was made and is not acknowledged fails the first step; M3: a missing fingerprint fails closed.
+func TestIntegrationAdoptionCheckFailsOnANewWarningAndOnAMissingFingerprint(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	c := e.sqlMade(t, "kexp")
+	in, _, err := e.o.PrepareAdoptDatabase(ctx, "adm", "kexp", api.AdoptDatabaseRequest{Confirm: "kexp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := in.(adoptParams)
+	check := func(p adoptParams) error {
+		raw, _ := json.Marshal(p)
+		return e.o.stepAdoptCheck(ctx, &task.Env{Task: task.Task{ID: 3, Input: raw}})
+	}
+	if err := check(p); err != nil {
+		t.Fatalf("nothing changed: %v", err)
+	}
+	// a missing fingerprint of this server fails closed, whatever else is true
+	noFp := p
+	noFp.Fingerprints = map[string]string{}
+	if err := check(noFp); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+		t.Fatalf("no fingerprint: %v", err)
+	}
+	if err := e.o.adoptGuard(ctx, noFp, ""); err == nil {
+		t.Error("the guard passed without a recorded fingerprint")
+	}
+	// a function that no extension owns appears in public after the request: a warning nobody acknowledged
+	if _, err := c.Exec(ctx, `CREATE FUNCTION public.helper(a text) RETURNS text LANGUAGE sql AS $$ SELECT a $$`); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(p); err == nil || !strings.Contains(err.Error(), "acknowledged") {
+		t.Fatalf("a new warning: %v", err)
+	}
+	// acknowledged in the request: the check goes on
+	p.Acknowledge = []string{checkSearchPathObjects}
+	if err := check(p); err != nil {
+		t.Fatalf("an acknowledged warning: %v", err)
 	}
 }

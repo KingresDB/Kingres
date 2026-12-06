@@ -8,6 +8,15 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 040-i59-adopt-db), third part: the re-review (3 medium, 2 low)
+
+- **M1.** "A function owned by a superuser" is not a boundary. An event trigger that no extension owns may stay only when its function is owned by a superuser, has no `search_path` of its own, and is in pg_catalog or in the schema of an extension, which a superuser owns and no other role may write to; anything else is `event_trigger_unsafe` (a function in public, in a schema that another role can write to, with a search_path setting). More than 20 such triggers are a refusal (the query reads 21, so a cut list is never taken for a whole one). The acknowledgement text says that login triggers fire on later normal service connections.
+- **M3.** The guard fails closed: a server that has the database and has no recorded fingerprint (or answers with none) fails the step at once, as a change does.
+- **L4.** The first step also fails when a warning appears that the request did not acknowledge. **L5** is the cap above.
+- **M2, owed.** A real test of `cluster.Service.ForeignConn` (its sessions are named `kingresd-adopt`): `clustertest/adopt_foreign_test.go` adopts a database with a login trigger and a DDL trigger through the REST API and checks that no trigger ran for `kingresd-adopt`. It is written and compiles, not run (no heavy slot). Add it to the list with V59-1, V59-1b, V59-3, V59-4 and V59-5.
+
+---
+
 ## 2026-12-06 (branch 040-i59-adopt-db), second part: the independent review (1 high, 2 medium, 3 low)
 
 - **HIGH, event triggers.** An event trigger of the adopted database runs as the superuser that causes the event: a login trigger on the preflight's own connection (PostgreSQL 17 and later), a DDL trigger on the `CREATE EXTENSION kingres_ledger` of the install. Every connection of an adoption to a database that is not trusted yet (the inspection, the comparison of the chains with the other databases, the install) now comes from `cluster.Service.ForeignConn`, which adds `event_triggers = off` to the startup parameters (a `SET` after the connect would come after the login triggers). `pg_event_trigger` rows that no extension owns are read: one whose function a role that is not a superuser owns is a refusal (`event_trigger_unsafe`), any other a warning to acknowledge (`event_trigger_present`). A service that cannot open such a connection refuses (it never falls back to the ordinary one). Tests with a login trigger and a DDL trigger, a plain session as the control that proves the triggers fire, and the unsafe case.

@@ -435,12 +435,20 @@ func (o *Ops) stepAdoptCheck(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	f.Busy, f.MixedTarget = "", ""
-	for s, want := range p.Fingerprints {
-		if got, ok := f.Insp[s]; ok && got.Fingerprint != want {
+	// every server that has the database must have a recorded fingerprint, and it must still be the one that answers
+	for _, s := range append([]string{o.ServerHost}, p.Servers...) {
+		want, got := p.Fingerprints[s], f.Insp[s]
+		if want == "" || got.Fingerprint == "" {
+			return &adoptChangedError{server: s, msg: "no fingerprint of the instance of server " + s + ": start the adoption again"}
+		}
+		if got.Fingerprint != want {
 			return &adoptChangedError{server: s}
 		}
 	}
 	pf := evaluateAdoption(f, &p.Request)
+	if un := unacknowledged(pf, p.Acknowledge); len(un) > 0 {
+		return fmt.Errorf("the database changed since the request: a warning that was not acknowledged appeared: %s", strings.Join(un, ", "))
+	}
 	if rs := refusals(pf); len(rs) > 0 {
 		codes := make([]string, len(rs))
 		for i, c := range rs {

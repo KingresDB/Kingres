@@ -239,24 +239,31 @@ func evaluateAdoption(f adoptFacts, req *api.AdoptDatabaseRequest) api.DatabaseA
 	// event triggers that no extension owns run as the superuser that causes the event
 	{
 		var unsafe, there []string
+		var more []string
 		var first InspectedEventTrigger
 		for _, s := range f.Order {
+			if f.Insp[s].EventTriggersMore {
+				more = append(more, s)
+			}
 			for _, e := range f.Insp[s].EventTriggers {
 				if first.Name == "" {
 					first = e
 				}
-				if !e.FunctionOwnerSuper {
+				if !e.Safe {
 					unsafe = append(unsafe, s)
 				} else {
 					there = append(there, s)
 				}
 			}
 		}
+		if len(more) > 0 {
+			add(checkEventTriggerUnsafe, api.AdoptionRefuse, "The database has more than 20 event triggers that no extension owns; a list that is cut is not looked at. Drop the ones that are not needed first.", more...)
+		}
 		if len(unsafe) > 0 {
-			add(checkEventTriggerUnsafe, api.AdoptionRefuse, "An event trigger ("+first.Name+" on "+first.Event+") runs a function that a role that is not a superuser owns and can replace; it would run as a superuser. Drop the trigger or give the function to a superuser first.", unsafe...)
+			add(checkEventTriggerUnsafe, api.AdoptionRefuse, "An event trigger ("+first.Name+" on "+first.Event+") is not one that can stay: it runs as the superuser that causes the event, and its function is not owned by a superuser, or is in a schema that is not an extension's and closed to other roles, or sets its own search_path. Drop the trigger or move the function first.", unsafe...)
 		}
 		if len(there) > 0 {
-			add(checkEventTriggerThere, api.AdoptionWarn, "The database has event triggers that no extension owns ("+first.Name+" on "+first.Event+"); their functions are owned by a superuser. The control plane looks at the database and installs the ledger with event triggers switched off, but every later operation that runs DDL there runs them as a superuser: acknowledge that you trust them.", there...)
+			add(checkEventTriggerThere, api.AdoptionWarn, "The database has event triggers that no extension owns ("+first.Name+" on "+first.Event+"); their functions are owned by a superuser. The control plane looks at the database and installs the ledger with event triggers switched off, but after the adoption its normal service connections do not: every later operation that runs DDL there fires them as a superuser, and a login trigger fires on every later normal service connection. Acknowledge that you trust them.", there...)
 		}
 	}
 	wantLedger := req != nil && req.Ledger != nil && req.Ledger.Mode == "optIn"

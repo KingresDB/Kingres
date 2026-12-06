@@ -23,9 +23,16 @@ var adoptServerWait = 3 * time.Minute
 
 // adoptChangedError says that the instance that a server answers with is not the one that the request saw: a failover, or another move of a primary of a group that
 // holds the database, happened while the task ran. The task fails at once (it is not retried) and is started again.
-type adoptChangedError struct{ server string }
+type adoptChangedError struct {
+	server string
+	// msg replaces the text when the cause is not a move (a fingerprint that was never recorded)
+	msg string
+}
 
 func (e *adoptChangedError) Error() string {
+	if e.msg != "" {
+		return e.msg
+	}
 	return "the primary of the database changed on server " + e.server + " since the request (a failover or a move of a primary): start the adoption again"
 }
 
@@ -36,9 +43,10 @@ func (o *Ops) adoptGuard(ctx context.Context, p adoptParams, server string) erro
 	if key == "" {
 		key = o.ServerHost
 	}
-	want, ok := p.Fingerprints[key]
-	if !ok || want == "" {
-		return nil
+	want := p.Fingerprints[key]
+	if want == "" {
+		// a server that has the database must have a recorded fingerprint: without it nothing could tell that a primary moved (fail closed)
+		return &adoptChangedError{server: key, msg: "no fingerprint of the instance of server " + key + " was recorded with the request; start the adoption again"}
 	}
 	var got string
 	if server == "" {
@@ -152,21 +160,19 @@ func adoptTrustAgain(ctx context.Context, c adoptQuerier) error {
 			}
 		}
 	}
-	et, err := c.Query(ctx, eventTriggersSQL)
+	list, more, err := readEventTriggers(ctx, c)
 	if err != nil {
 		return err
 	}
-	defer et.Close()
-	for et.Next() {
-		var e InspectedEventTrigger
-		if err := et.Scan(&e.Name, &e.Event, &e.FunctionOwnerSuper); err != nil {
-			return err
-		}
-		if !e.FunctionOwnerSuper {
-			return fmt.Errorf("the database changed since the request: the event trigger %s runs a function that a role that is not a superuser owns", e.Name)
+	if more {
+		return errors.New("the database changed since the request: it has more than 20 event triggers that no extension owns")
+	}
+	for _, e := range list {
+		if !e.Safe {
+			return fmt.Errorf("the database changed since the request: the event trigger %s is not one that can stay (its function is not a superuser's in a closed schema of an extension)", e.Name)
 		}
 	}
-	return et.Err()
+	return nil
 }
 
 // verifyAdopted reads the database again on every server that has it, right before the commit of the adoption, and fails when it is not as the request asked: the
@@ -178,7 +184,9 @@ func (o *Ops) verifyAdopted(ctx context.Context, env *task.Env, p adoptParams) (
 		switch {
 		case !in.Exists:
 			return fmt.Errorf("the database is not on server %s", server)
-		case p.Fingerprints[server] != "" && in.Fingerprint != p.Fingerprints[server]:
+		case p.Fingerprints[server] == "" || in.Fingerprint == "":
+			return &adoptChangedError{server: server, msg: "no fingerprint of the instance of server " + server + ": start the adoption again"}
+		case in.Fingerprint != p.Fingerprints[server]:
 			return &adoptChangedError{server: server}
 		case in.Private || !in.AllowConn || in.Template || !in.Connected:
 			return fmt.Errorf("the database cannot be read on server %s", server)

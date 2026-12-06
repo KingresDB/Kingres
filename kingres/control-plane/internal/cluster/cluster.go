@@ -376,12 +376,13 @@ func (s *Service) connectWith(ctx context.Context, db string, extra map[string]s
 // function as the superuser that causes it, and the function may be owned by, or replaceable by, the owner of the database. The parameter is a startup
 // parameter on purpose: a SET after the connection is made comes after the login event triggers have run.
 func (s *Service) ForeignConn(ctx context.Context, db string) (*pgx.Conn, error) {
-	extra := map[string]string{"event_triggers": "off"}
+	// the application name lets a database owner's own log (and the tests) tell these sessions from the ordinary ones
+	extra := map[string]string{"event_triggers": "off", "application_name": "kingresd-adopt"}
 	if li, ok := s.PrimaryOf(0); ok && li.Role.Group == 0 && li.ID != NodeID {
-		return s.ServiceConnAtApp(ctx, li.ID, li.Port, db, "kingresd", extra)
+		return s.ServiceConnAtApp(ctx, li.ID, li.Port, db, "kingresd-adopt", extra)
 	}
 	if s.mgr != nil && s.mgr.Exists(NodeID) && s.mgr.IsCopy(NodeID) {
-		return s.ServiceConnAtApp(ctx, NodeID, s.cfg.PGPort, db, "kingresd", extra)
+		return s.ServiceConnAtApp(ctx, NodeID, s.cfg.PGPort, db, "kingresd-adopt", extra)
 	}
 	return s.connectWith(ctx, db, extra)
 }

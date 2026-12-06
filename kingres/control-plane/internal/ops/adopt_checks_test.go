@@ -117,7 +117,7 @@ func TestEachRefusalOfThePreflight(t *testing.T) {
 		}, checkLedgerVerifyFailed},
 		{"an event trigger whose function a role that is no superuser owns", func(f *adoptFacts) {
 			i := f.Insp["a"]
-			i.EventTriggers = []InspectedEventTrigger{{Name: "audit", Event: "login", FunctionOwnerSuper: false}}
+			i.EventTriggers = []InspectedEventTrigger{{Name: "audit", Event: "login", Safe: false}}
 			f.Insp["a"] = i
 		}, checkEventTriggerUnsafe},
 		{"an extension that is there with no chain identity", func(f *adoptFacts) {
@@ -169,7 +169,7 @@ func TestEachWarningOfThePreflightNeedsItsAcknowledgement(t *testing.T) {
 		{"an owner that is a superuser", func(f *adoptFacts) { f.Insp["a"].Roles["app"] = RoleFacts{Exists: true, Super: true} }, checkOwnerSuperuser},
 		{"an event trigger of a superuser's function", func(f *adoptFacts) {
 			i := f.Insp["a"]
-			i.EventTriggers = []InspectedEventTrigger{{Name: "audit", Event: "ddl_command_start", FunctionOwnerSuper: true}}
+			i.EventTriggers = []InspectedEventTrigger{{Name: "audit", Event: "ddl_command_start", Safe: true}}
 			f.Insp["a"] = i
 		}, checkEventTriggerThere},
 		{"an extension that the registry does not list", func(f *adoptFacts) {
