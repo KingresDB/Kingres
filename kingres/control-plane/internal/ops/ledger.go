@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -332,12 +333,15 @@ func (o *Ops) PrepareVerification(ctx context.Context, db string, req api.Ledger
 			return nil
 		}
 		// The digest must be a record of this database: the row is read now, so that an id that does not exist is refused before a task starts.
-		var found bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM kingres.ledger_digest WHERE digest_id = $1)", *req.DigestID).Scan(&found); err != nil {
+		group := localGroup(ctx, tx)
+		cd, found, covered, err := o.resolveDigest(ctx, tx, db, *req.DigestID, group)
+		switch {
+		case err != nil:
 			return err
-		}
-		if !found {
+		case !found:
 			return problem.Validation("The request is invalid.", field("/digestId", "no digest with this id is recorded for this database", "unknown_digest"))
+		case !covered:
+			return problem.Validation("The request is invalid.", field("/digestId", "this digest holds no chain of the shard group of this server (it holds the groups "+groupList(cd.groups)+")", "digest_not_covering"))
 		}
 		return nil
 	})
@@ -363,9 +367,14 @@ func (o *Ops) stepVerifyChain(ctx context.Context, env *task.Env) error {
 	}
 	from := int64(0)
 	if p.Scope == "sinceLastVerified" {
-		// Continue after the last clean verification.
+		// Continue after the last clean verification, not counting a run whose check against a digest failed: the extension's record of it says clean (it
+		// is the chain alone), but the run did not pass, so what it covered is looked at again.
+		skip, err := o.digestFailedRuns(ctx, p.Database, c)
+		if err != nil {
+			return err
+		}
 		var to *int64
-		if err := c.QueryRow(ctx, "SELECT max(to_height) FROM kingres.ledger_verification WHERE state = 'clean'").Scan(&to); err != nil {
+		if err := c.QueryRow(ctx, "SELECT max(to_height) FROM kingres.ledger_verification WHERE state = 'clean' AND verification_id <> ALL ($1::bigint[])", skip).Scan(&to); err != nil {
 			return err
 		}
 		if to != nil {
@@ -397,8 +406,12 @@ func (o *Ops) stepVerifyChain(ctx context.Context, env *task.Env) error {
 	// run is on the list and says failed.
 	var digestErr error
 	if p.DigestID != nil {
-		if digestErr, err = checkAgainstDigest(ctx, c, *p.DigestID); err != nil {
+		var cd chainDigest
+		if cd, digestErr, err = o.checkAgainstDigest(ctx, c, p.Database, *p.DigestID); err != nil {
 			return err
+		}
+		if digestErr == nil {
+			_ = env.SetDetail(ctx, fmt.Sprintf("Checked against digest %d for shard group %d; the digest holds the groups %s, and this run checks the chain of this server only.", *p.DigestID, localGroup(ctx, c), groupList(cd.groups)))
 		}
 	}
 	var id int64
@@ -421,29 +434,6 @@ func (o *Ops) stepVerifyChain(ctx context.Context, env *task.Env) error {
 		return perr
 	}
 	return digestErr
-}
-
-// checkAgainstDigest checks the chain against the recorded digest id. The first result is the finding (the chain does not match the digest, or
-// the digest is no longer recorded); the second is an error that kept the check from running at all.
-func checkAgainstDigest(ctx context.Context, c execer, id int64) (finding error, err error) {
-	var (
-		doc    []byte
-		height int64
-	)
-	switch err := c.QueryRow(ctx, "SELECT digest, height FROM kingres.ledger_digest WHERE digest_id = $1", id).Scan(&doc, &height); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return &digestFailure{msg: fmt.Sprintf("digest %d is no longer recorded, so the chain was not checked against it", id)}, nil
-	case err != nil:
-		return nil, err
-	}
-	var ok bool
-	if err := c.QueryRow(ctx, "SELECT kingres.ledger_verify_digest($1::jsonb)", string(doc)).Scan(&ok); err != nil {
-		return nil, err
-	}
-	if !ok {
-		return &digestFailure{msg: fmt.Sprintf("the chain does not match digest %d (height %d): the block hash of that height differs, a block up to it does not verify, or the chain is shorter than the digest", id, height)}, nil
-	}
-	return nil, nil
 }
 
 // stepLedgerRetire is the first step of dropDatabase: the publication of the chains of the database ends with a final round, the
@@ -515,4 +505,96 @@ func (o *Ops) stepVerifyLedger(ctx context.Context, env *task.Env) error {
 		return fmt.Errorf("%w; %s", chainErr, strings.Join(parts[1:], "; "))
 	}
 	return errors.New(strings.Join(parts, "; "))
+}
+
+// chainDigest is a recorded digest as far as one chain is concerned: the document of the entry of the chain's shard group.
+type chainDigest struct {
+	doc    []byte
+	height int64
+	groups []int32 // the shard groups the digest holds a chain of
+}
+
+// resolveDigest finds the recorded digest id of db the way the API shows it: through the stored digests of the cluster (LedgerDigestByID: one entry per
+// shard group, ids of the cluster), or, when this server keeps none, in kingres.ledger_digest of the chain it holds. found is false for an id that
+// is not recorded; covered is false when the digest holds no chain of group (the chain of this server was then not checked, and must not be
+// reported as checked).
+func (o *Ops) resolveDigest(ctx context.Context, c execer, db string, id int64, group int32) (cd chainDigest, found, covered bool, err error) {
+	if o.LedgerDigestByID != nil {
+		d, ok, err := o.LedgerDigestByID(ctx, db, id)
+		if err != nil || !ok {
+			return cd, false, false, err
+		}
+		for _, ch := range d.Chains {
+			cd.groups = append(cd.groups, ch.ShardGroupID)
+			if ch.ShardGroupID == group {
+				cd.doc, cd.height, covered = ch.Document, ch.BlockHeight, true
+			}
+		}
+		return cd, true, covered, nil
+	}
+	switch err := c.QueryRow(ctx, "SELECT digest, height FROM kingres.ledger_digest WHERE digest_id = $1", id).Scan(&cd.doc, &cd.height); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return cd, false, false, nil
+	case err != nil:
+		return cd, false, false, err
+	}
+	cd.groups = []int32{group}
+	return cd, true, true, nil
+}
+
+func groupList(g []int32) string {
+	s := make([]string, len(g))
+	for i, x := range g {
+		s[i] = strconv.Itoa(int(x))
+	}
+	return strings.Join(s, ", ")
+}
+
+// checkAgainstDigest checks the chain of this server against the recorded digest id (what the API calls digest id). The first result is the finding
+// (the digest is gone, holds no chain of this server's group, or does not match); the second is an error that kept the check from running at all.
+func (o *Ops) checkAgainstDigest(ctx context.Context, c execer, db string, id int64) (cd chainDigest, finding error, err error) {
+	group := localGroup(ctx, c)
+	cd, found, covered, err := o.resolveDigest(ctx, c, db, id, group)
+	switch {
+	case err != nil:
+		return cd, nil, err
+	case !found:
+		return cd, &digestFailure{msg: fmt.Sprintf("digest %d is no longer recorded, so the chain was not checked against it", id)}, nil
+	case !covered:
+		return cd, &digestFailure{msg: fmt.Sprintf("digest %d holds no chain of shard group %d (it holds the groups %s): the chain of this server was not checked against it", id, group, groupList(cd.groups))}, nil
+	}
+	finding, err = verifyDigestDoc(ctx, c, id, cd.height, cd.doc)
+	return cd, finding, err
+}
+
+// verifyDigestDoc calls ledger_verify_digest with the document of a digest.
+func verifyDigestDoc(ctx context.Context, c execer, id, height int64, doc []byte) (finding error, err error) {
+	var ok bool
+	if err := c.QueryRow(ctx, "SELECT kingres.ledger_verify_digest($1::jsonb)", string(doc)).Scan(&ok); err != nil {
+		return nil, err
+	}
+	if !ok {
+		return &digestFailure{msg: fmt.Sprintf("the chain does not match digest %d (height %d): the block hash of that height differs, a block up to it does not verify, or the chain is shorter than the digest", id, height)}, nil
+	}
+	return nil, nil
+}
+
+// digestFailedRuns lists the records of the extension (kingres.ledger_verification of the user database) whose task failed its check against a digest
+// (CodeDigestCheck). The extension cannot be told to record such a run as failed without a new extension version, so the control plane remembers it.
+func (o *Ops) digestFailedRuns(ctx context.Context, db string, c execer) ([]int64, error) {
+	ch, err := chainOf(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	out := []int64{}
+	err = o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT v.extension_id FROM `+verifyTable+` v JOIN kingres_cp.task t ON t.id = v.task_id
+			WHERE v.database_name = $1 AND v.chain_id = $2 AND v.shard_group_id = $3 AND t.error->>'code' = $4`, db, ch.id, ch.group, CodeDigestCheck)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	})
+	return out, err
 }

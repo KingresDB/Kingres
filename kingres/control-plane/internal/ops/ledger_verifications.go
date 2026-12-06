@@ -145,6 +145,8 @@ type verificationLink struct {
 	// digestID is the digest the run was asked to check against (the input of its task); digestFailed is that the task failed with CodeDigestCheck.
 	digestID     *int64
 	digestFailed bool
+	// taskState is the state of the linked task (empty: no task); a run whose task is not finished is shown as running.
+	taskState string
 }
 
 // kindOf maps a check of the extension to the kind of the contract.
@@ -258,6 +260,11 @@ func toVerification(db string, l verificationLink, e extVerification, uncovered 
 			})
 		}
 	}
+	switch l.taskState {
+	case "pending", "running", "paused":
+		// The record of the extension is made in the middle of the task; the checks that follow (a digest, the publication, the anchors) can still fail it.
+		v.State, v.FinishedAt = "running", nil
+	}
 	by := e.startedBy
 	switch {
 	case l.creator != nil:
@@ -338,7 +345,7 @@ func (o *Ops) ListVerifications(ctx context.Context, db string, p store.Page) (a
 		if bounded {
 			bound = before
 		}
-		rows, err := tx.Query(ctx, `SELECT v.id, v.extension_id, v.shard_group_id, v.task_id, t.created_by, (t.input->>'digestId')::bigint, coalesce(t.error->>'code' = 'ledger_digest_check_failed', false)
+		rows, err := tx.Query(ctx, `SELECT v.id, v.extension_id, v.shard_group_id, v.task_id, t.created_by, (t.input->>'digestId')::bigint, coalesce(t.error->>'code' = 'ledger_digest_check_failed', false), coalesce(t.state, '')
 			FROM `+verifyTable+` v LEFT JOIN kingres_cp.task t ON t.id = v.task_id
 			WHERE v.database_name = $1 AND v.chain_id = $2 AND v.shard_group_id = $3 AND ($4::bigint IS NULL OR v.id < $4)
 			ORDER BY v.id DESC LIMIT $5`, db, ch.id, ch.group, bound, p.Limit+1)
@@ -391,7 +398,7 @@ func (o *Ops) ListVerifications(ctx context.Context, db string, p store.Page) (a
 
 func scanLink(r pgx.CollectableRow) (verificationLink, error) {
 	var l verificationLink
-	err := r.Scan(&l.id, &l.extID, &l.group, &l.taskID, &l.creator, &l.digestID, &l.digestFailed)
+	err := r.Scan(&l.id, &l.extID, &l.group, &l.taskID, &l.creator, &l.digestID, &l.digestFailed, &l.taskState)
 	return l, err
 }
 
@@ -407,9 +414,9 @@ func (o *Ops) GetVerification(ctx context.Context, db string, id int64) (api.Led
 		chain  string
 	)
 	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT v.id, v.extension_id, v.shard_group_id, v.task_id, t.created_by, (t.input->>'digestId')::bigint, coalesce(t.error->>'code' = 'ledger_digest_check_failed', false), v.database_name, v.chain_id
+		err := tx.QueryRow(ctx, `SELECT v.id, v.extension_id, v.shard_group_id, v.task_id, t.created_by, (t.input->>'digestId')::bigint, coalesce(t.error->>'code' = 'ledger_digest_check_failed', false), coalesce(t.state, ''), v.database_name, v.chain_id
 			FROM `+verifyTable+` v LEFT JOIN kingres_cp.task t ON t.id = v.task_id WHERE v.id = $1`, id).
-			Scan(&l.id, &l.extID, &l.group, &l.taskID, &l.creator, &l.digestID, &l.digestFailed, &dbName, &chain)
+			Scan(&l.id, &l.extID, &l.group, &l.taskID, &l.creator, &l.digestID, &l.digestFailed, &l.taskState, &dbName, &chain)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return none
 		}

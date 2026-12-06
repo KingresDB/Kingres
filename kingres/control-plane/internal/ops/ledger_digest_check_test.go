@@ -7,6 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +76,90 @@ func TestVerificationRecordShowsTheDigestItWasCheckedAgainst(t *testing.T) {
 	run := extVerification{id: 6, startedAt: now, startedBy: "kingresd", state: "running"}
 	if v = toVerification("shop", verificationLink{id: 11, extID: 6, digestID: &three, digestFailed: true}, run, nil); v.State != "running" {
 		t.Fatalf("running: %+v", v)
+	}
+}
+
+// A run whose task has not finished is running, whatever the extension has recorded so far: a check that follows can still fail it.
+func TestVerificationOfAnUnfinishedTaskIsRunning(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	fin := now.Add(time.Second)
+	clean := extVerification{id: 4, startedAt: now, finishedAt: &fin, startedBy: "kingresd", state: "clean"}
+	for _, st := range []string{"pending", "running", "paused"} {
+		v := toVerification("shop", verificationLink{id: 9, extID: 4, taskState: st}, clean, nil)
+		if v.State != "running" || v.FinishedAt != nil {
+			t.Errorf("task %s: %+v", st, v)
+		}
+	}
+	for _, st := range []string{"", "done", "failed"} {
+		if v := toVerification("shop", verificationLink{id: 9, extID: 4, taskState: st}, clean, nil); v.State != "passed" {
+			t.Errorf("task %q: %+v", st, v)
+		}
+	}
+}
+
+type fakeRow struct {
+	ok  bool
+	err error
+}
+
+func (r fakeRow) Scan(dest ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*(dest[0].(*bool)) = r.ok
+	return nil
+}
+
+type fakeExec struct{ row fakeRow }
+
+func (f fakeExec) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+func (f fakeExec) QueryRow(context.Context, string, ...any) pgx.Row { return f.row }
+func (f fakeExec) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("not used")
+}
+
+// ledger_verify_digest answering false is a finding; the call failing (for instance 42501, the function is not executable by the role) is an
+// error, which fails the task before any record is made, and is never taken for a match.
+func TestVerifyDigestDocTellsAFindingFromAnError(t *testing.T) {
+	ctx := context.Background()
+	if f, err := verifyDigestDoc(ctx, fakeExec{fakeRow{ok: true}}, 3, 7, []byte(`{}`)); f != nil || err != nil {
+		t.Errorf("match: %v %v", f, err)
+	}
+	f, err := verifyDigestDoc(ctx, fakeExec{fakeRow{ok: false}}, 3, 7, []byte(`{}`))
+	var df *digestFailure
+	if err != nil || !errors.As(f, &df) || !strings.Contains(f.Error(), "does not match digest 3 (height 7)") {
+		t.Errorf("mismatch: %v %v", f, err)
+	}
+	denied := &pgconn.PgError{Code: "42501", Message: "permission denied for function ledger_verify_digest"}
+	f, err = verifyDigestDoc(ctx, fakeExec{fakeRow{err: denied}}, 3, 7, []byte(`{}`))
+	if f != nil || !errors.Is(err, denied) {
+		t.Errorf("call that fails: %v %v", f, err)
+	}
+}
+
+// The digest is the entry of the chain's own shard group; a digest without one is not covered, never matched; an unknown id is not found.
+func TestResolveDigestPicksTheChainOfTheGroup(t *testing.T) {
+	ctx := context.Background()
+	o := &Ops{LedgerDigestByID: func(_ context.Context, db string, id int64) (api.LedgerDigest, bool, error) {
+		if db != "shop" || id != 5 {
+			return api.LedgerDigest{}, false, nil
+		}
+		return api.LedgerDigest{ID: 5, Chains: []api.LedgerDigestChain{
+			{ShardGroupID: 0, BlockHeight: 3, Document: []byte(`{"g":0}`)}, {ShardGroupID: 2, BlockHeight: 9, Document: []byte(`{"g":2}`)}}}, true, nil
+	}}
+	cd, found, covered, err := o.resolveDigest(ctx, nil, "shop", 5, 2)
+	if err != nil || !found || !covered || string(cd.doc) != `{"g":2}` || cd.height != 9 || groupList(cd.groups) != "0, 2" {
+		t.Errorf("group 2: %+v %v %v %v", cd, found, covered, err)
+	}
+	if cd, found, covered, _ = o.resolveDigest(ctx, nil, "shop", 5, 1); !found || covered || cd.doc != nil || groupList(cd.groups) != "0, 2" {
+		t.Errorf("group 1: %+v %v %v", cd, found, covered)
+	}
+	if _, found, _, _ = o.resolveDigest(ctx, nil, "shop", 6, 0); found {
+		t.Error("an id that is not recorded was found")
+	}
+	if _, found, _, _ = o.resolveDigest(ctx, nil, "other", 5, 0); found {
+		t.Error("the digest of another database was found")
 	}
 }
