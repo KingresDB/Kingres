@@ -32,31 +32,6 @@ const ringMagic = "KSK2\n"
 // nothing is regenerated (design 5.1).
 var ErrKeyUnavailable = fmt.Errorf("%w: the key of the provider cannot be read", ErrUnreadable)
 
-// ErrRekeyLDAP is a rekey (or an external key file) refused because a stored LDAP bind password exists or may be used: the hook of 0.3.1 cannot read the new formats.
-var ErrRekeyLDAP = errors.New("secretstore: the store holds, or may hold, an LDAP bind password, which the hook of 0.3.1 reads only with a raw key file and the old file format; no rekey and no external key file until the hook reads the new formats")
-
-// ErrLDAPKeyFormat is a write of an LDAP bind password refused because the key of this server is not the raw 32-byte file that the hook of 0.3.1 reads (a key ring left
-// by a rekey, or an external key file).
-var ErrLDAPKeyFormat = errors.New("secretstore: an LDAP bind password is not stored here: the key of this server is a key ring or an external key file, and the hook of 0.3.1 reads only a raw 32-byte store.key. To recover, store no LDAP secret until the hook reads the new key formats, or start this store again: move the sealed files and store.key away, set no secrets-key-file, and enter the secrets again")
-
-// ldapKeyOK reports whether the key of this store is one that the hook reads: the default provider, and a file of exactly 32 bytes (or none yet).
-func (s *Store) ldapKeyOK() error {
-	if s.keyPath != "" {
-		return ErrLDAPKeyFormat
-	}
-	b, err := os.ReadFile(filepath.Join(s.dir, keyFile))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if bytes.HasPrefix(b, []byte(ringMagic)) {
-		return ErrLDAPKeyFormat
-	}
-	return nil
-}
-
 // ErrRekeyIncomplete is a rekey that could not re-seal every file; the old key is kept.
 var ErrRekeyIncomplete = errors.New("secretstore: not every file could be sealed under the new key; the old key is kept")
 
@@ -341,10 +316,10 @@ const (
 func (s *Store) Rekey() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if StoredPasswordAvailable() || s.hasLDAPSlot() {
-		// The hook of 0.3.1 reads a raw 32-byte store.key and the JSON file of 0.3.x only: a keyring file or a v2 file would turn off the stored-password logins
-		// without a word. Until the hook reads the ring and the v2 file, a store that holds or may hold an ldap.bind secret is not rekeyed.
-		return ErrRekeyLDAP
+	if s.guard != nil {
+		if err := s.guard(); err != nil {
+			return err
+		}
 	}
 	r, err := s.keyring(false)
 	if err != nil {
@@ -423,37 +398,23 @@ func (s *Store) Rekey() error {
 	return s.writeAtomic(filepath.Join(s.dir, keyFile), r.encode())
 }
 
-// hasLDAPSlot reports whether any slot file of this store is an ldap.bind secret (a v1 file is one).
-func (s *Store) hasLDAPSlot() bool {
-	ents, _ := os.ReadDir(s.dir)
-	for _, e := range ents {
-		n := e.Name()
-		var id, slotName string
-		switch {
-		case strings.HasSuffix(n, ".active.sealed"):
-			id, slotName = strings.TrimSuffix(n, ".active.sealed"), kindActive
-		case strings.HasSuffix(n, ".staged.sealed"):
-			id, slotName = strings.TrimSuffix(n, ".staged.sealed"), kindStaged
-		default:
-			continue
-		}
-		b, err := os.ReadFile(s.path(id, slotName+".sealed"))
-		if err != nil {
-			continue
-		}
-		if !bytes.HasPrefix(b, []byte(v2Magic)) { // JSON: phase 16
-			return true
-		}
-		if len(b) > 18 && int(b[17]) == len(KindLDAPBind) && len(b) >= 18+len(KindLDAPBind) && string(b[18:18+len(KindLDAPBind)]) == string(KindLDAPBind) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *Store) step(st rekeyStep) error {
 	if s.hook == nil {
 		return nil
 	}
 	return s.hook(string(st))
+}
+
+// SetRekeyGuard sets the check that Rekey makes before it touches any file (nil: none). Its error is returned as it is.
+func (s *Store) SetRekeyGuard(g func() error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.guard = g
+}
+
+// SetExtraFindings sets a function whose findings are added to every CheckSurroundings (nil: none).
+func (s *Store) SetExtraFindings(f func() []Finding) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extra = f
 }

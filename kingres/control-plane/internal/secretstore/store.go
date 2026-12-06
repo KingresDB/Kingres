@@ -42,6 +42,11 @@ type Store struct {
 	keyPath string
 	// hook is for the tests of a rekey that is interrupted: it is called at the named steps and an error stops there.
 	hook func(step string) error
+	// guard is asked before a rekey touches any file; an error refuses it (kingresd sets it to the check that no running instance still has an older
+	// kingres_ldap_password library mapped, see instance.HookLibraryStale).
+	guard func() error
+	// extra adds findings to the check of the surroundings (kingresd: an instance that still has an older library mapped).
+	extra func() []Finding
 }
 
 // Open makes the directory (0700) and returns the store. The key is made the first time a secret is written.
@@ -278,9 +283,6 @@ func (s *Store) Status(id string) (Status, error) {
 // older or a rival generation is refused; the tuple must be the tuple of the active slot (a reference never changes its tuple: a new reference is needed). The
 // active slot is not touched.
 func (s *Store) Stage(t Tuple, gen int64, pw Password) error {
-	if err := s.ldapKeyOK(); err != nil {
-		return err
-	}
 	tuple, err := t.Canonical()
 	if err != nil {
 		return err

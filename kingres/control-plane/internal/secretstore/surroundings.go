@@ -29,6 +29,8 @@ const (
 	FindKeyLocation = "secretKeyLocationWarning"
 	// FindLocalKeyBesideExternal: a key file of the default provider still exists although an external key is configured (the old key lies on the disk of the files).
 	FindLocalKeyBesideExternal = "localKeyBesideExternalKey"
+	// FindLdapLibraryStale: the LDAP kind is held on this server because a running instance still has an older kingres_ldap_password library mapped.
+	FindLdapLibraryStale = "ldapLibraryStale"
 )
 
 // SurroundOptions are what the check needs from outside the store.
@@ -99,6 +101,12 @@ func (s *Store) CheckSurroundings(o SurroundOptions) []Finding {
 				break
 			}
 		}
+	}
+	s.mu.Lock()
+	x := s.extra
+	s.mu.Unlock()
+	if x != nil {
+		out = append(out, x()...)
 	}
 	return out
 }

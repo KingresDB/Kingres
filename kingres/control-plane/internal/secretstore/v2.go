@@ -233,7 +233,7 @@ func (s *Store) Put(req PutRequest) error {
 		return ErrWrongKind
 	}
 	if req.Kind == KindLDAPBind {
-		return ErrKindUnavailable // the file of 0.3.x is the only format the hook of 0.3.1 reads; v2 ldap.bind is written when the hook reads it
+		return ErrKindUnavailable // the LDAP path still writes the file of 0.3.x (Stage, Promote); a rekey turns it into a v2 file, which the hook reads (design 18)
 	}
 	if err := ValidateFields(req.Kind, req.Binding, req.Fields); err != nil {
 		return err

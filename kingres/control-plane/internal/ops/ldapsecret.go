@@ -1242,5 +1242,5 @@ func TaskGeneration(t task.Task) int64 {
 // heldOut is the refusal of every operation of the stored bind password while it is held out of the release (secretstore/gate.go): the existing problem code
 // unsupported_operation, 422, with the sentence of the release.
 func heldOut() error {
-	return problem.New(problem.UnsupportedOp, secretstore.HeldOutMessage)
+	return problem.New(problem.UnsupportedOp, secretstore.HeldMessage())
 }

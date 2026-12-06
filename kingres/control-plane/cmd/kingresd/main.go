@@ -228,11 +228,46 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
 	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
 	instance.SetLdapSecretDir(filepath.Join(cfg.DataDir, "secrets")) // the library of the stored bind password reads the store from here (written to every instance file)
+	// A key file that the administrator provides is given to the instances only when no running instance still has the library of an older release mapped (that
+	// library reads store.key only). While one has, only the LDAP kind is held on this server (a finding, a log line, the gate of the stored password); every other
+	// kind works with the external key, and the hold lifts itself when the instances are restarted (hookHold, design 18.1 of credential-store-040.md).
+	var hold *hookHold
+	if cfg.SecretsKeyFile != "" && svc.Manager() != nil {
+		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
+		if aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+		hm := svc.Manager()
+		hold = &hookHold{stale: hm.HookLibraryStale, applied: hm.HookKeyFileApplied, keyFile: kf, log: log}
+		sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
+		hold.Check(sctx)
+		scancel()
+		go hold.Run(ctx, time.Minute)
+	} else if cfg.SecretsKeyFile != "" {
+		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
+		if aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+		instance.SetLdapSecretKeyFile(kf)
+	}
 	secrets, serr := secretstore.OpenWith(filepath.Join(cfg.DataDir, "secrets"), secretstore.Options{KeyFile: cfg.SecretsKeyFile})
 	if serr != nil {
 		log.Error("the store of the secrets could not be opened; stored bind passwords are not available on this server", "error", serr.Error())
 	} else if err := secrets.RemoveStaleTemps(); err != nil {
 		log.Warn("stale temp files of the secret store were not removed", "error", err.Error())
+	}
+	if secrets != nil && hold != nil {
+		secrets.SetExtraFindings(hold.Findings)
+	}
+	if secrets != nil {
+		if m := svc.Manager(); m != nil {
+			// a rekey is refused, before any file is touched, while a running instance still has an older kingres_ldap_password library mapped
+			secrets.SetRekeyGuard(func() error {
+				gctx, gcancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer gcancel()
+				return m.HookLibraryStale(gctx)
+			})
+		}
 	}
 	var secretOps atomic.Pointer[ops.Ops]
 	if m := svc.Manager(); m != nil {

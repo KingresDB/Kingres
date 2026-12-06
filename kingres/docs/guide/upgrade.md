@@ -6,6 +6,16 @@ Three things change when you upgrade: the package (the programs, including `king
 
 Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 followed, and 0.3.0 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021), [0.2.1 to 0.2.2](#from-021-to-022), [0.2.2 to 0.2.3](#from-022-to-023) and [0.2.x to 0.3.0](#from-02x-to-030).
 
+## From 0.3.x to 0.4.0: restart every instance before `secret rekey` or `secrets-key-file`
+
+The library `kingres_ldap_password` is loaded once, when an instance starts. After the package is replaced, an instance that has not been restarted still runs the library of the release before, which reads only the raw `store.key` and the files of 0.3.x. Step by step:
+
+1. Upgrade the package on the server (the rolling upgrade or the manual procedure of this page).
+2. **Restart every instance of the server** (standbys first, then primaries), whether or not a stored LDAP bind password is in use.
+3. Only then run `kingres-cli secret rekey <server>` or set `secrets-key-file` in the config file.
+
+`kingresd` checks this itself: for each running instance that has `kingres_ldap_password` in its preload list it compares the start of the postmaster with the library file (and with the mapping in `/proc/<pid>/maps`). A rekey is refused, before any file is touched, with "instance N still runs an older kingres_ldap_password library: restart the instance first". A `secrets-key-file` is not given to the instances in the same case: only the stored LDAP bind password is held on that server (the alert `secretSurroundingsUnsafe` with the finding `ldapLibraryStale`, a log line that names the instance, and the LDAP secret operations refuse with the reason); every other kind of secret works with your key. The check repeats every minute. Restart the stale instances; then restart `kingresd` (it writes `secrets-key-file` into the instance files at its start); then restart the instances once more. The stored LDAP bind password opens again by itself when every running instance runs with the setting. An instance that is not running is not checked.
+
 ## From 0.3.0 to 0.3.1
 
 0.3.1 makes the stored LDAP bind password of search and bind available (it was held out of 0.3.0; [ADR 0062](../adr/0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md), [operator-guide.md](operator-guide.md), section 16.1a). What it changes is in the `[0.3.1]` section of the [CHANGELOG](../../CHANGELOG.md) (until the release is made, the `[Unreleased]` section).

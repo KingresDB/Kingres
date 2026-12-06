@@ -27,7 +27,7 @@
 
 /* Module magic with a name and a version (available since PostgreSQL 18). */
 #define KLP_MODULE_MAGIC() \
-	PG_MODULE_MAGIC_EXT(.name = "kingres_ldap_password", .version = "0.1")
+	PG_MODULE_MAGIC_EXT(.name = "kingres_ldap_password", .version = "0.2")
 
 /*
  * A JSON lexer over a NUL-terminated buffer that the caller allocated
