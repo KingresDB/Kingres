@@ -222,9 +222,10 @@ SELECT a.gid, a.age_ms
  ORDER BY a.gid;
 $$;
 
--- The status of this node (seams document 2.1): one row, on any node.  recording is whether member rows are written for this database; in this version
--- never.  young counts from the start of the instance only (the promotion and the clock watch are not built); clock_anomaly, last_overrun_age_ms and
--- decided_pending_age_ms are not measured yet (false, NULL, NULL).
+-- The status of this node (seams document 2.1): one row, on any node.  recording is whether member rows are written for this database.  young is true
+-- after the start of the instance, a promotion or a jump of the clocks for Wt + dtx_window, and clock_anomaly while the divergence of the boot clock from
+-- the monotonic clock jumped less than Wt ago (the watcher process, src/atomic_vis.c); last_overrun_age_ms is the last prepare phase of this origin
+-- that was longer than dtx_window.  decided_pending_age_ms is not measured (NULL): a participant does not know a decision of another node.
 CREATE FUNCTION kingres.av_node_status()
     RETURNS TABLE (version text, mode text, scope text, recording boolean, kill boolean, window_action text, dtx_window_ms bigint, av_slop_ms bigint,
                    dtx_member_retention_ms bigint, settings_hash text, group_ready boolean, ready_age_ms bigint, group_note text, cluster_ready boolean,
@@ -250,9 +251,9 @@ SELECT (SELECT e.extversion FROM pg_catalog.pg_extension e WHERE e.extname OPERA
        COALESCE(cl.ready, false),
        COALESCE(cl.settings_hash, '')::pg_catalog.text,
        COALESCE(cl.catalog_version, 0)::pg_catalog.int8,
-       kingres.av_uptime_us() OPERATOR(pg_catalog.<) (((2 OPERATOR(pg_catalog.*) (w.ms OPERATOR(pg_catalog.+) sl.ms)) OPERATOR(pg_catalog.+) w.ms) OPERATOR(pg_catalog.*) 1000),
-       false,
-       NULL::pg_catalog.int8,
+       kingres.internal_av_young(),
+       kingres.internal_av_clock_anomaly(),
+       kingres.internal_av_last_overrun_age_ms(),
        (SELECT pg_catalog.max(p.age_ms) FROM kingres.av_prepared(-1) p)::pg_catalog.int8,
        (SELECT pg_catalog.count(*) FROM kingres.dtx_member),
        NULL::pg_catalog.int8,
@@ -264,18 +265,40 @@ SELECT (SELECT e.extversion FROM pg_catalog.pg_extension e WHERE e.extname OPERA
   LEFT JOIN kingres.av_cluster cl ON true;
 $$;
 
--- The counters and gauges of this node (seams document 2.2): only what is measured in this version, the number of member rows.  Rows with other names are
--- ignored by kingresd, so the counters are added when the reader and the recording exist.
+-- The counters and gauges of this node (seams document 2.2).  The counters are in shared memory (src/atomic_vis.c, the enum KsAvCounter: the numbers
+-- below are its values) and count from the start of the instance.  av_decided_pending_age_seconds is not measured.
 CREATE FUNCTION kingres.av_metrics()
     RETURNS TABLE (name text, labels jsonb, value double precision)
-    LANGUAGE sql STABLE SECURITY DEFINER
+    LANGUAGE sql VOLATILE SECURITY DEFINER
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
-SELECT 'dtx_member_rows'::pg_catalog.text, '{}'::pg_catalog.jsonb, (SELECT pg_catalog.count(*) FROM kingres.dtx_member)::pg_catalog.float8;
+SELECT 'dtx_member_rows'::pg_catalog.text, '{}'::pg_catalog.jsonb, (SELECT pg_catalog.count(*) FROM kingres.dtx_member)::pg_catalog.float8
+UNION ALL
+SELECT m.n, m.l, kingres.internal_av_counter(m.i)::pg_catalog.float8
+  FROM (VALUES
+        (0, 'av_validations_total', '{"result": "ok"}'::pg_catalog.jsonb),
+        (1, 'av_validations_total', '{"result": "retaken"}'),
+        (2, 'av_validations_total', '{"result": "failed"}'),
+        (3, 'av_statements_not_covered_total', '{"reason": "transaction has written"}'),
+        (4, 'av_statements_not_covered_total', '{"reason": "single group"}'),
+        (5, 'av_statements_not_covered_total', '{"reason": "cursor"}'),
+        (6, 'av_statements_not_covered_total', '{"reason": "user function"}'),
+        (7, 'av_statements_not_covered_total', '{"reason": "repartitioned join"}'),
+        (8, 'av_statements_not_covered_total', '{"reason": "isolation level"}'),
+        (9, 'av_statements_not_covered_total', '{"reason": "kill switch"}'),
+        (10, 'av_rounds_sum', '{}'),
+        (11, 'av_rounds_count', '{}'),
+        (13, 'av_wait_seconds_count', '{}'),
+        (14, 'av_errors_total', '{"sqlstate": "KS023"}'),
+        (15, 'av_errors_total', '{"sqlstate": "KS024"}'),
+        (16, 'av_errors_total', '{"sqlstate": "KS025"}'),
+        (17, 'av_shadow_violations_total', '{}'),
+        (18, 'dtx_window_overrun_total', '{}')) AS m(i, n, l)
+UNION ALL
+SELECT 'av_wait_seconds_sum'::pg_catalog.text, '{}'::pg_catalog.jsonb, (kingres.internal_av_counter(12)::pg_catalog.float8 OPERATOR(pg_catalog./) 1000000.0);
 $$;
 
--- The mode and the scope of this database (seams document 2.4).  In this version only "off" is accepted: the recording is not built, and a node must not
--- say that it records.  A change between "off" and another mode is a gap (the code is here for the version that records).
+-- The mode and the scope of this database (seams document 2.4).  A change between "off" and another mode is a gap.
 CREATE FUNCTION kingres.av_set_mode(p_mode text, p_scope text)
     RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
@@ -287,11 +310,6 @@ BEGIN
     END IF;
     IF p_scope IS NULL OR p_scope NOT IN ('autocommit', 'statements') THEN
         RAISE EXCEPTION 'the scope must be autocommit or statements' USING ERRCODE = 'invalid_parameter_value';
-    END IF;
-    IF p_mode OPERATOR(pg_catalog.<>) 'off' THEN
-        RAISE EXCEPTION 'atomic visibility cannot be switched on in this version of kingres_shard'
-            USING ERRCODE = 'feature_not_supported',
-                  DETAIL = 'The recording of the participants of a distributed transaction is not built yet (phase 8, increment P8-1), so the only mode is off.';
     END IF;
     IF (pg_catalog.current_setting('kingres_shard.atomic_visibility') OPERATOR(pg_catalog.=) 'off') IS DISTINCT FROM (p_mode OPERATOR(pg_catalog.=) 'off') THEN
         PERFORM kingres.internal_av_gap('recording changed');
@@ -334,7 +352,9 @@ BEGIN
              VALUES (g, true, NULLIF(p_note, ''), pg_catalog.now(), kingres.av_boot_id(), kingres.mono_us())
         ON CONFLICT (group_id) DO UPDATE
            SET ready = true, note = EXCLUDED.note, changed_at = EXCLUDED.changed_at, ready_boot_id = EXCLUDED.ready_boot_id, ready_mono_us = EXCLUDED.ready_mono_us
-         WHERE NOT s.ready;
+         -- a row that this instance did not stamp (a restart, or a promotion: the row came with the write-ahead log of another boot) is stamped again, so that
+         -- its age is measured here (a ready row of another boot has the age 0, which no covered statement accepts)
+         WHERE NOT s.ready OR s.ready_boot_id IS DISTINCT FROM EXCLUDED.ready_boot_id;
     ELSE
         INSERT INTO kingres.av_state AS s (group_id, ready, note, changed_at)
              VALUES (g, false, NULLIF(p_note, ''), pg_catalog.now())
@@ -378,12 +398,219 @@ BEGIN
 END;
 $$;
 
+-- ---------------------------------------------------------------------------
+-- The writer side of the evidence, the counters and the garbage collection (phase 8, increment P8-1 rest)
+-- ---------------------------------------------------------------------------
+
+-- The member row of a participant: written by the origin in the batch of the PREPARE of the participant (node_conn.c), in the transaction of the
+-- participant, so that it commits with the part and is visible exactly when the transaction is.  Executable by every role on purpose, like
+-- internal_dtx_applied: the remote transaction runs as the role of the user whose statement it is; the function refuses everyone but a node session and a
+-- superuser.
+CREATE FUNCTION kingres.internal_av_record(p_dtx_id text, p_parts int[])
+    RETURNS void
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_record'
+    LANGUAGE C STRICT
+    SET search_path = pg_catalog, kingres, pg_temp;
+
+-- The counters, the clock state and the horizon (src/atomic_vis.c).
+CREATE FUNCTION kingres.internal_av_counter(p_which int)
+    RETURNS bigint
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_counter'
+    LANGUAGE C STRICT
+    SET search_path = pg_catalog, kingres, pg_temp;
+CREATE FUNCTION kingres.internal_av_young()
+    RETURNS boolean
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_young'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
+CREATE FUNCTION kingres.internal_av_clock_anomaly()
+    RETURNS boolean
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_clock_anomaly'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
+CREATE FUNCTION kingres.internal_av_last_overrun_age_ms()
+    RETURNS bigint
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_last_overrun_age_ms'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
+CREATE FUNCTION kingres.internal_av_last_prepare_us()
+    RETURNS bigint
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_last_prepare_us'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
+CREATE FUNCTION kingres.internal_av_horizon()
+    RETURNS xid8
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_horizon'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
+
+-- The participants and the dtx_id that the name of a prepared transaction carries (src/recovery.c); NULL for a name that is not ours, whose tag does not
+-- verify, or that carries none.
+CREATE FUNCTION kingres.internal_gid_parts(p_gid text)
+    RETURNS int[]
+    AS 'MODULE_PATHNAME', 'kingres_internal_gid_parts'
+    LANGUAGE C STRICT
+    SET search_path = pg_catalog, kingres, pg_temp;
+CREATE FUNCTION kingres.internal_gid_dtx_id(p_gid text)
+    RETURNS text
+    AS 'MODULE_PATHNAME', 'kingres_internal_gid_dtx_id'
+    LANGUAGE C STRICT
+    SET search_path = pg_catalog, kingres, pg_temp;
+
+-- Is the caller allowed to read the evidence: a superuser or a session of another node (the reader's sessions, design 12.1)?  For the functions that are
+-- executable by every role and check this themselves.
+CREATE FUNCTION kingres.internal_av_session_ok()
+    RETURNS boolean
+    AS 'MODULE_PATHNAME', 'kingres_internal_av_session_ok'
+    LANGUAGE C
+    SET search_path = pg_catalog, kingres, pg_temp;
+
+-- What a participant answers about the member rows of some transactions (design 4.1, garbage, F1): for each dtx_id one of
+--   prepared  a prepared transaction with this dtx_id exists here (do not delete),
+--   passed    the row is here and its xid is below this node's horizon (every open snapshot has seen it as decided),
+--   wait      the row is here and its xid is not below the horizon yet,
+--   none      no row (it already passed the test here and was deleted).
+-- Horizons only advance, so "passed" stays true.  Superusers and node sessions only.
+CREATE FUNCTION kingres.internal_av_confirm(p_ids text[])
+    RETURNS TABLE (dtx_id text, answer text)
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+    SET search_path = pg_catalog, kingres, pg_temp
+AS $$
+DECLARE
+    h pg_catalog.xid8 := kingres.internal_av_horizon();
+BEGIN
+    IF NOT kingres.internal_av_session_ok() THEN
+        RAISE EXCEPTION 'permission denied for function internal_av_confirm' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN QUERY
+    SELECT i.id::pg_catalog.text,
+           (CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_prepared_xacts p WHERE kingres.internal_gid_dtx_id(p.gid) OPERATOR(pg_catalog.=) i.id) THEN 'prepared'
+                 WHEN m.xid IS NULL THEN 'none'
+                 WHEN m.xid OPERATOR(pg_catalog.<) h THEN 'passed'
+                 ELSE 'wait' END)::pg_catalog.text
+      FROM pg_catalog.unnest(p_ids) AS i(id)
+      LEFT JOIN kingres.dtx_member m ON m.dtx_id OPERATOR(pg_catalog.=) i.id;
+END;
+$$;
+
+-- The row cap, first half (design 4.1, N4 and F3): when this node holds more member rows than kingres_shard.dtx_member_max_rows the group is marked not ready, in
+-- a transaction of its own, before any row is removed for the cap.  The count is the estimate of the statistics (an exact count of five million rows on every
+-- pass would cost more than the pass).  Called by the recovery worker.
+CREATE FUNCTION kingres.internal_av_cap_mark()
+    RETURNS boolean
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+    SET search_path = pg_catalog, kingres, pg_temp
+AS $$
+DECLARE
+    n pg_catalog.float8;
+BEGIN
+    IF NOT kingres.internal_av_session_ok() THEN
+        RAISE EXCEPTION 'permission denied for function internal_av_cap_mark' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    SELECT c.reltuples INTO n FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) 'kingres.dtx_member'::pg_catalog.regclass;
+    IF n OPERATOR(pg_catalog.>) kingres.internal_av_setting('kingres_shard.dtx_member_max_rows') THEN
+        PERFORM kingres.internal_av_gap('dtx_member row cap');
+        RETURN true;
+    END IF;
+    RETURN false;
+END;
+$$;
+
+-- The garbage collector (design 4.1, M1, M8, F1, N4): removes the member rows that are older than the retention (never less than 2 * Wt), whose transaction is not
+-- prepared here, and that EVERY participant, this node included, has confirmed: no prepared transaction there, and the xid of the row below the horizon of
+-- the participant.  A participant that does not answer (or has no primary) keeps the rows.  Rows of an earlier boot count as old once this instance has run
+-- longer than the retention.  With the group marked not ready for the cap (internal_av_cap_mark, in a transaction that has committed) the oldest rows beyond the
+-- cap are removed without the confirmation.  Returns the number of rows removed.  Called by the recovery worker of every database.
+CREATE FUNCTION kingres.internal_av_gc()
+    RETURNS bigint
+    LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+    SET search_path = pg_catalog, kingres, pg_temp
+AS $$
+DECLARE
+    w_ms      pg_catalog.int8 := kingres.internal_av_setting('kingres_shard.dtx_window');
+    sl_ms     pg_catalog.int8 := kingres.internal_av_setting('kingres_shard.av_slop');
+    ret_us    pg_catalog.int8 := GREATEST(kingres.internal_av_setting('kingres_shard.dtx_member_retention'), 2 OPERATOR(pg_catalog.*) 2 OPERATOR(pg_catalog.*) (w_ms OPERATOR(pg_catalog.+) sl_ms)) OPERATOR(pg_catalog.*) 1000;
+    ids       pg_catalog.text[];
+    bad       pg_catalog.text[] := '{}';
+    subset    pg_catalog.text[];
+    g         pg_catalog.int4;
+    mine      pg_catalog.int4 := kingres.internal_av_group();
+    node      pg_catalog.int4;
+    res       pg_catalog.text;
+    removed   pg_catalog.int8 := 0;
+    n         pg_catalog.int8;
+    cap       pg_catalog.int8 := kingres.internal_av_setting('kingres_shard.dtx_member_max_rows');
+    rows_now  pg_catalog.int8;
+BEGIN
+    IF NOT kingres.internal_av_session_ok() THEN
+        RAISE EXCEPTION 'permission denied for function internal_av_gc' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- the cap: only after the group was marked not ready for it, in an earlier transaction
+    IF EXISTS (SELECT 1 FROM kingres.av_state s WHERE s.group_id OPERATOR(pg_catalog.=) mine AND NOT s.ready AND s.note OPERATOR(pg_catalog.=) 'dtx_member row cap') THEN
+        SELECT pg_catalog.count(*) INTO rows_now FROM kingres.dtx_member;
+        IF rows_now OPERATOR(pg_catalog.>) cap THEN
+            DELETE FROM kingres.dtx_member d
+             WHERE d.dtx_id OPERATOR(pg_catalog.=) ANY (SELECT m.dtx_id FROM kingres.dtx_member m
+                                                          WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_prepared_xacts p WHERE kingres.internal_gid_dtx_id(p.gid) OPERATOR(pg_catalog.=) m.dtx_id)
+                                                          ORDER BY m.mono_us LIMIT (rows_now OPERATOR(pg_catalog.-) cap));
+            GET DIAGNOSTICS n = ROW_COUNT;
+            removed := removed OPERATOR(pg_catalog.+) n;
+        END IF;
+    END IF;
+    SELECT pg_catalog.array_agg(c.dtx_id) INTO ids
+      FROM (SELECT m.dtx_id
+              FROM kingres.dtx_member m
+             WHERE ((m.boot_id OPERATOR(pg_catalog.=) kingres.av_boot_id() AND m.mono_us OPERATOR(pg_catalog.<) (kingres.mono_us() OPERATOR(pg_catalog.-) ret_us))
+                    OR (m.boot_id OPERATOR(pg_catalog.<>) kingres.av_boot_id() AND kingres.av_uptime_us() OPERATOR(pg_catalog.>) ret_us))
+               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_prepared_xacts p WHERE kingres.internal_gid_dtx_id(p.gid) OPERATOR(pg_catalog.=) m.dtx_id)
+             ORDER BY m.mono_us
+             LIMIT 500) c;
+    IF ids IS NULL THEN
+        RETURN removed;
+    END IF;
+    -- this node's own answer (the horizon of this node)
+    SELECT COALESCE(pg_catalog.array_agg(c.dtx_id), '{}') INTO bad
+      FROM kingres.internal_av_confirm(ids) c WHERE c.answer NOT IN ('passed', 'none');
+    -- the other participants, one question for each group
+    FOR g IN SELECT DISTINCT pg_catalog.unnest(m.parts) FROM kingres.dtx_member m WHERE m.dtx_id OPERATOR(pg_catalog.=) ANY (ids)
+    LOOP
+        IF g IS NOT DISTINCT FROM mine THEN
+            CONTINUE;
+        END IF;
+        SELECT pg_catalog.array_agg(m.dtx_id) INTO subset FROM kingres.dtx_member m WHERE m.dtx_id OPERATOR(pg_catalog.=) ANY (ids) AND g OPERATOR(pg_catalog.=) ANY (m.parts);
+        node := kingres.internal_group_node(g);
+        IF node IS NULL THEN
+            bad := bad OPERATOR(pg_catalog.||) subset;
+            CONTINUE;
+        END IF;
+        BEGIN
+            res := kingres.internal_exec_scalar(node,
+                pg_catalog.format('SELECT COALESCE(pg_catalog.string_agg(c.dtx_id, %L), %L) FROM kingres.internal_av_confirm(%L::pg_catalog.text[]) c WHERE c.answer NOT IN (%L, %L)',
+                                  ',', '', subset, 'passed', 'none'), 10000);
+            IF res IS NULL THEN
+                bad := bad OPERATOR(pg_catalog.||) subset;
+            ELSIF res OPERATOR(pg_catalog.<>) '' THEN
+                bad := bad OPERATOR(pg_catalog.||) pg_catalog.string_to_array(res, ',');
+            END IF;
+        EXCEPTION WHEN OTHERS THEN
+            bad := bad OPERATOR(pg_catalog.||) subset;
+        END;
+    END LOOP;
+    DELETE FROM kingres.dtx_member d WHERE d.dtx_id OPERATOR(pg_catalog.=) ANY (ids) AND NOT (d.dtx_id OPERATOR(pg_catalog.=) ANY (bad));
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN removed OPERATOR(pg_catalog.+) n;
+END;
+$$;
+
 -- Nobody but superusers (and the service role of kingresd, a superuser) calls any of these (design 12.1).
 REVOKE ALL ON FUNCTION kingres.mono_us(), kingres.av_boot_id(), kingres.av_uptime_us(),
     kingres.internal_av_settings_hash(boolean, bigint, bigint, bigint, text), kingres.internal_av_setting(text), kingres.internal_av_group(),
     kingres.internal_av_gap(text), kingres.av_node_status(), kingres.av_metrics(), kingres.av_prepared(bigint), kingres.av_set_mode(text, text),
     kingres.av_set_window_action(text), kingres.av_set_kill(boolean), kingres.av_set_ready(boolean, text), kingres.av_reset_ready(),
-    kingres.av_push_cluster(boolean, text, bigint, text) FROM PUBLIC;
+    kingres.av_push_cluster(boolean, text, bigint, text), kingres.internal_av_counter(int), kingres.internal_av_young(), kingres.internal_av_clock_anomaly(),
+    kingres.internal_av_last_overrun_age_ms(), kingres.internal_av_last_prepare_us(), kingres.internal_av_horizon(), kingres.internal_gid_parts(text),
+    kingres.internal_gid_dtx_id(text), kingres.internal_av_session_ok(), kingres.internal_av_confirm(text[]), kingres.internal_av_cap_mark(), kingres.internal_av_gc()
+    FROM PUBLIC;
 
 -- An update of the extension is a gap (seams document 4, rule 9): the group of this node is not ready until kingresd has restored it.  A downgrade script
 -- must do the same.

@@ -2,9 +2,8 @@
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
 # t/370_av_interface.pl: atomic visibility of distributed transactions, increment P8-1 part 1 (design/phase8-av-seams.md): the objects that kingresd
-# looks for, their result types, the clock and the boot id, the settings hash, the readiness and cluster state, the two instance settings, the mode that
-# is locked at "off" (the recording is not built) and the privileges.  Written without a run of it (the machine was shared); it is owed on PostgreSQL 18
-# and 19.
+# looks for, their result types, the clock and the boot id, the settings hash, the readiness and cluster state, the two instance settings, the mode and
+# the privileges.  (Increment P8-1 rest took the lock of the mode at "off" away: the recording is built; t/371 tests it.)
 
 use strict;
 use warnings FATAL => 'all';
@@ -67,21 +66,31 @@ is($n1->safe_psql('postgres', q{SELECT mode || ',' || scope || ',' || recording 
 	'off,autocommit,false,false,count,1000,500,60000,false,0,false,0,false,0,0', 'the defaults of the status');
 is($n1->safe_psql('postgres', q{SELECT oldest_prepared_age_ms IS NULL AND last_overrun_age_ms IS NULL AND decided_pending_age_ms IS NULL FROM kingres.av_node_status()}), 't',
 	'nothing prepared, no overrun, nothing pending: NULL');
-is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.av_metrics() WHERE name = 'dtx_member_rows'}), '1', 'the one gauge of this version');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.av_metrics() WHERE name = 'dtx_member_rows'}), '1', 'the gauge of the member rows');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.av_metrics() WHERE name IN ('av_validations_total', 'av_statements_not_covered_total', 'av_errors_total', 'av_rounds_sum',
+                                   'av_rounds_count', 'av_wait_seconds_sum', 'av_wait_seconds_count', 'av_shadow_violations_total', 'dtx_window_overrun_total')}), '19',
+	'the 19 counter rows of seams document 2.2: 3 validations, 7 reasons, 3 errors, rounds and waits (2 each), shadow and overrun');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.av_metrics() WHERE name <> 'dtx_member_rows' AND value <> 0}), '0', 'every counter is 0 on a node that has done nothing');
 is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.av_prepared(0)}), '0', 'no prepared transaction of the extension');
+is($n1->safe_psql('postgres', q{SELECT young FROM kingres.av_node_status()}), 't', 'a node that has just started is young (Wt + dtx_window after the start of the instance)');
 
-# --- the mode is locked at off: nothing may claim to record what is not written
-my ($rc, $out, $err) = run_sql($n1, q{SELECT kingres.av_set_mode('record', 'autocommit')}, extra_params => ['-v', 'VERBOSITY=verbose']);
-isnt($rc, 0, 'av_set_mode refuses record');
-like($err, qr/0A000.*cannot be switched on in this version/s, '... with feature_not_supported');
-($rc, $out, $err) = run_sql($n1, q{SELECT kingres.av_set_mode('enforce', 'statements')}, extra_params => ['-v', 'VERBOSITY=verbose']);
-like($err, qr/0A000/, '... and enforce');
-($rc, $out, $err) = run_sql($n1, q{SELECT kingres.av_set_mode('sometimes', 'autocommit')}, extra_params => ['-v', 'VERBOSITY=verbose']);
+# --- the mode: the four modes are accepted (the recording is built, t/371)
+my ($rc, $out, $err) = run_sql($n1, q{SELECT kingres.av_set_mode('sometimes', 'autocommit')}, extra_params => ['-v', 'VERBOSITY=verbose']);
 like($err, qr/22023/, 'an unknown mode is invalid_parameter_value');
 ($rc, $out, $err) = run_sql($n1, q{SELECT kingres.av_set_mode('off', 'weekly')}, extra_params => ['-v', 'VERBOSITY=verbose']);
 like($err, qr/22023/, 'an unknown scope too');
-($rc, $out, $err) = run_sql($n1, q{ALTER DATABASE postgres SET kingres_shard.atomic_visibility = 'record'}, extra_params => ['-v', 'VERBOSITY=verbose']);
-like($err, qr/0A000/, 'the setting itself refuses record, so a hand-made ALTER DATABASE cannot claim it either');
+$n1->safe_psql('postgres', q{SELECT kingres.av_set_mode('record', 'autocommit')});
+is($n1->safe_psql('postgres', q{SELECT mode || ',' || recording FROM kingres.av_node_status()}), 'record,true', 'the mode record is accepted and recording is on in a new session');
+is($n1->safe_psql('postgres', q{SELECT settings_hash = kingres.internal_av_settings_hash(true, 1000, 500, 60000, 'count') FROM kingres.av_node_status()}), 't',
+	'... and the settings hash says record=on');
+is($n1->safe_psql('postgres', q{SELECT group_ready || ',' || group_note FROM kingres.av_node_status()}), 'false,recording changed', 'switching the recording on is a gap');
+for my $m (qw(observe enforce record off))
+{
+	$n1->safe_psql('postgres', qq{SELECT kingres.av_set_mode('$m', 'autocommit')});
+	is($n1->safe_psql('postgres', q{SELECT mode FROM kingres.av_node_status()}), $m, "the mode $m is set");
+}
+($rc, $out, $err) = run_sql($n1, q{ALTER DATABASE postgres SET kingres_shard.atomic_visibility = 'sometimes'}, extra_params => ['-v', 'VERBOSITY=verbose']);
+like($err, qr/22023/, 'the setting itself knows the four modes only');
 $n1->safe_psql('postgres', q{SELECT kingres.av_set_mode('off', 'statements')});
 is($n1->safe_psql('postgres', q{SELECT scope FROM kingres.av_node_status()}), 'statements', 'off with another scope is accepted and is the scope of the next session');
 $n1->safe_psql('postgres', q{SELECT kingres.av_set_mode('off', 'statements')});

@@ -26,7 +26,7 @@
 #define KS_TZ_LEN 96
 /* the settings that registry entries forward (design, class B rule 5), as "name=value" lines, in the open remote transaction; a list that does not fit is sent every time */
 #define KS_FWD_LEN 384
-#define KS_GID_LEN 160
+#define KS_GID_LEN 200
 
 /*
  * What the owner of an asynchronous fetch does when something else wants the
@@ -63,6 +63,9 @@ typedef struct KsConn
 	/* COMMIT PREPARED was acknowledged and the durability question is not answered yet (S8-01) */
 	bool		commit_sent;
 	char		gid[KS_GID_LEN];
+	/* atomic visibility (phase 8): the member row of this participant, written in the batch of its PREPARE (dtx_id and the group ids as an array literal), "" for none */
+	char		av_dtx_id[KS_GID_LEN];
+	char		av_parts[96];
 	/* the session runs with synchronous_commit raised to at least "on" (S7-07) */
 	bool		sync_forced;
 	/* the session was opened with the previous cluster secret (S9-03) */

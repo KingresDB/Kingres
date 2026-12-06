@@ -401,6 +401,7 @@ tests += {
       't/365_repartition_choice.pl',
       't/366_routing_types.pl',
       't/370_av_interface.pl',
+      't/371_av_record.pl',
     ],
   },
 }

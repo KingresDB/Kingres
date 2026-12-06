@@ -2,7 +2,7 @@
 -- Portions Copyright (c) 2026, RooyeKhat Media Co
 --
 -- Atomic visibility of distributed transactions, increment P8-1 part 1: the objects that kingresd looks for exist,
--- the settings hash has the vector of the design, and the mode cannot be switched on (the recording is not built).
+-- the settings hash has the vector of the design, and the modes are accepted.
 CREATE EXTENSION kingres_shard;
 SELECT extversion = '0.90' AS version_is_the_placeholder FROM pg_extension WHERE extname = 'kingres_shard';
  version_is_the_placeholder 
@@ -46,14 +46,15 @@ SELECT (SELECT mode FROM kingres.av_node_status()) = 'off' AS mode_is_off;
  t
 (1 row)
 
+-- the mode record is accepted (the recording is built); the database is put back to off at once
 DO $$
 BEGIN
     PERFORM kingres.av_set_mode('record', 'autocommit');
-EXCEPTION WHEN feature_not_supported THEN
-    RAISE NOTICE 'refused';
+    RAISE NOTICE 'accepted';
+    PERFORM kingres.av_set_mode('off', 'autocommit');
 END
 $$;
-NOTICE:  refused
+NOTICE:  accepted
 DO $$
 BEGIN
     PERFORM kingres.av_set_mode('sometimes', 'autocommit');
