@@ -37,6 +37,7 @@ OBJS = \
 	src/remote_scan.o \
 	src/repartition.o \
 	src/row_router.o \
+	src/ser_guard.o \
 	src/schema_ddl.o \
 	src/shippable.o \
 	src/term.o \
