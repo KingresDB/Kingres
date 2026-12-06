@@ -234,3 +234,18 @@ func LdapSecretDir() string {
 	}
 	return ""
 }
+
+var ldapSecretKeyFile atomic.Pointer[string]
+
+// SetLdapSecretKeyFile tells the renderer of the managed file which key file the administrator provides for the secret store (the config key secrets-key-file of
+// kingresd), so that kingres_ldap_password.key_file is written and the library reads the key from there instead of <store dir>/store.key (design 18 of
+// credential-store-040.md). Empty means the default key file. kingresd sets it once at its start, before any instance is rendered.
+func SetLdapSecretKeyFile(path string) { ldapSecretKeyFile.Store(&path) }
+
+// LdapSecretKeyFile returns the key file of the external provider, empty when none is configured.
+func LdapSecretKeyFile() string {
+	if p := ldapSecretKeyFile.Load(); p != nil {
+		return *p
+	}
+	return ""
+}

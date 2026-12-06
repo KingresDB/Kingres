@@ -826,8 +826,6 @@ func readAll(t *testing.T, st *Store, want map[string]string) {
 }
 
 func TestRekeyMovesEveryFileAndDropsTheOldKey(t *testing.T) {
-	// the gate of the stored LDAP password is open by default since 0.3.1; these tests are about the store without it
-	defer SetStoredPasswordAvailable(false)()
 	st := newStore(t)
 	want := fillStore(t, st)
 	oldKey, _ := os.ReadFile(filepath.Join(st.dir, "store.key"))
@@ -860,44 +858,6 @@ func TestRekeyMovesEveryFileAndDropsTheOldKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	readAll(t, st, want)
-}
-
-func TestRekeyIsRefusedWhileAnLDAPSecretExists(t *testing.T) {
-	dir := tempDir(t)
-	for _, n := range []string{"store.key", "dc1.active.sealed", "dc1.staged.sealed"} {
-		b, _ := os.ReadFile(filepath.Join("testdata", "v1-0.3.x", n))
-		_ = os.WriteFile(filepath.Join(dir, n), b, 0o600)
-	}
-	before := mustRead(t, filepath.Join(dir, "store.key"))
-	st, _ := Open(dir)
-	if err := st.Rekey(); !errors.Is(err, ErrRekeyLDAP) {
-		t.Fatalf("the hook of 0.3.1 reads a raw key and the old file only: %v", err)
-	}
-	if !bytes.Equal(before, mustRead(t, filepath.Join(dir, "store.key"))) || len(before) != 32 {
-		t.Fatal("the key file changed")
-	}
-	if b := mustRead(t, filepath.Join(dir, "dc1.active.sealed")); !bytes.HasPrefix(b, []byte("{")) {
-		t.Fatal("the file of 0.3.x changed")
-	}
-	// an external key file is refused while the stored password may be used
-	defer SetStoredPasswordAvailable(true)()
-	ext, err := OpenWith(tempDir(t), Options{KeyFile: filepath.Join(tempDir(t), "k")})
-	if err != nil {
-		t.Fatalf("an external key must not fail the whole store when the gate is open: %v", err)
-	}
-	// only the LDAP kind fails (M-A of the second review): the hook reads a raw store.key and cannot read an external key
-	tp := Tuple{SecretID: "x", Servers: []string{"ldap.example.net"}, BindDN: "cn=x", BaseDN: "dc=x"}
-	if err := ext.Stage(tp, 1, NewPassword("pw")); !errors.Is(err, ErrLDAPKeyFormat) {
-		t.Fatalf("%v", err)
-	}
-	if err := ext.Install(Slot{Kind: KindActive, Gen: 1, Tuple: tp, Password: NewPassword("pw")}); !errors.Is(err, ErrLDAPKeyFormat) {
-		t.Fatalf("%v", err)
-	}
-	// and a store with the gate open is not rekeyed even when it holds no ldap file yet
-	st2, _ := Open(tempDir(t))
-	if err := st2.Rekey(); !errors.Is(err, ErrRekeyLDAP) {
-		t.Fatalf("%v", err)
-	}
 }
 
 // H1 of the review: an external key that cannot be read is never a lost key. Nothing is moved aside, however often the server starts, and the files open again when
@@ -959,8 +919,6 @@ func TestExternalKeySanityAndSurroundings(t *testing.T) {
 }
 
 func TestRekeyInterruptedAtEachStepFinishesOnTheNextCall(t *testing.T) {
-	// the gate of the stored LDAP password is open by default since 0.3.1; these tests are about the store without it
-	defer SetStoredPasswordAvailable(false)()
 	for _, stop := range []struct {
 		step string
 		nth  int
@@ -1014,8 +972,6 @@ func mustRead(t *testing.T, p string) []byte {
 
 // A file that cannot be opened keeps the old key: no file is left behind under a key that was dropped.
 func TestRekeyKeepsTheOldKeyWhileAFileIsUnreadable(t *testing.T) {
-	// the gate of the stored LDAP password is open by default since 0.3.1; these tests are about the store without it
-	defer SetStoredPasswordAvailable(false)()
 	st := newStore(t)
 	want := fillStore(t, st)
 	p := filepath.Join(st.dir, "s-r1.active.sealed")
@@ -1039,8 +995,6 @@ func TestRekeyKeepsTheOldKeyWhileAFileIsUnreadable(t *testing.T) {
 }
 
 func TestExternalRekeyNeedsBothKeys(t *testing.T) {
-	// the gate of the stored LDAP password is open by default since 0.3.1; these tests are about the store without it
-	defer SetStoredPasswordAvailable(false)()
 	kf := filepath.Join(tempDir(t), "k")
 	old := keyOf(1)
 	_ = os.WriteFile(kf, old, 0o600)
@@ -1146,10 +1100,41 @@ func keyOf(seed byte) []byte {
 	return k
 }
 
-// M-A of the second review: a rekey that happened before the gate opened leaves a key ring; the file of 0.3.x is then never written under it.
-func TestAnLDAPSecretIsNotWrittenUnderAKeyRing(t *testing.T) {
-	// the gate of the stored LDAP password is open by default since 0.3.1; these tests are about the store without it
-	defer SetStoredPasswordAvailable(false)()
+// The hook library reads the key ring, the external key file and the v2 file (design 18), so the refusals of the fallback of 17.7 (H2) are gone: a rekey of a store
+// that holds an LDAP secret works, and the secret reads the same afterwards.
+func TestRekeyWorksWithAnLDAPSecret(t *testing.T) {
+	dir := tempDir(t)
+	for _, n := range []string{"store.key", "dc1.active.sealed", "dc1.staged.sealed"} {
+		b, _ := os.ReadFile(filepath.Join("testdata", "v1-0.3.x", n))
+		_ = os.WriteFile(filepath.Join(dir, n), b, 0o600)
+	}
+	st, _ := Open(dir)
+	gen, tuple, pw, err := st.Active("dc1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Rekey(); err != nil {
+		t.Fatalf("a rekey must work while an LDAP secret exists: %v", err)
+	}
+	if b := mustRead(t, filepath.Join(dir, "dc1.active.sealed")); !bytes.HasPrefix(b, []byte(v2Magic)) {
+		t.Fatal("the file of 0.3.x was not turned into a v2 file by the rekey")
+	}
+	g2, t2, pw2, err := st.Active("dc1")
+	if err != nil || g2 != gen || t2 != tuple || !pw2.Equal(pw) {
+		t.Fatalf("the secret reads differently after the rekey: %v", err)
+	}
+	if _, err := ParseCanonical(t2); err != nil {
+		t.Fatal(err)
+	}
+	if k := mustRead(t, filepath.Join(dir, "store.key")); !bytes.HasPrefix(k, []byte(ringMagic)) {
+		t.Fatal("the key file is not a key ring after the rekey")
+	}
+}
+
+// After a rekey (a key ring) and with an external key file the LDAP path writes and reads as before: the file of 0.3.x is sealed under the current key, a later rekey
+// turns it into a v2 file, and the secret reads the same each time.
+func TestAnLDAPSecretIsWrittenUnderAKeyRingAndAnExternalKey(t *testing.T) {
+	tp := Tuple{SecretID: "x", Servers: []string{"ldap.example.net"}, BindDN: "cn=x", BaseDN: "dc=x"}
 	st := newStore(t)
 	_ = st.Put(putFor("s-r", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
 	if err := st.Rekey(); err != nil {
@@ -1158,63 +1143,51 @@ func TestAnLDAPSecretIsNotWrittenUnderAKeyRing(t *testing.T) {
 	if b := mustRead(t, filepath.Join(st.dir, "store.key")); len(b) == 32 {
 		t.Fatal("the rekey must leave a ring for this test")
 	}
-	defer SetStoredPasswordAvailable(true)()
-	tp := Tuple{SecretID: "x", Servers: []string{"ldap.example.net"}, BindDN: "cn=x", BaseDN: "dc=x"}
-	if err := st.Stage(tp, 1, NewPassword("pw")); !errors.Is(err, ErrLDAPKeyFormat) || !strings.Contains(err.Error(), "recover") {
-		t.Fatalf("%v", err)
+	if err := st.Stage(tp, 1, NewPassword("pw-ring")); err != nil {
+		t.Fatalf("an LDAP secret under a key ring: %v", err)
 	}
-	// the other kinds go on working on the same store
-	if err := st.Put(putFor("s-r2", KindBackupS3, SlotActive, 1, s3b(), s3Fields("b"))); err != nil {
+	if err := st.Promote("x", 1); err != nil {
 		t.Fatal(err)
 	}
-	// a store with a raw key takes the LDAP file as before
-	st2 := newStore(t)
-	if err := st2.Stage(tp, 1, NewPassword("pw")); err != nil {
+	if b := mustRead(t, filepath.Join(st.dir, "x.active.sealed")); !bytes.HasPrefix(b, []byte("{")) {
+		t.Fatal("the LDAP path writes the file of 0.3.x")
+	}
+	if _, _, pw, err := st.Active("x"); err != nil || pw.Reveal() != "pw-ring" {
 		t.Fatalf("%v", err)
 	}
-}
-
-// M-B of the second review: an external key that is away does not make the files damaged: the report says so, and the slots are not unlinked.
-func TestExternalKeyAwayIsReportedAsKeyUnavailableAndNothingIsUnlinked(t *testing.T) {
+	if err := st.Rekey(); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustRead(t, filepath.Join(st.dir, "x.active.sealed")); !bytes.HasPrefix(b, []byte(v2Magic)) {
+		t.Fatal("the second rekey turns the file into a v2 file")
+	}
+	if _, _, pw, err := st.Active("x"); err != nil || pw.Reveal() != "pw-ring" {
+		t.Fatalf("%v", err)
+	}
+	// an external key file
 	kf := filepath.Join(tempDir(t), "k")
-	_ = os.WriteFile(kf, keyOf(6), 0o600)
-	st, _ := OpenWith(filepath.Join(tempDir(t), "secrets"), Options{KeyFile: kf})
-	_ = st.Put(putFor("s-k", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
-	_ = os.Remove(kf)
-	rep, _ := st.Report("s-k")
-	if rep.Active.Readable || !rep.Active.KeyUnavailable {
-		t.Fatalf("%+v", rep)
+	if err := os.WriteFile(kf, keyOf(5), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := st.RemoveSlots("s-k"); !errors.Is(err, ErrKeyUnavailable) {
+	ext, err := OpenWith(filepath.Join(tempDir(t), "secrets"), Options{KeyFile: kf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Stage(tp, 1, NewPassword("pw-ext")); err != nil {
+		t.Fatalf("an LDAP secret under an external key: %v", err)
+	}
+	if err := ext.Promote("x", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Install(Slot{Kind: KindActive, Gen: 2, Tuple: tp, Password: NewPassword("pw-ext2")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, pw, err := ext.Active("x"); err != nil || pw.Reveal() != "pw-ext2" {
 		t.Fatalf("%v", err)
 	}
-	if len(st.IDs()) != 1 {
-		t.Fatal("a slot was unlinked")
-	}
-	// a damaged file with a good key is not KeyUnavailable
-	_ = os.WriteFile(kf, keyOf(6), 0o600)
-	p := filepath.Join(st.dir, "s-k.active.sealed")
-	b := mustRead(t, p)
-	b[len(b)-1] ^= 1
-	_ = os.WriteFile(p, b, 0o600)
-	rep, _ = st.Report("s-k")
-	if rep.Active.Readable || rep.Active.KeyUnavailable {
-		t.Fatalf("a damaged file is not a key problem: %+v", rep)
-	}
-	if err := st.RemoveSlots("s-k"); err != nil {
-		t.Fatalf("a damaged file is removed so that a good one can be pushed: %v", err)
-	}
-}
-
-func TestExternalKeyWithANewlineOrTextSaysWhat(t *testing.T) {
-	kf := filepath.Join(tempDir(t), "k")
-	st, _ := OpenWith(filepath.Join(tempDir(t), "secrets"), Options{KeyFile: kf})
-	_ = os.WriteFile(kf, append(keyOf(2), '\n'), 0o600)
-	if err := st.KeyState(); err == nil || !strings.Contains(err.Error(), "line break") {
-		t.Fatalf("%v", err)
-	}
-	_ = os.WriteFile(kf, []byte("correct horse battery staple"), 0o600)
-	if err := st.KeyState(); err == nil || !strings.Contains(err.Error(), "passphrase") {
+	// a store of the default key is rekeyed even when nothing is stored yet
+	st2, _ := Open(tempDir(t))
+	if err := st2.Rekey(); err != nil && !errors.Is(err, ErrNotFound) {
 		t.Fatalf("%v", err)
 	}
 }

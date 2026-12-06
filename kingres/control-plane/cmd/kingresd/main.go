@@ -228,6 +228,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
 	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
 	instance.SetLdapSecretDir(filepath.Join(cfg.DataDir, "secrets")) // the library of the stored bind password reads the store from here (written to every instance file)
+	if cfg.SecretsKeyFile != "" {
+		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
+		if aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+		instance.SetLdapSecretKeyFile(kf) // the library reads the key from the file that the administrator provides, not from store.key (design 18 of credential-store-040.md)
+	}
 	secrets, serr := secretstore.OpenWith(filepath.Join(cfg.DataDir, "secrets"), secretstore.Options{KeyFile: cfg.SecretsKeyFile})
 	if serr != nil {
 		log.Error("the store of the secrets could not be opened; stored bind passwords are not available on this server", "error", serr.Error())

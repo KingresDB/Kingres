@@ -425,6 +425,13 @@ func RenderManaged(s ManagedSettings) (string, error) {
 		}
 		settings = append(settings, kv{HookLibrary + ".store_dir", dir})
 	}
+	// The key file that the administrator provides (secrets-key-file): the library reads the key from it and not from store.key (design 18 of credential-store-040.md).
+	if kf := LdapSecretKeyFile(); kf != "" && libraryIn(preloadValue(s), HookLibrary) {
+		if err := validateConfPath(kf); err != nil {
+			return "", err
+		}
+		settings = append(settings, kv{HookLibrary + ".key_file", kf})
+	}
 	reserved := map[string]bool{}
 	for _, e := range settings {
 		reserved[e.k] = true

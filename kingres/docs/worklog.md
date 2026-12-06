@@ -8,11 +8,20 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 040-ldap-hook-v2): the hook library reads what the credential store writes; the rekey refusals are lifted
+
+- **What was done.** Design [section 18 of credential-store-040.md](design/credential-store-040.md) and a note in ADR 0067. The library `kingres_ldap_password` reads the key ring (`KSK2`), an external key file (new setting `kingres_ldap_password.key_file`, written by `kingresd` from `secrets-key-file`, read at the start of the instance), the v2 file of the kind `ldap.bind`, and still the raw key and the file of 0.3.x; a login that meets a rekey half way reads again (three tries, 20 ms apart). The ring and the v2 plaintext are read by a strict reader over stack buffers, not by the server's JSON parser, so no key or password is left in freed heap. In Go `ErrRekeyLDAP`, `ErrLDAPKeyFormat` and their checks are removed (`Rekey`, an external key file, and `Stage`/`Install` under a ring or an external key work); the module version is 0.2.
+- **How it was verified.** Fixtures written by the Go store (`t/fixture/window`, `t/fixture/rekeyed`); `t/001_hook.pl` (244, unchanged) and the new `t/003_keyformats.pl` (249: every format and key source, wrong key, key id missing, damaged rings, changed v2 files, a v2 file of another kind, key-file rules, a login while the Go store rekeys 400 times and while the key file is swapped) on PG18 and PG19 with `-Werror`; mutant checks (no re-read, ring tried only at its first key) fail the tests; Go tests of `secretstore`, `instance` and `credsvc` on Windows and WSL.
+- **Still open.** The cluster tests that rekey a server with a stored LDAP password and log in (`TestStoredLdapBindPasswordRotation*` after `secret rekey`), `t/002_ldap_login.pl` on an LDAP build with a rekeyed store, a check from the store that the running instance has the new library (listed in design section 18), moving the LDAP path onto the v2 write.
+
+---
+
+
 ## 2026-12-06 (branch 040-int): the 0.4.0 integration branch prepared early; numbers taken above release 0.3.1
 
 - Merged in order, one merge commit each: `031-int` (the 0.3.1 line: contract 0.42.0, ADRs 0062, 0064, 0065, 0072, 0073, no migration), `040-credstore`, `040-i57-trusted-owners` (twice: the console dialog and its fixes), `040-i58-timepart-default`, `040-i59-adopt-db`, `040-i61-openapi`, `p18-task2`, `p17-tooling`, `040-chart-hostbits`. Not merged: phases 22, 23 and 24, phase 8 and the Kubernetes upgrade (in work).
 - Numbers taken (table in [design/releases-0.3-0.4-integration.md](design/releases-0.3-0.4-integration.md), section 2.4): contract 0.43.0 credential store, 0.44.0 trusted owners, 0.45.0 default partition, 0.46.0 adoption, 0.47.0 OpenAPI endpoint (267 operations, 215 paths); migrations 0050 (credential store) and 0051 (adoption); exclusion codes KX022 and KX023 kept (the codes of phases 22 to 24 are held at KX013 to KX021); `kingres_timepart` 0.5; ADRs 0067 to 0071 and 0074 unchanged (no collision with 0.3.1). Generated files were regenerated, never merged by hand.
-- Integration fixes: the rekey tests of the secret store close the LDAP gate that 0.3.1 opened (a rekey is refused while the stored LDAP password may be used, so `rekeyServerStore` is refused on such a store until the hook library reads the new formats); the task kind `database.adopt` is among the kinds that do not make warming wait; a test helper was renamed.
+- Integration fixes: the rekey tests of the secret store close the LDAP gate that 0.3.1 opened (a rekey is refused while the stored LDAP password may be used, so `rekeyServerStore` is refused on such a store until the hook library reads the new formats; lifted by the branch 040-ldap-hook-v2, see its entry); the task kind `database.adopt` is among the kinds that do not make warming wait; a test helper was renamed.
 - Open: the cluster tests and the PostgreSQL integration lanes of every merged package are owed.
 
 ---
