@@ -8,6 +8,9 @@ package clustertest_test
 import (
 	"fmt"
 	"testing"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 )
 
 // T16, T17, T18 and T22 (design section 26): snapshots of a distributed table and going back to them, on three servers. NOT RUN yet.
@@ -40,9 +43,10 @@ func TestDistributedTableSnapshotCutAndGoBack(t *testing.T) {
 	}
 	// T16: every cut holds the whole total (the copy of a snapshot is read through its own distributed table in the schema kingres_snapshot).
 	for _, id := range ids {
-		rows := csQuery(t, leader, csDB, fmt.Sprintf("SELECT count(*), sum(bal) FROM kingres_snapshot.t%d", id))
-		if len(rows) == 1 && (csInt(t, rows[0][0]) != csRows || csInt(t, rows[0][1]) != csRows*csBal) {
-			t.Errorf("snapshot %d holds %v, want %d and %d (a half transaction is in the cut)", id, rows[0], csRows, csRows*csBal)
+		// The schema kingres_snapshot is not for the sessions of the console (permission denied): the service role reads it.
+		n, sum := csServiceCountSum(t, leader, csDB, fmt.Sprintf("SELECT count(*), coalesce(sum(bal), 0) FROM kingres_snapshot.t%d", id))
+		if n != csRows || sum != csRows*csBal {
+			t.Errorf("snapshot %d holds %d rows and %d, want %d and %d (a half transaction is in the cut)", id, n, sum, csRows, csRows*csBal)
 		}
 	}
 	// T17: going back to the first one, in one transaction, with the state before kept.
@@ -63,7 +67,14 @@ func TestTableSnapshotsAndTheOperationsOnTheTable(t *testing.T) {
 	if st, body := leader.Do("DELETE", csTblPath+"/distribution", nil, nil); st != 409 {
 		t.Errorf("undistributeTable beside a snapshot answered %d %v, want 409 table_has_snapshots", st, body)
 	}
-	csTask(t, leader, "POST", "/databases/"+csDB+"/rebalance", map[string]any{})
+	// A balanced cluster has nothing to rebalance (409 nothing_to_rebalance): then no bucket moves and this part of T22 is not exercised (owed: a cluster that is out of balance).
+	if st, body := leader.Do("POST", "/rebalance", map[string]any{}, nil); st == 202 {
+		leader.WaitTaskDone(clustertest.TaskID(body), 15*time.Minute)
+	} else if body["code"] != "nothing_to_rebalance" {
+		t.Fatalf("POST /rebalance answered %d %v", st, body)
+	} else {
+		t.Log("nothing to rebalance: the move of a snapshot with its source is not exercised by this run")
+	}
 	csInvariant(t, leader, csDB)
 	list := items(t, leader.Expect(200, "GET", csTblPath+"/snapshots", nil))
 	if len(list) != 1 || list[0]["state"] != "ready" {

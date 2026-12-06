@@ -42,7 +42,7 @@ func csReady(t *testing.T, lease ...string) (*clustertest.Cluster, *clustertest.
 	leader := c.Leader()
 	leader.Login(clustertest.AdminUser, clustertest.AdminPass)
 	leader.Expect(200, "PUT", "/settings/clone-snapshot", map[string]any{
-		"clone": map[string]any{"enabled": true}, "databaseSnapshots": map[string]any{"enabled": true}, "tableSnapshots": map[string]any{"enabled": true}})
+		"clone": map[string]any{"enabled": true}, "databaseSnapshots": map[string]any{"enabled": true}, "tableSnapshots": map[string]any{"enabled": true, "maxPerTable": 10}})
 	csQuery(t, leader, csDB, "CREATE TABLE public.acc (id bigint PRIMARY KEY, bal bigint NOT NULL)")
 	csTask(t, leader, "PUT", "/databases/"+csDB+"/schemas/public/tables/acc/distribution", map[string]any{"method": "hash", "distributionColumn": "id"})
 	csQuery(t, leader, csDB, fmt.Sprintf("INSERT INTO public.acc SELECT g, %d FROM generate_series(1, %d) g", csBal, csRows))
@@ -261,4 +261,16 @@ func csService(t *testing.T, n *clustertest.Node, db, sql string) {
 	if _, err := c.Exec(ctx, sql); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
+}
+
+// csServiceCountSum runs a statement that gives a count and a sum, as the service role of the node.
+func csServiceCountSum(t *testing.T, n *clustertest.Node, db, sql string) (count, sum int64) {
+	t.Helper()
+	ctx := context.Background()
+	c := n.ServicePG(db)
+	defer func() { _ = c.Close(ctx) }()
+	if err := c.QueryRow(ctx, sql).Scan(&count, &sum); err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return count, sum
 }
