@@ -480,3 +480,12 @@ func TestManifestAcceptsAnOptionalBuildCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestRefusesANullBuildCommit(t *testing.T) {
+	enc := func(m map[string]any) []byte { b, _ := jsonMarshal(m); return b }
+	with := goodManifest()
+	with["build_commit"] = nil
+	if _, err := ParseManifest(enc(with)); err == nil {
+		t.Fatal("a null build_commit was accepted")
+	}
+}

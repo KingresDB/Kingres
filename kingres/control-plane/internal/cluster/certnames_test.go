@@ -5,6 +5,8 @@ package cluster
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"net"
@@ -15,7 +17,9 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
 // The PostgreSQL certificate that the CA signs carries the names of the client Service besides the server id, so that sslmode=verify-full works through the Service; and without the setting nothing changes.
@@ -119,7 +123,7 @@ func TestACertificateRefusedForFurtherNamesIsAskedAgainWithTheBaseNames(t *testi
 	if err != nil || slices.Contains(cert.DNSNames, "kdb-client") {
 		t.Fatalf("%v %v", cert.DNSNames, err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "client Service") {
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "was refused; retrying with the server names only") {
 		t.Errorf("no warning: %q", logs.String())
 	}
 	// the next renewal asks for the full set again
@@ -144,5 +148,36 @@ func TestACertificateRefusedForFurtherNamesIsAskedAgainWithTheBaseNames(t *testi
 	_ = svc.AskWithNameFallback(func(bool) error { calls++; return &peerclient.APIError{Status: 422} })
 	if calls != 1 {
 		t.Errorf("%d asks without further names", calls)
+	}
+}
+
+// A leader that adds this server may refuse the request with the extra names (an older CA): this server is passive, so the second ask before an install is answered with the server names only.
+func TestASecondPrepareBeforeAnInstallAnswersWithTheServerNamesOnly(t *testing.T) {
+	svc := newFingerprintService(t, setup.Uninitialized)
+	svc.cfg.ServerHost = "db1"
+	svc.cfg.CertificateDNSNames = []string{"kdb-client"}
+	var logs bytes.Buffer
+	svc.log = slog.New(slog.NewTextHandler(&logs, nil))
+	dnsOf := func(r wire.PrepareResponse) []string {
+		blk, _ := pem.Decode([]byte(r.CSR))
+		csr, err := x509.ParseCertificateRequest(blk.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return csr.DNSNames
+	}
+	first, err := svc.PrepareMemberForLeader("0.4.0")
+	if err != nil || !slices.Contains(dnsOf(first), "kdb-client") {
+		t.Fatalf("first: %v %v", dnsOf(first), err)
+	}
+	second, err := svc.PrepareMemberForLeader("0.4.0")
+	if err != nil || slices.Contains(dnsOf(second), "kdb-client") || !slices.Contains(dnsOf(second), "db1") {
+		t.Fatalf("second: %v %v", dnsOf(second), err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("no warning: %q", logs.String())
+	}
+	if !CertificateRefusedProblem(problem.New(problem.Unprocessable, "x")) || CertificateRefusedProblem(errors.New("x")) {
+		t.Error("CertificateRefusedProblem")
 	}
 }

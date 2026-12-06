@@ -315,6 +315,14 @@ func (m *Manager) AddServer(ctx context.Context, actor string, req api.AddServer
 			fmt.Sprintf("The new server calls itself %q, which is not the host %q it was reached at (set its server-host).", prep.ServerID, host))
 	}
 	cert, err := m.introduce(ctx, introduction{ServerID: prep.ServerID, CSR: prep.CSR, InternalAddress: internal, PGPort: prep.PGPort, Seen: seen, Pinned: pin != ""})
+	if cluster.CertificateRefusedProblem(err) {
+		// the new server asked for certificate names that this CA does not allow (it is of another version or has another certificate-dns-names): ask it again, which it answers with its server names only
+		m.log().Warn("the certificate request of the new server was refused; asking it again for the request with its server names only", "server", prep.ServerID, "error", err)
+		var prep2 wire.PrepareResponse
+		if _, perr := peerclient.BootstrapCall(ctx, internal, seen, "POST", "/bootstrap/prepare", hdr, wire.Empty{}, &prep2); perr == nil && prep2.ServerID == prep.ServerID {
+			cert, err = m.introduce(ctx, introduction{ServerID: prep2.ServerID, CSR: prep2.CSR, InternalAddress: internal, PGPort: prep2.PGPort, Seen: seen, Pinned: pin != ""})
+		}
+	}
 	switch {
 	case errors.Is(err, ErrExists):
 		return task.Task{}, conflictProblem("A server with this id is already a member of the cluster.")

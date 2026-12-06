@@ -288,7 +288,7 @@ func (r *Receiver) Bootstrap(ctx context.Context, key string, req *http.Request,
 var errTokenGone = errors.New("token no longer valid")
 
 func prepareAnswer(m *Manager) (any, error) {
-	res, err := m.Svc.PrepareMember(m.Version)
+	res, err := m.Svc.PrepareMemberForLeader(m.Version)
 	if err != nil {
 		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "node_state_invalid", Message: err.Error()}
 	}

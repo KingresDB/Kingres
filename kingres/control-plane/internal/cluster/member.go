@@ -127,6 +127,7 @@ func (s *Service) InstallMember(caPEM, certPEM []byte) error {
 	if err != nil {
 		return errors.New("this server has not generated a key for a join")
 	}
+	s.preparedForLeader = false
 	if old, err := os.ReadFile(filepath.Join(dir, pki.CACertFile)); err == nil && string(old) != string(caPEM) { //nolint:gosec // fixed name
 		return errors.New("this server already trusts another cluster CA")
 	}
