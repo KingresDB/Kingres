@@ -49,6 +49,11 @@ av_enable('record', 'autocommit', @nodes);
 av_enable('enforce', 'autocommit', @nodes);
 
 my $all = 'SELECT count(*) FROM public.kv';
+# the validation as a function of reports is a test function: not in the script of the extension, made here by the superuser from the library
+for my $n (@nodes)
+{
+	$n->safe_psql('postgres', q{CREATE FUNCTION kingres.internal_av_validate(p_reports jsonb, p_wt_us bigint) RETURNS text AS '$libdir/kingres_shard', 'kingres_internal_av_validate' LANGUAGE C STRICT});
+}
 sub with_opts
 {
 	my ($opts, $code) = @_;
@@ -174,8 +179,10 @@ like(validate(1000000, report(group_id => 1), report(group_id => 2, window_actio
 		sub { start_psql($n1, $q) });
 	ok(wait_for_fault_file("$gateR.reached", 60), 'the reader took the snapshot of node 2 (the transaction is not committed there) and waits before the one of its own group');
 	# the origin commits and sends its second phase; then the reader goes on and takes the snapshot of node 1
+	my $t_rel = time();
 	unlink $gateW;
 	my ($wout, $werr) = finish_psql($w);
+	cmp_ok(time() - $t_rel, '>=', 0.18, 'the origin waited the slop (200 ms) after its commit before it sent COMMIT PREPARED');
 	is($werr, '', 'the writer finished: it committed and, after the slop, sent COMMIT PREPARED');
 	ok(wait_prepared_count($_, 0), 'nothing is left prepared on ' . $_->name) for @nodes;
 	unlink $gateR;
@@ -184,18 +191,82 @@ like(validate(1000000, report(group_id => 1), report(group_id => 2, window_actio
 	is($out, "h1,h1\n", 'it reads one state: the round that straddled the commit was longer than the slop and was refused (the retake sees the transaction everywhere)');
 	cmp_ok(av_counter($n2, 'dtx_commit_overrun_total'), '>', $comm, 'the origin counted that it took longer than the window between its first PREPARE and its commit');
 }
-# the seed bound of the origin's own row (the rule as a function on reports): the origin's row of a transaction is the youngest, so a row of the origin that is older
-# than Wt / 2 and younger than Wt is a seed; a row of a participant is a seed only within Wt / 2
+# the seed bound (the rule as a function on reports): a row at a participant whose origin group is in the statement and has no row of it is judged by the whole window
+# (the exposed side: the participant shows the commit first); every other row by Wt / 2
 {
 	my $wt = 1000000;
-	is(validate($wt, report(group_id => 1, cand_ids => '{kingres_h1_1_100_200_p1.2}', cand_parts => '{1.2}', cand_ages => '{700000}'), report(group_id => 2)),
-		'V:kingres_h1_1_100_200_p1.2@2', 'the row of the origin (group 1) that is 700 ms old is a seed: group 2 has no row of it, a violation');
+	my @c = (cand_ids => '{kingres_h2_1_100_200_p1.2}', cand_parts => '{1.2}');
+	is(validate($wt, report(group_id => 1, @c, cand_ages => '{700000}'), report(group_id => 2)), 'V:kingres_h2_1_100_200_p1.2@2',
+		'a participant row (group 1) 700 ms old whose origin (group 2) is in the statement and has no row of it is a seed: a violation');
+	is(validate($wt, report(group_id => 1, @c, cand_ages => '{700000}'), report(group_id => 2, @c, cand_ages => '{650000}')), 'ok',
+		'the same when the origin has its row: nothing is missing');
+	is(validate($wt, report(group_id => 1, @c, cand_ages => '{1200000}'), report(group_id => 2)), 'ok', 'older than the whole window it is not a seed');
 	is(validate($wt, report(group_id => 1, cand_ids => '{kingres_h3_1_100_200_p1.2.3}', cand_parts => '{1.2.3}', cand_ages => '{700000}'), report(group_id => 2)), 'ok',
-		'the same age on a participant (the origin is group 3, not in the statement) is not a seed');
+		'the same age with an origin (group 3) that is not in the statement is not a seed');
 	is(validate($wt, report(group_id => 1, cand_ids => '{kingres_h3_1_100_200_p1.2.3}', cand_parts => '{1.2.3}', cand_ages => '{400000}'), report(group_id => 2)),
 		'V:kingres_h3_1_100_200_p1.2.3@2', 'within Wt / 2 a participant row is a seed');
-	is(validate($wt, report(group_id => 1, cand_ids => '{kingres_h1_1_100_200_p1.2}', cand_parts => '{1.2}', cand_ages => '{1200000}'), report(group_id => 2)), 'ok',
-		'a row of the origin older than the whole window is not a seed');
+	is(validate($wt, report(group_id => 2, cand_ids => '{kingres_h2_1_100_200_p1.2}', cand_parts => '{1.2}', cand_ages => '{700000}'), report(group_id => 1)), 'ok',
+		'the row of the origin itself (the youngest of its transaction, never the first to show a commit) keeps the bound Wt / 2');
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------
+# M-A: recovery does not undo the wait of the origin: with a slop of 800 ms the origin waits 800 ms after its commit, and a recovery pass during that time leaves the
+# participant prepared (its first sighting of the decision starts its own wait); a reader that straddles the commit is refused
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------
+sub set_slop
+{
+	my ($ms) = @_;
+	for my $n (@nodes)
+	{
+		$n->append_conf('postgresql.conf', "kingres_shard.av_slop = $ms\n");
+		$n->reload;
+		$n->poll_query_until('postgres', "SELECT av_slop_ms = $ms FROM kingres.av_node_status()");
+	}
+	av_enable('enforce', 'autocommit', @nodes);
+	select(undef, undef, undef, $ms / 1000 + 0.2);
+	av_wait_ready(@nodes);
+}
+{
+	set_slop(800);		# Wt = 2 * (300 + 800) = 2200 ms, Wt / 2 = 1100 ms
+	my $before = $n2->safe_psql('postgres', q{SELECT count(*) FROM kingres.dtx_log});
+	my ($gateW, $w) = hold_at($n2, 'after_log', "UPDATE public.kv SET val = 'ma' WHERE id IN ($k0, $k1)", 'maw');
+	select(undef, undef, undef, 1.3);	# a stall longer than Wt / 2
+	my $gateR = gate_file('mar');
+	my $q = "SELECT string_agg(val, ',' ORDER BY id) FROM public.kv WHERE id IN ($k0, $k1)";
+	my $reader = with_opts([ 'kingres_shard.av_max_rounds=1000', 'kingres_shard.av_wait_timeout=30000', "kingres_shard.fault_injection=av_acquire_gap:wait:$gateR" ],
+		sub { start_psql($n1, $q) });
+	ok(wait_for_fault_file("$gateR.reached", 60), 'the reader holds the snapshot of the origin (not committed there)');
+	my $t_rel = time();
+	unlink $gateW;
+	ok($n2->poll_query_until('postgres', "SELECT count(*) > $before FROM kingres.dtx_log"), 'the decision of the origin is committed (its row is visible)');
+	$_->safe_psql('postgres', 'SELECT kingres.recover_prepared_transactions()') for @nodes;
+	is(prepared_count($n1), '1', 'a recovery pass during the wait of the origin leaves the participant prepared');
+	my ($wout, $werr) = finish_psql($w);
+	cmp_ok(time() - $t_rel, '>=', 0.7, 'the origin waited its slop');
+	is($werr, '', 'and its own COMMIT PREPARED found the transaction prepared (recovery had not committed it)');
+	ok(wait_prepared_count($_, 0), 'nothing is left prepared on ' . $_->name) for @nodes;
+	unlink $gateR;
+	my ($out, $err) = finish_psql($reader);
+	is($err, '', 'the reader finishes');
+	is($out, "ma,ma\n", 'and read one state: the round that straddled the commit was refused');
+	set_slop(200);
+}
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------
+# L-A: the start of a transaction that did not get to its commit is not the start of the next one
+# ---------------------------------------------------------------------------------------------------------------------------------------------------------
+{
+	my $h = $n1->background_psql('postgres', on_error_stop => 0);
+	$h->query("SET kingres_shard.fault_injection = 'after_log:error'");
+	$h->query("BEGIN; UPDATE public.kv SET val = 'la' WHERE id IN ($k1, $k2); COMMIT");
+	$h->query("RESET kingres_shard.fault_injection");
+	select(undef, undef, undef, 0.6);	# longer than dtx_window: a stale start would be older than the window
+	my $c0 = av_counter($n1, 'dtx_commit_overrun_total');
+	my $t0 = time();
+	$h->query("UPDATE public.kv SET val = 'la2' WHERE id = $k1");
+	cmp_ok(time() - $t0, '<', 0.18, 'a commit of a one-node write in the same session does not wait');
+	is(av_counter($n1, 'dtx_commit_overrun_total'), $c0, 'and is not counted as a slow commit');
+	$h->quit;
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -283,19 +354,28 @@ like(validate(1000000, report(group_id => 1), report(group_id => 2, window_actio
 # M5: who may write a member row; L2: only the prepared transactions of this database
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------
 {
-	is($n1->safe_psql('postgres', q{SELECT kingres.internal_av_record_check('kingres_h0_1_4242_9_p0.1', '1:4242:1700000000000000')}), 't', 'the label of the origin pid that the name carries is accepted');
-	is($n1->safe_psql('postgres', q{SELECT kingres.internal_av_record_check('kingres_h0_1_4242_9_p0.1', '1:4243:1700000000000000')}), 'f', 'the label of another pid is not');
-	is($n1->safe_psql('postgres', q{SELECT kingres.internal_av_record_check('kingres_h0_1_4242_9_p0.1', '')}), 'f', 'no label is not');
-	is($n1->safe_psql('postgres', q{SELECT kingres.internal_av_record_check('kingres_h0_1_4242_9_p0.1', '4242')}), 'f', 'a label of one field is not');
-	is($n1->safe_psql('postgres', q{SELECT kingres.internal_av_record_check('kingres_h0_1_424_9_p0.1', '1:4242:1')}), 'f', 'a pid that is only a prefix of the other is not');
+	# a session that another node opened (the statement of a user runs in one) cannot write the member row of a transaction it did not start: it does not have the key
+	my $fake = 'kingres_h0_1_4242_9_p0.1';
+	my $tag = $n1->safe_psql('postgres', "SELECT kingres.internal_gid_tag('$fake')");
+	my $exec = sub { my ($sql) = @_; my ($rc, $o, $e) = run_sql($n1, "SELECT kingres.internal_node_exec(2, \$q\$$sql\$q\$, 10000)", extra_params => ['-v', 'VERBOSITY=verbose']); return ($rc, $e); };
+	my ($rc, $e) = $exec->("SET kingres_shard.forward_dtx = '1:4242:1'; SELECT kingres.internal_av_record('$fake', '{0,1}', 'deadbeefdeadbeef')");
+	isnt($rc, 0, 'a forged row is refused in a session of another node, even with the label of the pid set by the session');
+	like($e, qr/42501|not of a distributed transaction of this cluster/, '... as a privilege error');
+	($rc, $e) = $exec->("SELECT kingres.internal_av_record('$fake', '{0,2}', '$tag')");
+	isnt($rc, 0, 'the right tag with other participants than the name says is refused');
+	is($n2->safe_psql('postgres', q{SELECT count(*) FROM kingres.dtx_member WHERE dtx_id = 'kingres_h0_1_4242_9_p0.1'}), '0', 'nothing was written');
+	($rc, $e) = $exec->("SELECT kingres.internal_av_record('$fake', '{0,1}', '$tag')");
+	is($rc, 0, 'the real call of the origin (the keyed tag of the name) is accepted');
+	is($n2->safe_psql('postgres', q{SELECT count(*) FROM kingres.dtx_member WHERE dtx_id = 'kingres_h0_1_4242_9_p0.1'}), '1', 'and writes its row');
+	$n2->safe_psql('postgres', q{DELETE FROM kingres.dtx_member WHERE dtx_id = 'kingres_h0_1_4242_9_p0.1'});
 
 	my $body = 'kingres_h0_1_999_999_p0.1_2';
-	my $tag = $n1->safe_psql('postgres', "SELECT kingres.internal_gid_tag('$body')");
+	my $btag = $n1->safe_psql('postgres', "SELECT kingres.internal_gid_tag('$body')");
 	$n1->safe_psql('postgres', 'CREATE DATABASE other');
-	$n1->safe_psql('other', "BEGIN; SELECT 1; PREPARE TRANSACTION '${body}_$tag'");
+	$n1->safe_psql('other', "BEGIN; SELECT 1; PREPARE TRANSACTION '${body}_$btag'");
 	is($n1->safe_psql('postgres', q{SELECT cardinality(pend_ids) FROM kingres.av_report(600000)}), '0', 'a prepared transaction of another database is not pending here');
 	is($n1->safe_psql('postgres', q{SELECT count(*) FROM pg_prepared_xacts}), '1', '(it exists on the instance)');
-	$n1->safe_psql('other', "ROLLBACK PREPARED '${body}_$tag'");
+	$n1->safe_psql('other', "ROLLBACK PREPARED '${body}_$btag'");
 }
 
 done_testing();

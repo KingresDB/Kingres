@@ -234,7 +234,8 @@ sub crash_scenario
 	is(prepared_count($n2), '1', 'prepared on node 2 (the decision is durable at the origin)');
 	is(members($n1), $before[0] + 1, 'the member row of the origin is committed with its decision');
 	is(members($n2), $before[1], '... and the one of node 2 is not visible while it is prepared');
-	is($n1->safe_psql('postgres', 'SELECT kingres.recover_prepared_transactions()'), '2', 'recovery commits both of the new form of name');
+	$n1->safe_psql('postgres', 'SELECT kingres.recover_prepared_transactions()');	# the first sighting of a decision of a recording database starts its wait of av_slop (M-A)
+	is($n1->safe_psql('postgres', 'SELECT pg_sleep(0.7), kingres.recover_prepared_transactions()'), '|2', 'recovery commits both of the new form of name, av_slop after it first saw the decision');
 	no_prepared('after recovery');
 	is(members($_->[0]), $before[$_->[1]] + 1, 'the member row of ' . $_->[0]->name . ' is visible after the commit') for ([ $n1, 0 ], [ $n2, 1 ], [ $n3, 2 ]);
 	is($n1->safe_psql('postgres', "SELECT count(*) FROM public.kv WHERE id IN ($keys[0], $keys[1], $keys[2])"), '3', 'all three parts are committed');
@@ -333,7 +334,7 @@ sub crash_scenario
 # --- privileges: the evidence is for node sessions and superusers
 {
 	$n1->safe_psql('postgres', q{CREATE ROLE av_plain2 LOGIN});
-	for my $call (q{SELECT kingres.internal_av_record('kingres_h0_1_1_1_p0.1', '{0,1}')}, q{SELECT kingres.internal_av_gc()}, q{SELECT * FROM kingres.internal_av_confirm('{a}')},
+	for my $call (q{SELECT kingres.internal_av_record('kingres_h0_1_1_1_p0.1', '{0,1}', 'x')}, q{SELECT kingres.internal_av_gc()}, q{SELECT * FROM kingres.internal_av_confirm('{a}')},
 		q{SELECT kingres.internal_av_horizon()}, q{SELECT kingres.internal_gid_parts('x')})
 	{
 		my ($rc, $out, $err) = run_sql($n1, $call, extra_params => ['-U', 'av_plain2', '-v', 'VERBOSITY=verbose']);
