@@ -69,3 +69,23 @@ func TestSecretWritesNeedTheFenceHeader(t *testing.T) {
 		}
 	}
 }
+
+// POST /member/check (0.3.1) is the question that a server which does not lead asks the leader; the asker is itself judged as a member (policy ToLeader), so a server in the
+// middle of its join, or one that was removed and whose revocation has not arrived, cannot use the leader to learn who is a member.
+func TestMemberCheckNeedsAMemberAsker(t *testing.T) {
+	e := newEnv(t)
+	e.pending = map[string]bool{"newcomer": true}
+	nm := cert(t, e.ca, "newcomer")
+	mm := cert(t, e.ca, "server2")
+	st, out, err := e.do(e.client(&nm), "POST", "/member/check", Version, map[string]any{"id": "server3"})
+	if err != nil || st != http.StatusForbidden || out["error"] != "not_member" {
+		t.Errorf("POST /member/check as a non-member: %d %v %v", st, out, err)
+	}
+	st, out, err = e.do(e.client(&mm), "POST", "/member/check", Version, map[string]any{"id": "server3"})
+	if err != nil || st == http.StatusForbidden {
+		t.Errorf("POST /member/check as a member was refused: %d %v %v", st, out, err)
+	}
+	if Calls["POST /member/check"] != ToLeader {
+		t.Errorf("the policy of POST /member/check is %v, want ToLeader", Calls["POST /member/check"])
+	}
+}
