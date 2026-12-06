@@ -26,7 +26,17 @@ var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 func openLocal(t *testing.T) (*monitor.LocalStore, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "alerts-local.json")
+	// Windows may keep a just-renamed file busy for a moment (a scanner), so the removal is tried again.
+	dir, err := os.MkdirTemp("", "alertstore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 50 && os.RemoveAll(dir) != nil; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	path := filepath.Join(dir, "alerts-local.json")
 	l, err := monitor.OpenLocal(path, quiet)
 	if err != nil {
 		t.Fatal(err)
@@ -186,8 +196,16 @@ func TestLocalStoreIsKeptOverARestartAndSurvivesADamagedFile(t *testing.T) {
 	if err != nil || l3.Len() != 0 {
 		t.Fatalf("a damaged file: %v %d", err, l3.Len())
 	}
-	if _, err := os.Stat(path + ".bad"); err != nil {
-		t.Errorf("the damaged file is not kept aside: %v", err)
+	if m, _ := filepath.Glob(path + ".bad-*"); len(m) != 1 {
+		t.Errorf("the damaged file is not kept aside once: %v", m)
+	}
+	// A file whose ids repeat or run past the counter is damaged too.
+	dup := `{"next":2147483650,"alerts":[{"id":2147483649,"kind":"a","subject":"server:h1","raisedAt":"2026-12-05T10:00:00Z"},{"id":2147483649,"kind":"b","subject":"server:h1","raisedAt":"2026-12-05T10:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(dup), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l4, err := monitor.OpenLocal(path, quiet); err != nil || l4.Len() != 0 {
+		t.Errorf("a file with a repeated id: %v %d", err, l4.Len())
 	}
 }
 
@@ -198,7 +216,7 @@ func TestLocalStoreIsBounded(t *testing.T) {
 	if err := l.Reconcile("server:h1", []monitor.Condition{cond("diskSpaceLow", "critical", "server:h1")}, map[string]bool{"diskSpaceLow": true}, t0); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < monitor.MaxLocalAlerts*2; i++ {
+	for i := 0; i < monitor.MaxLocalAlerts+20; i++ {
 		l.RecordOutage("h1", t0.Add(time.Duration(i)*time.Second), t0.Add(time.Duration(i)*time.Second+time.Millisecond))
 	}
 	if l.Len() != monitor.MaxLocalAlerts {
@@ -209,7 +227,7 @@ func TestLocalStoreIsBounded(t *testing.T) {
 		t.Errorf("the open alert was dropped before the resolved ones: %+v", open)
 	}
 	res, _ := listLocal(t, l, "resolved", "")
-	if len(res) != monitor.MaxLocalAlerts-1 || !res[0].RaisedAt.Equal(t0.Add(time.Duration(monitor.MaxLocalAlerts*2-1)*time.Second)) {
+	if len(res) != monitor.MaxLocalAlerts-1 || !res[0].RaisedAt.Equal(t0.Add(time.Duration(monitor.MaxLocalAlerts+19)*time.Second)) {
 		t.Errorf("the newest resolved alerts are kept: %d, newest %v", len(res), res[0].RaisedAt)
 	}
 }
@@ -376,5 +394,160 @@ func TestMonitorKeepsTheAlertsOfAStandbyAndMovesThemWhenWritable(t *testing.T) {
 	}
 	if open != 0 || resolved != 1 {
 		t.Errorf("table: open %d, resolved %d", open, resolved)
+	}
+}
+
+func countRows(t *testing.T, c *pgx.Conn, where string) int {
+	t.Helper()
+	var n int
+	if err := c.QueryRow(context.Background(), "SELECT count(*) FROM kingres_cp.alert WHERE "+where).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A drain that ran again (the process ended between the commit and the emptying of the file) adds nothing.
+func TestDrainTwiceAddsNothing(t *testing.T) {
+	_, c := systemDB(t)
+	ctx := context.Background()
+	l, path := openLocal(t)
+	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	l.RecordOutage("h1", t0, t0.Add(time.Minute))
+	if err := l.Reconcile("server:h1", []monitor.Condition{cond("memoryPressure", "warning", "server:h1")}, map[string]bool{"memoryPressure": true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Drain(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, saved, 0o600); err != nil { // the file as the crash left it
+		t.Fatal(err)
+	}
+	again, err := monitor.OpenLocal(path, quiet)
+	if err != nil || again.Len() != 2 {
+		t.Fatalf("reopened: %v %d", err, again.Len())
+	}
+	if err := again.Drain(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, c, "kind = 'serverDown' AND cleared_at IS NOT NULL"); n != 1 {
+		t.Errorf("%d resolved outages after two drains, want 1", n)
+	}
+	if n := countRows(t, c, "kind = 'memoryPressure' AND cleared_at IS NULL"); n != 1 {
+		t.Errorf("%d open alerts after two drains, want 1", n)
+	}
+}
+
+// An alert that was open in the table when the database became a standby goes on in the store as the same alert: its raise time
+// and its acknowledgement are kept, and it is resolved there when its condition has gone.
+func TestStoreContinuesTheOpenAlertOfTheTable(t *testing.T) {
+	in, c := systemDB(t)
+	ctx := context.Background()
+	l, _ := openLocal(t)
+	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	ev := map[string]bool{"diskSpaceLow": true, "memoryPressure": true}
+	if err := monitor.Reconcile(ctx, c, "h1", []monitor.Condition{cond("diskSpaceLow", "warning", "server:h1"), cond("memoryPressure", "warning", "server:h1")}, ev, t0); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := c.QueryRow(ctx, "SELECT id FROM kingres_cp.alert WHERE kind = 'diskSpaceLow'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monitor.Acknowledge(ctx, c, id, "alice", t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	ro := readOnlyConn(t, in)
+	// Disk goes on, memory is fine again.
+	local, err := monitor.ReconcileLocal(ctx, ro, l, "server:h1", []monitor.Condition{cond("diskSpaceLow", "warning", "server:h1")}, ev, t0.Add(time.Hour))
+	if err != nil || !local {
+		t.Fatal(local, err)
+	}
+	open := l.Alerts("acknowledged", "", nil, 10, 1)
+	if len(open) != 1 || open[0].Kind != "diskSpaceLow" || !open[0].RaisedAt.Equal(t0) || open[0].AcknowledgedBy == nil || *open[0].AcknowledgedBy != "alice" {
+		t.Fatalf("the continued alert: %+v", open)
+	}
+	res := l.Alerts("resolved", "", nil, 10, 1)
+	if len(res) != 1 || res[0].Kind != "memoryPressure" || !res[0].RaisedAt.Equal(t0) || res[0].ResolvedAt == nil || !res[0].ResolvedAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("the alert that went: %+v", res)
+	}
+}
+
+// The listing keeps the size of its page when the store replaces alerts of the table, shows the resolved history of the table, and
+// pages through both sources without a gap or a repeat.
+func TestListingPagesAcrossTheTableAndTheStore(t *testing.T) {
+	in, c := systemDB(t)
+	ctx := context.Background()
+	l, _ := openLocal(t)
+	monitor.SetLocal(l)
+	t.Cleanup(func() { monitor.SetLocal(nil) })
+	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	kinds := []string{"diskSpaceLow", "memoryPressure", "replicationLagHigh", "certificateExpiring"}
+	ev := map[string]bool{}
+	var conds []monitor.Condition
+	for _, k := range kinds {
+		ev[k] = true
+		conds = append(conds, cond(k, "warning", "server:h1"))
+	}
+	// History: diskSpaceLow was raised and resolved before.
+	if err := monitor.Reconcile(ctx, c, "h1", conds[:1], ev, t0.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := monitor.Reconcile(ctx, c, "h1", nil, map[string]bool{"diskSpaceLow": true}, t0.Add(-30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for i, cd := range conds {
+		if err := monitor.Reconcile(ctx, c, "h1", []monitor.Condition{cd}, map[string]bool{cd.Kind: true}, t0.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The store takes over the two newest.
+	ro := readOnlyConn(t, in)
+	if _, err := monitor.ReconcileLocal(ctx, ro, l, "server:h1", conds[2:], map[string]bool{kinds[2]: true, kinds[3]: true}, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int64]bool{}
+	var after *gather.AlertKey
+	for page := 0; page < 10; page++ {
+		got, err := monitor.ListAfter(ctx, c, "", "", after, 2, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range got {
+			if seen[a.ID] {
+				t.Fatalf("alert %d listed twice", a.ID)
+			}
+			seen[a.ID] = true
+		}
+		if len(got) < 2 {
+			break
+		}
+		after = &gather.AlertKey{Time: got[1].RaisedAt, ID: got[1].ID}
+		if page == 0 && len(got) != 2 {
+			t.Fatalf("first page has %d", len(got))
+		}
+	}
+	// Four open alerts (two from the table, two of the store) and the resolved history of the table.
+	if len(seen) != 5 {
+		t.Errorf("%d alerts listed across the pages, want 5", len(seen))
+	}
+}
+
+// Acknowledging an alert of the table through a standby gives the refusal that the REST layer maps to 503, not a plain failure.
+func TestAcknowledgeOnAStandbyIsTheReadOnlyRefusal(t *testing.T) {
+	in, c := systemDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	if err := monitor.Reconcile(ctx, c, "h1", []monitor.Condition{cond("diskSpaceLow", "warning", "server:h1")}, map[string]bool{"diskSpaceLow": true}, t0); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := c.QueryRow(ctx, "SELECT id FROM kingres_cp.alert").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monitor.Acknowledge(ctx, readOnlyConn(t, in), id, "alice", t0); !monitor.IsReadOnly(err) {
+		t.Errorf("got %v", err)
 	}
 }

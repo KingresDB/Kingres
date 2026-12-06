@@ -26,6 +26,20 @@ The alerts that are lost are about that very server: they are the only place whe
 8. **While the instance is down nothing can be stored** (the monitor cannot read the instance either), as before: the outage is kept in memory (at most 16) and recorded, in the store or in the table, when the instance runs again.
 9. **A test hook.** The fault file has `monitorDiskUsedPercent`; the monitor then reads that disk use instead of the measured one, so that a cluster test can make a server raise a known alert. It is inert unless a fault directory is given (tests only).
 
+### Added after the independent review
+
+10. **The store continues the alerts of the table.** At the first round on a standby, an open alert of the table for the scope (read on the standby connection) is copied into the store with its raise time and its acknowledgement, so it is the same alert and not a new one; if its condition is gone it is resolved in the store.
+11. **What the listing hides.** Only OPEN alerts of the table whose kind and subject the store holds (open or resolved) are left out, in the query itself so that a page keeps its size. Resolved alerts of the table are history and are always shown. Because the store was seeded from the table, hiding never loses information, even if drains keep failing.
+12. **The drain is idempotent.** An open alert joins by the unique index; a resolved alert is inserted only when no alert of the table has the same kind, subject, raise time and clear time, so a drain that runs again after a crash between the commit and the emptying of the file adds nothing (no migration).
+13. **The file.** The temporary file is flushed to disk before the rename. A file is damaged (set aside as `alerts-local.json.bad-<UTC time>`, the rename error logged, the store starts empty) when a json error, an id below 2^31, a repeated id, a counter that is not past every id, or an alert without kind or raise time is found.
+14. **Acknowledging an alert of the table while the database is a standby** answers 503 with `Retry-After` (the alert is replaced in the listing by the store's copy, which has its own id).
+
+### Limits stated
+
+- **Local ids change at the drain.** An alert has a local id (from 2^31) while it is in the store and the id of the table after the drain; a page cursor or an id held by a client across the drain can name nothing afterwards (acknowledge answers 404 for the old id; the next listing shows the new id).
+- **One-response race.** A listing is made of a read of the table and a read of the store that are not one snapshot, so while a drain is running one response can show an alert twice or not at all; the next response is right.
+- **Which scopes use the store.** The monitor round (its checks, probes and outages) and the certificate renewal job, for the scope of this server only. Not the leader's alerts of other servers or of the cluster, and not alerts raised by tasks (failover, standby bootstrap, upgrade); those run where the system database is writable.
+- **Upgrade preflight.** The counts of the preflight (`upgradebackend/catalog.go`: critical alerts, `leaseLost`) read the table of the leader. The leader runs the map group primary, so its table is writable and its own alerts are in it; the local alerts of another server live in a file on that server, and including them would need a call to every server for a number that the preflight already checks in other ways (the lease and replication checks of each group). They are therefore not counted; this is a known gap, not a safety rule that depends on them.
 ## Consequences
 
 - A server whose home instance is a standby stores, shows and resolves its alerts; the known issue "since 0.1.0" is closed in 0.3.1.

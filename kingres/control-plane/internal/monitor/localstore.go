@@ -72,13 +72,32 @@ func OpenLocal(path string, log *slog.Logger) (*LocalStore, error) {
 		return nil, err
 	}
 	var f localFile
-	if json.Unmarshal(b, &f) != nil || f.Next < LocalIDBase {
-		_ = os.Rename(path, path+".bad")
-		log.Warn("the local alert store could not be read and was set aside", "file", path+".bad")
+	if json.Unmarshal(b, &f) != nil || !validLocal(f) {
+		bad := path + ".bad-" + time.Now().UTC().Format("20060102T150405")
+		if err := os.Rename(path, bad); err != nil {
+			log.Warn("the damaged local alert store could not be set aside; it is replaced at the next change", "file", path, "error", err)
+		} else {
+			log.Warn("the local alert store could not be read and was set aside", "file", bad)
+		}
 		return s, nil
 	}
 	s.next, s.alerts = f.Next, f.Alerts
 	return s, nil
+}
+
+// validLocal tells whether a file holds a store that can be used: every id is a local id, no id is twice, and the counter is past them all.
+func validLocal(f localFile) bool {
+	if f.Next < LocalIDBase || f.Next >= 1<<32 {
+		return false
+	}
+	seen := map[int64]bool{}
+	for _, a := range f.Alerts {
+		if a.ID < LocalIDBase || a.ID >= f.Next || seen[a.ID] || a.Kind == "" || a.RaisedAt.IsZero() {
+			return false
+		}
+		seen[a.ID] = true
+	}
+	return true
 }
 
 // Len is the number of alerts held (open and resolved).
@@ -100,7 +119,7 @@ func (s *LocalStore) save() {
 	b, err := json.Marshal(localFile{Next: s.next, Alerts: s.alerts})
 	if err == nil {
 		tmp := s.path + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+		if err = writeSynced(tmp, b); err == nil {
 			err = os.Rename(tmp, s.path)
 		}
 		if err != nil {
@@ -114,6 +133,21 @@ func (s *LocalStore) save() {
 	case err == nil:
 		s.saveWarned = false
 	}
+}
+
+// writeSynced writes the file and flushes it to the disk before it is renamed over the store, so that a crash leaves the old file or the new one.
+func writeSynced(path string, b []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // bound keeps at most MaxLocalAlerts: the oldest resolved alerts go first, then the oldest open ones. The caller holds the lock.
@@ -139,6 +173,13 @@ func (s *LocalStore) bound() {
 
 // Reconcile is ReconcileScope on the store: the same rules, the same results, kept in the file.
 func (s *LocalStore) Reconcile(scope string, conds []Condition, evaluated map[string]bool, now time.Time) error {
+	return s.reconcileSeeded(scope, conds, evaluated, now, nil)
+}
+
+// reconcileSeeded is Reconcile where seeds are the open alerts of the table for the scope: one of an evaluated kind that the store
+// holds no open alert for is copied into the store first (with its raise time and acknowledgement), so that an alert that was open
+// when the database became a standby goes on as the same alert, and is resolved in the store when its condition has gone.
+func (s *LocalStore) reconcileSeeded(scope string, conds []Condition, evaluated map[string]bool, now time.Time, seeds []localAlert) error {
 	for _, cd := range conds {
 		if cd.Subject != scope && !strings.HasPrefix(cd.Subject, scope+"|") {
 			return errors.New("monitor: the condition " + cd.Kind + " about " + cd.Subject + " is not about " + scope)
@@ -148,6 +189,22 @@ func (s *LocalStore) Reconcile(scope string, conds []Condition, evaluated map[st
 	defer s.mu.Unlock()
 	active := map[string]map[string]bool{} // kind -> subjects with a condition
 	changed := false
+	for _, sd := range seeds {
+		if !evaluated[sd.Kind] {
+			continue
+		}
+		have := false
+		for _, a := range s.alerts {
+			if a.ClearedAt == nil && a.Kind == sd.Kind && a.Subject == sd.Subject {
+				have = true
+				break
+			}
+		}
+		if !have {
+			s.add(sd)
+			changed = true
+		}
+	}
 	for _, cd := range conds {
 		if active[cd.Kind] == nil {
 			active[cd.Kind] = map[string]bool{}
@@ -227,15 +284,15 @@ func (s *LocalStore) Alerts(state, severity string, after *gather.AlertKey, limi
 	return out
 }
 
-// keys returns the kind and stored subject of every alert the store holds, open or resolved.
-func (s *LocalStore) keys() map[[2]string]bool {
+// keyLists returns the kind and the stored subject of every alert the store holds, open or resolved, as two lists of one length.
+func (s *LocalStore) keyLists() (kinds, subjects []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := make(map[[2]string]bool, len(s.alerts))
+	kinds, subjects = []string{}, []string{}
 	for _, a := range s.alerts {
-		m[[2]string{a.Kind, a.Subject}] = true
+		kinds, subjects = append(kinds, a.Kind), append(subjects, a.Subject)
 	}
-	return m
+	return kinds, subjects
 }
 
 // Acknowledge is the function of that name for the store.
@@ -275,8 +332,10 @@ func (s *LocalStore) Drain(ctx context.Context, c *pgx.Conn) error {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for _, a := range s.alerts {
 		if a.ClearedAt != nil {
+			// Once only: a crash between the commit and the emptying of the file makes the next drain run again.
 			_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at, cleared_at, acknowledged_at, acknowledged_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, a.Severity, a.Kind, a.Subject, a.Message, a.RaisedAt, a.ClearedAt, a.AcknowledgedAt, a.AcknowledgedBy)
+				SELECT $1, $2, $3, $4, $5::timestamptz, $6::timestamptz, $7, $8
+				WHERE NOT EXISTS (SELECT 1 FROM kingres_cp.alert WHERE kind = $2 AND subject = $3 AND raised_at = $5::timestamptz AND cleared_at = $6::timestamptz)`, a.Severity, a.Kind, a.Subject, a.Message, a.RaisedAt, a.ClearedAt, a.AcknowledgedAt, a.AcknowledgedBy)
 		} else {
 			// An open alert joins the one that is open for the same kind and subject: the older raise time and an acknowledgement win.
 			_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at, acknowledged_at, acknowledged_by)
@@ -311,7 +370,7 @@ func SetLocal(s *LocalStore) { defaultLocal.Store(s) }
 func ReconcileLocal(ctx context.Context, c *pgx.Conn, l *LocalStore, scope string, conds []Condition, evaluated map[string]bool, now time.Time) (local bool, err error) {
 	err = ReconcileScope(ctx, c, scope, conds, evaluated, now)
 	if l != nil && IsReadOnly(err) && strings.HasPrefix(scope, "server:") {
-		return true, l.Reconcile(scope, conds, evaluated, now)
+		return true, l.reconcileSeeded(scope, conds, evaluated, now, openSeeds(ctx, c, scope))
 	}
 	return false, err
 }
@@ -324,4 +383,22 @@ func RecordOutageLocal(ctx context.Context, c *pgx.Conn, l *LocalStore, host str
 		return true, nil
 	}
 	return false, err
+}
+
+// openSeeds reads the open alerts of the scope from the table (a read works on a standby); a failed read gives none.
+func openSeeds(ctx context.Context, c *pgx.Conn, scope string) []localAlert {
+	rows, err := c.Query(ctx, `SELECT kind, severity, subject, message, raised_at, acknowledged_at, acknowledged_by FROM kingres_cp.alert
+		WHERE cleared_at IS NULL AND (subject = $1 OR left(subject, length($1) + 1) = $1 || '|')`, scope)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []localAlert
+	for rows.Next() {
+		var a localAlert
+		if rows.Scan(&a.Kind, &a.Severity, &a.Subject, &a.Message, &a.RaisedAt, &a.AcknowledgedAt, &a.AcknowledgedBy) == nil {
+			out = append(out, a)
+		}
+	}
+	return out
 }
