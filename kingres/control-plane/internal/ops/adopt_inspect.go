@@ -29,8 +29,8 @@ type DatabaseInspectRequest struct {
 	Roles []string `json:"roles,omitempty"`
 	// WithOwner adds the owner of the database to the roles that are read (the owner must exist on every server).
 	WithOwner bool `json:"withOwner,omitempty"`
-	// Shallow reads the row of pg_database only and opens no connection to the database (a local use, not part of the internal call).
-	Shallow bool `json:"-"`
+	// Shallow reads the row of pg_database and the fingerprint of the instance only, and opens no connection to the database.
+	Shallow bool `json:"shallow,omitempty"`
 }
 
 // RoleFacts is what is read of a role.
@@ -47,15 +47,18 @@ type InspectedExtension struct {
 
 // DatabaseInspection is what one server answers. Exists is false when the database is not on its instance; every other member is then zero.
 type DatabaseInspection struct {
-	Exists     bool   `json:"exists"`
-	Template   bool   `json:"template"`
-	AllowConn  bool   `json:"allowConn"`
-	Private    bool   `json:"private"`
-	Owner      string `json:"owner"`
-	OwnerSuper bool   `json:"ownerSuper"`
-	Encoding   string `json:"encoding"`
-	LcCollate  string `json:"lcCollate"`
-	LcCtype    string `json:"lcCtype"`
+	Exists bool `json:"exists"`
+	// Fingerprint names the instance that this server answers with: the system identifier, the timeline and whether it is in recovery. It changes when a failover or
+	// another move of a primary changes what the service connection of this server reaches.
+	Fingerprint string `json:"fingerprint"`
+	Template    bool   `json:"template"`
+	AllowConn   bool   `json:"allowConn"`
+	Private     bool   `json:"private"`
+	Owner       string `json:"owner"`
+	OwnerSuper  bool   `json:"ownerSuper"`
+	Encoding    string `json:"encoding"`
+	LcCollate   string `json:"lcCollate"`
+	LcCtype     string `json:"lcCtype"`
 	// Provider is libc, icu or builtin.
 	Provider    string `json:"provider"`
 	SizeBytes   int64  `json:"sizeBytes"`
@@ -178,6 +181,9 @@ func (o *Ops) asForeignRO(ctx context.Context, db string, f func(tx pgx.Tx) erro
 	return f(tx)
 }
 
+// fingerprintSQL names the instance that the connection reached.
+const fingerprintSQL = `SELECT (SELECT system_identifier::pg_catalog.text FROM pg_catalog.pg_control_system()) || ':' || (SELECT timeline_id::pg_catalog.text FROM pg_catalog.pg_control_checkpoint()) || ':' || pg_catalog.pg_is_in_recovery()::pg_catalog.text`
+
 // providerName maps pg_database.datlocprovider to its name.
 func providerName(c string) string {
 	switch c {
@@ -205,6 +211,9 @@ func (o *Ops) InspectDatabaseLocal(ctx context.Context, req DatabaseInspectReque
 	var byService bool
 	var prov string
 	err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, fingerprintSQL).Scan(&out.Fingerprint); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, inspectDatabaseSQL, req.Database).Scan(&oid, &out.Owner, &out.OwnerSuper, &out.Encoding, &out.LcCollate, &out.LcCtype, &prov,
 			&out.Template, &out.AllowConn, &comment, &byService, &out.SizeBytes, &out.Connections)
 		switch {

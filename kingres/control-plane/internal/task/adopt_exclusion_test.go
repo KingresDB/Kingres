@@ -93,17 +93,12 @@ func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, tar
 		refused("an adoption beside "+k, err, k)
 		end(o)
 	}
-	// the other way round: a failover and the restore of the preferred primaries are refused while an adoption is pending or running (KX-I59-C, review
-	// 2026-12-06); the other kinds are not refused for an adoption
+	// the other way round: an adoption is never the reason for refusing these (a failover above all)
 	a, err := create(task.KindDatabaseAdopt, "database", "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries"} {
-		_, err := create(k, "cluster", "h"+k)
-		refused(k+" beside an adoption", err, task.KindDatabaseAdopt)
-	}
-	for _, k := range []string{"rebalance", "server.add", "server.remove", "server.leave", "wal.move", "cluster.upgrade"} {
+	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "rebalance", "server.add", "server.remove", "server.leave", "wal.move", "cluster.upgrade"} {
 		o, err := create(k, "cluster", "h"+k)
 		if err != nil {
 			t.Errorf("%s was refused beside an adoption: %v", k, err)

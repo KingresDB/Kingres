@@ -37,16 +37,10 @@ $$;
 --   KX022 (KX-I59-A, both ways): a database.adopt of a database is refused while a task of D(db) of the same database is unfinished, and a task of D(db) is refused
 --   while a database.adopt of the same database is unfinished. The adoption installs an extension and writes the row that those tasks read.
 --
---   KX023 (KX-I59-B, the adoption gives way): a database.adopt is refused while a failover, the restore of the preferred primaries, the addition, the
+--   KX023 (KX-I59-B, one way: the adoption gives way): a database.adopt is refused while a failover, the restore of the preferred primaries, the addition, the
 --   removal or the leaving of a server, a rebalance, a move of the WAL, the restore of a cluster or of an instance, or an upgrade of the cluster is unfinished,
---   or the state of the cluster is mixed. Of these, only a failover and the restore of the preferred primaries are ever refused for an adoption (KX024); the
---   rest are not. database.adopt is not in the set of kinds that a failover excludes (databaseOps): the adoption creates and drops no database on any server,
---   so the set of databases that a failover walks does not change under it.
---
---   KX024 (KX-I59-C, added by the review of the branch, 2026-12-06): a failover and the restore of the preferred primaries are refused while a database.adopt is
---   PENDING OR RUNNING (not paused). A failover that moved a primary between the steps of an adoption would leave a step on the wrong instance; the review asked
---   for the exclusion, and the adoption keeps it short: its steps wait for a server for at most three minutes and then fail, so a server that is gone for good
---   cannot hold a failover back. (This replaces the earlier rule "a failover is never refused for an adoption"; the owner is asked to confirm it.)
+--   or the state of the cluster is mixed. NONE of these is ever refused for an adoption, and database.adopt is not one of the kinds that a failover excludes:
+--   the adoption creates and drops no database on any server, so the set of databases that a failover walks does not change under it.
 CREATE FUNCTION kingres_cp.task_exclusion_adopt() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -86,14 +80,6 @@ BEGIN
         IF st = 'mixed' THEN
             RAISE EXCEPTION 'a database.adopt cannot start while the cluster is mixed after an upgrade to %', tgt
                 USING ERRCODE = 'KX023', DETAIL = tgt;
-        END IF;
-    ELSIF NEW.kind IN ('server.failover', 'replication.restorePreferredPrimaries') THEN
-        PERFORM kingres_cp.lock_operations();
-        SELECT t.kind INTO other FROM kingres_cp.task t
-            WHERE t.kind = 'database.adopt' AND t.state IN ('pending', 'running') AND t.id <> NEW.id LIMIT 1;
-        IF FOUND THEN
-            RAISE EXCEPTION 'a task of kind % cannot start while a database is being adopted', NEW.kind
-                USING ERRCODE = 'KX024', DETAIL = other;
         END IF;
     ELSE
         db := kingres_cp.task_adopt_database(NEW.kind, NEW.subject_type, NEW.subject_id);

@@ -1730,7 +1730,7 @@ paths:
         chain and needs `ledger.mode: optIn`), change the owner or set the durability. It never enables sharding and never installs the analytics extensions. `confirm` must be the name of the database
         (422 `validation_failed` otherwise); every warning of the preflight must be listed in `acknowledge` (422, field `/acknowledge`, code `not_acknowledged`). 409 `adoption_refused` with
         `checks` when a check refuses (the database is unchanged); 409 `operation_in_progress` while a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of the same database is
-        unfinished (the adoption gives way), and a failover or the restore of the preferred primaries is refused with 409 `operation_in_progress` while an adoption is pending or running (the adoption waits for a server for three minutes at most, so that exclusion is short). There is no way back in 0.4.0: the row is removed only by dropping the database through the control plane.
+        unfinished (the adoption gives way; a failover is never refused for an adoption, and a failover or a move of the primary of a group that holds the database while the task runs fails the task at its next step, so that it can be started again). There is no way back in 0.4.0: the row is removed only by dropping the database through the control plane.
         Audited as `adoptDatabase`, also when refused.
       tags: [Databases]
       x-required-role: kingres_admin

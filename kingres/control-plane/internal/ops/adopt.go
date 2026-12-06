@@ -64,6 +64,9 @@ type adoptParams struct {
 	// Durability is the level that the request names (applied); Recorded is the level that is stored.
 	Durability string `json:"durability,omitempty"`
 	Recorded   string `json:"recorded"`
+	// Fingerprints are the fingerprints of the instance that each server answered with when the request was made (this server under its own name); every step
+	// compares them again and fails the task when a failover or another move of a primary changed one.
+	Fingerprints map[string]string `json:"fingerprints,omitempty"`
 	// Servers are the OTHER servers where the database exists when the task was made: the steps visit them and no server else.
 	Servers     []string                      `json:"servers,omitempty"`
 	Preflight   api.DatabaseAdoptionPreflight `json:"preflight"`
@@ -348,9 +351,11 @@ func (o *Ops) PrepareAdoptDatabase(ctx context.Context, actor, name string, req 
 	} else {
 		return nil, nil, problem.Validation("The adoption request is invalid.", field("/replication/durability", "is required: synchronous_commit of the database has a value that is none of async, sync or syncApply", "required"))
 	}
+	p.Fingerprints = map[string]string{f.Self: self.Fingerprint}
 	for _, s := range f.Order[1:] {
 		if f.Insp[s].Exists {
 			p.Servers = append(p.Servers, s)
+			p.Fingerprints[s] = f.Insp[s].Fingerprint
 		}
 	}
 	ledgerAfter := "absent"
@@ -430,6 +435,11 @@ func (o *Ops) stepAdoptCheck(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	f.Busy, f.MixedTarget = "", ""
+	for s, want := range p.Fingerprints {
+		if got, ok := f.Insp[s]; ok && got.Fingerprint != want {
+			return &adoptChangedError{server: s}
+		}
+	}
 	pf := evaluateAdoption(f, &p.Request)
 	if rs := refusals(pf); len(rs) > 0 {
 		codes := make([]string, len(rs))
@@ -444,6 +454,9 @@ func (o *Ops) stepAdoptCheck(ctx context.Context, env *task.Env) error {
 func (o *Ops) stepAdoptOwner(ctx context.Context, env *task.Env) error {
 	p, err := inputOf[adoptParams](env.Task)
 	if err != nil {
+		return err
+	}
+	if err := o.adoptGuard(ctx, p, ""); err != nil {
 		return err
 	}
 	// as the signed-in role: PostgreSQL decides (the same as updateDatabase)
@@ -470,6 +483,9 @@ func (o *Ops) stepAdoptLedger(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	if err := o.adoptGuard(ctx, p, ""); err != nil {
+		return err
+	}
 	return o.installLedger(ctx, p.Name)
 }
 
@@ -484,6 +500,9 @@ func (o *Ops) stepAdoptLedgerOn(ctx context.Context, env *task.Env, server strin
 func (o *Ops) stepAdoptDurability(ctx context.Context, env *task.Env) error {
 	p, err := inputOf[adoptParams](env.Task)
 	if err != nil {
+		return err
+	}
+	if err := o.adoptGuard(ctx, p, ""); err != nil {
 		return err
 	}
 	return o.setDurabilityOf(ctx, p.Name, p.Durability)

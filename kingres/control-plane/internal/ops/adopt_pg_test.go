@@ -792,3 +792,73 @@ func TestIntegrationInstallLedgerLooksAgain(t *testing.T) {
 		t.Errorf("the extension was created: %d %v", n, err)
 	}
 }
+
+// A failover, or another move of a primary of a group that holds the database, changes the instance that a server answers with. The task recorded the instance of every
+// server when the request was made and fails at its next step when it is another (it is started again); a failover is never refused for an adoption.
+func TestIntegrationAdoptionFailsAtTheNextStepWhenAnInstanceChanged(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	e.sqlMade(t, "kexp")
+	if _, err := e.b.Exec(ctx, `CREATE DATABASE kexp OWNER app`); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := e.o.PrepareAdoptDatabase(ctx, "adm", "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", General: &api.AdoptGeneral{Owner: "other"},
+		Ledger: &api.AdoptLedger{Mode: "optIn"}, Replication: &api.AdoptReplication{Durability: "async"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := in.(adoptParams)
+	if p.Fingerprints["a"] == "" || p.Fingerprints["b"] == "" || p.Fingerprints["a"] == p.Fingerprints["b"] {
+		t.Fatalf("the fingerprints were not recorded: %v", p.Fingerprints)
+	}
+	run := func(p adoptParams, name string) error {
+		t.Helper()
+		raw, _ := json.Marshal(p)
+		steps, err := e.o.adoptDefinition().Dynamic(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range steps {
+			if s.Name == name {
+				return s.Run(ctx, &task.Env{Task: task.Task{ID: 5, Input: raw}})
+			}
+		}
+		t.Fatalf("no step %q in %v", name, steps)
+		return nil
+	}
+	changed := func(err error) bool {
+		var ch *adoptChangedError
+		return errors.As(err, &ch)
+	}
+	// unchanged: the steps work
+	if err := run(p, "Change the owner"); err != nil {
+		t.Fatalf("an unchanged instance: %v", err)
+	}
+	// this server answers with another instance now: every step of this server fails, and so does the check and the registration
+	moved := p
+	moved.Fingerprints = map[string]string{"a": "9:9:false", "b": p.Fingerprints["b"]}
+	for _, st := range []string{"Check the database again", "Change the owner", "Install the ledger", "Set the durability", "Register the database"} {
+		if err := run(moved, st); !changed(err) {
+			t.Errorf("step %q on a moved server: %v", st, err)
+		}
+	}
+	// the other server moved: its steps fail at once (not after the three minutes of waiting), and nothing was applied there
+	moved2 := p
+	moved2.Fingerprints = map[string]string{"a": p.Fingerprints["a"], "b": "9:9:false"}
+	started := time.Now()
+	for _, st := range []string{"Change the owner on server b", "Install the ledger on server b", "Set the durability on server b"} {
+		if err := run(moved2, st); !changed(err) {
+			t.Errorf("step %q on a moved peer: %v", st, err)
+		}
+	}
+	if time.Since(started) > time.Minute {
+		t.Errorf("the change was waited for: %s", time.Since(started))
+	}
+	var owner string
+	if err := e.b.QueryRow(ctx, `SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'kexp'`).Scan(&owner); err != nil || owner != "app" {
+		t.Errorf("a step ran on the moved peer: owner %q %v", owner, err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM kingres_cp.database_setting`); n != 0 {
+		t.Errorf("registered: %d", n)
+	}
+}

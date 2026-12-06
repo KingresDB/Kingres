@@ -21,12 +21,75 @@ import (
 // task, which frees the exclusion, and the administrator starts the adoption again.
 var adoptServerWait = 3 * time.Minute
 
+// adoptChangedError says that the instance that a server answers with is not the one that the request saw: a failover, or another move of a primary of a group that
+// holds the database, happened while the task ran. The task fails at once (it is not retried) and is started again.
+type adoptChangedError struct{ server string }
+
+func (e *adoptChangedError) Error() string {
+	return "the primary of the database changed on server " + e.server + " since the request (a failover or a move of a primary): start the adoption again"
+}
+
+// adoptGuard compares the fingerprint that the request recorded for a server ("" is this server) with the one it answers with now. A server that cannot be read gives
+// the error of the read, not adoptChangedError.
+func (o *Ops) adoptGuard(ctx context.Context, p adoptParams, server string) error {
+	key := server
+	if key == "" {
+		key = o.ServerHost
+	}
+	want, ok := p.Fingerprints[key]
+	if !ok || want == "" {
+		return nil
+	}
+	var got string
+	if server == "" {
+		in, err := o.InspectDatabaseLocalShallow(ctx, p.Name)
+		if err != nil {
+			return err
+		}
+		got = in.Fingerprint
+	} else {
+		ins, ok := o.Fanout.(DatabaseInspector)
+		if !ok {
+			return errors.New("this server cannot read the other servers")
+		}
+		in, err := ins.InspectDatabase(ctx, server, DatabaseInspectRequest{Database: p.Name, Shallow: true})
+		if err != nil {
+			return err
+		}
+		got = in.Fingerprint
+	}
+	if got != want {
+		return &adoptChangedError{server: key}
+	}
+	return nil
+}
+
 // adoptPerServer builds one step for each of the other servers, with a bounded wait for the server (see adoptServerWait).
 func (o *Ops) adoptPerServer(servers []string, name string, f func(ctx context.Context, env *task.Env, server string) error) []task.Step {
 	steps := make([]task.Step, 0, len(servers))
 	for _, s := range servers {
 		steps = append(steps, task.Step{Name: fmt.Sprintf(name, s), Run: func(ctx context.Context, env *task.Env) error {
-			return o.onServerWithin(ctx, env, s, strings.ToLower(fmt.Sprintf(name, s)), adoptServerWait, func() error { return f(ctx, env, s) })
+			p, err := inputOf[adoptParams](env.Task)
+			if err != nil {
+				return err
+			}
+			// a change of the primary fails the step at once; a server that cannot be read is waited for like any other call
+			var changed error
+			err = o.onServerWithin(ctx, env, s, strings.ToLower(fmt.Sprintf(name, s)), adoptServerWait, func() error {
+				if gerr := o.adoptGuard(ctx, p, s); gerr != nil {
+					var ch *adoptChangedError
+					if errors.As(gerr, &ch) {
+						changed = gerr
+						return nil
+					}
+					return gerr
+				}
+				return f(ctx, env, s)
+			})
+			if err != nil {
+				return err
+			}
+			return changed
 		}})
 	}
 	return steps
@@ -115,6 +178,8 @@ func (o *Ops) verifyAdopted(ctx context.Context, env *task.Env, p adoptParams) (
 		switch {
 		case !in.Exists:
 			return fmt.Errorf("the database is not on server %s", server)
+		case p.Fingerprints[server] != "" && in.Fingerprint != p.Fingerprints[server]:
+			return &adoptChangedError{server: server}
 		case in.Private || !in.AllowConn || in.Template || !in.Connected:
 			return fmt.Errorf("the database cannot be read on server %s", server)
 		case in.Owner != owner:

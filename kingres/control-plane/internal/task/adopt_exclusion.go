@@ -11,11 +11,9 @@ const KindDatabaseAdopt = "database.adopt"
 // The exclusion of the adoption (migration 0990, a placeholder number; the codes KX-I59-A and KX-I59-B are placeholders that the integrator numbers at the merge):
 //
 //	KX-I59-A, both ways: database.adopt of a database against every task of D(db) of the same database.
-//	KX-I59-B (the adoption gives way): database.adopt is refused while a failover, the restore of the preferred primaries, a change of the servers, a
-//	rebalance, a move of the WAL, the restore of a cluster or of an instance or an upgrade is unfinished, or the cluster is mixed.
-//	KX-I59-C (review of the branch, 2026-12-06): a failover and the restore of the preferred primaries are refused while a database.adopt is pending or running
-//	(not paused); the adoption bounds its waits, so the exclusion is short. The other kinds above are not refused for an adoption, and database.adopt is not in
-//	databaseOps: it creates and drops no database.
+//	KX-I59-B, one way (the adoption gives way): database.adopt is refused while a failover, the restore of the preferred primaries, a change of the servers, a
+//	rebalance, a move of the WAL, the restore of a cluster or of an instance or an upgrade is unfinished, or the cluster is mixed. Nothing of these is ever refused
+//	for an adoption, and database.adopt is not in databaseOps: it creates and drops no database.
 
 // adoptGivesWay are the kinds that a database.adopt is refused beside, in any unfinished state (a rebalance only pending or running, as in the database).
 var adoptGivesWay = map[string]bool{"server.failover": true, "replication.restorePreferredPrimaries": true, "server.add": true, "server.remove": true, "server.leave": true,
@@ -58,14 +56,6 @@ func (m *MemStore) adoptExcludedLocked(t Task) error {
 		}
 		if m.upgradeState == "mixed" {
 			return &ExcludedError{Kind: t.Kind, Other: m.upgradeTarget}
-		}
-		return nil
-	}
-	if t.Kind == "server.failover" || t.Kind == "replication.restorePreferredPrimaries" {
-		for _, o := range m.tasks {
-			if o.Kind == KindDatabaseAdopt && (o.State == Pending || o.State == Running) {
-				return &ExcludedError{Kind: t.Kind, Other: o.Kind}
-			}
 		}
 		return nil
 	}
