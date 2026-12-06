@@ -61,7 +61,14 @@ func TestProcViewReadsRealProcesses(t *testing.T) {
 	}
 	pid := cmd.Process.Pid
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	sl, err := pv.Info(pid)
+	// the child has just been started: its command line is empty until it has called exec
+	var sl procInfo
+	for i := 0; i < 100; i++ {
+		if sl, err = pv.Info(pid); err != nil || strings.HasPrefix(sl.Cmdline, "sleep") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err != nil || !sl.Alive || filepath.Base(sl.Exe) == "" || !strings.HasPrefix(sl.Cmdline, "sleep") {
 		t.Fatalf("a child: %+v %v", sl, err)
 	}

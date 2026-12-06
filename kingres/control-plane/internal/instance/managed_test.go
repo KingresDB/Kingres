@@ -243,7 +243,14 @@ func TestEnsureConfigBringsThePreloadUpToDate(t *testing.T) {
 	}
 	path := filepath.Join(data, "kingres-managed.conf")
 	cur, _ := os.ReadFile(path)
-	old := strings.Replace(string(cur), PreloadLibraries, "kingres_shard,kingres_ledger", 1)
+	// The list that the file carries: PreloadLibraries without the libraries that the installation of this run does not have (kingres_ldap_password is in the
+	// installations of the packages and of an LDAP build only).
+	listLine := regexp.MustCompile("shared_preload_libraries = '([^']*)'").FindStringSubmatch(string(cur))
+	if listLine == nil || !strings.HasPrefix(PreloadLibraries, strings.TrimSuffix(listLine[1], ",kingres_ldap_password")) {
+		t.Fatalf("the rendered file does not carry the list: %q", cur)
+	}
+	carried := listLine[1]
+	old := strings.Replace(string(cur), carried, "kingres_shard,kingres_ledger", 1)
 	if old == string(cur) {
 		t.Fatal("the rendered file does not carry the list")
 	}
@@ -255,7 +262,7 @@ func TestEnsureConfigBringsThePreloadUpToDate(t *testing.T) {
 		t.Fatalf("EnsureConfig = %v, %v", changed, err)
 	}
 	got, _ := os.ReadFile(path)
-	if !strings.Contains(string(got), "shared_preload_libraries = '"+PreloadLibraries+"'") || !strings.Contains(string(got), "work_mem = '8MB'") {
+	if !strings.Contains(string(got), "shared_preload_libraries = '"+carried+"'") || !strings.Contains(string(got), "work_mem = '8MB'") {
 		t.Errorf("the file after EnsureConfig:\n%s", got)
 	}
 	if changed, err := m.EnsureConfig(1); err != nil || changed {

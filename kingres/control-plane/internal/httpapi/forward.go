@@ -88,6 +88,9 @@ var leaderBoundReads = map[string]bool{
 	// The network rules and their revision, the extra preload libraries (cluster_setting) and the actors of the ledger client keys are rows of the leader's system
 	// database: a follower has none of them (the first read answered 503 there, and a read that finds a stale row would show a wrong answer).
 	"getNetworkAccess": true, "getPreloadLibraries": true, "listLedgerClientKeys": true,
+	// The extensions of a database on EVERY server are read through the leader (the internal call exec is leader-only): a follower listed only its own server, and the
+	// catalogue shows the state of the extensions of every server.
+	"listDatabaseExtensions": true, "getDatabaseExtensionCatalogue": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating
