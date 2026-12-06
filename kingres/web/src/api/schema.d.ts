@@ -56,7 +56,7 @@ export interface paths {
         };
         /**
          * Get the OpenAPI document of this server (YAML)
-         * @description Added in 0.47.0 (a placeholder number; the integration takes the next free revision). The OpenAPI 3.1 document of record (`kingres/api/openapi.yaml` of the build), byte for byte.
+         * @description Added in 0.47.0. The OpenAPI 3.1 document of record (`kingres/api/openapi.yaml` of the build), byte for byte.
          *     The document is the one of the build of the server that answers (its `info.version` is the revision that the server implements), so
          *     during a rolling upgrade two servers can answer with two revisions; the release page of a version carries the same YAML file.
          *     Signed in, any role (`kingres_stats` and up: all four cluster roles): an anonymous request is 401. A server that is not initialized, or whose system
@@ -84,7 +84,7 @@ export interface paths {
         };
         /**
          * Get the OpenAPI document of this server (JSON)
-         * @description Added in 0.47.0 (a placeholder number; the integration takes the next free revision). The same document as `getOpenApiYaml`, converted once to JSON for tools that do not read YAML; the YAML is the document of record.
+         * @description Added in 0.47.0. The same document as `getOpenApiYaml`, converted once to JSON for tools that do not read YAML; the YAML is the document of record.
          *     The document is the one of the build of the server that answers (its `info.version` is the revision that the server implements), so
          *     during a rolling upgrade two servers can answer with two revisions; the release page of a version carries the same YAML file.
          *     Signed in, any role (`kingres_stats` and up: all four cluster roles): an anonymous request is 401. A server that is not initialized, or whose system
