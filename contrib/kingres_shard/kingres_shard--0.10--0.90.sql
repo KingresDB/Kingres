@@ -5,7 +5,7 @@
 --   Upgrade of the kingres_shard extension from version 0.10 to 0.90 (a placeholder number: phase 8 takes the next free version of the extension at its own
 --   merge, owner decision R-INT-1, and this file, kingres_shard--0.90.sql and the control file are renamed then): atomic visibility of distributed
 --   transactions, increment P8-1 part 1 (design/phase8-atomic-visibility.md, design/phase8-av-seams.md): the tables dtx_member, av_state, av_cluster and
---   dtx_incident, the clock, the settings hash and the eight functions that kingresd calls.  The recording itself is not built: the only mode is off.
+--   (dtx_incident exists already), the clock, the settings hash and the eight functions that kingresd calls.  The recording itself is not built: the only mode is off.
 --   The result is identical to installing kingres_shard--0.90.sql (the "upgrade" regression test compares the two).  kingres_shard--0.90.sql is the 0.10
 --   install script with this script appended; regenerate it with mk-install-script.sh when this file changes.
 
@@ -130,17 +130,10 @@ CREATE TABLE kingres.av_cluster (
 COMMENT ON TABLE kingres.av_cluster IS
     'Atomic visibility: the cluster state as last pushed by kingresd (kingres.av_push_cluster)';
 
--- Transactions with a part lost after an asynchronous failover (design 3.3, 7.1): ignored by validation, counted, shown.  Nothing writes it yet.
-CREATE TABLE kingres.dtx_incident (
-    dtx_id   text        NOT NULL,
-    found_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-    detail   text        NOT NULL DEFAULT '',
-    CONSTRAINT dtx_incident_pkey PRIMARY KEY (dtx_id)
-);
-COMMENT ON TABLE kingres.dtx_incident IS
-    'Atomic visibility: distributed transactions with a part that a failover lost; the stated exception of the guarantee';
+-- kingres.dtx_incident exists since version 0.5 (transactions with a part lost after an asynchronous failover; columns gid, node_id, ...): it is the incident
+-- of design 3.3 and 7.1 and is not created here; validation matches its gid column against the dtx_id of a transaction.
 
-REVOKE ALL ON kingres.dtx_member, kingres.av_state, kingres.av_cluster, kingres.dtx_incident FROM PUBLIC;
+REVOKE ALL ON kingres.dtx_member, kingres.av_state, kingres.av_cluster FROM PUBLIC;
 
 -- The clock, the boot id and the age of the library in this instance (src/atomic_vis.c).
 CREATE FUNCTION kingres.mono_us()
@@ -222,7 +215,7 @@ CREATE FUNCTION kingres.av_prepared(min_age_ms bigint)
     AS $$
 SELECT a.gid, a.age_ms
   FROM (SELECT p.gid::pg_catalog.text AS gid,
-               (pg_catalog.extract(epoch FROM pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) p.prepared) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8 AS age_ms
+               (pg_catalog.date_part('epoch', pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) p.prepared) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8 AS age_ms
           FROM pg_catalog.pg_prepared_xacts p
          WHERE kingres.internal_gid_class(p.gid) OPERATOR(pg_catalog.=) 'tagged') a
  WHERE a.age_ms OPERATOR(pg_catalog.>) min_age_ms
@@ -239,7 +232,7 @@ CREATE FUNCTION kingres.av_node_status()
                    oldest_prepared_age_ms bigint, member_rows bigint, decided_pending_age_ms bigint, incident_rows bigint)
     LANGUAGE sql VOLATILE SECURITY DEFINER
     SET search_path = pg_catalog, kingres, pg_temp
-    AS $
+    AS $$
 SELECT (SELECT e.extversion FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_shard')::pg_catalog.text,
        pg_catalog.current_setting('kingres_shard.atomic_visibility'),
        pg_catalog.current_setting('kingres_shard.atomic_visibility_scope'),

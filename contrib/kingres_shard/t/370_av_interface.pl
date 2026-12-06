@@ -99,7 +99,7 @@ is($n1->safe_psql('postgres', q{SELECT group_note FROM kingres.av_node_status()}
 $n1->safe_psql('postgres', q{SELECT kingres.av_set_ready(false, 'a gap')});
 is($n1->safe_psql('postgres', q{SELECT group_ready || ',' || ready_age_ms || ',' || group_note FROM kingres.av_node_status()}), 'false,0,a gap', 'not ready: the age is 0');
 $n1->safe_psql('postgres', q{SELECT kingres.av_set_ready(true, '')});
-is($n1->safe_psql('postgres', q{SELECT group_ready FROM kingres.av_node_status()}), 'true', 'ready again');
+is($n1->safe_psql('postgres', q{SELECT group_ready FROM kingres.av_node_status()}), 't', 'ready again');
 $n1->safe_psql('postgres', q{SELECT kingres.av_reset_ready()});
 is($n1->safe_psql('postgres', q{SELECT group_ready || ',' || group_note FROM kingres.av_node_status()}), 'false,reset by an operator', 'av_reset_ready (a superuser) marks the group not ready');
 ($rc, $out, $err) = run_sql($n1, q{SELECT kingres.av_set_ready(NULL, 'x')}, extra_params => ['-v', 'VERBOSITY=verbose']);
