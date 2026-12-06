@@ -8,6 +8,15 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 040-int): the 0.4.0 integration branch prepared early; numbers taken above release 0.3.1
+
+- Merged in order, one merge commit each: `031-int` (the 0.3.1 line: contract 0.42.0, ADRs 0062, 0064, 0065, 0072, 0073, no migration), `040-credstore`, `040-i57-trusted-owners` (twice: the console dialog and its fixes), `040-i58-timepart-default`, `040-i59-adopt-db`, `040-i61-openapi`, `p18-task2`, `p17-tooling`, `040-chart-hostbits`. Not merged: phases 22, 23 and 24, phase 8 and the Kubernetes upgrade (in work).
+- Numbers taken (table in [design/releases-0.3-0.4-integration.md](design/releases-0.3-0.4-integration.md), section 2.4): contract 0.43.0 credential store, 0.44.0 trusted owners, 0.45.0 default partition, 0.46.0 adoption, 0.47.0 OpenAPI endpoint (267 operations, 215 paths); migrations 0050 (credential store) and 0051 (adoption); exclusion codes KX022 and KX023 kept (the codes of phases 22 to 24 are held at KX013 to KX021); `kingres_timepart` 0.5; ADRs 0067 to 0071 and 0074 unchanged (no collision with 0.3.1). Generated files were regenerated, never merged by hand.
+- Integration fixes: the rekey tests of the secret store close the LDAP gate that 0.3.1 opened (a rekey is refused while the stored LDAP password may be used, so `rekeyServerStore` is refused on such a store until the hook library reads the new formats); the task kind `database.adopt` is among the kinds that do not make warming wait; a test helper was renamed.
+- Open: the cluster tests and the PostgreSQL integration lanes of every merged package are owed.
+
+---
+
 ## 2026-12-06: phase 8 moved into release 0.4.0, after phase 23 (documents only)
 
 - **What was done.** The owner decided that release 0.4.0 also carries phase 8, after phase 23. Recorded as [ADR 0074](adr/0074-release-0-4-0-also-carries-phase-8-after-phase-23.md), which changes point 6 of ADR 0058 (no fixed release); a dated note in ADR 0058; the architecture's phase 8 paragraph, the status table of `kingres/README.md`, the integration plan and the ADR index follow.
