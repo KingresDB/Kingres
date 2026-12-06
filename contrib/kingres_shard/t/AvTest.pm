@@ -20,14 +20,14 @@ sub av_configure
 	my (@nodes) = @_;
 	for my $n (@nodes)
 	{
-		$n->append_conf('postgresql.conf', "kingres_shard.dtx_window = 100\nkingres_shard.av_slop = 200\nkingres_shard.dtx_member_retention = 2000\n");
+		$n->append_conf('postgresql.conf', "kingres_shard.dtx_window = 100\nkingres_shard.av_slop = 200\nkingres_shard.dtx_member_retention = 2000\nkingres_shard.dtx_window_action = rollback\n");
 		$n->reload;
 	}
 }
 
 # Put every node in the mode (and scope), push the cluster state with the hash of the settings in force, mark every group ready and wait until each node
 # reports ready for longer than the slop and not young.  The steps of kingresd's task, without its checks.
-my $catalog_version = 0;
+our $catalog_version = 0;
 
 sub av_enable
 {

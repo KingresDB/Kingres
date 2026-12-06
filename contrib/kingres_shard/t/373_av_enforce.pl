@@ -222,6 +222,7 @@ sub release
 	}
 	append_to_file($sql, $body);
 	av_enable('enforce', 'autocommit', @nodes);
+	my $overruns0 = av_counter($n3, 'dtx_window_overrun_total');
 	my $w = IPC::Run::start([ 'psql', '-X', '-At', '-h', $n3->host, '-p', $n3->port, '-d', 'postgres', '-f', $sql ], '>', \my $wout, '2>', \my $werr);
 	my ($reads, $fractured, $errors) = (0, 0, 0);
 	my $deadline = time() + 25;
@@ -234,9 +235,18 @@ sub release
 		if (!defined $vb || $va ne $vb) { $fractured++; diag("FRACTURED read $out at " . time()); }
 	}
 	$w->finish;
-	cmp_ok($reads, '>', 5, "covered reads ran while the writer worked ($reads reads, $errors retryable errors)");
+	cmp_ok($reads, '>', 20, "covered reads ran while the writer worked ($reads reads, $errors retryable errors)");
+	cmp_ok($reads, '>', 3 * $errors, 'most of the reads succeeded: the errors are the retryable ones of a covered statement that could not be proved');
 	is($fractured, 0, 'no covered read saw the twin rows fractured');
-	is($werr, '', 'the writer had no error');
+	# the writer may be refused by the bound of the prepare phase (the action rollback is on in enforce, C1): that is a retryable error and it is counted
+	my @refused = ($werr =~ /longer than kingres_shard.dtx_window/g);
+	(my $other = $werr) =~ s/^.*longer than kingres_shard.dtx_window.*
+(DETAIL.*
+|HINT.*
+)*//mg;
+	is($other, '', 'the writer had no error but the refusals of the window');
+	is(av_counter($n3, 'dtx_window_overrun_total') - $overruns0, scalar(@refused), 'every refusal of the writer is an overrun that the origin counted');
+	diag('dtx_window_overrun_total of this run: ' . (av_counter($n3, 'dtx_window_overrun_total') - $overruns0) . ", window refusals: " . scalar(@refused));
 }
 
 # --- the recovery interval: with a database in enforce the passes of recovery run every second whatever recovery_interval says (here 2 s), so a decided

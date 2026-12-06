@@ -407,6 +407,7 @@ tests += {
       't/372_av_reader.pl',
       't/373_av_enforce.pl',
       't/374_av_sender_registry.pl',
+      't/375_av_hardening.pl',
     ],
   },
 }

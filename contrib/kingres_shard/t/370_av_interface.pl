@@ -84,6 +84,12 @@ is($n1->safe_psql('postgres', q{SELECT mode || ',' || recording FROM kingres.av_
 is($n1->safe_psql('postgres', q{SELECT settings_hash = kingres.internal_av_settings_hash(true, 1000, 500, 60000, 'count') FROM kingres.av_node_status()}), 't',
 	'... and the settings hash says record=on');
 is($n1->safe_psql('postgres', q{SELECT group_ready || ',' || group_note FROM kingres.av_node_status()}), 'false,recording changed', 'switching the recording on is a gap');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.av_metrics() WHERE name = 'dtx_commit_overrun_total'}), '1', 'and the counter of an origin that took longer than the window to its commit');
+$n1->safe_psql('postgres', q{SELECT kingres.av_set_mode('observe', 'autocommit')});
+($rc, $out, $err) = run_sql($n1, q{SELECT kingres.av_set_mode('enforce', 'autocommit')}, extra_params => ['-v', 'VERBOSITY=verbose']);
+like($err, qr/55000.*needs kingres_shard.dtx_window_action = rollback/s, 'the mode enforce is refused while the window action of the node is count (C1)');
+$n1->safe_psql('postgres', q{SELECT kingres.av_set_window_action('rollback')});
+ok($n1->poll_query_until('postgres', q{SELECT window_action = 'rollback' FROM kingres.av_node_status()}), 'the window action is rollback');
 for my $m (qw(observe enforce record off))
 {
 	$n1->safe_psql('postgres', qq{SELECT kingres.av_set_mode('$m', 'autocommit')});

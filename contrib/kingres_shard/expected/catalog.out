@@ -255,6 +255,7 @@ SELECT name, setting, unit, context
  kingres_shard.atomic_visibility_scope             | autocommit |      | superuser
  kingres_shard.atomic_visibility_strict            | off        |      | user
  kingres_shard.av_max_parts                        | 16         |      | sighup
+ kingres_shard.av_max_report_rows                  | 100000     |      | sighup
  kingres_shard.av_max_rounds                       | 20         |      | user
  kingres_shard.av_slop                             | 500        | ms   | sighup
  kingres_shard.av_wait_timeout                     | 5000       | ms   | user
@@ -317,7 +318,7 @@ SELECT name, setting, unit, context
  kingres_shard.shippable_extensions                | all        |      | user
  kingres_shard.table_cleanup_delay                 | 600        | s    | user
  kingres_shard.write_from_max_source_bytes         | 65536      | kB   | user
-(70 rows)
+(71 rows)
 
 SET kingres_shard.default_bucket_count = 0;
 ERROR:  0 is outside the valid range for parameter "kingres_shard.default_bucket_count" (1 .. 4096)
