@@ -388,15 +388,15 @@ const (
 
 // Field names.
 const (
-	FieldPassword         = "password"
-	FieldAccessKeyID      = "accessKeyId"
-	FieldSecretAccessKey  = "secretAccessKey"
-	FieldSessionToken     = "sessionToken"
-	FieldSharedKey        = "sharedKey"
-	FieldPublicKey        = "publicKey"
-	FieldClientKey        = "clientKey"
-	FieldClientCert       = "clientCertificate"
-	FieldRootCertificate  = "rootCertificate"
+	FieldPassword        = "password"
+	FieldAccessKeyID     = "accessKeyId"
+	FieldSecretAccessKey = "secretAccessKey"
+	FieldSessionToken    = "sessionToken"
+	FieldSharedKey       = "sharedKey"
+	FieldPublicKey       = "publicKey"
+	FieldClientKey       = "clientKey"
+	FieldClientCert      = "clientCertificate"
+	FieldRootCertificate = "rootCertificate"
 )
 
 func allowed(f Fields, names ...string) error {

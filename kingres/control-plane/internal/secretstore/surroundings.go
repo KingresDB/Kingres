@@ -97,3 +97,26 @@ func (s *Store) CheckSurroundings(o SurroundOptions) []Finding {
 	}
 	return out
 }
+
+// WipeAll removes every file of this store: the sealed slots, the tombstones, the temp files and, with the default provider, the key. A key of the external provider
+// is the administrator's and stays. It is the wipe of a server that was removed from the cluster or left it (design 8.2).
+func (s *Store) WipeAll() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ents, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if e.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(n, ".sealed") || strings.HasSuffix(n, ".tombstone") || strings.HasSuffix(n, ".tmp") || (n == keyFile && s.keyPath == "") {
+			if err := removeFile(filepath.Join(s.dir, n)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return syncDir(s.dir)
+}
