@@ -32,7 +32,15 @@ var _ Host = (*ManagerHost)(nil)
 func (h *ManagerHost) DataDir(id int) (string, error) { return h.Manager.DataDir(id) }
 
 // Stop implements Host.
-func (h *ManagerHost) Stop(ctx context.Context, id int) error { return h.Manager.Stop(ctx, id) }
+func (h *ManagerHost) Stop(ctx context.Context, id int) error {
+	// Nothing runs from an instance directory that a restore made and has not yet filled (see Running): there is nothing to stop.
+	if data, err := h.Manager.DataDir(id); err == nil {
+		if _, serr := os.Stat(data); errors.Is(serr, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return h.Manager.Stop(ctx, id)
+}
 
 // Running implements Host.
 func (h *ManagerHost) Running(ctx context.Context, id int) (bool, error) {
