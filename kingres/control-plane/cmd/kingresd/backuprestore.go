@@ -20,8 +20,10 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -155,14 +157,54 @@ type restoreHooks struct {
 
 var _ jobs.RestoreHooks = (*restoreHooks)(nil)
 
-// Claim calls kingres.promote_node on the map group's primary for the restored node until it answers "already" and says that nothing is left (design 13.2 step 10): the
-// restored instance ended on a new timeline, which is what tells the catalogue that a node was promoted without it.
+// Claim calls kingres.promote_node on the map group's primary for the restored node until it answers "already" and says that nothing is left (design 13.2 step 10), in the
+// system database and then in every other database that has the extension (each database has a catalog of its own, as in the failover of the map group, B6): the restored
+// instance ended on a new timeline, which is what tells a catalogue that a node was promoted without it.
 func (h *restoreHooks) Claim(ctx context.Context, group int, server string) error {
 	c, err := mapSession(ctx, h.svc)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var dbs []string
+	rows, qerr := c.Query(ctx, `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate AND datname NOT IN ('postgres', $1) ORDER BY datname`, sysdb.Database)
+	if qerr == nil {
+		for rows.Next() {
+			var d string
+			if rows.Scan(&d) == nil {
+				dbs = append(dbs, d)
+			}
+		}
+		rows.Close()
+	}
+	if err := h.claimIn(ctx, c, group, server); err != nil {
+		_ = c.Close(context.WithoutCancel(ctx))
+		return err
+	}
+	_ = c.Close(context.WithoutCancel(ctx))
+	for _, db := range dbs {
+		dc, err := h.svc.ServiceConn(ctx, db)
+		if err != nil {
+			return fmt.Errorf("connecting to the database %s: %w", db, err)
+		}
+		info, err := extguard.Verify(ctx, dc, extguard.Shard)
+		if err != nil || !info.Present {
+			_ = dc.Close(context.WithoutCancel(ctx))
+			if err != nil {
+				return fmt.Errorf("the extension of the database %s: %w", db, err)
+			}
+			continue // a database without the extension has no catalogue to follow
+		}
+		err = h.claimIn(ctx, dc, group, server)
+		_ = dc.Close(context.WithoutCancel(ctx))
+		if err != nil {
+			return fmt.Errorf("the catalogue of the database %s: %w", db, err)
+		}
+	}
+	return nil
+}
+
+// claimIn is Claim in the catalogue of one database, on the session c.
+func (h *restoreHooks) claimIn(ctx context.Context, c *pgx.Conn, group int, server string) error {
 	var node int32
 	if err := c.QueryRow(ctx, `SELECT node_id FROM kingres.node WHERE group_id = $1 AND host = $2 ORDER BY (role = 'primary') DESC, node_id LIMIT 1`, group, server).Scan(&node); err != nil {
 		return fmt.Errorf("the catalogue has no node of group %d on %s: %w", group, server, err)
