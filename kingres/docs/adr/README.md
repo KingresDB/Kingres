@@ -70,6 +70,13 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0061](0061-a-failover-that-paused-for-a-connection-is-repeated-by-the-leader.md) | A failover that paused only because a node could not be reached is repeated by the leader | Accepted | 2026-12-04 | - |
 | [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 | Accepted | 2026-12-04 | - |
 | [NNNN](NNNN-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md) | The operator upgrades a Kubernetes cluster by replacing pods in the order of an image run of kingresd (number is a placeholder) | Proposed | 2026-12-05 | - |
+| [0063](0063-change-data-capture-is-one-release-for-six-sources-with-a-bundled-java-runtime-and-a-cutover-for-every-source.md) | Change data capture is one release for six sources, with a bundled Java runtime and a cutover for every source | Accepted | 2026-12-05 | - |
+| [0067](0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md) | One credential store, sealed per server, with each secret bound to where it may be sent | Accepted | 2026-12-05 | - |
+| [0068](0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md) | A cluster setting lists the table owners that the analytics operations trust | Accepted | 2026-12-06 | - |
+| [0069](0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md) | A default partition that is empty at run time is accepted by the partition policy | Accepted | 2026-12-06 | - |
+| [0070](0070-an-explicit-adopt-database-operation-registers-a-database-that-sql-made.md) | An explicit adopt-database operation registers a database that SQL made | Accepted | 2026-12-06 | - |
+| [0071](0071-kingresd-serves-the-openapi-document-of-its-own-version.md) | kingresd serves the OpenAPI document of its own version | Accepted | 2026-12-06 | - |
+| [0074](0074-release-0-4-0-also-carries-phase-8-after-phase-23.md) | Release 0.4.0 also carries phase 8, after phase 23 | Accepted | 2026-12-06 | changes 0058 point 6 |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
