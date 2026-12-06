@@ -716,7 +716,7 @@ Manual steps (this script never pushes and never contacts GitHub):
        docker tag kingres/kingres:${version}-pg18 kingres/kingres:latest-pg18 && docker push kingres/kingres:latest-pg18   # likewise latest-pg19
      The archive stays on the release page. There is no tag without the major.
   6. After the push (also of the operator image and of the ghcr.io copies), record the registry digest of every image and sign the list (decided by the owner on 2026-12-06): the digests exist only once the images are in the registries, so this is a second signed list beside kingres-SHA256SUMS, not a line of it:
-       packaging/release/registry-digests.sh --version  --out  --key-file <the release key> --release-tool <kingres-release-tool> --verify-tool <kingres-verify>
+       packaging/release/registry-digests.sh --version ${version} --out ${out} --key-file <the release key> --release-tool <kingres-release-tool> --verify-tool <kingres-verify>
      It reads the digest of each tag from Docker Hub and from ghcr.io, refuses a tag whose content differs, and writes kingres-image-digests, kingres-image-digests.note (signed) and IMAGE-DIGESTS.md. Attach the first two to both GitHub releases and add IMAGE-DIGESTS.md to their notes (gh release edit <tag> --notes-file ...).
 STEPS
 }

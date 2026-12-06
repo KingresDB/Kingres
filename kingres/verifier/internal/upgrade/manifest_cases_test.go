@@ -101,9 +101,10 @@ func buildManifestCases(t *testing.T) []manifestCase {
 		"notes with space":        func(m *Manifest) { m.NotesURL = "https://example.org/a b" },
 		"notes empty":             func(m *Manifest) { m.NotesURL = "" },
 		"format 2":                func(m *Manifest) { m.Format = 2 },
-		"build_commit upper case": func(m *Manifest) { m.BuildCommit = "ABCDEF1234" },
-		"build_commit too short":  func(m *Manifest) { m.BuildCommit = "abc123" },
-		"build_commit text":       func(m *Manifest) { m.BuildCommit = "main" },
+		"build_commit upper case": func(m *Manifest) { m.BuildCommit = strPtr("ABCDEF1234") },
+		"build_commit too short":  func(m *Manifest) { m.BuildCommit = strPtr("abc123") },
+		"build_commit text":       func(m *Manifest) { m.BuildCommit = strPtr("main") },
+		"build_commit empty":      func(m *Manifest) { m.BuildCommit = strPtr("") },
 	}
 	var names []string
 	for n := range mutations {
@@ -116,7 +117,7 @@ func buildManifestCases(t *testing.T) []manifestCase {
 		cases = append(cases, manifestCase{Name: n, Valid: false, Manifest: enc(m)})
 	}
 	withCommit := goodManifest()
-	withCommit.BuildCommit = "0123456789abcdef0123456789abcdef01234567"
+	withCommit.BuildCommit = strPtr("0123456789abcdef0123456789abcdef01234567")
 	cases = append(cases, manifestCase{Name: "build_commit present", Valid: true, Manifest: enc(withCommit)})
 	cases = append(cases,
 		manifestCase{Name: "unknown member", Manifest: strings.Replace(goodText, `"format": 1,`, `"format": 1, "surprise": true,`, 1)},

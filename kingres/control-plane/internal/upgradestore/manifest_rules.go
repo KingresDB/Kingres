@@ -84,8 +84,8 @@ func pkgOf(name string, deb bool) (part, version, family string, major int, ok b
 
 // Validate checks every member of a manifest, as the verifier does.
 func (m Manifest) Validate() error {
-	if m.BuildCommit != "" && !manCommitRE.MatchString(m.BuildCommit) {
-		return manErr("build_commit %q is not a lowercase hex commit id of 7 to 64 characters", m.BuildCommit)
+	if m.BuildCommit != nil && !manCommitRE.MatchString(*m.BuildCommit) {
+		return manErr("build_commit %q is not a lowercase hex commit id of 7 to 64 characters", *m.BuildCommit)
 	}
 	ver, ok := three(m.Version)
 	if !ok {

@@ -24,7 +24,8 @@
 # The command that reads a digest is KINGRES_REGISTRY_DIGEST_CMD (default: docker buildx imagetools inspect --format '{{.Manifest.Digest}}'); it is called with the image reference
 # and prints "sha256:<64 hex>". The test replaces it.
 #
-# The list is in the format of kingres-SHA256SUMS ("<64 hex>  <name>"), so the tools that sign and check the sums sign and check it: the hex is the registry digest without
+# The first line of the list is a marker (kingres-image-digests-v1, the hash of the text "kingres image digests, format 1") that says what the list is, so that it is not taken for the checksums of
+# the files of a release; kingres-verify release verify says so and refuses a --binary against it. The list is in the format of kingres-SHA256SUMS ("<64 hex>  <name>"), so the tools that sign and check the sums sign and check it: the hex is the registry digest without
 # "sha256:", and the name is the reference with every character that is not a letter, digit, dot or dash turned into "_" (docker.io/kingres/kingres:0.4.0-pg18 is
 # docker.io_kingres_kingres_0.4.0-pg18). IMAGE-DIGESTS.md gives the same digests with the references, for the release notes.
 set -euo pipefail
@@ -55,6 +56,11 @@ if [ "${dry}" -eq 0 ]; then
         || die "${out} already holds an image digest list: a release is never written over another"
 fi
 
+# a command that replaces the registry read is for the test only: a release must read the registries
+if [ -n "${KINGRES_REGISTRY_DIGEST_CMD:-}" ] && [ "${KINGRES_REGISTRY_DIGEST_TEST:-}" != 1 ]; then
+    die "KINGRES_REGISTRY_DIGEST_CMD is set: it is honoured only for the test (KINGRES_REGISTRY_DIGEST_TEST=1); unset it so that the digests are read from the registries"
+fi
+
 read_digest() {
     local ref="$1" d
     if [ -n "${KINGRES_REGISTRY_DIGEST_CMD:-}" ]; then
@@ -83,8 +89,10 @@ for p in "${pairs[@]}"; do
     done
     md+="| \`${hub}\` and \`${ghcr}\` | \`${dh}\` |"$'\n'
 done
-# the same order every time, whatever the order of the reads
-list="$(printf '%s' "${list}" | LC_ALL=C sort -k2)"$'\n'
+# the marker line first, then the same order every time, whatever the order of the reads
+marker="$(printf 'kingres image digests, format 1\n' | sha256sum | cut -d' ' -f1)  kingres-image-digests-v1"
+sorted="$(printf '%s' "${list}" | LC_ALL=C sort -k2)"
+list="${marker}"$'\n'"${sorted}"$'\n'
 
 if [ "${dry}" -eq 1 ]; then printf '%s' "${list}"; exit 0; fi
 

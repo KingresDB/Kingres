@@ -61,7 +61,7 @@ type Manifest struct {
 	NotesURL string `json:"notes_url"`
 	// BuildCommit is the commit the release was built from (a lowercase hex id of 7 to 64 characters). Optional: a manifest without it is valid, and nothing reads it yet. The release after the one that ships the
 	// image run of the upgrade writes it, and the step that waits for a server checks it then (design kubernetes-upgrade-image-run.md, Q3); the parsers accept it first so that an older reader does not refuse that release.
-	BuildCommit string `json:"build_commit,omitempty"`
+	BuildCommit *string `json:"build_commit,omitempty"`
 }
 
 // ManifestPlatform is what a platform of a major installs.
@@ -132,8 +132,8 @@ func (m Manifest) Validate() error {
 	if m.Format != ManifestFormat {
 		return ErrManifestFormat
 	}
-	if m.BuildCommit != "" && !manCommitRE.MatchString(m.BuildCommit) {
-		return manErr("build_commit %q is not a lowercase hex commit id of 7 to 64 characters", m.BuildCommit)
+	if m.BuildCommit != nil && !manCommitRE.MatchString(*m.BuildCommit) {
+		return manErr("build_commit %q is not a lowercase hex commit id of 7 to 64 characters", *m.BuildCommit)
 	}
 	ver, ok := parseThree(m.Version)
 	if !ok {
