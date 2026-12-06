@@ -405,6 +405,14 @@ func (o *Ops) storageRefusals(ctx context.Context, p storageParams) ([]api.Table
 				break
 			}
 		}
+		// a conversion also reaches the partitions below its target: their owners are checked too
+		desc, err := partitionOwners(ctx, tx, p.Schema, firstNonEmpty(p.Partition, p.Table))
+		if err != nil {
+			return err
+		}
+		for _, d := range desc {
+			owners = append(owners, d.Owner)
+		}
 		info.owner = owners[0].Name
 		t, err := o.ownerTrust(ctx)
 		if err != nil {

@@ -337,6 +337,12 @@ func (o *Ops) stepMaintainBegin(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	// The rule is read again here: a removal from the list, or a change of an owner, after the task was prepared is honoured before anything is created.
+	if why, err := o.maintainOwnerCheck(ctx, p.Database, p.Schema, p.Table); err != nil {
+		return err
+	} else if why != "" {
+		return &extError{code: problem.PartitionPolicyConflict, msg: "The run cannot begin: " + why}
+	}
 	if run, err := o.runOfTask(ctx, p.Database, env.Task.ID); err != nil {
 		return err
 	} else if run != 0 {
@@ -434,6 +440,13 @@ func (o *Ops) stepMaintainPhase(ctx context.Context, env *task.Env, phase string
 	}
 	if state != "running" {
 		return env.SetDetail(ctx, fmt.Sprintf("Run %d is %s; nothing to do.", run, state))
+	}
+	// Before each phase that drives DDL the trust is read again (a removal from the list, an ALTER OWNER): the run ends as failed, no phase is skipped silently.
+	if why, err := o.maintainOwnerCheck(ctx, p.Database, p.Schema, p.Table); err != nil {
+		return err
+	} else if why != "" {
+		o.failRun(ctx, p.Database, run, errors.New(why))
+		return &extError{code: problem.PartitionPolicyConflict, msg: "The run cannot go on: " + why}
 	}
 	c, err := o.maintainConn(ctx, p.Database)
 	if err != nil {

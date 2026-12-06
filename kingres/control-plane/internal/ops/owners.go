@@ -143,11 +143,14 @@ type partitionOwner struct {
 
 // partitionOwners lists the partitions of a table that another role owns than the table's owner (the owners that a run can touch besides the parent's, F9 of the design).
 func partitionOwners(ctx context.Context, tx pgx.Tx, schema, table string) ([]partitionOwner, error) {
-	rows, err := tx.Query(ctx, `SELECT c.relname::text, r.rolname::text, r.rolsuper, r.oid::int8
-		FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_roles r ON r.oid = c.relowner
-		WHERE i.inhparent = (quote_ident($1) || '.' || quote_ident($2))::regclass
-		  AND c.relowner <> (SELECT p.relowner FROM pg_class p WHERE p.oid = i.inhparent)
-		ORDER BY c.relname`, schema, table)
+	// The whole tree is walked (a partition can be partitioned again): every descendant that a role other than the owner of the table owns.
+	rows, err := tx.Query(ctx, `WITH RECURSIVE root AS (SELECT (quote_ident($1) || '.' || quote_ident($2))::regclass AS oid),
+		tree(relid) AS (SELECT i.inhrelid FROM pg_inherits i, root WHERE i.inhparent = root.oid
+			UNION SELECT i.inhrelid FROM pg_inherits i JOIN tree t ON i.inhparent = t.relid)
+		SELECT n.nspname::text || '.' || c.relname::text, r.rolname::text, r.rolsuper, r.oid::int8
+		FROM tree t JOIN pg_class c ON c.oid = t.relid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_roles r ON r.oid = c.relowner
+		WHERE c.relowner <> (SELECT p.relowner FROM pg_class p, root WHERE p.oid = root.oid)
+		ORDER BY 1`, schema, table)
 	if err != nil {
 		return nil, err
 	}
@@ -161,4 +164,34 @@ func partitionOwners(ctx context.Context, tx pgx.Tx, schema, table string) ([]pa
 		out = append(out, po)
 	}
 	return out, rows.Err()
+}
+
+// maintainOwnerCheck reads the trust rule and the owners of a table and of its partitions afresh and returns the reason that the run is refused now, or "".
+func (o *Ops) maintainOwnerCheck(ctx context.Context, db, schema, table string) (string, error) {
+	t, err := o.ownerTrust(ctx)
+	if err != nil {
+		return "", err
+	}
+	var owner ownerInfo
+	var parts []partitionOwner
+	err = o.policyTx(ctx, db, func(tx pgx.Tx) error {
+		var err error
+		if owner, err = tableOwnerOf(ctx, tx, schema, table); err != nil {
+			return err
+		}
+		parts, err = partitionOwners(ctx, tx, schema, table)
+		return err
+	})
+	if err != nil {
+		return "", wrap(err)
+	}
+	if w, ok := untrustedOwner(t, owner); ok {
+		return t.ownerNotTrustedText(w), nil
+	}
+	for _, po := range parts {
+		if t.by(po.Owner) == "" {
+			return "partition " + po.Partition + ": " + t.ownerNotTrustedText(po.Owner), nil
+		}
+	}
+	return "", nil
 }

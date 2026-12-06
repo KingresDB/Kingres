@@ -192,6 +192,10 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 			}
 		}
 		if prep != nil {
+			// the roles are read on every server only now, under the lock, and each group's role is checked by the rules of the add
+			if berrs := o.bindEntries(ctx, prep); len(berrs) > 0 {
+				return problem.Validation("The settings are invalid.", berrs...)
+			}
 			before, after, added, removed, rebound, err := applyTrustedOwners(ctx, tx, prep)
 			if err != nil {
 				return err

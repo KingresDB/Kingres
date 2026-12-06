@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // The tests of the list of trusted table owners (issue 57, ADR 0068).
@@ -271,17 +272,29 @@ func TestIntegrationAGroupWithoutARecordedOIDTrustsNothing(t *testing.T) {
 	if len(infos) != 1 || infos[0].Identity != "pending" {
 		t.Errorf("shown as pending: %+v", infos)
 	}
-	// the job of the leader records the OID of the group that has none, and then the role is trusted
-	if err := o.CheckTrustedOwnerAlerts(ctx, &trustAlerts{open: map[partsched.OpenAlert]string{}}); err != nil {
+	// the job of the leader does NOT record the OID of the group that has none (a role of the same name there may be another role): it raises a warning
+	before := listJSON(t, c)
+	sink := &trustAlerts{open: map[partsched.OpenAlert]string{}}
+	if err := o.CheckTrustedOwnerAlerts(ctx, sink); err != nil {
+		t.Fatal(err)
+	}
+	if listJSON(t, c) != before {
+		t.Fatalf("the job changed the list: %s", listJSON(t, c))
+	}
+	if sink.keys() != "trustedOwnerMissing role:wallet_migrator [warning]" {
+		t.Errorf("a pending group is reported: %q", sink.keys())
+	}
+	_, err = o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "ev", dailyPolicy())
+	wantCode(t, err, problem.PartitionPolicyConflict)
+	// an explicit add by an administrator binds the role (it is read and checked on every server) and the alert clears
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "ev", dailyPolicy()); err != nil {
-		t.Fatalf("after the OID of the group is recorded: %v", err)
+		t.Fatalf("after the explicit add: %v", err)
 	}
-	// and it never overwrites a recorded OID
-	var es []trustedEntry
-	if err := json.Unmarshal([]byte(listJSON(t, c)), &es); err != nil || es[0].OIDs["g99"] != 12345 || len(es[0].OIDs) != 2 {
-		t.Errorf("the recorded OID stays: %+v %v", es, err)
+	if err := o.CheckTrustedOwnerAlerts(ctx, sink); err != nil || sink.keys() != "" {
+		t.Errorf("the alert clears: %v %q", err, sink.keys())
 	}
 }
 
@@ -448,7 +461,7 @@ func TestIntegrationAPartitionOfAnUntrustedOwnerUnderATrustedParentIsRefused(t *
 	}
 	now := time.Now()
 	_, err := o.PrepareMaintain(ctx, "admin", "postgres", "public", "ev", &now, "manual")
-	if p := wantCode(t, err, problem.PartitionPolicyConflict); !strings.Contains(p.Detail, "partition ev_old") || !strings.Contains(p.Detail, `"stranger"`) {
+	if p := wantCode(t, err, problem.PartitionPolicyConflict); !strings.Contains(p.Detail, "partition public.ev_old") || !strings.Contains(p.Detail, `"stranger"`) {
 		t.Errorf("the refusal names the partition and its owner: %s", p.Detail)
 	}
 	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"stranger"}}); err != nil {
@@ -518,7 +531,9 @@ func TestIntegrationTwoConcurrentAddsBothSucceed(t *testing.T) {
 	}
 }
 
-type trustAlerts struct{ open map[partsched.OpenAlert]string }
+type trustAlerts struct {
+	open map[partsched.OpenAlert]string
+}
 
 func (s *trustAlerts) Open(_ context.Context, kinds []string) ([]partsched.OpenAlert, error) {
 	var out []partsched.OpenAlert
@@ -619,5 +634,195 @@ func TestIntegrationThePreviewNamesTheOwnerAndWhoTrustsIt(t *testing.T) {
 		if strings.HasPrefix(b.Code, "owner_") || b.Code == "trusted_owner_changed" {
 			t.Errorf("a listed owner is not a blocker: %+v", b)
 		}
+	}
+}
+
+// --------------------------------------------------------------- the other servers (the review of the first commit)
+
+type trustFan struct{ servers []string }
+
+func (f trustFan) Others(context.Context) ([]OtherServer, error) {
+	var out []OtherServer
+	for _, s := range f.servers {
+		out = append(out, OtherServer{ID: s})
+	}
+	return out, nil
+}
+func (trustFan) Apply(context.Context, string, string, any) error    { return nil }
+func (trustFan) Register(context.Context, string, OtherServer) error { return nil }
+
+// trustRemote answers the reads of the other servers: no sharding catalogue (the group is the server) and the roles that the test sets per server.
+type trustRemote struct {
+	mu    sync.Mutex
+	roles map[string][][]any // server -> rows of (name, oid, superuser, can login); nil: the server cannot be read
+}
+
+func (f *trustRemote) Query(_ context.Context, server, _ string, sql string) ([][]any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rows, ok := f.roles[server]
+	if !ok {
+		return nil, fmt.Errorf("server %s cannot be reached", server)
+	}
+	if strings.Contains(sql, "to_regclass") {
+		return [][]any{{false}}, nil
+	}
+	var out [][]any
+	for _, r := range rows {
+		if strings.Contains(sql, "'"+r[0].(string)+"'") {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func TestIntegrationAnAddChecksTheRoleOfEveryServer(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	trustSetup(t, c)
+	execAll(t, c, `CREATE ROLE wallet_migrator LOGIN`)
+	fr := &trustRemote{roles: map[string][][]any{"s2": {{"wallet_migrator", int64(900), true, true}}}}
+	o.Fanout, o.Remote = trustFan{[]string{"s2"}}, fr
+	// the role of that name on the other server is a superuser: refused, nothing is bound
+	_, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}})
+	wantCode(t, err, problem.ValidationFailed)
+	if errFields(err)["/analytics/trustedOwners/add/0"] != "already_trusted" {
+		t.Errorf("a superuser on another server: %v", errFields(err))
+	}
+	// a role that cannot log in on the other server: a group, needs the confirmation
+	fr.roles["s2"] = [][]any{{"wallet_migrator", int64(900), false, false}}
+	_, err = trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}})
+	wantCode(t, err, problem.ValidationFailed)
+	if errFields(err)["/analytics/trustedOwners/add/0"] != "group_role" {
+		t.Errorf("a group on another server: %v", errFields(err))
+	}
+	if n := trustedNames(t, o); len(n) != 0 {
+		t.Fatalf("a refused add binds nothing: %v", n)
+	}
+	// the same role on both: bound on both groups
+	fr.roles["s2"] = [][]any{{"wallet_migrator", int64(900), false, true}}
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
+		t.Fatal(err)
+	}
+	var es []trustedEntry
+	if err := json.Unmarshal([]byte(listJSON(t, c)), &es); err != nil || len(es) != 1 || es[0].OIDs["s:s2"] != 900 || len(es[0].OIDs) != 2 {
+		t.Errorf("bound on both groups: %+v %v", es, err)
+	}
+}
+
+// The attack of the review: a server that could not be read when the role was listed, and a role of the same name made there later by someone with CREATEROLE. The job must
+// not bind it, and the list must not change by itself.
+func TestIntegrationAPendingGroupIsNeverFilledByName(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	ctx := context.Background()
+	trustSetup(t, c)
+	execAll(t, c, `CREATE ROLE wallet_migrator LOGIN`)
+	fr := &trustRemote{roles: map[string][][]any{}} // s2 cannot be read
+	o.Fanout, o.Remote = trustFan{[]string{"s2"}}, fr
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := listJSON(t, c)
+	fr.mu.Lock()
+	fr.roles["s2"] = [][]any{{"wallet_migrator", int64(777), false, true}} // the attacker's role
+	fr.mu.Unlock()
+	sink := &trustAlerts{open: map[partsched.OpenAlert]string{}}
+	for i := 0; i < 2; i++ {
+		if err := o.CheckTrustedOwnerAlerts(ctx, sink); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if listJSON(t, c) != before {
+		t.Fatalf("the job changed the list:\n%s\n%s", before, listJSON(t, c))
+	}
+	if sink.keys() != "trustedOwnerMissing role:wallet_migrator [warning]" {
+		t.Errorf("a pending group raises an alert: %q", sink.keys())
+	}
+	// a rebuilt group whose recorded role is gone is critical
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
+		t.Fatal(err) // the explicit add reads and checks the role on s2, and binds it
+	}
+	fr.mu.Lock()
+	fr.roles["s2"] = [][]any{{"wallet_migrator", int64(778), false, true}} // dropped and made again
+	fr.mu.Unlock()
+	if err := o.CheckTrustedOwnerAlerts(ctx, sink); err != nil || sink.keys() != "trustedOwnerMissing role:wallet_migrator [critical]" {
+		t.Errorf("a changed identity on another server is critical: %v %q", err, sink.keys())
+	}
+}
+
+// A removal from the list, or an ALTER OWNER, after the task was prepared is honoured when the run begins (M2 of the review).
+func TestIntegrationARunThatWasPreparedIsCheckedAgainWhenItBegins(t *testing.T) {
+	for _, how := range []string{"removal", "alter owner"} {
+		t.Run(how, func(t *testing.T) {
+			o, c, _, _ := policyOps(t)
+			ctx := context.Background()
+			trustSetup(t, c)
+			execAll(t, c, `CREATE ROLE wallet_migrator LOGIN`, `CREATE ROLE stranger LOGIN`, `ALTER TABLE public.ev OWNER TO wallet_migrator`, `ALTER TABLE public.ev_old OWNER TO wallet_migrator`, `ALTER TABLE public.ev_yesterday OWNER TO wallet_migrator`)
+			if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "ev", dailyPolicy()); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			in, err := o.PrepareMaintain(ctx, "admin", "postgres", "public", "ev", &now, "manual")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if how == "removal" {
+				if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Remove: []string{"wallet_migrator"}}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				execAll(t, c, `ALTER TABLE public.ev_old OWNER TO stranger`)
+			}
+			tk, err := o.StartTask(ctx, KindMaintain, "table", "postgres/public.ev", in, "admin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Wait()
+			got, err := o.Engine().Get(ctx, tk.ID)
+			if err != nil || got.State != task.Failed {
+				t.Fatalf("the run is refused when it begins: %v %+v", err, got)
+			}
+			if n := scalar(t, c, `SELECT count(*) FROM kingres.timepart_run_data`); n != "0" {
+				t.Errorf("%s runs were made", n)
+			}
+		})
+	}
+}
+
+// The whole partition tree is walked (M3 of the review).
+func TestIntegrationThePartitionTreeIsWalkedToItsLeaves(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	ctx := context.Background()
+	trustSetup(t, c)
+	if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "ev", dailyPolicy()); err != nil { // installs the extension while the owner is a superuser
+		t.Fatal(err)
+	}
+	execAll(t, c, `CREATE ROLE wallet_migrator LOGIN`, `CREATE ROLE stranger LOGIN`,
+		`CREATE TABLE public.ev_sub PARTITION OF public.ev FOR VALUES FROM ('2026-02-01 00:00:00+00') TO ('2026-02-02 00:00:00+00') PARTITION BY RANGE (ts)`,
+		`CREATE TABLE public.ev_sub_a PARTITION OF public.ev_sub FOR VALUES FROM ('2026-02-01 00:00:00+00') TO ('2026-02-01 12:00:00+00')`,
+		`ALTER TABLE public.ev OWNER TO wallet_migrator`, `ALTER TABLE public.ev_old OWNER TO wallet_migrator`, `ALTER TABLE public.ev_yesterday OWNER TO wallet_migrator`,
+		`ALTER TABLE public.ev_sub OWNER TO wallet_migrator`, `ALTER TABLE public.ev_sub_a OWNER TO stranger`)
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
+		t.Fatal(err)
+	}
+	why, err := o.maintainOwnerCheck(ctx, "postgres", "public", "ev")
+	if err != nil || !strings.Contains(why, "public.ev_sub_a") || !strings.Contains(why, `"stranger"`) {
+		t.Fatalf("a grandchild of another owner: %q %v", why, err)
+	}
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"stranger"}}); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := o.maintainOwnerCheck(ctx, "postgres", "public", "ev"); err != nil || why != "" {
+		t.Errorf("both listed: %q %v", why, err)
+	}
+	// the conversion preview of the table reaches the leaves too
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Remove: []string{"stranger"}}); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := o.PreviewSetStorage(ctx, "admin", "postgres", "public", "ev_sub", "", api.TableStorageRequest{AccessMethod: "columnar"})
+	if err == nil && prev.OwnerTrusted != nil && *prev.OwnerTrusted {
+		t.Errorf("the conversion of ev_sub reaches ev_sub_a of another owner: %+v", prev)
 	}
 }
