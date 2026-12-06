@@ -317,6 +317,10 @@ func bkRestoreOf(t *testing.T, n *clustertest.Node, task any) map[string]any {
 	var found map[string]any
 	until(t, time.Minute, "the restore of the task", func() bool {
 		st, b := n.Do("GET", "/backup/restores", nil, nil)
+		if st == 401 {
+			// the restored system database holds the sessions of the restore point
+			n.Login(clustertest.AdminUser, clustertest.AdminPass)
+		}
 		if st != 200 {
 			return false
 		}
