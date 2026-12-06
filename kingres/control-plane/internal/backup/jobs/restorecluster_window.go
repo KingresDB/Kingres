@@ -175,3 +175,23 @@ func (t *Tasks) ContinueWindow(ctx context.Context) (bool, error) {
 	sort.Slice(r.groups, func(i, k int) bool { return r.groups[i].GroupID < r.groups[k].GroupID })
 	return true, r.window(WithHeld(ctx))
 }
+
+// restoreStepWaitFor is how long a step of a cluster restore waits for a server whose kingresd does not answer: after the claim step every kingresd was asked to exit and
+// is started again by the unit, so the next step can reach a server before its kingresd is back.
+var restoreStepWaitFor = 3 * time.Minute
+
+// restoreStepWait is RestoreStep that asks again every two seconds while the server cannot be reached, for restoreStepWaitFor.
+func (t *Tasks) restoreStepWait(ctx context.Context, server string, req RestoreStepRequest) (restoreinst.StepReply, error) {
+	end := time.Now().Add(restoreStepWaitFor)
+	for {
+		rep, err := t.Restore.RestoreStep(ctx, server, req)
+		if err == nil || !strings.Contains(err.Error(), "cannot be reached") || time.Now().After(end) {
+			return rep, err
+		}
+		select {
+		case <-ctx.Done():
+			return rep, err
+		case <-time.After(2 * time.Second):
+		}
+	}
+}

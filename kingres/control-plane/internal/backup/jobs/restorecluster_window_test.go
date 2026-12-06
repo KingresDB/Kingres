@@ -6,6 +6,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -130,5 +131,34 @@ func TestTheStopTheRestoreAndThePromotionAreOneStepOfTheTask(t *testing.T) {
 		if strings.HasPrefix(s.Name, "Stop every instance (") || strings.HasPrefix(s.Name, "Swap the directories") || strings.HasPrefix(s.Name, "Replay every group") {
 			t.Errorf("the step %q is still a step of its own", s.Name)
 		}
+	}
+}
+
+type unreachableOnce struct {
+	fakeRestore
+	left int
+}
+
+func (u *unreachableOnce) RestoreStep(ctx context.Context, server string, req RestoreStepRequest) (restoreinst.StepReply, error) {
+	if u.left > 0 {
+		u.left--
+		return restoreinst.StepReply{}, errors.New("peerclient: the server cannot be reached: " + server)
+	}
+	return u.fakeRestore.RestoreStep(ctx, server, req)
+}
+
+// A server whose kingresd was just asked to exit is waited for, and any other error is not.
+func TestAStepOfAClusterRestoreWaitsForAServerThatIsBeingRestarted(t *testing.T) {
+	u := &unreachableOnce{left: 2}
+	tk := &Tasks{Restore: u}
+	if _, err := tk.restoreStepWait(context.Background(), "a", RestoreStepRequest{Step: restoreinst.StepSettle}); err != nil || len(u.steps) != 1 {
+		t.Fatalf("%v %v", err, u.steps)
+	}
+	old := restoreStepWaitFor
+	restoreStepWaitFor = 0
+	defer func() { restoreStepWaitFor = old }()
+	u.left = 5
+	if _, err := tk.restoreStepWait(context.Background(), "a", RestoreStepRequest{Step: restoreinst.StepSettle}); err == nil {
+		t.Fatal("a server that never answers was waited for without end")
 	}
 }
