@@ -450,6 +450,8 @@ type Manifest struct {
 		NewMandatory []string          `json:"new_mandatory"`
 	} `json:"conffile_changes"`
 	NotesURL string `json:"notes_url"`
+	// BuildCommit is optional and not read yet (the release after the one that ships the image run writes it; design kubernetes-upgrade-image-run.md, Q3).
+	BuildCommit string `json:"build_commit,omitempty"`
 }
 
 // ManifestPlatform is what a platform of a major installs.

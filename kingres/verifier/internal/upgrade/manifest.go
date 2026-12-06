@@ -59,6 +59,9 @@ type Manifest struct {
 	ConffileChanges ManifestConffile `json:"conffile_changes"`
 	// NotesURL is a link to the notes.
 	NotesURL string `json:"notes_url"`
+	// BuildCommit is the commit the release was built from (a lowercase hex id of 7 to 64 characters). Optional: a manifest without it is valid, and nothing reads it yet. The release after the one that ships the
+	// image run of the upgrade writes it, and the step that waits for a server checks it then (design kubernetes-upgrade-image-run.md, Q3); the parsers accept it first so that an older reader does not refuse that release.
+	BuildCommit string `json:"build_commit,omitempty"`
 }
 
 // ManifestPlatform is what a platform of a major installs.
@@ -93,6 +96,7 @@ var (
 	manPlatformRE = regexp.MustCompile(`^(deb|(el|fc)[0-9]{1,3})-amd64$`)
 	manExtVerRE   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$`)
 	manInternalRE = regexp.MustCompile(`^[0-9]{1,4}$`)
+	manCommitRE   = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 	manKeyRE      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]{0,63}$`)
 	manPkgRE      = regexp.MustCompile(`^[a-z][a-z0-9+.-]{0,63}$`)
 )
@@ -127,6 +131,9 @@ func less(a, b Version) bool {
 func (m Manifest) Validate() error {
 	if m.Format != ManifestFormat {
 		return ErrManifestFormat
+	}
+	if m.BuildCommit != "" && !manCommitRE.MatchString(m.BuildCommit) {
+		return manErr("build_commit %q is not a lowercase hex commit id of 7 to 64 characters", m.BuildCommit)
 	}
 	ver, ok := parseThree(m.Version)
 	if !ok {

@@ -20,6 +20,7 @@ var (
 	manPlatformRE = regexp.MustCompile(`^(deb|(el|fc)[0-9]{1,3})-amd64$`)
 	manExtVerRE   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$`)
 	manInternalRE = regexp.MustCompile(`^[0-9]{1,4}$`)
+	manCommitRE   = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 	manKeyRE      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]{0,63}$`)
 	manPkgRE      = regexp.MustCompile(`^[a-z][a-z0-9+.-]{0,63}$`)
 	debNameRE     = regexp.MustCompile(`^kingres(?:-(plpython|plperl|jit|dev))?_([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\+pg([0-9]{2})-([0-9]{1,4})_amd64\.deb$`)
@@ -83,6 +84,9 @@ func pkgOf(name string, deb bool) (part, version, family string, major int, ok b
 
 // Validate checks every member of a manifest, as the verifier does.
 func (m Manifest) Validate() error {
+	if m.BuildCommit != "" && !manCommitRE.MatchString(m.BuildCommit) {
+		return manErr("build_commit %q is not a lowercase hex commit id of 7 to 64 characters", m.BuildCommit)
+	}
 	ver, ok := three(m.Version)
 	if !ok {
 		return manErr("version %q is not three numbers", m.Version)
