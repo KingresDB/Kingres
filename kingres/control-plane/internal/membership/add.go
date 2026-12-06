@@ -358,7 +358,8 @@ func (m *Manager) bootstrapProblem(err error, address, doing string) error {
 		return problem.New(problem.Unprocessable, "The new server refused the request: "+ae.Message)
 	}
 	m.log().Warn("bootstrap call failed", "address", address, "doing", doing, "error", err)
-	return problem.New(problem.ServiceUnavailable, "The new server at "+address+" cannot be reached on its internal API port.").WithRetryAfter(5)
+	internalAddr, _ := cluster.InternalAddressOf(address)
+	return problem.New(problem.ServiceUnavailable, "The new server at "+address+" cannot be reached on its internal API port: "+peerclient.ExplainUnreachable(internalAddr, err)).WithRetryAfter(5)
 }
 
 // hostMatches reports whether the server id names the host that was dialed:

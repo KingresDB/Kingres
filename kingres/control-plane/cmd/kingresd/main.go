@@ -185,6 +185,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		log.Warn("no PostgreSQL programs found (set pg-bin-dir): this server cannot create or manage a cluster")
 	}
 	internalPort := 0
+	if cfg.InternalListen == "" && binDir != "" {
+		// A server that runs alone can ignore this. Servers that will run together need it on every one of them: it is how they find each other when one joins or is
+		// added, and a join that finds nothing there fails (the REST port plus one is where the others look).
+		log.Warn("the internal API is off (internal-listen is empty): this server cannot join another server, be added to a cluster or add servers; to run several servers together set internal-listen (environment KINGRES_INTERNAL_LISTEN, for example 0.0.0.0:8092, the REST port plus one) on every server and restart it")
+	}
 	if cfg.InternalListen != "" {
 		_, ip, perr := net.SplitHostPort(cfg.InternalListen)
 		if perr != nil {

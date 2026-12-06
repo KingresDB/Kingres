@@ -8,10 +8,16 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Changed
+
+- **Joining a server checks the internal API of the other server first** ([issue 64](https://github.com/KingresDB/Kingres/issues/64)). A join (`joinCluster`, the wizard **Join cluster**) used to start a task that failed at the step "Ask the cluster to add this server" with only `connect: connection refused` when the existing server had no internal API (`internal-listen` / `KINGRES_INTERNAL_LISTEN` unset, for example in a custom Docker Compose file). Now a TCP probe of the internal API address (the REST port plus one) runs before the task starts and the request answers 503 `service_unavailable` with the cause: a refused connection says `nothing listens on <host:port>: the internal API of that server is off or on another port; set internal-listen (environment KINGRES_INTERNAL_LISTEN, for example 0.0.0.0:8092, the REST port plus one) on every server and restart it`; a timeout says that a firewall, a security group or a wrong address is the usual cause; a name that does not resolve and a missing route are told as such. The same texts are used when a server is added from the cluster (`addServer`, same 503) and when the step itself fails after the probe. A server that has no internal API of its own refuses to join at once (409 `internal_api_disabled`, the code the member operations already use). TLS and pinned-fingerprint failures keep their own messages. No contract change: existing codes and shapes only.
+- `kingresd` logs a warning at every start while `internal-listen` is empty (a server that runs alone can ignore it). The console has no field for server warnings, so none was added.
+
 ### Documentation
 
 - **Known issue of 0.3.0 and earlier: `SERIALIZABLE` does not detect write skew across shard groups** ([issue 54](https://github.com/KingresDB/Kingres/issues/54); found in 0.2.3, the limit exists since 0.1.0). Two `SERIALIZABLE` transactions that read rows on two groups and each write a different one of them can both commit. Nothing warns or refuses in 0.3.0. [docs/guide/limitations.md](docs/guide/limitations.md) has the example and the two workarounds (keep the rows in one group, or make every such transaction write one common row). The released section `[0.3.0]` is not changed, because the release script takes its notes from it and the tags name that text.
 - The Kubernetes page says what 0.3.0 is: the charts are in the source tree and are not published, and upgrades on Kubernetes are manual.
+- The Docker documentation (packaging README, the comments of `compose.yaml`), the quickstart ("Three nodes") and the install guide say that **every** server needs `internal-listen` (the REST port plus one) before a join, that the container image does not set it, and the quickstart has a troubleshooting entry that quotes the old error and the new one.
 
 ### Fixed
 
