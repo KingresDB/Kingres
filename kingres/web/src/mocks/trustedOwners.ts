@@ -78,13 +78,10 @@ export function applyTrustedOwners(
         code: 'group_role',
       })
   })
-  // the role of that name differs between the server groups: refused unless the name is confirmed (code groups_differ)
+  // the role of that name differs between the server groups: refused unless the name is confirmed (code groups_differ); as the server does, it comes together with group_role or already_trusted of the same entry
   if (analyticsOf(s).knobs.rolesDiffer)
     add.forEach((n, i) => {
-      if (
-        !(b.confirmDifferences ?? []).includes(n) &&
-        errors.every((e) => !e.field.endsWith('/' + i))
-      )
+      if (!(b.confirmDifferences ?? []).includes(n) && s.roles.some((r) => r.name === n))
         errors.push({
           field: `${base}/add/${i}`,
           message:

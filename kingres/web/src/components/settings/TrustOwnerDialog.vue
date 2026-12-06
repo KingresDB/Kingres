@@ -41,45 +41,57 @@ const options = computed(() =>
     : candidates.value,
 )
 const info = computed(() => (roles.data.value?.items ?? []).find((r) => r.name === chosen.value))
+/** The last refusal of the add. It stays while the next request is pending, so that the warning and the boxes do not flicker. */
+const lastError = ref<unknown>(null)
 watch(chosen, () => {
   checkedDifferences.value = false
+  allowGroup.value = false
+  lastError.value = null
   add.reset()
 })
 const isGroup = computed(() => info.value !== undefined && !info.value.canLogin)
 
+const refusals = computed(() =>
+  lastError.value instanceof ApiError ? (lastError.value.problem.errors ?? []) : [],
+)
 /** The text of the groups_differ refusal of the role that was chosen, or null when the last refusal was something else. */
-const differs = computed(() => {
-  const e = add.error.value
-  if (!(e instanceof ApiError)) return null
-  const hit = (e.problem.errors ?? []).find((x) => x.code === 'groups_differ')
-  return hit ? hit.message : null
-})
-/** Set when the person has confirmed the differences, so that the next send carries confirmDifferences. */
-const confirmed = computed(() => differs.value !== null && checkedDifferences.value)
+const differs = computed(
+  () => refusals.value.find((x) => x.code === 'groups_differ')?.message ?? null,
+)
+/** The server refused the role as a group on some server although it can log in on the one that the console reads. */
+const groupRefused = computed(() => refusals.value.some((x) => x.code === 'group_role'))
+const needsGroupBox = computed(() => isGroup.value || groupRefused.value)
 
 const add = useMutation({
-  mutationFn: (withConfirmation: boolean) =>
+  mutationFn: (v: { group: boolean; confirmed: boolean }) =>
     endpoints.updateClusterSettings({
       analytics: {
         trustedOwners: {
           add: [chosen.value],
-          ...(isGroup.value ? { allowGroupRole: true } : {}),
-          ...(withConfirmation ? { confirmDifferences: [chosen.value] } : {}),
+          ...(v.group ? { allowGroupRole: true } : {}),
+          ...(v.confirmed ? { confirmDifferences: [chosen.value] } : {}),
         },
       },
     }),
   onSuccess: async () => {
+    lastError.value = null
     await client.invalidateQueries()
     emit('done', chosen.value)
+  },
+  onError: (e) => {
+    lastError.value = e
+    // a new refusal needs a new look: nothing stays ticked from an earlier answer
+    checkedDifferences.value = false
   },
 })
 
 // With no role chosen the typed text can never match, and a click that gets through anyway does nothing.
 const expected = computed(() => chosen.value || '(choose a role first)')
 function confirm(): void {
-  if (!chosen.value || (isGroup.value && !allowGroup.value)) return
+  if (!chosen.value) return
+  if (needsGroupBox.value && !allowGroup.value) return
   if (differs.value !== null && !checkedDifferences.value) return
-  add.mutate(confirmed.value)
+  add.mutate({ group: needsGroupBox.value, confirmed: differs.value !== null })
 }
 </script>
 
@@ -103,16 +115,22 @@ function confirm(): void {
     </p>
     <label class="field">
       <span>Role</span>
-      <select v-model="chosen" class="input" data-testid="trust-owner-role">
+      <select
+        v-model="chosen"
+        class="input"
+        :disabled="add.isPending.value"
+        data-testid="trust-owner-role"
+      >
         <option value="" disabled>Choose a role</option>
         <option v-for="n in options" :key="n" :value="n">{{ n }}</option>
       </select>
     </label>
-    <label v-if="isGroup" class="check" data-testid="trust-owner-group">
+    <label v-if="needsGroupBox" class="check" data-testid="trust-owner-group">
       <input v-model="allowGroup" type="checkbox" />
       <span>
-        <SafeName :value="chosen" kind="name" :max="60" /> cannot log in, so it is a group. I mean
-        to trust everyone who can become it.
+        <SafeName :value="chosen" kind="name" :max="60" /> cannot log in{{
+          isGroup ? '' : ' on at least one server'
+        }}, so it is a group there. I mean to trust everyone who can become it.
       </span>
     </label>
     <div
@@ -134,6 +152,16 @@ function confirm(): void {
         role I mean.
       </span>
     </label>
-    <ProblemNotice v-else-if="add.error.value" :error="add.error.value" />
+    <p
+      v-if="differs !== null && !checkedDifferences"
+      class="hint muted"
+      data-testid="trust-owner-differs-hint"
+    >
+      Tick the box above to go on.
+    </p>
+    <ProblemNotice
+      v-if="lastError && (differs === null || refusals.length > 1)"
+      :error="lastError"
+    />
   </ConfirmDialog>
 </template>
