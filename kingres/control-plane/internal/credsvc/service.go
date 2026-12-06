@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
@@ -38,6 +39,23 @@ type Service struct {
 
 	locks sync.Map
 	met   metrics
+	// Term returns the term of the scheduler of this server (false: none); it is the epoch of the fence of a call that is not a step of a task.
+	Term func() (int64, bool)
+}
+
+// fenced gives a call the fence that every write of the store needs: a call inside a task run keeps the token of the run, any other call carries the token of the
+// operation under the term of this leader, so that a leader that was overtaken is refused by the servers (M1, H-A of the reviews).
+func (s *Service) fenced(ctx context.Context) context.Context {
+	if _, ok := fence.From(ctx); ok {
+		return ctx
+	}
+	var term int64
+	if s.Term != nil {
+		if t, ok := s.Term(); ok {
+			term = t
+		}
+	}
+	return fence.With(ctx, fence.Token{Task: OpFenceTask, Epoch: term})
 }
 
 func (s *Service) now() time.Time {
@@ -117,6 +135,7 @@ type Staged struct {
 // be reached or refuses blocks the call and is named (*ServersError); the generation stays staged where it was written and the reconcile completes it. The fields
 // are held in memory for this call only.
 func (s *Service) Stage(ctx context.Context, req StageRequest) (Staged, error) {
+	ctx = s.fenced(ctx)
 	res := Staged{Servers: map[string]string{}}
 	if !secretstore.KindAvailable(req.Kind) {
 		return res, ErrKindUnavailable
@@ -259,6 +278,7 @@ func (s *Service) Rotate(ctx context.Context, req StageRequest, check CheckFunc)
 // of the record (a server that is behind, down or holds another staged generation blocks, and is named). A rotation that a leader change interrupted is finished by
 // Reconcile from the reports of the servers.
 func (s *Service) Activate(ctx context.Context, actor, id string, gen int64) (Record, error) {
+	ctx = s.fenced(ctx)
 	defer s.lock(id)()
 	rec, have, err := s.Records.Get(ctx, id)
 	if err != nil {
@@ -314,6 +334,7 @@ func (s *Service) Activate(ctx context.Context, actor, id string, gen int64) (Re
 
 // Discard drops a staged generation that was not activated, on every server of the audience.
 func (s *Service) Discard(ctx context.Context, actor, id string, gen int64) (Record, error) {
+	ctx = s.fenced(ctx)
 	defer s.lock(id)()
 	rec, have, err := s.Records.Get(ctx, id)
 	if err != nil {
@@ -359,6 +380,7 @@ type Deleted struct {
 // Delete writes a tombstone generation to every server and removes the sealed files (design 8.2). It is refused while an owner record references the secret. A server
 // that is down gets the tombstone by generation later and never brings the old file back; the call returns the servers that still hold the secret.
 func (s *Service) Delete(ctx context.Context, actor, id string) (Deleted, error) {
+	ctx = s.fenced(ctx)
 	defer s.lock(id)()
 	rec, have, err := s.Records.Get(ctx, id)
 	if err != nil {
@@ -604,6 +626,7 @@ func (s *Service) pendingReminders(ctx context.Context) map[string][]string {
 // system. When the server cannot be reached the same alerts are raised, and the result says the files may still exist there. The reminder is not the control; the
 // rotation is. wasMapGroup says whether the server held the secrets of the map group.
 func (s *Service) ServerRemoved(ctx context.Context, actor, server string, wasMapGroup bool) (wiped bool, err error) {
+	ctx = s.fenced(ctx)
 	if server == s.Self {
 		return false, errors.New("credsvc: the leader is not removed by itself")
 	}

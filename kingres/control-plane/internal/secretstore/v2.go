@@ -395,6 +395,9 @@ type SlotReport struct {
 	Token         string `json:"token,omitempty"`
 	// Readable is false when the file exists and cannot be opened (a lost key, a damaged or a tampered file).
 	Readable bool `json:"readable"`
+	// KeyUnavailable says that the file cannot be opened because this server cannot read its key (an external key that is missing, a lost key), not because the
+	// file is damaged: the leader neither removes nor pushes it then, and only raises the alert.
+	KeyUnavailable bool `json:"keyUnavailable,omitempty"`
 }
 
 // Report is the state of one secret on one server (design 7.4: the report that the leader compares with the record).
@@ -426,7 +429,7 @@ func (s *Store) Report(id string) (Report, error) {
 			sl.Fields.Wipe()
 		case errors.Is(err, ErrNotFound):
 		default:
-			sr = SlotReport{Gen: -1, Readable: false}
+			sr = SlotReport{Gen: -1, Readable: false, KeyUnavailable: errors.Is(err, ErrKeyUnavailable) || errors.Is(err, ErrKeyLost)}
 		}
 		if k == kindActive {
 			rep.Active = sr

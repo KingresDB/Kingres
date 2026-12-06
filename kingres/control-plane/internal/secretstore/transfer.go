@@ -90,6 +90,9 @@ func (s *Store) Export(id, kind string) (Slot, error) {
 // slots that exist and above a tombstone, and an existing active slot never changes its tuple. Installing the same slot again is a no-op. An active slot that
 // is installed replaces a staged slot of the same or an older generation (the staged one was superseded by the install).
 func (s *Store) Install(sl Slot) error {
+	if err := s.ldapKeyOK(); err != nil {
+		return err
+	}
 	if sl.Kind == kindStaged {
 		return s.Stage(sl.Tuple, sl.Gen, sl.Password)
 	}
@@ -152,6 +155,12 @@ const asideSuffix = ".aside"
 func (s *Store) RemoveSlots(id string) error {
 	if !ValidID(id) {
 		return ErrBadID
+	}
+	if s.keyPath != "" {
+		// with an external key that cannot be read the files are not damaged, the key is away: nothing is unlinked until it is back
+		if _, err := s.externalRing(); err != nil {
+			return ErrKeyUnavailable
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

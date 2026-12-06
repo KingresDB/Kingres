@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
@@ -150,18 +151,19 @@ func (c *collector) actions() []string {
 }
 
 type sim struct {
-	t        *testing.T
-	names    []string
-	mapGroup []string
-	locals   map[string]*Local
-	dirs     map[string]string
-	down     map[string]bool
-	leader   string
-	records  *MemRecords
-	owners   *MemOwners
-	alerts   *fakeAlerts
-	ev       *collector
-	mu       sync.Mutex
+	t         *testing.T
+	names     []string
+	mapGroup  []string
+	locals    map[string]*Local
+	dirs      map[string]string
+	down      map[string]bool
+	leader    string
+	records   *MemRecords
+	owners    *MemOwners
+	alerts    *fakeAlerts
+	ev        *collector
+	mu        sync.Mutex
+	fenceSeen map[int64]int64
 }
 
 func newSim(t *testing.T, names ...string) *sim {
@@ -199,9 +201,26 @@ type simNode struct {
 	target string
 }
 
-func (n simNode) gate(write bool) (*Local, error) {
+var ErrNoFenceSim = errors.New("sim: the call carries no fence header")
+var ErrFencedSim = errors.New("sim: fenced")
+
+func (n simNode) gate(ctx context.Context, write bool) (*Local, error) {
 	n.c.mu.Lock()
 	defer n.c.mu.Unlock()
+	if write && !n.c.down[n.target] && n.caller == n.c.leader {
+		// what the internal API does with fenceRequired and the registry of the epochs: no header is 400, a lower epoch than one seen is 409
+		tok, ok := fence.From(ctx)
+		if !ok {
+			return nil, ErrNoFenceSim
+		}
+		if n.c.fenceSeen == nil {
+			n.c.fenceSeen = map[int64]int64{}
+		}
+		if seen, have := n.c.fenceSeen[tok.Task]; have && tok.Epoch < seen {
+			return nil, ErrFencedSim
+		}
+		n.c.fenceSeen[tok.Task] = tok.Epoch
+	}
 	if n.c.down[n.target] {
 		return nil, ErrUnreachable
 	}
@@ -212,7 +231,7 @@ func (n simNode) gate(write bool) (*Local, error) {
 }
 
 func (n simNode) Put(ctx context.Context, w PutWire) (Ack, error) {
-	l, err := n.gate(true)
+	l, err := n.gate(ctx, true)
 	if err != nil {
 		return Ack{}, err
 	}
@@ -225,42 +244,42 @@ func (n simNode) Put(ctx context.Context, w PutWire) (Ack, error) {
 	return l.Put(ctx, w2)
 }
 func (n simNode) Promote(ctx context.Context, id string, gen int64) error {
-	l, err := n.gate(true)
+	l, err := n.gate(ctx, true)
 	if err != nil {
 		return err
 	}
 	return l.Promote(ctx, id, gen)
 }
 func (n simNode) Discard(ctx context.Context, id string, gen int64) error {
-	l, err := n.gate(true)
+	l, err := n.gate(ctx, true)
 	if err != nil {
 		return err
 	}
 	return l.Discard(ctx, id, gen)
 }
 func (n simNode) Delete(ctx context.Context, id string, gen int64) error {
-	l, err := n.gate(true)
+	l, err := n.gate(ctx, true)
 	if err != nil {
 		return err
 	}
 	return l.Delete(ctx, id, gen)
 }
 func (n simNode) Forget(ctx context.Context, id string) error {
-	l, err := n.gate(true)
+	l, err := n.gate(ctx, true)
 	if err != nil {
 		return err
 	}
 	return l.Forget(ctx, id)
 }
 func (n simNode) Wipe(ctx context.Context) error {
-	l, err := n.gate(true)
+	l, err := n.gate(ctx, true)
 	if err != nil {
 		return err
 	}
 	return l.Wipe(ctx)
 }
 func (n simNode) Report(ctx context.Context) (ServerReport, error) {
-	l, err := n.gate(false)
+	l, err := n.gate(ctx, false)
 	if err != nil {
 		return ServerReport{}, err
 	}

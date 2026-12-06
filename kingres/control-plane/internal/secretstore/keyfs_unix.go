@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // linkNoReplace makes tmp visible as dst without replacing a file that exists (os.ErrExist then) and removes tmp on success.
@@ -34,7 +35,18 @@ func readExternalKeyFile(p string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("the key file does not exist or cannot be read")
 	}
-	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the path of the key provider
+	var f *os.File
+	for try := 0; try < 3; try++ {
+		// a mounted Secret swaps the link ..data while it is updated: the file that was resolved a moment ago may be gone; resolve and open again, twice
+		f, err = os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the path of the key provider
+		if err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		if r2, e2 := filepath.EvalSymlinks(p); e2 == nil {
+			real = r2
+		}
+	}
 	if err != nil {
 		return nil, errors.New("the key file cannot be opened")
 	}
@@ -50,7 +62,7 @@ func readExternalKeyFile(p string) ([]byte, error) {
 		case int(st.Uid) == os.Geteuid() && perm&0o077 == 0:
 		case st.Uid == 0 && perm&^0o640 == 0 && int(st.Gid) == os.Getegid():
 		default:
-			return nil, fmt.Errorf("the key file must be mode 0600 and owned by the service user (or a root file of mode 0640 in the group of the service); it is mode %04o", perm)
+			return nil, fmt.Errorf("the key file must be mode 0600 and owned by the service user, or a root file of mode 0640 whose group is the primary group of the service process (with Kubernetes: runAsGroup equal to fsGroup); it is mode %04o", perm)
 		}
 	}
 	return io.ReadAll(io.LimitReader(f, 64<<10))

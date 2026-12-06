@@ -8,9 +8,11 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -33,7 +35,21 @@ type credReader struct{ r credsvc.RecordStore }
 func (c credReader) Get(ctx context.Context, id string) (credsvc.Record, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return c.r.Get(ctx, id)
+	rec, ok, err := c.r.Get(ctx, id)
+	if err != nil && notHosted(err) {
+		return rec, ok, credsvc.ErrRecordsNotHosted
+	}
+	return rec, ok, err
+}
+
+// notHosted tells a server whose instance has no database kingres_system (SQLSTATE 3D000) or no table of the records from a database that cannot be reached.
+func notHosted(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code == "3D000" || pe.Code == "42P01"
+	}
+	m := err.Error()
+	return strings.Contains(m, "does not exist") && strings.Contains(m, "kingres_system")
 }
 
 // credDirectory lists the servers: every server of the cluster, and the ones that host an instance of the map group (the audience of the transfer kinds).
@@ -104,7 +120,13 @@ func (o *Ops) StartCredStore(store *secretstore.Store, peers credsvc.Peers, owne
 		}
 		return slices.Contains(sv.MapGroup, o.ServerHost)
 	}
-	o.Creds = &credsvc.Service{Self: o.ServerHost, Local: local, Peers: peers, Dir: credDirectory{o}, Records: recs, Owners: owners, Audit: o.CredAudit, DBRoles: o.CredDBRoles}
+	o.Creds = &credsvc.Service{Term: func() (int64, bool) {
+		if o.LedgerTerm == nil {
+			return 0, false
+		}
+		t, ok := o.LedgerTerm()
+		return int64(t), ok
+	}, Self: o.ServerHost, Local: local, Peers: peers, Dir: credDirectory{o}, Records: recs, Owners: owners, Audit: o.CredAudit, DBRoles: o.CredDBRoles}
 	// the service exists even when the start of the store is not clean (a lost key, a stale file): the leader reports it and the alerts say it
 	return local, local.Start(context.Background())
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 )
 
@@ -148,5 +149,39 @@ func TestNoBodyReachesTheLogs(t *testing.T) {
 	}
 	if logs.Len() == 0 {
 		t.Log("the calls wrote no log line at all")
+	}
+}
+
+// H-A of the second review: a call that is not a step of a task (the REST discard, the reconcile loop) carries the synthetic fence of the store under the term of its
+// leader, and a real receiver accepts it, while the term of a leader that was overtaken is refused.
+func TestTheSyntheticFencesOfTheStoreAreAcceptedAndAnOlderTermIsNot(t *testing.T) {
+	e := newEnv(t)
+	lc := cert(t, e.ca, "leader")
+	c := e.client(&lc)
+	call := func(path string, tok fence.Token) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+Prefix+path, strings.NewReader(`{"id":"s-1","gen":1}`))
+		req.Header.Set(HeaderVersion, Version)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(fence.Header, tok.String())
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	op := credsvc.OpFenceTask
+	if st := call("/secrets/discard", fence.Token{Task: op, Epoch: 7}); st == http.StatusBadRequest || st == http.StatusForbidden || st == http.StatusConflict {
+		t.Fatalf("a discard from a REST request under term 7 was refused: %d", st)
+	}
+	if st := call("/secrets/discard", fence.Token{Task: op, Epoch: 6}); st != http.StatusConflict {
+		t.Fatalf("a leader of term 6 after term 7: %d, want 409", st)
+	}
+	// the reconcile loop has its own number: its term does not block a discard of the same leader and the other way round
+	if st := call("/secrets/put", fence.Token{Task: credsvc.ReconcileFenceTask, Epoch: 7}); st == http.StatusBadRequest || st == http.StatusConflict {
+		t.Fatalf("the reconcile loop under term 7: %d", st)
+	}
+	if st := call("/secrets/promote", fence.Token{Task: credsvc.ReconcileFenceTask, Epoch: 5}); st != http.StatusConflict {
+		t.Fatalf("a reconcile pass of an older term: %d", st)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
@@ -36,6 +37,15 @@ type ReconcileResult struct {
 // rotation that a leader change interrupted is finished from the reports (never from the memory of the old leader). A server never asks another for a secret: there
 // is no read call that a follower could make.
 func (s *Service) Reconcile(ctx context.Context) (ReconcileResult, error) {
+	if _, ok := fence.From(ctx); !ok {
+		var term int64
+		if s.Term != nil {
+			if t, ok := s.Term(); ok {
+				term = t
+			}
+		}
+		ctx = fence.With(ctx, fence.Token{Task: ReconcileFenceTask, Epoch: term})
+	}
 	var res ReconcileResult
 	recs, err := s.Records.List(ctx)
 	if err != nil {
@@ -246,6 +256,12 @@ func (s *Service) reconcileOne(ctx context.Context, rec Record, sv Servers, all 
 		sr := rep.by[m]
 		r, found := reportOf(sr, rec.ID)
 		st := stateOf(rec, sr, found, r)
+		if found && (r.Active.KeyUnavailable || r.Staged.KeyUnavailable) {
+			// the key of that server is away (an external key file that is missing, a lost key): its files are not damaged. Nothing is removed or pushed; the alert says it.
+			raise(AlertSecretUnreadable, srvSub(m, rec.ID), fmt.Sprintf("Server %s cannot read its key, so it cannot open its file of the secret %s; its files are kept, and the secret works again when the key is back.", m, rec.ID))
+			missingEverywhere = false
+			continue
+		}
 		if st != StateMissing {
 			missingEverywhere = false
 		}

@@ -35,6 +35,28 @@ var ErrKeyUnavailable = fmt.Errorf("%w: the key of the provider cannot be read",
 // ErrRekeyLDAP is a rekey (or an external key file) refused because a stored LDAP bind password exists or may be used: the hook of 0.3.1 cannot read the new formats.
 var ErrRekeyLDAP = errors.New("secretstore: the store holds, or may hold, an LDAP bind password, which the hook of 0.3.1 reads only with a raw key file and the old file format; no rekey and no external key file until the hook reads the new formats")
 
+// ErrLDAPKeyFormat is a write of an LDAP bind password refused because the key of this server is not the raw 32-byte file that the hook of 0.3.1 reads (a key ring left
+// by a rekey, or an external key file).
+var ErrLDAPKeyFormat = errors.New("secretstore: an LDAP bind password is not stored here: the key of this server is a key ring or an external key file, and the hook of 0.3.1 reads only a raw 32-byte store.key. To recover, store no LDAP secret until the hook reads the new key formats, or start this store again: move the sealed files and store.key away, set no secrets-key-file, and enter the secrets again")
+
+// ldapKeyOK reports whether the key of this store is one that the hook reads: the default provider, and a file of exactly 32 bytes (or none yet).
+func (s *Store) ldapKeyOK() error {
+	if s.keyPath != "" {
+		return ErrLDAPKeyFormat
+	}
+	b, err := os.ReadFile(filepath.Join(s.dir, keyFile))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if bytes.HasPrefix(b, []byte(ringMagic)) {
+		return ErrLDAPKeyFormat
+	}
+	return nil
+}
+
 // ErrRekeyIncomplete is a rekey that could not re-seal every file; the old key is kept.
 var ErrRekeyIncomplete = errors.New("secretstore: not every file could be sealed under the new key; the old key is kept")
 
@@ -130,9 +152,6 @@ func OpenWith(dir string, o Options) (*Store, error) {
 	s, err := Open(dir)
 	if err != nil {
 		return nil, err
-	}
-	if o.KeyFile != "" && StoredPasswordAvailable() {
-		return nil, ErrRekeyLDAP
 	}
 	s.keyPath = o.KeyFile
 	return s, nil
@@ -232,6 +251,12 @@ func (s *Store) externalRing() (keyring, error) {
 	b, err := readExternalKeyFile(s.keyPath)
 	if err != nil {
 		return keyring{}, fmt.Errorf("%w: %v", ErrKeyUnavailable, err)
+	}
+	if len(b) != 32 && !bytes.HasPrefix(b, []byte(ringMagic)) {
+		if len(b) == 33 && b[32] == '\n' || len(b) == 34 && b[32] == '\r' {
+			return keyring{}, fmt.Errorf("%w: the key file ends with a line break: it must hold exactly 32 raw bytes, with no newline (write it with a tool that does not add one)", ErrKeyUnavailable)
+		}
+		return keyring{}, fmt.Errorf("%w: the key file is not 32 raw bytes (%d bytes): a passphrase, a hex or base64 text is not a key", ErrKeyUnavailable, len(b))
 	}
 	r, err := parseRing(b)
 	if err != nil {

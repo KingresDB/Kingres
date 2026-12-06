@@ -90,9 +90,11 @@ func (l *Local) Put(ctx context.Context, w PutWire) (Ack, error) {
 		// before it pushes, and a leader that can write it can be read by the servers; a server whose database is down is brought level by the next pass.
 		rec, ok, rerr := l.Records.Get(ctx, w.ID)
 		switch {
+		case errors.Is(rerr, ErrRecordsNotHosted):
+			// the other checks stand: the leader's fence, the audience, the kind, the binding, the generation
 		case rerr != nil:
 			return refuse("records_unreadable", ErrRecordsUnreadable)
-		case !ok || rec.Deleted:
+		case rerr == nil && (!ok || rec.Deleted):
 			return refuse("no_record", ErrNoRecord)
 		case rec.Kind != w.Kind || rec.BindingDigest != secretstore.BindingDigest(w.Binding):
 			return refuse("binding_not_record", ErrBindingNotRecord)
@@ -114,13 +116,14 @@ func (l *Local) Promote(ctx context.Context, id string, gen int64) error {
 	if l.Records != nil {
 		rec, ok, err := l.Records.Get(ctx, id)
 		switch {
+		case errors.Is(err, ErrRecordsNotHosted):
 		case err != nil:
 			l.ev().PushRefused(id, "", "records_unreadable")
 			return ErrRecordsUnreadable
-		case !ok || rec.Deleted:
+		case err == nil && (!ok || rec.Deleted):
 			l.ev().PushRefused(id, "", "no_record")
 			return ErrNoRecord
-		case rec.StagedGen != gen && rec.ActiveGen != gen:
+		case err == nil && rec.StagedGen != gen && rec.ActiveGen != gen:
 			l.ev().PushRefused(id, rec.Kind, "generation_not_record")
 			return ErrNothingStaged
 		}
@@ -140,7 +143,7 @@ func (l *Local) Discard(_ context.Context, id string, gen int64) error {
 // Delete removes both slots and writes the tombstone.
 func (l *Local) Delete(_ context.Context, id string, gen int64) error { return l.Store.Delete(id, gen) }
 
-// Forget unlinks the slots of a secret that this server must no longer hold (it left the audience, or a file cannot be opened and is to be pushed again) and every
+// Forget unlinks (it does not move aside) the slots of a secret that this server must no longer hold (it left the audience, or a file cannot be opened and is to be pushed again) and every
 // aside copy of it, without a tombstone. The key is not touched.
 func (l *Local) Forget(_ context.Context, id string) error { return l.Store.RemoveSlots(id) }
 

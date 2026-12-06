@@ -4,6 +4,7 @@
 package credsvc
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -199,5 +200,101 @@ func TestWireRedactsOwnerIsFixedAndRefusalsAreRateLimited(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("%d audit entries for 50 refused uses", n)
+	}
+}
+
+// H-A of the second review: a discard, a stage and a delete outside a task step carry a fence, and a leader of an older term is refused by the servers.
+func TestCallsOutsideATaskCarryAFenceAndAnOlderTermIsRefused(t *testing.T) {
+	c := newSim(t, "a", "b", "c")
+	term := int64(7)
+	svc := c.svc("a")
+	svc.Term = func() (int64, bool) { return term, true }
+	c.owners.SetBinding(repoOwner, s3Bind())
+	st, err := svc.Stage(bg, StageRequest{ID: "s-f", Kind: secretstore.KindBackupS3, Owner: repoOwner, Binding: s3Bind(), Fields: s3Fields("one"), Actor: "x"})
+	if err != nil {
+		t.Fatalf("a stage outside a task: %v", err)
+	}
+	if _, err := svc.Activate(bg, "x", "s-f", st.Record.StagedGen); err != nil {
+		t.Fatalf("%v", err)
+	}
+	if _, err := svc.Stage(bg, StageRequest{ID: "s-f", Kind: secretstore.KindBackupS3, Owner: repoOwner, Binding: s3Bind(), Fields: s3Fields("two"), Actor: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Discard(bg, "x", "s-f", 0); err != nil {
+		t.Fatalf("a discard from a REST request must reach every server: %v", err)
+	}
+	// the same leader after its term was overtaken: every server has seen term 7, so a call under term 6 is refused
+	old := c.svc("a")
+	old.Term = func() (int64, bool) { return 6, true }
+	_, err = old.Stage(bg, StageRequest{ID: "s-f", Kind: secretstore.KindBackupS3, Owner: repoOwner, Binding: s3Bind(), Fields: s3Fields("three"), Actor: "x"})
+	var se *ServersError
+	if !errors.As(err, &se) {
+		t.Fatalf("a call of an older term was not refused: %v", err)
+	}
+	// a node without the header is refused by the receiver (what the internal API does)
+	if _, err := c.svc("a").Peers.Node("b").Put(bg, PutWire{ID: "s-f"}); !errors.Is(err, ErrNoFenceSim) {
+		t.Fatalf("the sim receiver must check the header: %v", err)
+	}
+}
+
+// M-D: a server whose instance has no copy of the system database cannot check the record; the other checks stand there. Any other failure is a refusal.
+func TestARecordThatIsNotHostedHereLetsTheOtherChecksStand(t *testing.T) {
+	c := newSim(t, "a", "b")
+	st, _ := c.stageS3(cn, "s-nh")
+	_ = st
+	c.locals["b"].Records = notHostedReader{}
+	canon := mustCanon(t, s3Bind())
+	w := PutWire{ID: "s-nh", Kind: secretstore.KindBackupS3, Slot: secretstore.SlotStaged, Gen: 9, Binding: canon, Token: "ab", Fields: map[string]WireSecret{secretstore.FieldAccessKeyID: []byte("a"), secretstore.FieldSecretAccessKey: []byte("b")}}
+	if _, err := c.locals["b"].Put(bg, w); err != nil {
+		t.Fatalf("not hosted: %v", err)
+	}
+	c.locals["b"].Records = c.records
+	c.records.Err = errors.New("db down")
+	if _, err := c.locals["b"].Put(bg, w); !errors.Is(err, ErrRecordsUnreadable) {
+		t.Fatalf("%v", err)
+	}
+	c.records.Err = nil
+}
+
+type notHostedReader struct{}
+
+func (notHostedReader) Get(context.Context, string) (Record, bool, error) {
+	return Record{}, false, ErrRecordsNotHosted
+}
+
+// M-B at the leader: a server whose key is away keeps its files; the reconcile neither unlinks nor pushes there, and says so in an alert.
+func TestReconcileLeavesAServerWhoseKeyIsAway(t *testing.T) {
+	c := newSim(t, "a", "b", "c")
+	kf := filepath.Join(tempDir(t), "ext")
+	_ = os.WriteFile(kf, goodKey(8), 0o600)
+	ext, err := secretstore.OpenWith(c.dirs["c"], secretstore.Options{KeyFile: kf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(c.dirs["c"], "store.key"))
+	c.locals["c"].Store = ext
+	svc := c.svc("a")
+	st, _ := c.stageS3(cn, "s-away")
+	_, _ = svc.Activate(bg, "admin", "s-away", st.Record.StagedGen)
+	if _, err := c.openS3("c", "s-away"); err != nil {
+		t.Fatalf("%v", err)
+	}
+	_ = os.Remove(kf)
+	res, err := svc.Reconcile(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Pushed != 0 || res.Forgotten != 0 {
+		t.Fatalf("%+v", res)
+	}
+	if len(ext.IDs()) != 1 {
+		t.Fatal("the files of a server whose key is away were unlinked")
+	}
+	if !c.alerts.has(AlertSecretUnreadable, "server:c") {
+		t.Fatalf("%s", c.alerts.text())
+	}
+	_ = os.WriteFile(kf, goodKey(8), 0o600)
+	if _, err := c.openS3("c", "s-away"); err != nil {
+		t.Fatalf("the secret works again when the key is back: %v", err)
 	}
 }

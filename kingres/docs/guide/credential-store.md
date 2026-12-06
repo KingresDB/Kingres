@@ -26,6 +26,8 @@ What a secret is bound to: every secret carries, inside its sealed file, the pla
 
 **If you move from the default key file to your own,** the files are sealed under the old key. Put a key file that holds the old and the new key (the new one current) at ` + "`secrets-key-file`" + `, run ` + "`kingres-cli secret rekey <server>`" + ` so that every file is sealed under the new key, drop the old key from your file, and then delete ` + "`<data-dir>/secrets/store.key`" + `: while it is still there the check of the surroundings raises ` + "`secretSurroundingsUnsafe`" + `. Until the stored LDAP bind password has the fix of 0.3.1 for the new formats, ` + "`secrets-key-file`" + ` and ` + "`secret rekey`" + ` are refused on a server that holds or may use it.
 
+A file of root with mode `0640` is read only when its group is the primary group of the `kingresd` process (on Kubernetes `runAsGroup` equal to `fsGroup`). The file holds exactly 32 raw bytes, with no line break at the end. A rekey on the default key before the stored LDAP bind password is in use leaves a key ring that the 0.3.1 hook cannot read; the LDAP secret is then refused with a message that says how to start the store again, and every other kind goes on working.
+
 The start-up check warns (`secretKeyLocationWarning`) when the key lies beside the sealed files below a path that a file backup of the product carries.
 
 ## What you see

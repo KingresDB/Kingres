@@ -278,6 +278,9 @@ func (s *Store) Status(id string) (Status, error) {
 // older or a rival generation is refused; the tuple must be the tuple of the active slot (a reference never changes its tuple: a new reference is needed). The
 // active slot is not touched.
 func (s *Store) Stage(t Tuple, gen int64, pw Password) error {
+	if err := s.ldapKeyOK(); err != nil {
+		return err
+	}
 	tuple, err := t.Canonical()
 	if err != nil {
 		return err

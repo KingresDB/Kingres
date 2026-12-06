@@ -197,7 +197,10 @@ var (
 	ErrConflict          = errors.New("credsvc: the record was changed by another writer")
 	ErrOwnerChange       = errors.New("credsvc: the secret belongs to another owner record")
 	ErrRecordsUnreadable = errors.New("credsvc: the record cannot be read, so the push is refused")
-	ErrBadToken          = errors.New("credsvc: the version token is not valid")
+	// ErrRecordsNotHosted is the answer of a record reader on a server whose instance has no copy of the system database (a server without an instance of the map group):
+	// the record cannot be read there by design, so the other checks stand; any other failure to read the record is ErrRecordsUnreadable.
+	ErrRecordsNotHosted = errors.New("credsvc: this server has no copy of the system database")
+	ErrBadToken         = errors.New("credsvc: the version token is not valid")
 )
 
 // ServersError is a call that needs servers that did not answer or are not level; Servers names them (design 8.1 step 1: a server that cannot be reached blocks and is
@@ -222,6 +225,14 @@ func (e *ReferencedError) Error() string {
 	sort.Strings(s)
 	return "credsvc: the secret is still referenced by " + strings.Join(s, ", ")
 }
+
+// The numbers under which the calls of the store are fenced when they are not a step of a task run: the reconcile loop of the leader, and the calls of the REST
+// operations and of the owners outside a task (discard, a stage that an owner makes in a request). The epoch is the term of the scheduler. The task ids of the
+// engine count up from 1 and never reach them.
+const (
+	ReconcileFenceTask int64 = 1 << 40
+	OpFenceTask        int64 = 1 << 41
+)
 
 // The alert kinds of the store (design 9.4) and the audit actions (design 9.1).
 const (

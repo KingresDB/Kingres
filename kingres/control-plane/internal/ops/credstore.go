@@ -21,7 +21,7 @@ import (
 
 // CredReconcileFenceTask is the number under which the reconcile loop of the leader is fenced (the fence names a task and an epoch; the loop has no task, its epoch is the
 // term of the scheduler). The task ids of the engine count up from 1 and never reach it.
-const CredReconcileFenceTask int64 = 1 << 40
+const CredReconcileFenceTask int64 = credsvc.ReconcileFenceTask
 
 // KindSecretRekey is the task that moves the secrets of one server to a new root key (design 5.3).
 const KindSecretRekey = "secret.rekey"

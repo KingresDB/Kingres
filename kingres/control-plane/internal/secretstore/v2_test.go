@@ -877,7 +877,16 @@ func TestRekeyIsRefusedWhileAnLDAPSecretExists(t *testing.T) {
 	}
 	// an external key file is refused while the stored password may be used
 	defer SetStoredPasswordAvailable(true)()
-	if _, err := OpenWith(tempDir(t), Options{KeyFile: filepath.Join(tempDir(t), "k")}); !errors.Is(err, ErrRekeyLDAP) {
+	ext, err := OpenWith(tempDir(t), Options{KeyFile: filepath.Join(tempDir(t), "k")})
+	if err != nil {
+		t.Fatalf("an external key must not fail the whole store when the gate is open: %v", err)
+	}
+	// only the LDAP kind fails (M-A of the second review): the hook reads a raw store.key and cannot read an external key
+	tp := Tuple{SecretID: "x", Servers: []string{"ldap.example.net"}, BindDN: "cn=x", BaseDN: "dc=x"}
+	if err := ext.Stage(tp, 1, NewPassword("pw")); !errors.Is(err, ErrLDAPKeyFormat) {
+		t.Fatalf("%v", err)
+	}
+	if err := ext.Install(Slot{Kind: KindActive, Gen: 1, Tuple: tp, Password: NewPassword("pw")}); !errors.Is(err, ErrLDAPKeyFormat) {
 		t.Fatalf("%v", err)
 	}
 	// and a store with the gate open is not rekeyed even when it holds no ldap file yet
@@ -1125,4 +1134,75 @@ func keyOf(seed byte) []byte {
 		k[i] = seed*31 + byte(i)*7
 	}
 	return k
+}
+
+// M-A of the second review: a rekey that happened before the gate opened leaves a key ring; the file of 0.3.x is then never written under it.
+func TestAnLDAPSecretIsNotWrittenUnderAKeyRing(t *testing.T) {
+	st := newStore(t)
+	_ = st.Put(putFor("s-r", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
+	if err := st.Rekey(); err != nil {
+		t.Fatal(err)
+	}
+	if b := mustRead(t, filepath.Join(st.dir, "store.key")); len(b) == 32 {
+		t.Fatal("the rekey must leave a ring for this test")
+	}
+	defer SetStoredPasswordAvailable(true)()
+	tp := Tuple{SecretID: "x", Servers: []string{"ldap.example.net"}, BindDN: "cn=x", BaseDN: "dc=x"}
+	if err := st.Stage(tp, 1, NewPassword("pw")); !errors.Is(err, ErrLDAPKeyFormat) || !strings.Contains(err.Error(), "recover") {
+		t.Fatalf("%v", err)
+	}
+	// the other kinds go on working on the same store
+	if err := st.Put(putFor("s-r2", KindBackupS3, SlotActive, 1, s3b(), s3Fields("b"))); err != nil {
+		t.Fatal(err)
+	}
+	// a store with a raw key takes the LDAP file as before
+	st2 := newStore(t)
+	if err := st2.Stage(tp, 1, NewPassword("pw")); err != nil {
+		t.Fatalf("%v", err)
+	}
+}
+
+// M-B of the second review: an external key that is away does not make the files damaged: the report says so, and the slots are not unlinked.
+func TestExternalKeyAwayIsReportedAsKeyUnavailableAndNothingIsUnlinked(t *testing.T) {
+	kf := filepath.Join(tempDir(t), "k")
+	_ = os.WriteFile(kf, keyOf(6), 0o600)
+	st, _ := OpenWith(filepath.Join(tempDir(t), "secrets"), Options{KeyFile: kf})
+	_ = st.Put(putFor("s-k", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
+	_ = os.Remove(kf)
+	rep, _ := st.Report("s-k")
+	if rep.Active.Readable || !rep.Active.KeyUnavailable {
+		t.Fatalf("%+v", rep)
+	}
+	if err := st.RemoveSlots("s-k"); !errors.Is(err, ErrKeyUnavailable) {
+		t.Fatalf("%v", err)
+	}
+	if len(st.IDs()) != 1 {
+		t.Fatal("a slot was unlinked")
+	}
+	// a damaged file with a good key is not KeyUnavailable
+	_ = os.WriteFile(kf, keyOf(6), 0o600)
+	p := filepath.Join(st.dir, "s-k.active.sealed")
+	b := mustRead(t, p)
+	b[len(b)-1] ^= 1
+	_ = os.WriteFile(p, b, 0o600)
+	rep, _ = st.Report("s-k")
+	if rep.Active.Readable || rep.Active.KeyUnavailable {
+		t.Fatalf("a damaged file is not a key problem: %+v", rep)
+	}
+	if err := st.RemoveSlots("s-k"); err != nil {
+		t.Fatalf("a damaged file is removed so that a good one can be pushed: %v", err)
+	}
+}
+
+func TestExternalKeyWithANewlineOrTextSaysWhat(t *testing.T) {
+	kf := filepath.Join(tempDir(t), "k")
+	st, _ := OpenWith(filepath.Join(tempDir(t), "secrets"), Options{KeyFile: kf})
+	_ = os.WriteFile(kf, append(keyOf(2), '\n'), 0o600)
+	if err := st.KeyState(); err == nil || !strings.Contains(err.Error(), "line break") {
+		t.Fatalf("%v", err)
+	}
+	_ = os.WriteFile(kf, []byte("correct horse battery staple"), 0o600)
+	if err := st.KeyState(); err == nil || !strings.Contains(err.Error(), "passphrase") {
+		t.Fatalf("%v", err)
+	}
 }
