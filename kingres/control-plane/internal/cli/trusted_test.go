@@ -5,6 +5,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -61,7 +62,7 @@ func TestTrustedOwnersAddBodyAndConfirmation(t *testing.T) {
 	if code != ExitUsage || f.count() != 0 {
 		t.Fatalf("exit %d, %d requests", code, f.count())
 	}
-	code, _, errs = e.run("settings", "trusted-owners", "add", "a", "b", "--confirm", "a,b", "--allow-group-role")
+	code, _, errs = e.run("settings", "trusted-owners", "add", "a", "b", "--confirm", "a,b", "--allow-group-role", "--confirm-differences", "a")
 	if code != 0 {
 		t.Fatalf("exit %d %s", code, errs)
 	}
@@ -70,7 +71,7 @@ func TestTrustedOwnersAddBodyAndConfirmation(t *testing.T) {
 		t.Fatalf("%s %s", r.Method, r.Path)
 	}
 	to := lastBody(t, f)["analytics"].(map[string]any)["trustedOwners"].(map[string]any)
-	if len(to["add"].([]any)) != 2 || to["allowGroupRole"] != true || to["remove"] != nil {
+	if len(to["add"].([]any)) != 2 || to["allowGroupRole"] != true || to["remove"] != nil || fmt.Sprint(to["confirmDifferences"]) != "[a]" {
 		t.Errorf("body %v", to)
 	}
 	// typed in a terminal

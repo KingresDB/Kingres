@@ -602,6 +602,16 @@ func (o *Ops) stepStorageConvert(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	// The trust is read again before the DDL of the conversion: a removal from the list or an ALTER OWNER after the check is honoured.
+	if bl, _, err := o.storageRefusals(ctx, p); err != nil {
+		return storageTaskError(err)
+	} else {
+		for _, b := range bl {
+			if b.Code == "owner_not_trusted" || b.Code == "trusted_owner_changed" {
+				return storageTaskError(conversionRefused([]api.TableBlocker{b}))
+			}
+		}
+	}
 	c, err := o.trustedConn(ctx, p.Database)
 	if err != nil {
 		return err

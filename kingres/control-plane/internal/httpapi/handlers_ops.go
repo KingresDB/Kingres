@@ -743,6 +743,9 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 	}
 	s.showMaxAtomic(&out)
 	s.showTrustedOwners(r.Context(), &out)
+	if w, ok := notes.Details()["trustedOwnersWarnings"].([]string); ok && out.Analytics != nil {
+		out.Analytics.TrustedOwnersWarnings = w
+	}
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }

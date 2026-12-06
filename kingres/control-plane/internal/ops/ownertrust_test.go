@@ -670,6 +670,9 @@ func (f *trustRemote) Query(_ context.Context, server, _ string, sql string) ([]
 	var out [][]any
 	for _, r := range rows {
 		if strings.Contains(sql, "'"+r[0].(string)+"'") {
+			if len(r) == 4 { // the attributes as the server reads them, from the flags of the row
+				r = append(append([]any{}, r...), fmt.Sprintf("login=%v;superuser=%v;createrole=false;createdb=false;replication=false;bypassrls=false;memberof=;members=", r[3], r[2]))
+			}
 			out = append(out, r)
 		}
 	}
@@ -824,5 +827,118 @@ func TestIntegrationThePartitionTreeIsWalkedToItsLeaves(t *testing.T) {
 	prev, err := o.PreviewSetStorage(ctx, "admin", "postgres", "public", "ev_sub", "", api.TableStorageRequest{AccessMethod: "columnar"})
 	if err == nil && prev.OwnerTrusted != nil && *prev.OwnerTrusted {
 		t.Errorf("the conversion of ev_sub reaches ev_sub_a of another owner: %+v", prev)
+	}
+}
+
+// A same-named role with other attributes on another group may be another role: the add is refused unless it is confirmed by name (review, medium).
+func TestIntegrationASameNamedRoleWithOtherAttributesOnAnotherGroupIsRefusedUnlessConfirmed(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	ctx := context.Background()
+	trustSetup(t, c)
+	execAll(t, c, `CREATE ROLE wallet_migrator LOGIN`)
+	fr := &trustRemote{roles: map[string][][]any{"s2": {{"wallet_migrator", int64(900), false, true,
+		"login=true;superuser=false;createrole=true;createdb=false;replication=false;bypassrls=false;memberof=;members="}}}}
+	o.Fanout, o.Remote = trustFan{[]string{"s2"}}, fr
+	_, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}})
+	wantCode(t, err, problem.ValidationFailed)
+	if errFields(err)["/analytics/trustedOwners/add/0"] != "groups_differ" {
+		t.Fatalf("the role differs (createrole): %v", errFields(err))
+	}
+	var msg string
+	for _, f := range problemFields(err) {
+		msg = f.Message
+	}
+	if !strings.Contains(msg, "s1") || !strings.Contains(msg, "s2") || !strings.Contains(msg, "createrole") {
+		t.Errorf("the message names the servers and the attribute: %s", msg)
+	}
+	// a membership that differs counts too
+	fr.roles["s2"] = [][]any{{"wallet_migrator", int64(900), false, true, "login=true;superuser=false;createrole=false;createdb=false;replication=false;bypassrls=false;memberof=pg_read_all_data/postgres;members="}}
+	_, err = trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}})
+	if errFields(err)["/analytics/trustedOwners/add/0"] != "groups_differ" {
+		t.Errorf("a membership differs: %v", errFields(err))
+	}
+	if n := trustedNames(t, o); len(n) != 0 {
+		t.Fatalf("a refused add binds nothing: %v", n)
+	}
+	// confirmed by name: bound, and the identity that was bound is in the audit and in the view
+	d, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}, ConfirmDifferences: []string{"wallet_migrator"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := d["analytics"].(map[string]any)["trustedOwners"].(map[string]any)["bound"].(map[string]map[string]uint32)
+	if bound["wallet_migrator"]["s:s2"] != 900 || bound["wallet_migrator"]["s:s1"] == 0 {
+		t.Errorf("the audit holds the bound identity: %v", bound)
+	}
+	_, infos, _ := o.TrustedOwnersView(ctx)
+	if len(infos) != 1 || infos[0].BoundGroups["s:s2"] != 900 {
+		t.Errorf("the view shows the bound groups: %+v", infos)
+	}
+}
+
+// A server that cannot be read gets a warning, and a re-add does not drop the identity that was bound for its group (review, low).
+func TestIntegrationAnUnreadServerIsReportedAndKeepsItsBoundIdentity(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	trustSetup(t, c)
+	execAll(t, c, `CREATE ROLE wallet_migrator LOGIN`)
+	fr := &trustRemote{roles: map[string][][]any{"s2": {{"wallet_migrator", int64(900), false, true}}}}
+	o.Fanout, o.Remote = trustFan{[]string{"s2"}}, fr
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
+		t.Fatal(err)
+	}
+	fr.mu.Lock()
+	delete(fr.roles, "s2") // unreadable now
+	fr.mu.Unlock()
+	d, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ := d["trustedOwnersWarnings"].([]string)
+	if len(w) == 0 || !strings.Contains(w[0], "s2") {
+		t.Errorf("a warning names the unread server: %v", d)
+	}
+	var es []trustedEntry
+	if err := json.Unmarshal([]byte(listJSON(t, c)), &es); err != nil || es[0].OIDs["s:s2"] != 900 {
+		t.Errorf("the identity bound for the unread group stays: %+v %v", es, err)
+	}
+	// a server that is read and has no such role gets a warning and no identity
+	fr.mu.Lock()
+	fr.roles["s2"] = [][]any{}
+	fr.mu.Unlock()
+	d, err = trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := d["trustedOwnersWarnings"].([]string); len(w) == 0 || !strings.Contains(w[0], "no role") {
+		t.Errorf("a warning for a server without the role: %v", d)
+	}
+	var es2 []trustedEntry
+	if err := json.Unmarshal([]byte(listJSON(t, c)), &es2); err != nil || es2[0].OIDs["s:s2"] != 0 {
+		t.Errorf("a read group without the role loses the binding: %+v %v", es2, err)
+	}
+}
+
+// The step that does the DDL of a conversion reads the trust again (review, low).
+func TestIntegrationTheConvertStepChecksTheTrustAgain(t *testing.T) {
+	o, c := storageOps(t)
+	ctx := context.Background()
+	trustSetup(t, c)
+	execAll(t, c, `CREATE ROLE wallet_migrator LOGIN`, `CREATE TABLE public.plain_t (id int)`, `ALTER TABLE public.plain_t OWNER TO wallet_migrator`)
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Add: []string{"wallet_migrator"}}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := o.PrepareSetStorage(ctx, "admin", "postgres", "public", "plain_t", "", api.TableStorageRequest{AccessMethod: "columnar"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustUpdate(o, api.TrustedOwnersUpdate{Remove: []string{"wallet_migrator"}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(in)
+	err = o.stepStorageConvert(ctx, &task.Env{Task: task.Task{Input: raw}})
+	if err == nil {
+		t.Fatal("the convert step ran for an owner that is no longer trusted")
+	}
+	if am := scalar(t, c, `SELECT amname FROM pg_class c JOIN pg_am a ON a.oid = c.relam WHERE c.oid = 'public.plain_t'::regclass`); am != "heap" {
+		t.Errorf("the table was converted: %s", am)
 	}
 }

@@ -204,9 +204,12 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 			if switchAsked {
 				swAfter = switchWant
 			}
-			noteTrustChange(ctx, switchAsked, swBefore, swAfter, true, before, after, added, removed, rebound, swAfter)
+			noteTrustChange(ctx, prep, switchAsked, swBefore, swAfter, true, before, after, added, removed, rebound, swAfter)
+			if len(prep.warnings) > 0 {
+				auditNote(ctx, "trustedOwnersWarnings", prep.warnings)
+			}
 		} else if switchAsked {
-			noteTrustChange(ctx, true, swBefore, switchWant, false, nil, nil, nil, nil, nil, switchWant)
+			noteTrustChange(ctx, nil, true, swBefore, switchWant, false, nil, nil, nil, nil, nil, switchWant)
 		}
 		return nil
 	}))

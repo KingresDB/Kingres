@@ -59,6 +59,12 @@ func renderTrustedOwners(w io.Writer, v any) {
 	} else {
 		renderList(w, info, []Col{{Head: "role", Path: "name"}, {Head: "exists", Path: "exists"}, {Head: "can log in", Path: "canLogin"}, {Head: "identity", Path: "identity"}, {Head: "members", Path: "members"}})
 	}
+	if ws, _ := a["trustedOwnersWarnings"].([]any); len(ws) > 0 {
+		fmt.Fprintln(w, "\nwarnings:")
+		for _, x := range ws {
+			fmt.Fprintf(w, "  %v\n", x)
+		}
+	}
 	if on, _ := a["allowNonSuperuserOwners"].(bool); on {
 		fmt.Fprintln(w, "\nthe deprecated global switch analytics.allowNonSuperuserOwners is on: every owner is trusted and the list has no effect")
 	}
@@ -67,7 +73,7 @@ func renderTrustedOwners(w io.Writer, v any) {
 // trustedOwnersChange is `add` or `remove`.
 func trustedOwnersChange(verb string) *Command {
 	var allowGroup bool
-	var confirm string
+	var confirm, confirmDiff string
 	name := "settings trusted-owners " + verb
 	short := "add roles to the list of trusted table owners (asks you to type each role name; --yes is not accepted)"
 	if verb == "remove" {
@@ -81,9 +87,10 @@ func trustedOwnersChange(verb string) *Command {
 		Long:  trustedOwnersWhat,
 	}
 	cmd.Flags = func(fs *flag.FlagSet) {
-		allowGroup, confirm = false, ""
+		allowGroup, confirm, confirmDiff = false, "", ""
 		if verb == "add" {
 			fs.BoolVar(&allowGroup, "allow-group-role", false, "confirm that a role that cannot log in is meant (trusting a group trusts every member)")
+			fs.StringVar(&confirmDiff, "confirm-differences", "", "role names (comma separated) whose attributes or memberships differ between the server groups and that you checked on each server; without it such an add is refused")
 			fs.StringVar(&confirm, "confirm", "", "the role names again, comma separated, instead of typing them (for a script; --yes does not confirm an add)")
 		}
 	}
@@ -101,6 +108,15 @@ func trustedOwnersChange(verb string) *Command {
 		to := map[string]any{verb: args}
 		if allowGroup {
 			to["allowGroupRole"] = true
+		}
+		if confirmDiff != "" {
+			var names []string
+			for _, n := range strings.Split(confirmDiff, ",") {
+				if n = strings.TrimSpace(n); n != "" {
+					names = append(names, n)
+				}
+			}
+			to["confirmDifferences"] = names
 		}
 		resp, err := c.Call("updateClusterSettings", Request{Body: map[string]any{"analytics": map[string]any{"trustedOwners": to}}})
 		if err != nil {

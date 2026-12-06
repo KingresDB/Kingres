@@ -323,6 +323,8 @@ type AnalyticsSettings struct {
 	TrustedOwners []string `json:"trustedOwners"`
 	// TrustedOwnersInfo describes each listed role (read only; filled by the handler).
 	TrustedOwnersInfo []TrustedOwnerInfo `json:"trustedOwnersInfo,omitempty"`
+	// TrustedOwnersWarnings (the answer of a change only) lists the servers that could not be read or have no such role, where the added role is not bound.
+	TrustedOwnersWarnings []string `json:"trustedOwnersWarnings,omitempty"`
 }
 
 // TrustedOwnerInfo says what is true of a listed role now. Identity is ok, renamed, missing, changed or pending.
@@ -333,6 +335,8 @@ type TrustedOwnerInfo struct {
 	Identity    string   `json:"identity"`
 	Members     []string `json:"members"`
 	MembersMore bool     `json:"membersMore,omitempty"`
+	// BoundGroups is the identity that is bound for each server group (group key to role OID).
+	BoundGroups map[string]uint32 `json:"boundGroups,omitempty"`
 }
 
 // AnalyticsSettingsUpdate is the analytics member of a settings update: the switch, the list of trusted owners, or both.
@@ -346,6 +350,8 @@ type TrustedOwnersUpdate struct {
 	Add            []string `json:"add,omitempty"`
 	Remove         []string `json:"remove,omitempty"`
 	AllowGroupRole bool     `json:"allowGroupRole,omitempty"`
+	// ConfirmDifferences names added roles whose attributes or memberships differ between the server groups; the administrator checked them and wants them bound.
+	ConfirmDifferences []string `json:"confirmDifferences,omitempty"`
 }
 
 // DataTransferSettings are the cluster settings of the data transfer (contract 0.19.0).

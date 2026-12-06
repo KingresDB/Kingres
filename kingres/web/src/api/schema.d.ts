@@ -11090,7 +11090,13 @@ export interface components {
                     members: string[];
                     /** @description True when the role has more than 50 members. */
                     membersMore?: boolean;
+                    /** @description The identity that is bound for each server group: the group key (`g<n>` for a shard group, `s:<server>` where the system database has no sharding catalogue) and the OID that the role has there. */
+                    boundGroups?: {
+                        [key: string]: number;
+                    };
                 }[];
+                /** @description Added in 0.45.0, only in the answer of a change. The servers that could not be read or have no role of the added name: the role is bound on no identity there and is trusted nowhere on that group until it is added again. */
+                trustedOwnersWarnings?: string[];
             };
             dataTransfer?: components["schemas"]["DataTransferSettings"];
             /** @description Pending restart caused by enabling a feature. */
@@ -11288,10 +11294,12 @@ export interface components {
                  * @description See `ClusterSettings.analytics` (deprecated since 0.45.0). Turning it on trusts every role; it can be turned off again, and a policy that is refused then raises one alert. Since 0.45.0 it is no longer required: the object needs one of its two members.
                  */
                 allowNonSuperuserOwners?: boolean;
-                /** @description Added in 0.45.0. Adds roles to the list of trusted table owners and removes roles from it (add and remove, never a replacement list, so that two administrators do not overwrite each other). An entry must be an existing role that is not a superuser (`already_trusted`), not one of the four cluster roles (`group_role`) and able to log in unless `allowGroupRole` is true (`group_role`); the list has at most 64 entries (`too_many`). The field of an error is `/analytics/trustedOwners/add/<index>`. Removing a name that is not listed is accepted. Every change is audited with the old and the new list. */
+                /** @description Added in 0.45.0. Adds roles to the list of trusted table owners and removes roles from it (add and remove, never a replacement list, so that two administrators do not overwrite each other). An entry must be an existing role that is not a superuser (`already_trusted`), not one of the four cluster roles (`group_role`) and able to log in unless `allowGroupRole` is true (`group_role`); the list has at most 64 entries (`too_many`). The role is read on every server and the rules apply to each one; the same name with other attributes on another group is refused (`groups_differ`) unless confirmed in `confirmDifferences`, and an add that binds no identity at all is refused (`not_bound`). The field of an error is `/analytics/trustedOwners/add/<index>`. Removing a name that is not listed is accepted. Every change is audited with the old and the new list. */
                 trustedOwners?: {
                     add?: string[];
                     remove?: string[];
+                    /** @description Names of added roles whose attributes (login, superuser, createrole, createdb, replication, bypassrls) or memberships and grantors differ between the server groups. Without the name the add is refused with `groups_differ` and names the servers and the attributes: a role of the same name on another group may be another role. Send it only after checking the role on each server. */
+                    confirmDifferences?: string[];
                     /**
                      * @description Confirms that an entry that cannot log in is meant: trusting a group trusts everyone who can become it.
                      * @default false

@@ -271,7 +271,7 @@ func (o *Ops) views(ctx context.Context, names []string, oids []uint32) (views [
 		}
 		v.key = key
 		if len(conds) > 0 {
-			rows, err := r.run(ctx, `SELECT rolname::text, oid::int8, rolsuper, rolcanlogin FROM pg_catalog.pg_roles WHERE `+strings.Join(conds, " OR "))
+			rows, err := r.run(ctx, `SELECT r.rolname::text, r.oid::int8, r.rolsuper, r.rolcanlogin, `+attrTokens+` FROM pg_catalog.pg_roles r WHERE `+strings.Join(conds, " OR "))
 			if err != nil {
 				unread = append(unread, r.server)
 				continue
@@ -282,7 +282,8 @@ func (o *Ops) views(ctx context.Context, names []string, oids []uint32) (views [
 				v.byName[n], v.byOID[uint32(id)] = uint32(id), n
 				su, _ := row[2].(bool)
 				lg, _ := row[3].(bool)
-				v.attrs[n] = roleFact{Exists: true, Super: su, CanLogin: lg}
+				at, _ := row[4].(string)
+				v.attrs[n] = roleFact{Exists: true, Super: su, CanLogin: lg, Attrs: strings.Split(at, ";")}
 			}
 		}
 		views = append(views, v)
@@ -294,6 +295,31 @@ func (o *Ops) views(ctx context.Context, names []string, oids []uint32) (views [
 
 type roleFact struct {
 	Exists, Super, CanLogin bool
+	// Attrs are the attributes and memberships that were read on a server, as name=value tokens (see attrQuery); two groups that disagree on any are not the same role.
+	Attrs []string
+}
+
+// attrTokens is the SQL that makes the Attrs of a role of pg_roles aliased r: the flags, the roles it is a member of and the roles that are its members, each with the grantor.
+const attrTokens = `concat_ws(';', 'login=' || r.rolcanlogin, 'superuser=' || r.rolsuper, 'createrole=' || r.rolcreaterole, 'createdb=' || r.rolcreatedb, 'replication=' || r.rolreplication, 'bypassrls=' || r.rolbypassrls,
+		'memberof=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.member = r.oid), ''),
+		'members=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.member LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.roleid = r.oid), ''))`
+
+// differingAttrs names the attributes on which two readings of a role disagree.
+func differingAttrs(a, b []string) []string {
+	m := map[string]string{}
+	for _, t := range a {
+		k, v, _ := strings.Cut(t, "=")
+		m[k] = v
+	}
+	var out []string
+	for _, t := range b {
+		k, v, _ := strings.Cut(t, "=")
+		if m[k] != v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // roleFacts reads the facts of roles on this instance.
@@ -325,6 +351,9 @@ func (o *Ops) roleFacts(ctx context.Context, names []string) (map[string]roleFac
 // trustedPrep is a validated change of the list.
 type trustedPrep struct {
 	allowGroup  bool
+	confirm     map[string]bool // roles whose differences between groups the administrator confirmed
+	read        map[string]bool // the groups that were read by the add
+	warnings    []string
 	addIndex    map[string]int // the first index of a name in the request, for the field of an error
 	add, remove []string
 	entries     map[string]trustedEntry // the entries to put for the added names, with the OIDs read now
@@ -337,7 +366,10 @@ func (o *Ops) validateTrustedOwners(ctx context.Context, u *api.TrustedOwnersUpd
 	if len(u.Add) == 0 && len(u.Remove) == 0 {
 		return nil, []problem.FieldError{field(base, "add or remove is required", "required")}, nil
 	}
-	p := &trustedPrep{entries: map[string]trustedEntry{}, allowGroup: u.AllowGroupRole, addIndex: map[string]int{}}
+	p := &trustedPrep{entries: map[string]trustedEntry{}, allowGroup: u.AllowGroupRole, addIndex: map[string]int{}, confirm: map[string]bool{}, read: map[string]bool{}}
+	for _, n := range u.ConfirmDifferences {
+		p.confirm[n] = true
+	}
 	seen := map[string]bool{}
 	for i, n := range u.Add {
 		f := fmt.Sprintf("%s/add/%d", base, i)
@@ -405,17 +437,33 @@ func (o *Ops) bindEntries(ctx context.Context, p *trustedPrep) []problem.FieldEr
 		return nil
 	}
 	var errs []problem.FieldError
-	views, _ := o.views(ctx, p.add, nil)
+	views, unread := o.views(ctx, p.add, nil)
+	for _, v := range views {
+		p.read[v.key] = true
+	}
+	for _, s := range unread {
+		p.warnings = append(p.warnings, "server "+s+" could not be read: no identity is bound there, the role is trusted nowhere on its group until it is added again")
+	}
 	for _, n := range p.add {
 		f := fmt.Sprintf("/analytics/trustedOwners/add/%d", p.addIndex[n])
 		e := trustedEntry{Name: n, OIDs: map[string]uint32{}}
 		bad := false
-		for _, v := range views {
+		var first *serverView
+		for vi := range views {
+			v := views[vi]
 			oid := v.byName[n]
 			if oid == 0 {
+				p.warnings = append(p.warnings, fmt.Sprintf("server %s has no role %q: it is trusted nowhere on that group", v.server, n))
 				continue
 			}
 			a := v.attrs[n]
+			// the same name on another group must be the same role: every attribute and membership is compared with the first group that was read
+			if first == nil {
+				first = &views[vi]
+			} else if d := differingAttrs(first.attrs[n].Attrs, a.Attrs); len(d) > 0 && !p.confirm[n] {
+				errs = append(errs, field(f, fmt.Sprintf("the role of that name differs between servers %s and %s (%s): it may be another role; check it on each server, then send confirmDifferences with the name to bind it", first.server, v.server, strings.Join(d, ", ")), "groups_differ"))
+				bad = true
+			}
 			switch {
 			case a.Super:
 				errs = append(errs, field(f, "the role of that name on server "+v.server+" is a superuser: a superuser is trusted already, and a role that differs between servers is not listed", "already_trusted"))
@@ -430,6 +478,10 @@ func (o *Ops) bindEntries(ctx context.Context, p *trustedPrep) []problem.FieldEr
 			if _, dup := e.OIDs[v.key]; !dup {
 				e.OIDs[v.key] = oid
 			}
+		}
+		if !bad && len(e.OIDs) == 0 {
+			errs = append(errs, field(f, "no server could be read or has this role, so no identity can be bound", "not_bound"))
+			bad = true
 		}
 		if !bad {
 			p.entries[n] = e
@@ -457,6 +509,14 @@ func applyTrustedOwners(ctx context.Context, tx pgx.Tx, p *trustedPrep) (before,
 	for _, n := range p.add {
 		ne := p.entries[n]
 		if old, ok := cur[n]; ok {
+			// a group that was not read by this add keeps the identity that was bound for it; a group that was read and has no such role loses it
+			for g, id := range old.OIDs {
+				if !p.read[g] {
+					if _, set := ne.OIDs[g]; !set {
+						ne.OIDs[g] = id
+					}
+				}
+			}
 			if !sameOIDs(old.OIDs, ne.OIDs) {
 				rebound = append(rebound, n)
 			}
@@ -496,12 +556,27 @@ func lockTrustedOwners(ctx context.Context, tx pgx.Tx) error {
 }
 
 // noteTrustChange puts the details of a change of the analytics settings into the audit event.
-func noteTrustChange(ctx context.Context, switchAsked bool, swBefore, swAfter bool, listAsked bool, before, after []trustedEntry, added, removed, rebound []string, switchOn bool) {
+func noteTrustChange(ctx context.Context, p *trustedPrep, switchAsked bool, swBefore, swAfter bool, listAsked bool, before, after []trustedEntry, added, removed, rebound []string, switchOn bool) {
 	d := map[string]any{}
 	if listAsked {
 		l := map[string]any{"added": emptyNames(added), "removed": emptyNames(removed), "before": entryNames(before), "after": entryNames(after), "switchOn": switchOn}
 		if len(rebound) > 0 {
 			l["rebound"] = rebound
+		}
+		if p != nil {
+			// the identity that was bound for each added role, by group: the OIDs that the add read
+			bound := map[string]map[string]uint32{}
+			for _, e := range after {
+				for _, n := range p.add {
+					if e.Name == n {
+						bound[n] = e.OIDs
+					}
+				}
+			}
+			l["bound"] = bound
+			if len(p.warnings) > 0 {
+				l["warnings"] = p.warnings
+			}
 		}
 		d["trustedOwners"] = l
 	}
@@ -595,7 +670,10 @@ func (o *Ops) TrustedOwnersView(ctx context.Context) ([]string, []api.TrustedOwn
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 		for _, e := range entries {
 			names = append(names, e.Name)
-			in := api.TrustedOwnerInfo{Name: e.Name, Members: []string{}}
+			in := api.TrustedOwnerInfo{Name: e.Name, Members: []string{}, BoundGroups: map[string]uint32{}}
+			for g, id := range e.OIDs {
+				in.BoundGroups[g] = id
+			}
 			var oid int64
 			var login bool
 			byName := tx.QueryRow(ctx, `SELECT oid::int8, rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = $1`, e.Name).Scan(&oid, &login) == nil
