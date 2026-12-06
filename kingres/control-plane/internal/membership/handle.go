@@ -185,6 +185,16 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
 		}
 		return m.Ops.HostFactsLocal(ctx), nil
+	case "POST /member/check":
+		req, err := decode[MemberCheck](body)
+		if err != nil {
+			return nil, err
+		}
+		ok, err := m.IsMember(ctx, req.ID)
+		if err != nil {
+			return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Whether the server is a member cannot be checked now."}
+		}
+		return MemberCheckAnswer{Member: ok}, nil
 	case "POST /secret/state", "POST /secret/fetch", "POST /secret/install", "POST /secret/promote", "POST /secret/delete":
 		return r.handleSecretCall(ctx, key, body)
 	case "POST /preload/instances":
