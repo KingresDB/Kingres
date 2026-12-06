@@ -135,3 +135,23 @@ func (m *Manager) DisarmWatchdog(group int32) {
 func (m *Manager) enforced(group int32) bool {
 	return m.c.Enforced(group) || markerExists(m.c.Dir, RelinquishedMarker, group)
 }
+
+// InstanceStarted is called by the instance manager when the primary instance of the group was started (a restart, config.restart, a start after a stop): the
+// lease watchdog ends with its instance, and the next lease round is up to a renewal period away, so a switchover or a failover asked right after the start
+// would find no watchdog (0.3.1; ADR 0064). It starts one at once, and only when this server holds a valid lease of the group and the group is
+// enforced: the file the watchdog reads is written first, with the rest of that lease (never longer), so the new watchdog fences exactly when the one it
+// replaces would have. A group whose lease is not held (lost, relinquished, not yet won) gets none here: the start gate keeps such an instance down, and the round
+// that wins the lease starts the watchdog (afterAcquired). It never starts or stops an instance and takes no lock of the lease manager that a start holds.
+func (m *Manager) InstanceStarted(group int32) {
+	if !m.enforced(group) {
+		return
+	}
+	m.mu.Lock()
+	held := m.groups[group] != nil && m.groups[group].have && !m.groups[group].lost && m.c.Clock.Mono() < m.groups[group].validUntil-m.c.Margin
+	m.mu.Unlock()
+	if !held || markerExists(m.c.Dir, FencedMarker, group) || markerExists(m.c.Dir, RelinquishedMarker, group) {
+		return
+	}
+	m.writeWatchdogFile(group)
+	m.ensureWatchdog(group)
+}

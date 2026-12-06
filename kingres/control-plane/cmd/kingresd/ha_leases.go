@@ -23,6 +23,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
@@ -89,6 +90,12 @@ func startLeases(d *haDeps) error {
 		return err
 	}
 	d.Registry.SetLeases(mgr)
+	// The watchdog of a primary ends with its instance: a planned restart starts it again at once (lease.Manager.InstanceStarted).
+	d.Svc.Manager().SetStartedHook(func(id int) {
+		if g, primary := d.Svc.GateInfo(id); primary && g != instance.GroupUnknown {
+			mgr.InstanceStarted(g)
+		}
+	})
 	if d.Standby != nil {
 		f := leaseConditions(d)
 		d.Standby.leaseProbe.Store(&f)
