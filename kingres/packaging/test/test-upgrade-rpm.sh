@@ -89,7 +89,7 @@ flow_login || exit 1
 flow_create_data
 flow_check_data "before the upgrade"
 note "the old preload line: $(sh_ 'grep -h "^shared_preload_libraries" /var/lib/kingres/instances/1/pgdata/kingres-managed.conf')"
-pm_before="$(x head -1 /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
+pm_before="$(x sed -n 3p /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
 
 note "install the new package (${new_version}) over it with dnf: the package restarts the service"
 check "dnf upgrade to the new package" x dnf -y upgrade /var/tmp/new.rpm
@@ -101,8 +101,8 @@ flow_login || exit 1
 flow_check_api "after the upgrade"
 flow_check_data "after the upgrade"
 check "the new library is in the installation" x test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so
-new_pm="$(x head -1 /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
-check "the instance was restarted by the upgrade (a new postmaster)" test "${pm_before}" != "${new_pm}"
+new_pm="$(x sed -n 3p /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
+check "the instance was restarted by the upgrade (a new postmaster: line 3 of postmaster.pid, the start time, differs)" test -n "${new_pm}" -a "${pm_before}" != "${new_pm}"
 check "the preload list of the instance has the library after the restart (file)" sh_ 'grep -h "^shared_preload_libraries" /var/lib/kingres/instances/1/pgdata/kingres-managed.conf | grep -q kingres_ldap_password'
 # The guide says it: kingresd renders the new list when it is back, and an instance takes it up at its next restart (the package restarted the service before the file was
 # brought up to date). So the library is NOT necessarily loaded yet; the restart that the guide asks for loads it.
@@ -111,7 +111,9 @@ wait_ready
 wait_for "database is back after the restart of the instances" 120 db_up
 check "the running instance has the library in its preload list after the restart the guide asks for (SHOW)" sh_ 'PGPASSWORD="$(cat /var/lib/kingres/service-credentials)" kingres-psql -X -h 127.0.0.1 -p 5432 -U kingresd -d postgres -Atc "show shared_preload_libraries" | grep -q kingres_ldap_password'
 flow_login || exit 1
-alerts="$(api_body "$(api GET /alerts?state=open\&limit=200)")"
+alerts_out="$(api GET /alerts?state=open\&limit=200)"
+check_eq "the list of open alerts answers 200" 200 "$(api_code "${alerts_out}")"
+alerts="$(api_body "${alerts_out}")"
 case "${alerts}" in *versionMismatch*) fail "an alert versionMismatch is open after the upgrade" ;; *) pass "no alert versionMismatch after the upgrade" ;; esac
 case "${alerts}" in *preloadDiffers*) fail "an alert preloadDiffers is open after the upgrade" ;; *) pass "no alert preloadDiffers after the upgrade" ;; esac
 

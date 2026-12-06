@@ -36,6 +36,7 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "${old}" ] && [ -n "${new}" ] || { echo "test-upgrade-image.sh: --old IMAGE and --new IMAGE are required" >&2; exit 2; }
 
+case "${prefix}" in kw*) ;; *) echo "test-upgrade-image.sh: --prefix must start with kw (the test removes the container and the volume of that name)" >&2; exit 2 ;; esac
 name="${prefix}-n1"
 volume="${prefix}-vol"
 cleanup() {
@@ -74,7 +75,8 @@ check "the database answers" wait_db
 flow_create_data
 flow_check_data "before the upgrade"
 note "the old preload line: $(managed_conf)"
-check "the old image has no kingres_ldap_password library" sh -c '! docker run --rm --entrypoint sh "$1" -c "test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so"' _ "${old}"
+old_lib="$(docker run --rm --entrypoint sh "${old}" -c 'if test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so; then echo present; else echo absent; fi' || echo "docker failed")"
+check_eq "the old image has no kingres_ldap_password library" absent "${old_lib}"
 
 note "stop the old container, start a container of the new image (${new}) on the same volume"
 docker stop "${name}" >/dev/null
@@ -97,6 +99,8 @@ check "the database answers after the restart" wait_db
 check "the running instance has the library in its preload list (SHOW)" sh -c 'docker exec "$1" sh -c "PGPASSWORD=\"\$(cat /var/lib/kingres/service-credentials)\" psql -X -h 127.0.0.1 -p 5432 -U kingresd -d postgres -Atc \"show shared_preload_libraries\"" | grep -q kingres_ldap_password' _ "${name}"
 flow_login || exit 1
 flow_check_data "after the restart"
-alerts="$(api_body "$(api GET /alerts?state=open\&limit=200)")"
+alerts_out="$(api GET /alerts?state=open\&limit=200)"
+check_eq "the list of open alerts answers 200" 200 "$(api_code "${alerts_out}")"
+alerts="$(api_body "${alerts_out}")"
 case "${alerts}" in *versionMismatch*) fail "an alert versionMismatch is open after the upgrade" ;; *) pass "no alert versionMismatch after the upgrade" ;; esac
 case "${alerts}" in *preloadDiffers*) fail "an alert preloadDiffers is open after the upgrade" ;; *) pass "no alert preloadDiffers after the upgrade" ;; esac
