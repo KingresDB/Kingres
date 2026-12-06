@@ -409,10 +409,11 @@ $$;
 -- ---------------------------------------------------------------------------
 
 -- The member row of a participant: written by the origin in the batch of the PREPARE of the participant (node_conn.c), in the transaction of the
+-- The third argument is the keyed tag of the dtx_id (the tag of the names of prepared transactions, made with the secret of the cluster): the proof that the origin made the row.
 -- participant, so that it commits with the part and is visible exactly when the transaction is.  Executable by every role on purpose, like
 -- internal_dtx_applied: the remote transaction runs as the role of the user whose statement it is; the function refuses everyone but a node session and a
 -- superuser.
-CREATE FUNCTION kingres.internal_av_record(p_dtx_id text, p_parts int[])
+CREATE FUNCTION kingres.internal_av_record(p_dtx_id text, p_parts int[], p_tag text)
     RETURNS void
     AS 'MODULE_PATHNAME', 'kingres_internal_av_record'
     LANGUAGE C STRICT
@@ -729,18 +730,6 @@ BEGIN
 END;
 $$;
 
--- The rule of M5 and the validation of the reader as functions, for the tests (superusers only).
-CREATE FUNCTION kingres.internal_av_record_check(p_dtx_id text, p_label text)
-    RETURNS boolean
-    AS 'MODULE_PATHNAME', 'kingres_internal_av_record_check'
-    LANGUAGE C STRICT
-    SET search_path = pg_catalog, kingres, pg_temp;
-CREATE FUNCTION kingres.internal_av_validate(p_reports jsonb, p_wt_us bigint)
-    RETURNS text
-    AS 'MODULE_PATHNAME', 'kingres_internal_av_validate'
-    LANGUAGE C STRICT
-    SET search_path = pg_catalog, kingres, pg_temp;
-
 -- Nobody but superusers (and the service role of kingresd, a superuser) calls any of these (design 12.1).
 REVOKE ALL ON FUNCTION kingres.mono_us(), kingres.av_boot_id(), kingres.av_uptime_us(),
     kingres.internal_av_settings_hash(boolean, bigint, bigint, bigint, text), kingres.internal_av_setting(text), kingres.internal_av_group(),
@@ -748,7 +737,7 @@ REVOKE ALL ON FUNCTION kingres.mono_us(), kingres.av_boot_id(), kingres.av_uptim
     kingres.av_set_window_action(text), kingres.av_set_kill(boolean), kingres.av_set_ready(boolean, text), kingres.av_reset_ready(),
     kingres.av_push_cluster(boolean, text, bigint, text), kingres.internal_av_counter(int), kingres.internal_av_young(), kingres.internal_av_clock_anomaly(),
     kingres.internal_av_last_overrun_age_ms(), kingres.internal_av_last_prepare_us(), kingres.internal_av_horizon(), kingres.internal_gid_parts(text),
-    kingres.internal_gid_dtx_id(text), kingres.internal_av_session_ok(), kingres.internal_av_confirm(text[]), kingres.internal_av_cap_mark(), kingres.internal_av_gc(), kingres.internal_xid8(xid), kingres.internal_av_latest(xid8, int), kingres.internal_av_record_check(text, text), kingres.internal_av_validate(jsonb, bigint)
+    kingres.internal_gid_dtx_id(text), kingres.internal_av_session_ok(), kingres.internal_av_confirm(text[]), kingres.internal_av_cap_mark(), kingres.internal_av_gc(), kingres.internal_xid8(xid), kingres.internal_av_latest(xid8, int)
     FROM PUBLIC;
 
 -- An update of the extension is a gap (seams document 4, rule 9): the group of this node is not ready until kingresd has restored it.  A downgrade script

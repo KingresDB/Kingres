@@ -38,6 +38,7 @@
 #include "catalog/indexing.h"
 #include "catalog/pg_type.h"
 #include "common/cryptohash.h"
+#include "common/hashfn.h"
 #include "common/sha2.h"
 #include "fmgr.h"
 #include "lib/stringinfo.h"
@@ -381,6 +382,8 @@ kingres_av_set_kill(PG_FUNCTION_ARGS)
 /* ------------------------------------------------------------------------
  * Shared memory: the counters, the mark of the last member row and the clock state
  * ---------------------------------------------------------------------- */
+#define AV_SIGHTINGS 256
+
 typedef struct AvShared
 {
 	pg_atomic_uint64 counters[KS_AVC_NCOUNTERS];
@@ -393,9 +396,13 @@ typedef struct AvShared
 	int64		div_prev;		/* CLOCK_BOOTTIME - CLOCK_MONOTONIC at the last tick */
 	bool		have_div;
 	bool		seen_recovery;
+	/* the first time (kingres_shard_mono_us) that recovery saw the decision of a gid as committed; a small table, the oldest entry is replaced (M-A) */
+	uint64		sight_hash[AV_SIGHTINGS];
+	int64		sight_time[AV_SIGHTINGS];
 } AvShared;
 
 static AvShared *av_shared = NULL;
+
 
 /* the divergence of the two clocks that makes a node report clock_anomaly (design 4.1 "Clock") */
 #define AV_CLOCK_JUMP_US 100000
@@ -788,20 +795,31 @@ kingres_shard_av_window_check(int64 started_us, int64 ended_us)
  * ---------------------------------------------------------------------- */
 
 /*
- * M5: a node session may write the member row of ITS OWN distributed transaction only.  The name carries the pid of the origin backend; the remote transaction
- * carries the label "<origin node>:<origin pid>:<start>" that the origin sent with SET LOCAL kingres_shard.forward_dtx (node_conn.c).  They must name the same pid.
+ * M5, second form: a member row is accepted only with the keyed tag of its dtx_id, made with the secret of the cluster (the tag the names of the prepared transactions carry,
+ * forward_auth.c): the origin passes it in the batch of the PREPARE.  A session that does not have the key (a user whose statement runs in a session that another
+ * node opened, which can set every user setting) cannot write the row of a transaction it did not start.  The participants in the array must be the ones the name says.
  */
-static bool
-av_record_pid_ok(const char *dtx_id, const char *label)
+static void
+av_record_check_tag(const char *dtx_id, const char *tag, ArrayType *arr)
 {
-	char	   *copy = pstrdup(dtx_id);
-	char	   *tok[6];
+	char		want[KS_GID_TAG_CHARS + 1];
+	char	   *copy;
+	char	   *tok[7];
+	char	   *p;
 	int			n = 0;
-	char	   *p = copy;
-	const char *c1;
-	const char *c2;
+	int			i;
+	int			ng;
+	bool		ok;
 
-	while (n < 6)
+	if (!(kingres_shard_gid_tag(dtx_id, want) && strcmp(want, tag) == 0) &&
+		!(kingres_shard_gid_tag_previous(dtx_id, want) && strcmp(want, tag) == 0))
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("the member row is not of a distributed transaction of this cluster")));
+	/* the name is kingres_h<og>_<tli>_<pid>_<xid>_p<g1>.<g2>...: the array holds those groups, in that order */
+	copy = pstrdup(dtx_id);
+	p = copy;
+	while (n < 7)
 	{
 		tok[n++] = p;
 		p = strchr(p, '_');
@@ -809,18 +827,28 @@ av_record_pid_ok(const char *dtx_id, const char *label)
 			break;
 		*p++ = '\0';
 	}
-	if (n < 4 || label == NULL || label[0] == '\0')
-		return false;
-	c1 = strchr(label, ':');
-	if (c1 == NULL)
-		return false;
-	c2 = strchr(c1 + 1, ':');
-	if (c2 == NULL)
-		return false;
-	return (int) (c2 - c1 - 1) == (int) strlen(tok[3]) && strncmp(c1 + 1, tok[3], c2 - c1 - 1) == 0;
+	ok = (n == 6 && tok[5][0] == 'p');
+	ng = ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
+	if (ok)
+	{
+		const char *q = tok[5] + 1;
+
+		for (i = 0; ok && i < ng; i++)
+		{
+			char	   *end;
+			long		v = strtol(q, &end, 10);
+
+			ok = (end != q && v == ((int32 *) ARR_DATA_PTR(arr))[i] && (i == ng - 1 ? *end == '\0' : *end == '.'));
+			q = end + 1;
+		}
+	}
+	if (!ok)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("the participants of the member row are not the ones of its name")));
 }
 
-/* kingres.internal_av_record(dtx_id text, parts int[]): the member row of a participant, in its transaction, just before its PREPARE TRANSACTION. */
+/* kingres.internal_av_record(dtx_id text, parts int[], tag text): the member row of a participant, in its transaction, just before its PREPARE TRANSACTION. */
 Datum
 kingres_internal_av_record(PG_FUNCTION_ARGS)
 {
@@ -834,14 +862,11 @@ kingres_internal_av_record(PG_FUNCTION_ARGS)
 		ereport(ERROR,
 				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 				 errmsg("permission denied for function internal_av_record")));
-	if (!superuser() && !av_record_pid_ok(dtx_id, GetConfigOption("kingres_shard.forward_dtx", true, false)))
-		ereport(ERROR,
-				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
-				 errmsg("the member row is not of a transaction of this session")));
 	if (strncmp(dtx_id, "kingres_h", 9) != 0 || ARR_NDIM(arr) != 1 || ARR_HASNULL(arr) || ARR_ELEMTYPE(arr) != INT4OID)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("not the member of a distributed transaction")));
+	av_record_check_tag(dtx_id, text_to_cstring(PG_GETARG_TEXT_PP(2)), arr);
 	n = ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
 	groups = palloc(sizeof(int) * Max(n, 1));
 	for (i = 0; i < n; i++)
@@ -932,20 +957,6 @@ kingres_internal_av_session_ok(PG_FUNCTION_ARGS)
 	PG_RETURN_BOOL(kingres_shard_av_session_ok());
 }
 
-/* kingres.internal_av_record_check(dtx_id text, label text): the rule of M5 as a function, for the tests (superusers only). */
-PG_FUNCTION_INFO_V1(kingres_internal_av_record_check);
-
-Datum
-kingres_internal_av_record_check(PG_FUNCTION_ARGS)
-{
-	char	   *dtx_id = text_to_cstring(PG_GETARG_TEXT_PP(0));
-	char	   *label = text_to_cstring(PG_GETARG_TEXT_PP(1));
-
-	if (!superuser())
-		ereport(ERROR, (errcode(ERRCODE_INSUFFICIENT_PRIVILEGE), errmsg("permission denied for function internal_av_record_check")));
-	PG_RETURN_BOOL(av_record_pid_ok(dtx_id, label));
-}
-
 /*
  * The origin has committed locally and is about to send the COMMIT PREPARED of the participants (design 4.1, H1).  When more than dtx_window has passed since its
  * first PREPARE, the rows of the participants are older than the bound the readers rely on, and a round of a reader that straddles this commit could be accepted: the
@@ -955,9 +966,58 @@ void
 kingres_shard_av_after_decision(int64 started_us)
 {
 	int64		now = kingres_shard_mono_us();
+	int64		deadline;
+	int64		left;
 
 	if (!kingres_shard_av_recording() || started_us == 0 || now - started_us <= (int64) kingres_shard_dtx_window * 1000)
 		return;
 	kingres_shard_av_bump(KS_AVC_COMMIT_OVERRUN, 1);
-	pg_usleep((long) kingres_shard_av_slop * 1000L);
+	/*
+	 * The wait holds the row locks of the participants (their transactions are prepared) and cannot be cancelled: the transaction is committed here, nothing may
+	 * throw.  It is a wait on the latch so that the death of the postmaster ends it; an interrupt that arrives stays pending and is taken at the next check.
+	 */
+	deadline = now + (int64) kingres_shard_av_slop * 1000;
+	while ((left = deadline - kingres_shard_mono_us()) > 0)
+	{
+		(void) WaitLatch(MyLatch, WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH, Max(1, (long) (left / 1000)), PG_WAIT_EXTENSION);
+		ResetLatch(MyLatch);
+	}
+}
+
+/*
+ * How long ago did recovery first see the decision of this gid as committed, in milliseconds (0 the first time).  Recovery in a database that records leaves a gid
+ * alone until av_slop has passed since then: the origin itself waits av_slop after its commit when its commit was slow (H1), and recovery must not undo that wait.  The
+ * time is taken at the first sighting, after the decision was visible, so it is never earlier than the commit (M-A).
+ */
+int64
+kingres_shard_av_decision_age_ms(const char *gid)
+{
+	uint64		h = DatumGetUInt64(hash_any_extended((const unsigned char *) gid, strlen(gid), 0x8f1bbcdc));
+	int64		now = kingres_shard_mono_us();
+	int64		age = 0;
+	int			i;
+	int			oldest = 0;
+	bool		found = false;
+
+	if (av_shared == NULL)
+		return 1 << 30;
+	SpinLockAcquire(&av_shared->mutex);
+	for (i = 0; i < AV_SIGHTINGS; i++)
+	{
+		if (av_shared->sight_time[i] != 0 && av_shared->sight_hash[i] == h)
+		{
+			age = (now - av_shared->sight_time[i]) / 1000;
+			found = true;
+			break;
+		}
+		if (av_shared->sight_time[i] < av_shared->sight_time[oldest])
+			oldest = i;
+	}
+	if (!found)
+	{
+		av_shared->sight_hash[oldest] = h;
+		av_shared->sight_time[oldest] = now;
+	}
+	SpinLockRelease(&av_shared->mutex);
+	return age;
 }

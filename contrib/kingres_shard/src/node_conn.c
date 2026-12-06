@@ -504,6 +504,9 @@ conn_label(KsConn *kc)
  * anything is committed or prepared (conn_xact_callback).
  */
 static char *session_lost_msg = NULL;
+/* the time of the first PREPARE of the distributed transaction that is committing, when it is recorded; 0 otherwise (atomic visibility, H1) */
+static int64 av_tx_started = 0;
+
 static bool in_xact_end = false;	/* inside the callback of the end of a transaction */
 
 static void
@@ -2192,6 +2195,7 @@ control_get_result(KsConn *kc, bool *timed_out, bool *cut_by_call, bool force_bo
 static void
 end_of_xact(void)
 {
+	av_tx_started = 0;
 	control_depth = 0;
 	free_stuck_nodes();
 	forget_session_lost();
@@ -2996,7 +3000,7 @@ prepare_one(KsConn *kc)
 	/* the member row of this participant (atomic visibility, design 4.1): in the batch, before its PREPARE, so that it commits with the part */
 	avsql[0] = '\0';
 	if (kc->av_dtx_id[0] != '\0')
-		snprintf(avsql, sizeof(avsql), "SELECT " KINGRES_SHARD_SCHEMA ".internal_av_record('%s', '%s'::int4[]); ", kc->av_dtx_id, kc->av_parts);
+		snprintf(avsql, sizeof(avsql), "SELECT " KINGRES_SHARD_SCHEMA ".internal_av_record('%s', '%s'::int4[], '%s'); ", kc->av_dtx_id, kc->av_parts, kc->av_tag);
 	/*
 	 * The participant acknowledges its PREPARE (and, on this session, the
 	 * COMMIT PREPARED or ROLLBACK PREPARED that follows) to its synchronous
@@ -3178,8 +3182,6 @@ log_decision(void)
  * The first phase of the commit; see the file header.
  */
 /* the time of the first PREPARE of the distributed transaction that is committing, when it is recorded; 0 otherwise (atomic visibility, H1) */
-static int64 av_tx_started = 0;
-
 static void
 precommit(bool parallel)
 {
@@ -3200,6 +3202,9 @@ precommit(bool parallel)
 	char	   *av_literal = NULL;
 	char	   *av_dtx_id = NULL;
 	int64		av_started = 0;
+
+	/* a start left by a transaction that did not get to its commit is not this one's (L-A) */
+	av_tx_started = 0;
 
 	hash_seq_init(&scan, conn_hash);
 	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
@@ -3411,6 +3416,15 @@ precommit(bool parallel)
 			snprintf(kc->av_dtx_id, sizeof(kc->av_dtx_id), "kingres_h%d_%u_%d_" UINT64_FORMAT "_%s", origin_group, tli,
 					 MyProcPid, U64FromFullTransactionId(fxid), av_pcomp);
 			strlcpy(kc->av_parts, av_literal, sizeof(kc->av_parts));
+			{
+				char		dtag[KS_GID_TAG_CHARS + 1];
+
+				if (!kingres_shard_gid_tag(kc->av_dtx_id, dtag))
+					ereport(ERROR,
+							(errcode(ERRCODE_INTERNAL_ERROR),
+							 errmsg("could not compute the tag of a member row")));
+				strlcpy(kc->av_tag, dtag, sizeof(kc->av_tag));
+			}
 			if (av_dtx_id == NULL)
 				av_dtx_id = pstrdup(kc->av_dtx_id);
 		}

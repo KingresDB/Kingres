@@ -291,12 +291,19 @@ kingres_shard_av_validate(AvReport **reps, int nreps, int64 wt_us, List **violat
 			AvCand	   *c = &r1->cands[j];
 
 			/*
-			 * A seed is a row not older than Wt / 2.  The row of the ORIGIN is the youngest row of its transaction (it is written just before the decision), so
-			 * when the origin stalled between its last check and its commit it is the one that is still young: its bound is the whole window of the report, the
-			 * participants' rows being older than it by the prepare phase (H1).
+			 * A seed is a row not older than Wt / 2.  A row at a PARTICIPANT whose transaction names an origin group that is in the statement, and that has no row
+			 * of it there, is judged by the whole window: the participant's row is the OLD end of the transaction (written at its PREPARE), and when the origin
+			 * stalled after its last check, or recovery committed the participant, it is the participant that shows the commit first and the origin that does not
+			 * show it yet (H1, M-A).
 			 */
-			if (c->age_us > (id_origin_group(c->id) == r1->group ? wt_us : wt_us / 2))
-				continue;
+			{
+				int			og = id_origin_group(c->id);
+				AvReport   *ro = (og != r1->group) ? find_rep(reps, nreps, og) : NULL;
+				int64		bound = (ro != NULL && !has_cand(ro, c->id)) ? wt_us : wt_us / 2;
+
+				if (c->age_us > bound)
+					continue;
+			}
 			if (is_incident(reps, nreps, c->id))
 				continue;
 			for (k = 0; k < c->nparts; k++)

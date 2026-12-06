@@ -67,6 +67,7 @@ typedef struct KsConn
 	/* atomic visibility (phase 8): the member row of this participant, written in the batch of its PREPARE (dtx_id and the group ids as an array literal), "" for none */
 	char		av_dtx_id[KS_GID_LEN];
 	char		av_parts[96];
+	char		av_tag[20];		/* the keyed tag of av_dtx_id: the proof that the origin made the row (M-B) */
 	/* the session runs with synchronous_commit raised to at least "on" (S7-07) */
 	bool		sync_forced;
 	/* the session was opened with the previous cluster secret (S9-03) */
