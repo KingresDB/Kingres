@@ -742,6 +742,14 @@ Manual steps (this script never pushes and never contacts GitHub):
        docker push kingres/operator:${version}-amd64 && docker push kingres/operator:${version}-arm64
        docker buildx imagetools create -t kingres/operator:${version} kingres/operator:${version}-amd64 kingres/operator:${version}-arm64
      Check it from another machine (docker pull kingres/operator:${version}), and remove the scratch checkout with git worktree remove. A chart of the release that names an operator image that is not on Docker Hub does not work (found for 0.3.0, whose operator image was published afterwards), so do this before you announce the release.
+  7. Publish the same images and the Helm charts to GitHub Packages (printed text only; this script never logs in or pushes; owner decision of 2026-12-06). The images are copied from Docker Hub BY MANIFEST, so that the digests are identical there and here (never rebuilt or re-tagged by hand). Log in with a token that may write packages only with --password-stdin, and log out right after:
+       docker login ghcr.io -u <user> --password-stdin   # the token on standard input
+       docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-pg18 kingres/kingres:${version}-pg18 && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-pg19 kingres/kingres:${version}-pg19
+       docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-pg18 kingres/kingres:${version}-pg18 && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-pg19 kingres/kingres:${version}-pg19
+       docker buildx imagetools create -t ghcr.io/kingresdb/operator:${version} kingres/operator:${version}     # the multi-architecture tag
+       helm package kingres/deploy/helm/kingres-operator kingres/deploy/helm/kingres-cluster && helm push kingres-operator-${version}.tgz oci://ghcr.io/kingresdb/charts && helm push kingres-cluster-${version}.tgz oci://ghcr.io/kingresdb/charts
+       docker logout ghcr.io
+     The images carry the label org.opencontainers.image.source, so a new package connects to the repository by itself; make each new package public in its settings, and compare the digests (docker buildx imagetools inspect) with Docker Hub.
 STEPS
 }
 

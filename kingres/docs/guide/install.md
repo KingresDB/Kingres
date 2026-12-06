@@ -126,7 +126,7 @@ Check the package with `kingres-verify release verify` and the release key befor
 
 ## From a container image
 
-The image is `kingres/kingres:<version>-pg18` or `kingres/kingres:<version>-pg19` on [Docker Hub](https://hub.docker.com/r/kingres/kingres) (public), and `kingres:<version>-pg18` or `-pg19` when you load the archive of a release or build it yourself. There is no tag without the major. The tags `latest-pg18` and `latest-pg19` follow the newest release (0.2.0 now); a cluster should name the version. **Use 0.2.0:** 0.1.0 has a known wrong answer of the pushdown of some outer joins ([../../CHANGELOG.md](../../CHANGELOG.md), `[0.1.1]`).
+The image is `kingres/kingres:<version>-pg18` or `kingres/kingres:<version>-pg19` on [Docker Hub](https://hub.docker.com/r/kingres/kingres) (public) and, from 0.3.1, also on GitHub Packages as `ghcr.io/kingresdb/kingres:<version>-pg18` or `-pg19` (the same image, the same digest; use it where Docker Hub is limited or blocked), and `kingres:<version>-pg18` or `-pg19` when you load the archive of a release or build it yourself. There is no tag without the major. The tags `latest-pg18` and `latest-pg19` follow the newest release (0.2.0 now); a cluster should name the version. **Use 0.2.0:** 0.1.0 has a known wrong answer of the pushdown of some outer joins ([../../CHANGELOG.md](../../CHANGELOG.md), `[0.1.1]`).
 
 **Pull it** (the first way):
 

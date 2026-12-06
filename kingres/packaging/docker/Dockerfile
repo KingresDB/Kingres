@@ -189,6 +189,7 @@ LABEL org.opencontainers.image.title="KingresDB" \
       org.opencontainers.image.description="KingresDB node with the management panel, on PostgreSQL ${PG_MAJOR}" \
       org.opencontainers.image.version="${VERSION}-pg${PG_MAJOR}" \
       org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="https://github.com/KingresDB/Kingres" \
       org.opencontainers.image.vendor="RooyeKhat Media Co" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND PostgreSQL" \
       org.kingres.version="${VERSION}" \
