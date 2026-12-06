@@ -8,6 +8,45 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 040-credstore): the shared credential store of 0.4.0, the store itself (ADR 0067)
+
+### What was done
+
+- **Base:** `kingres-18` at 7af7c96673, on the branch `040-credstore` (worktree and WSL directory `~/kw-4store`, ports 48800 to 48999, lane `s4`). No push, no tag.
+- **`internal/secretstore` v2:** five kinds with typed bindings and fields; the v2 sealed file (specified in design 17.2); the key ring (one or two keys with ids), the default provider with a no-replace creation of the key (the open item R-M13) and the external provider `secrets-key-file`; `Put`, `OpenActive` (the binding check at every use), `Discard`, `Report`, `Rekey` (crash-safe at every step), `WipeAll`, `CheckSurroundings`; per-kind gates (`ldap.bind` follows the gate of ADR 0062, the other four are closed until their phase opens them). The 0.3.x file opens as `ldap.bind`; the phase 16 calls work on both formats and still write v1 (not rewired).
+- **`internal/credsvc`:** the records (`PGRecords`, `MemRecords`), the receiver (`Local`), the leader's service (`Stage`, `Rotate`, `Activate`, `Discard`, `Delete`, `Reconcile`, `ServerRemoved`, `ConfirmRotated`, `List`, `Get`, `AuditUse`, `CheckRoles`), the owner seam (`OwnerRegistry`).
+- **Wiring:** the internal calls `/secrets/*` (leader-only; no read call), the migration `0097_credstore` (placeholder number), the contract 0.45.0 (placeholder number: five operations, the task `secret.rekey`, eight alert kinds, the audit actions), `kingres-cli secret ...`, the console tab "Stored secrets", the config key `secrets-key-file`, the scheduler jobs of the leader (reconcile every minute, role check every hour), the wipe of a server that leaves or is reset, the reminders of a removed server.
+- **Documents:** design section 17 (the record of the build, the four verifications, the departures, what phases 22, 24 and 16 must change, what is owed), the guide page [guide/credential-store.md](guide/credential-store.md) (with the statement of Q5 and the narrowing of Q4), the internal API table, the README of the contract, the CHANGELOG.
+
+### How it was verified
+
+- Go on Windows: `secretstore` (also with `-race` and `-count=3`), `credsvc` (`-race`), `internalapi`, `membership`, `ops`, `httpapi` (roles, the answers against the contract, no response schema with a member named like a secret), `contract`, `cli`, `config`, `cmd/kingresd`, `api`, `audit`.
+- Console: `vue-tsc`, eslint and prettier, the full vitest run (the three tests that count the contract were moved to 262 operations, 76 alert kinds and 61 task kinds), `gen-api --check`, `check-contract.mjs`.
+- PostgreSQL 18.7 and 19.0 (single instance each, `~/kw-4store/inst18` and `inst19`, lane `s4`): the migration and the constraints of `secret_ref`, `PGRecords` round trip, the roles and the map-group queries, the four verifications V-S1 to V-S4 (design 17.3). The `sysdb` package passed on PostgreSQL 18 with the new migration.
+- Mutants (each killed by a test): skip the binding comparison in `OpenActive`; activate with a server behind; skip the record check of the receiver; push a transfer secret to every server; delete a referenced secret; skip the tombstone check. One survivor, an equivalent mutant (re-sealing a file that already carries the current key id).
+- The canary harness (`credsvc/sim_test.go`, `noCanary`) searches every server's directory (plain, base64 in three alphabets, hex, URL-encoded), the records, the audit events, the alert texts, the reports and the views after each flow.
+
+### Needs-verification items
+
+V-S1 to V-S4 are settled (design 17.3): V-S1 by reading and a transport test (the fence header is optional because the reconcile loop has no task), V-S2 refuted (a pipe is refused by libpq, the 0600 file stays), V-S3 confirmed on 18 and 19 (16 and 17 not verified), V-S4 confirmed (pgx has `require_auth`).
+
+### Decisions and deviations
+
+See design 17.4: no process umask (the store sets its own modes), the setting is the file key `secrets-key-file`, the confirmation operation and the eighth alert kind were added, the fence header is not required, the states `staged` and `unreachable`, a bound on the generation jump, an external key file is never changed by the server, and the LDAP path is not rewired.
+
+### Still open
+
+- The cluster tests (multi-server push, leader change, a removed server, a restore without secrets, the base backup and standby copy listing no store file) and the canary flows of the users: written as unit tests over a simulated cluster, owed as real-server tests (design 17.6).
+- Phases 22 and 24 must move onto the API (design 17.5); the hook of 0.3.1 must read the v2 file (17.2) and the v1 path must move onto the new push and lose `/secret/fetch`.
+- The chart and operator field for `secrets-key-file`.
+- The placeholder numbers (contract 0.45.0, migration 0097) are taken at the merge. `branch 031-ldap-hook` changes `internal/secretstore` too (the empty-key repair, the hook fixture): expect a merge in `store.go`, where `key()` and `open()` were changed here; the v1 fixture test and the phase 16 tests are the check.
+
+### Core patches
+
+None.
+
+---
+
 ## 2026-12-06 (branch 040-credstore-design): the owner's answers on the credential store recorded, ADR 0067 accepted (documents only)
 
 - **Merged:** `kingres-18` (97ae5d9407) into the branch; conflicts only in the work log and the ADR index, both sides kept.

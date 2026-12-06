@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.45.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -168,6 +168,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
+| `secret.rekey` (0.45.0, placeholder) | `secretStore` | the `ServerId` whose store is moved to a new root key: one rekey per server at a time. |
 | `ldapSecret.stage`, `ldapSecret.activate`, `ldapSecret.delete` (0.40.0) | `ldapSecret` | the reference name of the stored LDAP bind password: one unfinished task per reference (a second is 409 `operation_in_progress`). `ldapSecret.stage` steps: `Check the servers`, `Store the staged generation on server <id>` for each server; `ldapSecret.activate`: `Check the servers`, `Promote the staged generation on server <id>` for each server, `Record the activated generation`, `Write pg_hba.conf and reload on server <id>` for each server; `ldapSecret.delete`: `Check the rules`, `Delete on server <id>`, `Leave the reminders`. The password is never in the input or in a step. |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
@@ -419,6 +420,25 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.45.0
+
+The shared credential store of 0.4.0 (ADR 0067; the number 0.45.0 is a placeholder that the coordinator takes at the merge of the 0.4.0 branches). Summary for the panel:
+5 operations added (262 operations, 210 paths): the tag `Secrets` with `listSecrets`, `getSecret`, `discardStagedSecret`, `confirmSecretRotated` and `rekeyServerStore`; the schemas `StoredSecret`, `StoredSecretList`, `StoredSecretKind`, `StoredSecretOwner`, `StoredSecretServerState`, `StoredSecretRotationConfirmation` and `StoredSecretRotationConfirmationResult`; the task kind `secret.rekey`; eight alert kinds (`secretMissing`, `secretBehind`, `secretUnreadable`, `secretBindingMismatch`, `secretReadableByDbRole`, `secretRotationDue`, `secretKeyLocationWarning`, `secretSurroundingsUnsafe`) and eleven audit actions (`secret.stage`, `secret.activate`, `secret.discard`, `secret.delete`, `secret.rekey`, `secret.use`, `secret.unreadable`, `secret.bindingMismatch`, `secret.pushRefused`, `discardStagedSecret`, `confirmSecretRotated`, `rekeyServerStore`).
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- **No operation of the store returns a secret.** The answers carry the kind, the owner, the audience, the generations, a random `version`, who changed the secret and when, when it was last used, and the state on every server (`ok`, `behind`, `missing`, `unreadable`, `bindingMismatch`, `staged`, `unreachable`); no member holds a value, a sealed value or a number derived from one (no fingerprint). Every answer of the store is `Cache-Control: no-store`. The write calls stay with the owner of each kind (a backup repository, a transfer connection, an LDAP rule), which calls the store; there is no generic write.
+- `discardStagedSecret` drops a staged generation that was not activated; `confirmSecretRotated` clears the reminder `secretRotationDue` of a server that held a secret and was removed; `rekeyServerStore` starts the task `secret.rekey`.
+- The problem codes `secret_servers_unavailable` (a server that cannot be reached or is not level blocks the call and is named), `secret_generation_mismatch` and `secret_in_use` (an owner still references the secret) are the existing codes of the stored LDAP bind password and are used for the same meanings. The release is additive only.
+
+#### Documentation
+
+The design is [credential-store-040.md](../docs/design/credential-store-040.md); the guide chapter is "The credential store" in `docs/guide`.
 
 ### 0.41.0
 

@@ -187,6 +187,8 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		return m.Ops.HostFactsLocal(ctx), nil
 	case "POST /secret/state", "POST /secret/fetch", "POST /secret/install", "POST /secret/promote", "POST /secret/delete":
 		return r.handleSecretCall(ctx, key, body)
+	case "POST /secrets/put", "POST /secrets/promote", "POST /secrets/discard", "POST /secrets/delete", "POST /secrets/forget", "POST /secrets/wipe", "POST /secrets/report", "POST /secrets/rekey":
+		return r.handleCredCall(ctx, key, body)
 	case "POST /preload/instances":
 		if m.Ops == nil {
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}

@@ -44,7 +44,7 @@ var notMatterKinds = map[string]bool{
 	"ledger.verify": true, "networkAccess.apply": true, "replicate.apply": true, "certificate.renew": true, "certificate.revoke": true,
 	"config.apply": true, "ledger.key.create": true, "ledger.key.rotate": true, "ledger.key.retire": true, "ledger.key.revoke": true,
 	"ledger.key.distribute": true, "ledger.bundle.create": true, "ledger.epoch.start": true, "database.approximateAggregates": true,
-	"archive.validate": true, "extension.install": true, "extension.update": true, "extension.remove": true, "preload.check": true,
+	"archive.validate": true, "extension.install": true, "extension.update": true, "extension.remove": true, "preload.check": true, "secret.rekey": true,
 	"memory.run": true, "warmup.install": true,
 	// Phase 19: the fetch of a release only fills the store and has every server verify the files; it installs nothing.
 	"upgrade.fetch": true,

@@ -16,6 +16,7 @@ import { extensionHandlers, withFeatureLocks } from './extensions'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
 import { ldapSecretHandlers } from './ldapsecrets'
+import { storedSecretHandlers } from './storedsecrets'
 import { upgradeHandlers } from './upgrade'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
@@ -1415,6 +1416,7 @@ export function createHandlers(): HttpHandler[] {
     ...extensionHandlers(),
     ...warmupHandlers(),
     ...ldapSecretHandlers(),
+    ...storedSecretHandlers(),
     ...upgradeHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),

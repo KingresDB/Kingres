@@ -579,7 +579,7 @@ func TestRestoredClusterHasNoSecrets(t *testing.T) {
 		t.Fatalf("alerts:\n%s", c.alerts.text())
 	}
 	// a whole-directory copy without the key: the files are there and cannot be opened
-	cp := filepath.Join(t.TempDir(), "copy")
+	cp := filepath.Join(tempDir(t), "copy")
 	_ = os.MkdirAll(cp, 0o700)
 	for _, f := range []string{"s-res.active.sealed"} {
 		b, _ := os.ReadFile(filepath.Join(c.dirs["a"], f))
@@ -947,4 +947,29 @@ func TestAServerThatLostItsKeyIsPushedAgain(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	c.noCanary(cn)
+}
+
+func TestMetricsHaveKindsAndStatesOnly(t *testing.T) {
+	c := newSim(t, "a", "b")
+	svc := c.svc("a")
+	st, _ := c.stageS3(cn, "s-met")
+	_, _ = svc.Activate(bg, "admin", "s-met", st.Record.StagedGen)
+	_, _ = c.openS3("a", "s-met")
+	_, _ = c.openS3("a", "s-met")
+	if _, err := svc.Reconcile(bg); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	svc.Metrics(&b)
+	out := b.String()
+	for _, want := range []string{`kingres_secret_state{kind="backup.s3",state="ok"} 2`, `kingres_secret_uses_total{kind="backup.s3"} 2`, "kingres_secret_push_seconds_count"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"s-met", "CANARY", "server=", "id="} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the metrics carry %q:\n%s", bad, out)
+		}
+	}
 }

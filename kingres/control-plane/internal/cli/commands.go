@@ -269,6 +269,16 @@ var specs = []Spec{
 		Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}, Confirm: "delete the stored bind password %s"},
 	{Name: "ldap-secret confirm-changed", Short: "held out of 0.3.0, planned for 0.3.1 (the server refuses it): say that the password of the service account was changed in the directory (clears the reminders of the reference)", Op: "confirmLdapBindPasswordChanged",
 		Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}, Flags: []FlagSpec{bf("server", "serverId", "string", "only the reminder of this server")}},
+	// The shared credential store (0.4.0, ADR 0067). No command prints or accepts a secret: the state of the store, the discard of a staged generation, the
+	// confirmation of a rotation and the new root key of a server. The write calls belong to the owner of each kind (a backup repository, a transfer connection).
+	{Name: "secret list", Short: "the secrets that KingresDB keeps for other systems (metadata only: the kind, the owner, the generations and the state on every server; never a value)", Op: "listSecrets", Items: "items",
+		Cols: []Col{{Head: "id", Path: "secretId"}, {Head: "kind", Path: "kind"}, {Head: "owner", Path: "owner.id"}, {Head: "audience", Path: "audience"}, {Head: "active", Path: "activeGeneration"}, {Head: "staged", Path: "stagedGeneration"}, {Head: "updated by", Path: "updatedBy"}, {Head: "updated at", Path: "updatedAt"}}},
+	{Name: "secret show", Short: "one secret: the generations and what every server of its audience holds (ok, behind, missing, unreadable, bindingMismatch, staged or unreachable); never a value", Op: "getSecret", Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}}},
+	{Name: "secret discard", Short: "drop a staged generation that was not activated, on every server of its audience (the active generation is not touched)", Op: "discardStagedSecret", Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}},
+		Flags: []FlagSpec{{Name: "generation", Query: "generation", Kind: "int", Help: "the staged generation to discard (default: the staged one, whichever it is)"}}, Confirm: "discard the staged generation of the secret %s"},
+	{Name: "secret confirm-rotated", Short: "say that a secret was changed at the external system after a server that held it was removed (clears the reminder of that secret, for one server or for all)", Op: "confirmSecretRotated",
+		Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}}, Flags: []FlagSpec{bf("server", "serverId", "string", "only the reminder of this server")}},
+	{Name: "secret rekey", Short: "move the secrets of one server to a new root key (a task); every server has its own key and no secret travels", Op: "rekeyServerStore", Async: true, Args: []ArgSpec{serverArg}},
 	{Name: "grant list", Short: "privileges on databases, schemas and tables", Op: "listGrants", Paged: true,
 		Flags: []FlagSpec{qs("grantee", "grantee", "only this role"), qs("database", "database", "only this database"), qs("schema", "schema", "only this schema"), qs("table", "table", "only this table"), qs("level", "level", "database, schema or table")}},
 	{Name: "cluster-roles", Short: "the built-in cluster roles and what they allow", Op: "listClusterRoles"},

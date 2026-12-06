@@ -169,7 +169,7 @@ func newSim(t *testing.T, names ...string) *sim {
 	c := &sim{t: t, names: names, mapGroup: names[:min(2, len(names))], locals: map[string]*Local{}, dirs: map[string]string{}, down: map[string]bool{}, leader: names[0],
 		records: NewMemRecords(), owners: NewMemOwners(), alerts: newFakeAlerts(), ev: &collector{}}
 	for _, n := range names {
-		dir := filepath.Join(t.TempDir(), n)
+		dir := filepath.Join(tempDir(t), n)
 		st, err := secretstore.Open(dir)
 		if err != nil {
 			t.Fatal(err)

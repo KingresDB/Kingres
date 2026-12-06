@@ -408,7 +408,7 @@ func TestDeleteTombstoneAndDiscardOfV2(t *testing.T) {
 
 // T12 (Go side): the file of the format of 0.3.x opens as ldap.bind, with its binding, and every call of the store reads it.
 func TestV1FixtureOpensAsLdapBind(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	for _, n := range []string{"store.key", "dc1.active.sealed", "dc1.staged.sealed"} {
 		b, err := os.ReadFile(filepath.Join("testdata", "v1-0.3.x", n))
 		if err != nil {
@@ -618,8 +618,8 @@ func TestNewIDAndTokenAreRandomAndNameNothing(t *testing.T) {
 // ------------------------------------------------------------------ the key
 
 func TestExternalKeyIsNeverMade(t *testing.T) {
-	dir := t.TempDir()
-	kf := filepath.Join(t.TempDir(), "external.key")
+	dir := tempDir(t)
+	kf := filepath.Join(tempDir(t), "external.key")
 	st, err := OpenWith(filepath.Join(dir, "secrets"), Options{KeyFile: kf})
 	if err != nil {
 		t.Fatal(err)
@@ -679,10 +679,10 @@ func TestExternalKeyMustNotBeWide(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file modes mean nothing on Windows")
 	}
-	kf := filepath.Join(t.TempDir(), "k")
+	kf := filepath.Join(tempDir(t), "k")
 	_ = os.WriteFile(kf, bytes.Repeat([]byte{9}, 32), 0o644)
 	_ = os.Chmod(kf, 0o644)
-	st, _ := OpenWith(t.TempDir(), Options{KeyFile: kf})
+	st, _ := OpenWith(tempDir(t), Options{KeyFile: kf})
 	if err := st.Put(putFor("s-w", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a"))); !errors.Is(err, ErrKeyUnavailable) {
 		t.Fatalf("a world-readable key file: %v", err)
 	}
@@ -693,7 +693,7 @@ func TestExternalKeyMustNotBeWide(t *testing.T) {
 }
 
 func TestDefaultKeyIsMadeWholeAndOnlyOnce(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st1, _ := Open(dir)
 	st2, _ := Open(dir)
 	errc := make(chan error, 16)
@@ -730,7 +730,7 @@ func TestDefaultKeyIsMadeWholeAndOnlyOnce(t *testing.T) {
 
 // R-M13: a crash while the key is made leaves a temp file and never a key file that is empty or half written.
 func TestACrashWhileTheKeyIsMadeLeavesNoKeyFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st, _ := Open(dir)
 	// what a crash leaves: the temp file of a first writer, fully or partly written
 	_ = os.WriteFile(filepath.Join(dir, "store.key.zzzz.tmp"), []byte("half"), 0o600)
@@ -752,7 +752,7 @@ func TestACrashWhileTheKeyIsMadeLeavesNoKeyFile(t *testing.T) {
 }
 
 func TestLostKeyBesideV2FilesIsNeverRegenerated(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st, _ := Open(dir)
 	_ = st.Put(putFor("s-l", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
 	_ = os.Remove(filepath.Join(dir, "store.key"))
@@ -854,7 +854,7 @@ func TestRekeyMovesEveryFileAndDropsTheOldKey(t *testing.T) {
 }
 
 func TestRekeyUpgradesAV1File(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	for _, n := range []string{"store.key", "dc1.active.sealed", "dc1.staged.sealed"} {
 		b, _ := os.ReadFile(filepath.Join("testdata", "v1-0.3.x", n))
 		_ = os.WriteFile(filepath.Join(dir, n), b, 0o600)
@@ -954,10 +954,10 @@ func TestRekeyKeepsTheOldKeyWhileAFileIsUnreadable(t *testing.T) {
 }
 
 func TestExternalRekeyNeedsBothKeys(t *testing.T) {
-	kf := filepath.Join(t.TempDir(), "k")
+	kf := filepath.Join(tempDir(t), "k")
 	old := bytes.Repeat([]byte{1}, 32)
 	_ = os.WriteFile(kf, old, 0o600)
-	st, _ := OpenWith(t.TempDir(), Options{KeyFile: kf})
+	st, _ := OpenWith(tempDir(t), Options{KeyFile: kf})
 	_ = st.Put(putFor("s-e", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
 	if err := st.Rekey(); err == nil {
 		t.Fatal("an external provider cannot be rekeyed by the server alone")
@@ -1026,7 +1026,7 @@ func TestSurroundingsFindWideModesSymlinksAndStaleTemps(t *testing.T) {
 }
 
 func TestSurroundingsKeyUnreadableAndKeyLocation(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "var", "lib", "kingres", "secrets")
+	dir := filepath.Join(tempDir(t), "var", "lib", "kingres", "secrets")
 	st, _ := Open(dir)
 	_ = st.Put(putFor("s-q", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
 	root := filepath.Dir(dir)
@@ -1042,7 +1042,7 @@ func TestSurroundingsKeyUnreadableAndKeyLocation(t *testing.T) {
 		t.Fatal("a lost key")
 	}
 	// an external provider keeps the key off the disk of the files: no location warning
-	kf := filepath.Join(t.TempDir(), "k")
+	kf := filepath.Join(tempDir(t), "k")
 	ext, _ := OpenWith(dir, Options{KeyFile: kf})
 	f2 := codes(ext.CheckSurroundings(SurroundOptions{BackupRoots: []string{root}}))
 	if f2[FindKeyLocation] || !f2[FindKeyUnread] {

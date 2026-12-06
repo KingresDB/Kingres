@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
@@ -88,6 +89,24 @@ func (s *Service) Reconcile(ctx context.Context) (ReconcileResult, error) {
 			}
 		}
 	}
+	states := map[secretstore.Kind]map[string]int{}
+	for _, rec := range recs {
+		if rec.Deleted {
+			continue
+		}
+		if states[rec.Kind] == nil {
+			states[rec.Kind] = map[string]int{}
+		}
+		for _, m := range sv.AudienceServers(secretstore.AudienceOf(rec.Kind)) {
+			if rep.down[m] != nil {
+				states[rec.Kind][StateUnreachable]++
+				continue
+			}
+			r, found := reportOf(rep.by[m], rec.ID)
+			states[rec.Kind][stateOf(rec, rep.by[m], found, r)]++
+		}
+	}
+	s.met.setStates(states)
 	if err := s.syncAlerts(ctx, want, rep.down); err != nil {
 		return res, err
 	}
@@ -302,7 +321,10 @@ func (s *Service) pushSlot(ctx context.Context, rec Record, server, slot string)
 	w := wireOf(d, slot)
 	d.Fields.Wipe()
 	defer wipeWire(w)
-	if _, err := s.node(server).Put(ctx, w); err != nil {
+	start := time.Now()
+	_, err = s.node(server).Put(ctx, w)
+	s.met.observePush(time.Since(start))
+	if err != nil {
 		return 0
 	}
 	return 1

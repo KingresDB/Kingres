@@ -126,6 +126,21 @@ var Calls = map[string]Policy{
 	"POST /secret/promote": LeaderOnly,
 	"POST /secret/delete":  LeaderOnly,
 
+	// The shared credential store of 0.4.0 (credential-store-040.md 7.2, ADR 0067): the manager leader PUSHES a secret to the servers of its audience; there is no
+	// call that reads a secret from a server (R-H5). Every call is LeaderOnly: the server accepts it only from the server that its catalog names as the manager
+	// leader, and when the call carries the fence header of a task run (stage and activate are steps of the owner's task) the header must be a live run. The
+	// reconcile loop of the leader makes the same calls without a task and so without the header; what protects a push of the loop is that a receiver compares the
+	// binding of a pushed slot with the record of the system database when it can read it, and that only a generation above its own is accepted. The body of a call
+	// that carries a slot holds the value and is never logged. V-S1 of the design is settled by this paragraph.
+	"POST /secrets/put":     LeaderOnly,
+	"POST /secrets/promote": LeaderOnly,
+	"POST /secrets/discard": LeaderOnly,
+	"POST /secrets/delete":  LeaderOnly,
+	"POST /secrets/forget":  LeaderOnly,
+	"POST /secrets/wipe":    LeaderOnly,
+	"POST /secrets/report":  LeaderOnly,
+	"POST /secrets/rekey":   LeaderOnly,
+
 	// Warm-up (phase 20, internal-api.md, "Warm-up"): all from the leader, each acting on the callee's own instances only.
 	"POST /warmup/inspect":          LeaderOnly,
 	"POST /warmup/slice":            LeaderOnly,
@@ -260,6 +275,7 @@ var handled = map[string]bool{
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
 	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
 	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true, "POST /secrets/wipe": true, "POST /secrets/report": true, "POST /secrets/rekey": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,

@@ -37,6 +37,7 @@ type Service struct {
 	Now func() time.Time
 
 	locks sync.Map
+	met   metrics
 }
 
 func (s *Service) now() time.Time {
@@ -45,6 +46,9 @@ func (s *Service) now() time.Time {
 	}
 	return time.Now().UTC()
 }
+
+// AuditEvent lets the owners and the tasks that run beside the service write an event of the store with the same hook.
+func (s *Service) AuditEvent(ctx context.Context, e Event) { s.audit(ctx, e) }
 
 func (s *Service) audit(ctx context.Context, e Event) {
 	if s.Audit != nil {
@@ -184,7 +188,9 @@ func (s *Service) Stage(ctx context.Context, req StageRequest) (Staged, error) {
 	// the leader's own file first: it is the source of every later push
 	var blocked []string
 	for _, m := range orderedFirst(members, s.Self) {
+		start := time.Now()
 		_, err := s.node(m).Put(ctx, w)
+		s.met.observePush(time.Since(start))
 		switch {
 		case err == nil:
 			res.Servers[m] = "ok"

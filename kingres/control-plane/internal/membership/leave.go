@@ -299,6 +299,12 @@ func (m *Manager) ResetLocal(ctx context.Context) error {
 	if err := m.Svc.ResetMember(ctx); err != nil {
 		return err
 	}
+	// A server that leaves the cluster, or is reset, keeps none of the secrets it held (design 8.2); the reminder to rotate them is the leader's.
+	if m.Cred != nil {
+		if err := m.Cred.Wipe(ctx); err != nil {
+			m.log().Warn("the store of the secrets could not be wiped")
+		}
+	}
 	for _, p := range m.Peers.All() {
 		m.Client.Forget(p.ServerID)
 	}

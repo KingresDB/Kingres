@@ -51,6 +51,8 @@ var leaderBoundReads = map[string]bool{
 	"listTasks": true, "getTask": true, "getClusterSettings": true, "getCaEscrow": true,
 	// The extension versions of the other servers are read by the leader (the internal call exec is leader-only).
 	"getApproximateAggregates": true,
+	// The shared credential store (0.4.0): the records are rows of the leader's system database and the states are read by the leader from the servers.
+	"listSecrets": true, "getSecret": true,
 	// The policies, their runs and the partitions of a plain table are read from the instance that the leader runs.
 	"getPartitionPolicy": true, "listPartitionPolicyRuns": true, "getPartitionPolicyRun": true, "listTablePartitions": true,
 	// The operation indicator of a table (contract 0.32.0) reads the tasks of the leader's system database; the related tables are read on the instance of the leader.

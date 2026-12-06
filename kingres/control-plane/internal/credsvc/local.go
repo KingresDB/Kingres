@@ -6,6 +6,7 @@ package credsvc
 import (
 	"context"
 	"errors"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -129,6 +130,12 @@ func (l *Local) Wipe(_ context.Context) error { return l.Store.WipeAll() }
 func (l *Local) Start(_ context.Context) error {
 	if err := l.Store.RemoveStaleTemps(); err != nil {
 		return err
+	}
+	// a file that is wider than 0600 is made 0600 before anything is read from it (design 6.7); the alert of the check says it was found
+	for _, f := range l.Store.CheckSurroundings(secretstore.SurroundOptions{}) {
+		if f.Code == secretstore.FindFileMode {
+			_ = os.Chmod(f.Path, 0o600)
+		}
 	}
 	if l.Store.KeyLost() {
 		return l.Store.MoveAside("")
