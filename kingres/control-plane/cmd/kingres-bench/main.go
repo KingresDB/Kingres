@@ -45,12 +45,13 @@ Commands that read files and print (no run needed):
   plan -campaign FILE               validate a campaign and print its runs
   schedule -seed N -tier T ...      generate a chaos schedule file
   catalogue [-tier T]               the fault catalogue
-  check -history FILE               check a history file (C1 to C5, H-mono)
+  check -history FILE [-linearizable]  check a history file (C1 to C5, H-mono, per-key linearizability)
+  gate -common F -instances F.json  the settings gate (H4), judged from what the collector read
   compare A.json B.json -noise F    compare two run descriptors
   report -campaign FILE -runs DIR   write summary.json and summary.md
 
 Commands that need a rig (not available in this build):
-  describe gate run campaign aa selftest clean chaos-run chaos-replay
+  describe run campaign aa selftest clean chaos-run chaos-replay
 `
 
 func run(args []string, out, errw io.Writer, getenv func(string) string) int {
@@ -81,7 +82,13 @@ func run(args []string, out, errw io.Writer, getenv func(string) string) int {
 		return cmdCompare(rest, out, errw)
 	case "report":
 		return cmdReport(rest, out, errw)
-	case "describe", "gate", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay":
+	case "gate":
+		if len(rest) == 0 {
+			fmt.Fprintf(errw, "kingres-bench gate needs a rig and is not available in this build without -instances\n")
+			return exitNeedsRig
+		}
+		return cmdGate(rest, out, errw)
+	case "describe", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay":
 		fmt.Fprintf(errw, "kingres-bench %s needs a rig and is not available in this build\n", cmd)
 		return exitNeedsRig
 	}
@@ -265,6 +272,7 @@ func cmdCheck(args []string, out, errw io.Writer) int {
 	fs := newFlags("check", errw)
 	file := fs.String("history", "", "history file (JSON lines)")
 	clockMs := fs.Float64("clock-error-ms", 1, "maximum clock error of the rig, in ms")
+	lin := fs.Bool("linearizable", false, "also check per-key linearizability of H-mono (design 13.2)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -279,7 +287,7 @@ func cmdCheck(args []string, out, errw io.Writer) int {
 		fmt.Fprintln(errw, "check:", err)
 		return exitUsage
 	}
-	r, err := chaos.Check(h, chaos.Config{ClockErrorNs: int64(*clockMs * 1e6)})
+	r, err := chaos.Check(h, chaos.Config{ClockErrorNs: int64(*clockMs * 1e6), Linearizable: *lin})
 	if err != nil {
 		fmt.Fprintln(errw, "check:", err)
 		return exitUsage
@@ -420,5 +428,52 @@ func cmdReport(args []string, out, errw io.Writer) int {
 		return exitUsage
 	}
 	fmt.Fprintf(out, "wrote %s and %s\n", filepath.Join(*outDir, "summary.json"), filepath.Join(*outDir, "summary.md"))
+	return exitOK
+}
+
+// cmdGate judges the settings gate (H4) offline from files that the rig's
+// collector wrote: the common settings file, one JSON array of what each
+// instance reported, and optionally the allowed differences with reasons.
+func cmdGate(args []string, out, errw io.Writer) int {
+	fs := newFlags("gate", errw)
+	common := fs.String("common", "", "pg-common.conf")
+	insts := fs.String("instances", "", "JSON array of the settings read from each instance")
+	allow := fs.String("allow", "", "JSON array of {setting, reason}: the differences that are allowed")
+	clients := fs.Int("clients", 0, "clients one instance must hold (max_connections check)")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *common == "" || *insts == "" {
+		fmt.Fprintln(errw, "gate: -common and -instances are required")
+		return exitUsage
+	}
+	ct, err := os.ReadFile(*common)
+	if err != nil {
+		fmt.Fprintln(errw, "gate:", err)
+		return exitUsage
+	}
+	cm, err := bench.ParseCommonConf(string(ct))
+	if err != nil {
+		fmt.Fprintln(errw, "gate:", err)
+		return exitUsage
+	}
+	var is []bench.InstanceSettings
+	if err := readJSON(*insts, &is); err != nil {
+		fmt.Fprintln(errw, "gate:", err)
+		return exitUsage
+	}
+	var al []bench.GateAllow
+	if *allow != "" {
+		if err := readJSON(*allow, &al); err != nil {
+			fmt.Fprintln(errw, "gate:", err)
+			return exitUsage
+		}
+	}
+	g := bench.Gate(cm, is, al, *clients)
+	b, _ := json.MarshalIndent(g, "", "  ")
+	fmt.Fprintln(out, string(b))
+	if g.Err() != nil {
+		return exitFinding
+	}
 	return exitOK
 }

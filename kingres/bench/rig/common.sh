@@ -52,7 +52,8 @@ guard_destructive() {
 deadman() {
   local secs="${1:?seconds}"
   shift
-  if command -v systemd-run >/dev/null 2>&1; then
+  # KINGRES_BENCH_DEADMAN=setsid forces the second form (the tests do, so that their output does not depend on the host).
+  if [ "${KINGRES_BENCH_DEADMAN:-}" != setsid ] && command -v systemd-run >/dev/null 2>&1; then
     run systemd-run --on-active="${secs}" --unit="kingres-chaos-heal-$$" "$@"
   else
     run setsid bash -c 'sleep "$1"; shift; exec "$@"' _ "${secs}" "$@"

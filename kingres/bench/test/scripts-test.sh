@@ -19,7 +19,8 @@ golden="${here}/golden-dryrun.txt"
 fail=0
 bad() { echo "FAIL: $*" >&2; fail=1; }
 
-scratch="$(mktemp -d)"
+export KINGRES_BENCH_DEADMAN=setsid # the golden file holds the second form of the dead-man timer, whatever the host has
+scratch="$(mktemp -d "${TMPDIR:?set TMPDIR to a directory of your own}/bench-test.XXXXXX")"
 trap 'rm -rf -- "${scratch:?}"' EXIT
 
 actual="${scratch}/actual.txt"

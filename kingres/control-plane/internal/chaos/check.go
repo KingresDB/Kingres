@@ -52,6 +52,10 @@ type Config struct {
 	// Budget is the live class of the run. When nil the history's own
 	// "budget" observation is used; none means within budget.
 	Budget *BudgetState
+	// Linearizable adds the per-key linearizability check of H-mono (step 14).
+	Linearizable bool
+	// LinearizeBudget bounds the search states per key (0: DefaultLinearizeBudget).
+	LinearizeBudget int
 }
 
 // Payloads of the observations.
@@ -140,7 +144,7 @@ func Check(h *History, cfg Config) (*Result, error) {
 		}
 		plan = p
 	}
-	steps := []func(*History, Config, *Result, PlanObs) error{checkC1, checkC2, checkC3, checkMono, checkC4, checkC5}
+	steps := []func(*History, Config, *Result, PlanObs) error{checkC1, checkC2, checkC3, checkMono, checkLinear, checkC4, checkC5}
 	for _, s := range steps {
 		if err := s(h, cfg, res, plan); err != nil {
 			return nil, err
@@ -379,16 +383,40 @@ func checkC3(h *History, cfg Config, res *Result, plan PlanObs) error {
 // write of the same key completed ok must not return a smaller value. Writers
 // of a key write increasing values.
 func checkMono(h *History, cfg Config, res *Result, _ PlanObs) error {
+	// Per key: the acknowledged writes sorted by completion with the running
+	// maximum, so each read is one binary search (a soak history holds
+	// millions of operations; the pairwise form was quadratic).
+	type wr struct {
+		complete, value int64
+		id              int
+		max             int64
+		maxID           int
+	}
 	ops := h.opsOf(WMono)
+	writes := map[string][]wr{}
+	for _, w := range ops {
+		if w.Op == "write" && w.Type == OK {
+			writes[w.Key] = append(writes[w.Key], wr{complete: w.CompleteNs, value: w.Value, id: w.ID})
+		}
+	}
+	for _, ws := range writes {
+		sort.Slice(ws, func(i, j int) bool { return ws[i].complete < ws[j].complete })
+		for i := range ws {
+			ws[i].max, ws[i].maxID = ws[i].value, ws[i].id
+			if i > 0 && ws[i-1].max >= ws[i].max {
+				ws[i].max, ws[i].maxID = ws[i-1].max, ws[i-1].maxID
+			}
+		}
+	}
 	for _, r := range ops {
 		if r.Op != "read" || r.Type != OK {
 			continue
 		}
-		for _, w := range ops {
-			if w.Op == "write" && w.Type == OK && w.Key == r.Key && w.CompleteNs < r.InvokeNs && r.Value < w.Value {
-				res.violate("HM", "stale_read", "read %d of key %s returned %d after write %d of %d completed", r.ID, r.Key, r.Value, w.ID, w.Value)
-				break
-			}
+		ws := writes[r.Key]
+		// the writes that completed before the read began
+		n := sort.Search(len(ws), func(i int) bool { return ws[i].complete >= r.InvokeNs })
+		if n > 0 && r.Value < ws[n-1].max {
+			res.violate("HM", "stale_read", "read %d of key %s returned %d after write %d of %d completed", r.ID, r.Key, r.Value, ws[n-1].maxID, ws[n-1].max)
 		}
 	}
 	return nil

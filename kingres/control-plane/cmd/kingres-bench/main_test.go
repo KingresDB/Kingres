@@ -36,7 +36,7 @@ func TestUsageAndUnknown(t *testing.T) {
 }
 
 func TestCommandsThatNeedARig(t *testing.T) {
-	for _, c := range []string{"describe", "gate", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay"} {
+	for _, c := range []string{"describe", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay"} {
 		if code, _, e := do(t, nil, c); code != exitNeedsRig || !strings.Contains(e, "needs a rig") {
 			t.Errorf("%s: %d %s", c, code, e)
 		}
@@ -199,5 +199,32 @@ func TestPlanAndReportCommands(t *testing.T) {
 	writeDesc(t, runs, t0)
 	if c, _, _ := do(t, nil, "report", "-campaign", cf, "-runs", runs, "-publish"); c != exitFinding {
 		t.Errorf("tier 0 in a publication")
+	}
+}
+
+func TestGateCommand(t *testing.T) {
+	dir := t.TempDir()
+	w := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	common := w("common.conf", "# common\nwork_mem = '64MB'\nfsync = on\n")
+	good := w("good.json", `[{"system":"S1","instance":"a","settings":{"work_mem":"64MB","fsync":"on"},"preload":["kingres"],"compute_query_id":"on","tls_replication":true,"max_connections":500}]`)
+	bad := w("bad.json", `[{"system":"S1","instance":"a","settings":{"work_mem":"4MB","fsync":"on"},"preload":["kingres"],"compute_query_id":"on","tls_replication":true,"max_connections":500}]`)
+	allow := w("allow.json", `[{"setting":"work_mem","reason":"managed by kingresd"}]`)
+	if c, _, e := do(t, nil, "gate", "-common", common, "-instances", good, "-clients", "64"); c != exitOK {
+		t.Errorf("good: %d %s", c, e)
+	}
+	if c, o, _ := do(t, nil, "gate", "-common", common, "-instances", bad); c != exitFinding || !strings.Contains(o, "work_mem") {
+		t.Errorf("bad: %d %s", c, o)
+	}
+	if c, _, e := do(t, nil, "gate", "-common", common, "-instances", bad, "-allow", allow); c != exitOK {
+		t.Errorf("allowed: %d %s", c, e)
+	}
+	if c, _, _ := do(t, nil, "gate", "-common", common); c != exitUsage {
+		t.Errorf("missing -instances: %d", c)
 	}
 }
