@@ -366,6 +366,7 @@ tests += {
       't/282_move_start_lock.pl',
       't/283_orphan_dependents.pl',
       't/284_serializable_across_groups.pl',
+      't/285_conf_settings_survive.pl',
       't/300_extension_registry.pl',
       't/301_extension_cluster.pl',
       't/302_feature_locks.pl',
