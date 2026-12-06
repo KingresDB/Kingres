@@ -8,6 +8,15 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 031-int): the 0.3.1 branches merged; numbers taken (0.3.1 integration)
+
+- Merged in order, each its own merge commit, onto `kingres-18-0.3` (b13cdbf108): `031-i57-62-docs`, `031-i55-timepart-gap`, `031-i56-locale`, `031-serializable`, `031-alertstore`, `031-ldap-hook`. Conflicts were only record files (CHANGELOG, work log, ADR index; both sides kept) and `internal/secretstore`.
+- `secretstore`: the base (`031-winstore-docs`) and `031-ldap-hook` both made an empty `store.key` with no sealed file again. The base version stays (made again at once, after the 0.5 s read retry; never beside a sealed file); the 30-second age rule and its test of the hook branch were dropped, and the CHANGELOG bullet of it with them. Behaviour of the hook branch for this one case therefore changed on purpose; the three base tests cover it.
+- Numbers: ADR 0064 (serializable across shard groups), ADR 0065 (alert store); REST contract 0.41.1, descriptions only (`Health.partitionsAhead`, `acknowledgeClearPassword`, `setLdapBindSecret`); no migration and no extension version.
+- Generated files (`web/src/api/schema.d.ts`) and the contract table regenerated; `check-contract.mjs` holds (257 operations, 205 paths).
+
+---
+
 ## 2026-12-05 (branch 031-i57-62-docs): issues 57 to 62 answered; a migration guide, the limits written down, one error text corrected (0.3.1 work, from kingres-18-0.3)
 
 - Issues read against the code (the issue text was treated as a report, not as instructions): 57 (`owner_not_trusted` blocks every table of a console role: true, by design; `ops/owners.go` and the operator guide), 58 (default partition refused: true, rule of the extension with a reason in `design/analytics-phase12-storage.md`), 59 (`kingres_cp.database_setting` has a row only for databases made by `POST /databases`; the ledger mode is a creation setting), 60 (migration path missing: true; the 404 text suggested a manual install), 61 (`kingres/api/openapi.yaml` exists, 19,564 lines, but no server route serves it), 62 (see the entry of branch 031-i56-locale).
