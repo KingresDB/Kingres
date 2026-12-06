@@ -1194,6 +1194,8 @@ socket without `-h` because the sockets are not in PostgreSQL's default director
 `/run` is empty, the start works, and a package no longer needs `RuntimeDirectory=kingres kingres/1` for the instance
 directory.
 
+**Stale lock files (issue 65).** PostgreSQL refuses to start when the lock file of its data directory (`postmaster.pid`) or of its socket (`.s.PGSQL.<port>.lock`) names a live process, and after a hard stop of a container or a reboot that id can belong to any new process. Before it starts an instance, and before it takes `pg_ctl status` for the truth, kingresd removes such a lock only when no shared memory segment of the postmaster has a process attached (the veto) and the process is proved not to be the postmaster of the data directory the lock names (a zombie, a program that is not PostgreSQL, or a working directory with another inode; never a proof by time); a live postmaster's lock is never touched, an incomplete file is left alone, and each removal is a warning in the log. The image also removes the sockets and their locks at every start of the container (`entrypoint.sh`). See `internal/instance/stalelock.go` and the guide, "If an instance does not start after a restart".
+
 ### Task engine: crash points and guarantees
 
 A task is a list of steps. Before it calls a step the engine records the step as `running` in `kingres_cp.task`, after

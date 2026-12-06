@@ -159,7 +159,8 @@ RUN chmod 0755 /usr/local/bin/kingres-entrypoint /usr/local/bin/kingres-healthch
 #                               the container; pg_hba.conf (managed by kingresd)
 #                               decides who may log in.
 # The instance's data and Unix sockets live in the volume
-# (/var/lib/kingres/instances/1/pgdata, /var/lib/kingres/run/1).
+# (/var/lib/kingres/instances/1/pgdata, /var/lib/kingres/run/1).  The entrypoint removes the sockets and their lock files at every start of the container
+# (the processes that wrote them are gone, and process ids start again from 1: issue 65).
 # KINGRES_PACKAGING=image says how this server is installed (design K21-C8, phase
 # 19 A2): kingresd will report it in the field that phase 19 adds; nothing reads
 # it yet. KINGRES_INTERNAL_LISTEN (the REST port plus one, 0.0.0.0:8092) is not

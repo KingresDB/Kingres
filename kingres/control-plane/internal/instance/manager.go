@@ -116,6 +116,12 @@ type Manager struct {
 	walFsType    func(path string) (string, error)
 	walMoveToken WalMoveExpect
 	walRef       walRefused
+	// procs replaces the reading of /proc in the check of stale lock files in a test (nil: read /proc); see stalelock.go.
+	procs procView
+	// shm replaces the lookup of shared memory segments in a test (nil: read /proc/sysvipc/shm).
+	shm shmView
+	// sockProbe replaces the connection to a postmaster socket in the liveness test of a lock, in a test (nil: connect to the Unix socket).
+	sockProbe func(path string) bool
 }
 
 // New validates the options and returns a Manager.
@@ -377,6 +383,11 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 	data, _ := m.DataDir(id)
 	_, err := m.run(ctx, "pg_ctl", "status", "-D", data)
 	if err == nil {
+		// pg_ctl status asks only whether the process id of postmaster.pid is alive. After a restart of the container or of the host that id can belong to
+		// any new process; a lock file that is proved stale is removed and the instance is not running (issue 65, stalelock.go).
+		if m.clearStaleDataLock(id) {
+			return false, nil
+		}
 		return true, nil
 	}
 	var ee *exec.ExitError
@@ -472,6 +483,10 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	}
 	if err := os.MkdirAll(sock, 0o700); err != nil {
 		return fmt.Errorf("instance: creating the socket directory: %w", err)
+	}
+	// The lock of the socket of an instance that is not running: one that names a process that cannot be its postmaster would stop the start (issue 65).
+	if data, derr := m.DataDir(id); derr == nil {
+		m.clearStaleSocketLocks(sock, data)
 	}
 	// The rules are made to fit the build that starts now (a method that the build lacks is a reject rule: the server does not start with such a line).
 	if n, err := m.refilterHBA(id); err != nil {
