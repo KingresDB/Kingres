@@ -116,6 +116,15 @@ See design 17.4: no process umask (the store sets its own modes), the setting is
 None.
 
 ---
+## 2026-12-06 (branch p18-task2): phase 18 task 2, the recorded run against the public OpenTimestamps calendars and the refresh of the table of real block headers (confirmation pending)
+
+- **Design:** [design/ots-recorded-run-phase18.md](design/ots-recorded-run-phase18.md): what a recorded run is, where the evidence lives, how it is repeated without CI, the rule for the header table (two independent sources must agree, a contradiction stops the refresh).
+- **Tool:** `control-plane/cmd/kingres-ots-run` (library `internal/otsrun`): submit, upgrade, verify, headers. A run goes through the product's own `ots.Target` with a synthetic signed checkpoint; only random bytes leave the machine.
+- **Verifier:** new command `kingres-verify ots` (a detached .ots file against headers the auditor gives; exit 0/1/2/3), README and the exit-site and status tables of its tests updated.
+- **Run:** submitted 2026-12-06 05:59 UTC, three digests, four calendars each (alice, bob, finney, catallaxy); evidence in `docs/evidence/ots-run-2026-12-06`. Confirmed: all three anchored in block 978980 (id 0000000000000000000147e81c1158768af0ae8acfb3a2c2df2b4c32bc231316, block time 2026-12-06T06:08:29Z); see design section 8.
+- **Header table:** row 978834 added from blockstream.info, mempool.space and mempool.emzy.de, which all agreed; the six old rows re-checked, unchanged; record in `docs/evidence/ots-headers-2026-12-06.json`. The code table `checkpoints` is written by the same command; two tests that pinned 912095 as the newest row were made to follow the table.
+- **Tests:** `internal/otsrun` (table parser, cross-check with one source down, two down, one lying, id mismatch; refresh; Go table rewrite; run against a fake calendar; the committed run verifies), `kingres-verify ots` tests. Mutants: the disagreement check, the two-source minimum and the merkle-root check each made a test fail.
+- **Not done:** the Bitcoin confirmation of the run (hours); RFC 3161 (decision L1).
 
 ## 2026-12-06 (branch 040-credstore-design): the owner's answers on the credential store recorded, ADR 0067 accepted (documents only)
 

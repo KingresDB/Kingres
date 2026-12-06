@@ -7,7 +7,8 @@ OUR OWN FILES (this directory, not third-party)
     Lines "<height> <block id> <80-byte header, hex>" of real Bitcoin main chain
     blocks: height 0 (genesis) and the heights named by the Bitcoin attestations
     of the examples (129405, 358391, 465751, 466906, 912095). Fetched on
-    2026-11-17 from https://blockstream.info/api/block-height/<height> and
+    2026-11-17 (and the row 978834 on 2026-12-06, see below) from
+    https://blockstream.info/api/block-height/<height> and
     https://blockstream.info/api/block/<id>/header. A header is self-checking:
     the tests recompute its double SHA-256 against the block id and the target
     of its bits field. Block headers are facts of the public chain.
@@ -37,3 +38,13 @@ THIRD-PARTY FILES (third_party/, not committed with our own files)
   another sum, or a file that is not listed, fails TestThirdPartyManifest).
   When the directory is absent the tests that need it skip with a message naming
   it, and all others run.
+
+REFRESH OF headers.txt (2026-12-06)
+  The row at height 978834 (block time 2026-12-05) was added by
+  `kingres-ots-run headers` (docs/design/ots-recorded-run-phase18.md, section 4)
+  from three independent public explorers (blockstream.info, mempool.space,
+  mempool.emzy.de): a header is taken only when at least two return the same 80
+  bytes and it hashes to the block id they name; the six older rows were asked
+  again and are unchanged. What every source answered for every row is in
+  docs/evidence/ots-headers-2026-12-06.json. The row of the table of
+  checkpoints in claims.go is written by the same command from the same header.
