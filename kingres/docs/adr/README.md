@@ -70,6 +70,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0061](0061-a-failover-that-paused-for-a-connection-is-repeated-by-the-leader.md) | A failover that paused only because a node could not be reached is repeated by the leader | Accepted | 2026-12-04 | - |
 | [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 | Accepted | 2026-12-04 | - |
 | [00XX](00XX-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) | A SERIALIZABLE transaction that works on several shard groups warns, or is refused (placeholder number) | Accepted | 2026-12-05 | - |
+| [0063](0063-the-alerts-of-a-server-whose-system-database-is-a-standby-are-kept-in-a-local-file-store.md) | The alerts of a server whose system database is a standby are kept in a local file store (number is a placeholder) | Accepted | 2026-12-05 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

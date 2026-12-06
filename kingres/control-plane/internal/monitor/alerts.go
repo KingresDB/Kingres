@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -128,8 +129,12 @@ func Evaluate(r Readings) (conds []Condition, evaluated map[string]bool) {
 // resolved. An open alert survives a restart of kingresd. The conditions must
 // be about host (their subject is "server:<host>", optionally followed by
 // "|database:<name>" or "|ca").
+//
+// When the database refuses the write because it is a standby (SQLSTATE 25006), the change goes to the local store
+// of the process (SetLocal) when there is one.
 func Reconcile(ctx context.Context, c *pgx.Conn, host string, conds []Condition, evaluated map[string]bool, now time.Time) error {
-	return ReconcileScope(ctx, c, "server:"+host, conds, evaluated, now)
+	_, err := ReconcileLocal(ctx, c, defaultLocal.Load(), "server:"+host, conds, evaluated, now)
+	return err
 }
 
 // ReconcileScope is Reconcile for a scope: "server:<host>" or "cluster" (the
@@ -194,13 +199,26 @@ var titles = map[string]string{
 }
 
 func scanAlert(r pgx.Row) (api.Alert, error) {
-	var a api.Alert
-	var subject string
+	a, _, err := scanAlertRaw(r)
+	return a, err
+}
+
+// scanAlertRaw is scanAlert that also returns the stored subject.
+func scanAlertRaw(r pgx.Row) (api.Alert, string, error) {
+	var id int64
+	var kind, severity, subject, message string
 	var raised time.Time
 	var ack, cleared *time.Time
-	if err := r.Scan(&a.ID, &a.Kind, &a.Severity, &subject, &a.Message, &raised, &ack, &a.AcknowledgedBy, &cleared); err != nil {
-		return a, err
+	var ackBy *string
+	if err := r.Scan(&id, &kind, &severity, &subject, &message, &raised, &ack, &ackBy, &cleared); err != nil {
+		return api.Alert{}, "", err
 	}
+	return makeAlert(id, kind, severity, subject, message, raised, ack, ackBy, cleared), subject, nil
+}
+
+// makeAlert builds the alert of the contract from the stored columns; the system database and the local store hold the same.
+func makeAlert(id int64, kind, severity, subject, message string, raised time.Time, ack *time.Time, ackBy *string, cleared *time.Time) api.Alert {
+	a := api.Alert{ID: id, Kind: kind, Severity: severity, Message: message, AcknowledgedBy: ackBy}
 	a.Title = titles[a.Kind]
 	if a.Title == "" {
 		a.Title = a.Kind
@@ -224,7 +242,7 @@ func scanAlert(r pgx.Row) (api.Alert, error) {
 		u := cleared.UTC()
 		a.ResolvedAt = &u
 	}
-	return a, nil
+	return a
 }
 
 // List returns alerts newest first with a keyset cursor on the id.
@@ -269,6 +287,13 @@ func List(ctx context.Context, c *pgx.Conn, state, severity string, p store.Page
 // Acknowledge marks an open alert acknowledged by user; an acknowledged alert
 // is returned as it is, a resolved one is ErrResolved.
 func Acknowledge(ctx context.Context, c *pgx.Conn, id int64, user string, now time.Time) (api.Alert, error) {
+	if id >= LocalIDBase {
+		// An alert of the local store (see LocalStore).
+		if l := defaultLocal.Load(); l != nil {
+			return l.Acknowledge(id, user, now)
+		}
+		return api.Alert{}, ErrNotFound
+	}
 	var cleared *time.Time
 	if err := c.QueryRow(ctx, "SELECT cleared_at FROM kingres_cp.alert WHERE id = $1", id).Scan(&cleared); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -327,15 +352,44 @@ func ListAfter(ctx context.Context, c *pgx.Conn, state, severity string, after *
 	}
 	defer rows.Close()
 	out := []api.Alert{}
+	subjects := []string{}
 	for rows.Next() {
-		a, err := scanAlert(rows)
+		a, subject, err := scanAlertRaw(rows)
 		if err != nil {
 			return nil, err
 		}
 		a.ID = gather.AlertID(ordinal, a.ID)
 		out = append(out, a)
+		subjects = append(subjects, subject)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	l := defaultLocal.Load()
+	if l == nil || l.Len() == 0 {
+		return out, nil
+	}
+	// The alerts of the local store are this server's: those of the system database that it replaces (the same kind and subject, a
+	// copy from before the demotion) are not shown, and the rest is merged by the order of the listing.
+	held := l.keys()
+	merged := make([]api.Alert, 0, len(out))
+	for i, a := range out {
+		if held[[2]string{a.Kind, subjects[i]}] {
+			continue
+		}
+		merged = append(merged, a)
+	}
+	for _, a := range l.Alerts(state, severity, after, limit, ordinal) {
+		a.ID = gather.AlertID(ordinal, a.ID)
+		merged = append(merged, a)
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		return gather.AlertKey{Time: merged[i].RaisedAt, ID: merged[i].ID}.Before(gather.AlertKey{Time: merged[j].RaisedAt, ID: merged[j].ID})
+	})
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged, nil
 }
 
 // parseSubject reads the stored subject ("server:<id>|behind:<id>|group:<n>|
