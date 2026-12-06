@@ -729,7 +729,7 @@ func (o *Ops) gbStepOpen(ctx context.Context, env *task.Env) error {
 			return err
 		}
 		revert := func() string { return o.gbRevertNote(ctx, env, e, rec, in) }
-		if err := o.recheckImportCatalog(ctx, in.Database, in.Servers, revert); err != nil {
+		if err := o.recheckImportCatalog(ctx, in.Database, o.serversButThis(in.Servers), revert); err != nil {
 			return err
 		}
 		switch res, cerr := o.commitImport(ctx, env, mark); res {

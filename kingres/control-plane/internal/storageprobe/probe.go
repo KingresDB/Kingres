@@ -46,7 +46,7 @@ func SampleBytes(memoryBytes int64) int64 {
 	if n > 4*clonesnap.GiB {
 		n = 4 * clonesnap.GiB
 	}
-	return n
+	return capSample(n)
 }
 
 // Cache keeps the last probe of each directory for TTL and lets one probe of a directory run at a time.

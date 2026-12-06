@@ -761,7 +761,7 @@ func (o *Ops) cloneStepRename(ctx context.Context, env *task.Env) error {
 		return fmt.Errorf("%w%s", err, revert())
 	}
 	// A failover that started after the first check and before the last rename: the catalog is checked again, and the names are put back on a difference (R27).
-	if err := o.recheckImportCatalog(ctx, in.Database, in.Servers, revert); err != nil {
+	if err := o.recheckImportCatalog(ctx, in.Database, o.serversButThis(in.Servers), revert); err != nil {
 		return err
 	}
 	return env.SetDetail(ctx, "every group has the final name")
@@ -958,4 +958,17 @@ func (o *Ops) cloneOnFail(ctx context.Context, t task.Task) {
 		_, err := tx.Exec(bg, `UPDATE kingres_cp.db_clone SET state = $2, detail = $3, finished_at = now() WHERE task_id = $1 AND state = 'running'`, t.ID, state, detail)
 		return err
 	})
+}
+
+// serversButThis is the list of servers of a clone or a going back without this server: the check of the servers of an import (checkImportServers) compares with the other
+// active servers, which is what the import records, and the input of a clone or of a going back names every server of the cluster, this one too. Found by the first cluster
+// run of the closure test: every clone ended at its last step with "server <this server> is not an active member any more".
+func (o *Ops) serversButThis(servers []string) []string {
+	out := make([]string, 0, len(servers))
+	for _, s := range servers {
+		if s != o.ServerHost {
+			out = append(out, s)
+		}
+	}
+	return out
 }
