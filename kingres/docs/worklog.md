@@ -17,6 +17,28 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 031-alertstore, review fixes): the findings M1 to M5 and L1, L3, L4, L5, L6 of the independent review
+
+### What was done
+
+- M1: the resolved insert of the drain is `INSERT ... SELECT ... WHERE NOT EXISTS (kind, subject, raised_at, cleared_at)`; M2: the shadowed rows are left out in the query (`NOT (cleared_at IS NULL AND (kind, subject) IN unnest(...))`), so each source gives its newest `limit` and the merge is complete; M3: only open table rows are hidden; M4: `ReconcileLocal` reads the open table alerts of the scope on the standby connection and seeds the store with their raise time and acknowledgement (an alert whose condition has gone is resolved in the store, which also answers the stale-open-row half of M5); M5: `ackLocal` maps SQLSTATE 25006 to 503 with Retry-After.
+- L6: the temporary file is synced before the rename; `OpenLocal` checks ids (at least 2^31, unique, below the counter, kind and time present); a damaged file is kept as `.bad-<UTC time>` and a rename error is logged. L1, L3, L4, L5 are stated in ADR 0065 (L4: the preflight reads the leader's table; not counted, with the reason). The ADR number is not changed.
+- Tests: `TestDrainTwiceAddsNothing`, `TestStoreContinuesTheOpenAlertOfTheTable`, `TestListingPagesAcrossTheTableAndTheStore`, `TestAcknowledgeOnAStandbyIsTheReadOnlyRefusal`, and the damaged-file checks.
+
+### How it was verified
+
+See the report of this change (counts per major and Windows).
+
+### Still open
+
+- The cluster test is still owed. The 503 mapping has a monitor-level test only, no HTTP-level one.
+
+### Core patches
+
+none
+
+---
+
 ## 2026-12-05 (branch 031-i57-62-docs): issues 57 to 62 answered; a migration guide, the limits written down, one error text corrected (0.3.1 work, from kingres-18-0.3)
 
 - Issues read against the code (the issue text was treated as a report, not as instructions): 57 (`owner_not_trusted` blocks every table of a console role: true, by design; `ops/owners.go` and the operator guide), 58 (default partition refused: true, rule of the extension with a reason in `design/analytics-phase12-storage.md`), 59 (`kingres_cp.database_setting` has a row only for databases made by `POST /databases`; the ledger mode is a creation setting), 60 (migration path missing: true; the 404 text suggested a manual install), 61 (`kingres/api/openapi.yaml` exists, 19,564 lines, but no server route serves it), 62 (see the entry of branch 031-i56-locale).
@@ -63,6 +85,11 @@ in [dev/documentation.md](dev/documentation.md).
 
 - **Owner decision (2026-12-05):** a setting for a `SERIALIZABLE` transaction that touches more than one shard group, with the values `allow`, `warn` and `refuse`; the default is `warn`, so existing applications keep working and an operator can switch to `refuse`. Design first: [ADR 0064](adr/0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) (placeholder number; the coordinator numbers it at the merge).
 - `contrib/kingres_shard/src/ser_guard.c` and `.h` (new, one source for PostgreSQL 18 and 19; nothing in `pg_compat.h` was needed): the setting (`PGC_SUSET`, so an application cannot lower what the operator set), the state of the transaction (the first group, whether the warning was given; reset at commit, prepare and abort), the warning and the refusal (SQLSTATE `0A000`), and a hook at the end of the executor that notes the local group when the statement opened a table of the user on a node that holds a shard group (not a reference table, not the `kingres` schema, not a catalog table).
+
+---
+
+- **Owner decision (2026-12-05):** a setting for a `SERIALIZABLE` transaction that touches more than one shard group, with the values `allow`, `warn` and `refuse`; the default is `warn`, so existing applications keep working and an operator can switch to `refuse`. Design first: [ADR 0064](adr/0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) (placeholder number; the coordinator numbers it at the merge).
+- `contrib/kingres_shard/src/ser_guard.c` and `.h` (new, one source for PostgreSQL 18 and 19; nothing in `pg_compat.h` was needed): the setting (`PGC_SUSET`, so an application cannot lower what the operator set), the state of the transaction (the first group, whether the warning was given; reset at commit, prepare and abort), the warning and the refusal (SQLSTATE `0A000`), and a hook at the start of the executor (after the plan is initialised, before it runs; see the follow-up below) that notes the local group when the statement opened a table of the user on a node that holds a shard group (not a reference table, not the `kingres` schema, not a catalog table).
 - The remote side is noted where the remote transaction of a statement of a user is opened: `remote_scan.c` (routed statements), `fragment_scan.c` (scans and pushed fragments), `batch_sender.c` (batched inserts and `COPY`) and `fanout.c` (writes to several groups, not for a reference table). Not noted: the lock of a reference table write, DDL propagation, bucket moves, table operations and every control call (`control_active`).
 - The setting is defined before `MarkGUCPrefixReserved("kingres_shard")`: a setting defined after it is removed from `postgresql.conf` at start ("invalid configuration parameter name ... removing it"), which the first test of the server configuration showed (`t/037`).
 - `t/284_serializable_across_groups.pl` (new, 65 checks), `t/037_move_transactions.pl` (its `SERIALIZABLE` transactions read every group on purpose; the nodes start with `allow`), `expected/catalog.out` (the new setting in the list, 57 rows), `internal/clustertest/serializable_across_groups_test.go` (issue 54 exactly: two sessions, two wallets on different groups, both count the wallets with balance 1000, each updates one, both commit).
@@ -77,6 +104,11 @@ in [dev/documentation.md](dev/documentation.md).
 - Related TAP tests on both majors (the six files that name `SERIALIZABLE`, the one that sets `default_transaction_isolation`, and the routing, two-phase and write tests): `t/037`, `t/104`, `t/124`, `t/150`, `t/197`, `t/198`, `t/305`, `t/022`, `t/008`, `t/002`, `t/014`, all pass on both majors. The whole TAP suite of `kingres_shard` was not run (heavy); the tests that run `SERIALIZABLE` statements were found by search.
 - Cluster test `TestSerializableAcrossGroupsIssue54` (default lane of `run-integration.ps1`, three servers, a distributed `wallets` table, two sessions as in issue 54): passes on PostgreSQL 18 (27 s) and on 19 (31 s). With `warn` both sessions commit and each got one WARNING; with `refuse` the statement that reaches the second group fails with SQLSTATE 0A000 and no wallet is changed; with `allow` nothing is said; `READ COMMITTED` and `REPEATABLE READ` are untouched even with `refuse`. Run alone (`-Run`), as the rules say.
 - `go vet` and `gofmt` of `internal/clustertest` on Windows: clean.
+
+- **Follow-up after the independent review (no critical or high finding):**
+  - M1: `MarkGUCPrefixReserved("kingres_shard")` moved to the end of `_PG_init`, after every `*_init()`; `t/285_conf_settings_survive.pl` (23 checks: ten settings from `postgresql.conf` survive a restart, two from `ALTER SYSTEM`, and the log has no "removing it"); with the old order 21 of its 23 checks fail. Separate commit, CHANGELOG Fixed.
+  - M2: the local group is noted at the start of the executor (after `standard_ExecutorStart`, not for `EXPLAIN` without `ANALYZE`), not at its end: with `refuse` a statement that reaches the local group second fails before it runs and returns no row, and a cursor counts when it is opened. `t/284` has 71 checks now (remote then local statement with rows, a local cursor after a remote statement, a local cursor first then a remote statement, `EXPLAIN` not counted); with the note switched off, 10 checks fail.
+  - L1: the header comment of `ser_guard.c` no longer lists the lock of a reference table write as noted; the ADR says that a local `COPY` into or out of a table is not noted. L2: the ADR says that any user table that is not a reference table counts as the local group, and what "after group N" means.
 
 ### Needs-verification items
 
@@ -136,6 +168,11 @@ none
 - **Packaging:** the library is built by meson with the other contrib modules (only with OpenSSL, not on Windows), is in the Debian package, the RPMs and the image through the staged tree, is listed in `packaging/deb/copyright`, in `share/BUILD-INFO` and in the checks of `packaging/test/lib.sh` and `flow.sh` (the preload line). The upgrade manifest records the preload change by itself (the release tool reads the constant).
 - **Verified (PostgreSQL 18 and 19, private copies of the complete installs; they have no LDAP):** `t/001_hook.pl` 115 of 115 on each major from one source with `-Werror`; three mutants (digest check, private-file checks, wipe) each fail it. Go (Windows): `secretstore`, `instance`, `ops`, `httpapi`, `cli`, `pgconfig`, `cluster`, `wire`, `cmd/kingresd` pass; the console test file of the panel passes (7 of 7).
 - **Owed:** see section 8 of the design: `t/002_ldap_login.pl` (a real login against OpenLDAP; written, not run), the adapted cluster tests of the stored password with a directory, the PostgreSQL test on an LDAP build, the package tests (deb, RPM, image) and the manual upgrade from 0.3.0, and the wording of the contract descriptions.
+
+## 2026-12-06 (branch 031-ldap-hook): fixes after the independent security review of the hook library
+
+- **M1** the exit wipe is registered by the hook inside the login backend (the postmaster's callbacks are reset in every child); **M2** the hook rebuilds the canonical tuple from the matched rule (`MyProcPort->hba`) and compares it with the file's; **M3** the tests read only the log text of their own case, check `ClientAuthentication_hook`, the user id, a directory/FIFO/symlinked directory in place of a file, nested JSON, and an AEAD-only tuple change; **L1** to **L7** as listed in section 9 of [design/ldap-password-hook-0.3.1.md](design/ldap-password-hook-0.3.1.md) (stale texts, fail-closed `pg_config`, wiping on every path, `openat`, strict JSON, code 28P01, product build without test symbols and a `build.sh` check). L2's running-instance half and L8/L9 are written as known limits. The REST contract is untouched.
+- **Verified:** `t/001_hook.pl` 244 checks on PostgreSQL 18 and 19 from one source with `-Werror`; mutants (no registration in the backend, no rule check, another error code) fail it; the product build (no `-DKLP_TEST_FUNCS`) has no warning and no `klp_test` symbol. `t/002_ldap_login.pl` is updated (seals its secret at run time) and checked for syntax only.
 
 ## 2026-12-05 (branch gate-triage): five failures of the 0.3.0 gate triaged: one product bug (the first key of the secret store), two test defects (stub tables), two artifacts of the gate's working directory
 

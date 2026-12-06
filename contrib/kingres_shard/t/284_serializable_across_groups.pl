@@ -155,6 +155,20 @@ setting('refuse');
 		. "RAISE NOTICE 'refused % times', n; PERFORM val FROM public.kv WHERE id = $k{1}[1]; END \$\$; COMMIT;");
 	like($err, qr/refused 3 times/, 'refuse: a caught refusal is a refusal every time');
 	is($rc, 0, 'refuse: and the transaction goes on in its first group');
+	my $o1;
+	# the local group second: refused before the statement runs, so the client gets no row
+	$n1->safe_psql('postgres', "UPDATE public.kv SET val = 4242 WHERE id = $k{0}[2]");
+	($rc, $o1, $err) = sql("$SER " . rd(1) . " SELECT val FROM public.kv WHERE id = $k{0}[2]; COMMIT;");
+	ok(refused($err), 'refuse: a remote group, then a local statement that would return rows');
+	unlike($o1, qr/4242/, 'refuse: and the client got no row of it');
+	($rc, $o1, $err) = sql("$SER " . rd(1) . " DECLARE c CURSOR FOR SELECT val FROM public.kv WHERE id = $k{0}[2]; FETCH c; COMMIT;");
+	ok(refused($err), 'refuse: a local cursor opened after a remote statement is refused when it is opened');
+	unlike($o1, qr/4242/, 'refuse: and nothing was fetched');
+	($rc, $o1, $err) = sql("$SER DECLARE c CURSOR FOR SELECT val FROM public.kv WHERE id = $k{0}[2]; " . rd(1) . " COMMIT;");
+	ok(refused($err), 'refuse: a local cursor opened first, then a remote statement');
+	# a statement that only plans does not count
+	($rc, $o1, $err) = sql("$SER " . rd(1) . " EXPLAIN SELECT val FROM public.kv WHERE id = $k{0}[2]; COMMIT;");
+	is($rc, 0, 'refuse: EXPLAIN of a local statement after a remote one is not refused');
 	# a superuser can change it for a session; a role cannot
 	($rc, undef, $err) = sql("SET kingres_shard.serializable_across_groups = 'allow'; $SER " . rd(1) . ' ' . rd(2) . ' COMMIT;');
 	is($rc, 0, 'refuse: a superuser may set allow for a session');

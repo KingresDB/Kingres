@@ -6,6 +6,7 @@ package secretstore
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -150,4 +151,38 @@ func mustCanon(t *testing.T, tu Tuple) string {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// TestSealForHook makes a store for the real-login test of the library (contrib/kingres_ldap_password/t/002_ldap_login.pl), whose directory has a port that is
+// known only when the test runs: the tuple of the secret must be that of the rule, so the secret cannot be a committed file. It does nothing unless
+// KINGRES_SEAL_DIR is set. The members come from KINGRES_SEAL_ID, _PASSWORD, _SERVERS (comma separated), _SCHEME, _PORT, _BINDDN and _BASEDN; the reference is
+// written to KINGRES_SEAL_MARKER_FILE.
+func TestSealForHook(t *testing.T) {
+	dir := os.Getenv("KINGRES_SEAL_DIR")
+	if dir == "" {
+		t.Skip("KINGRES_SEAL_DIR is not set")
+	}
+	port, err := strconv.Atoi(os.Getenv("KINGRES_SEAL_PORT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tu := Tuple{SecretID: os.Getenv("KINGRES_SEAL_ID"), Servers: strings.Split(os.Getenv("KINGRES_SEAL_SERVERS"), ","), Scheme: os.Getenv("KINGRES_SEAL_SCHEME"),
+		Port: port, BindDN: os.Getenv("KINGRES_SEAL_BINDDN"), BaseDN: os.Getenv("KINGRES_SEAL_BASEDN")}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stage(tu, 1, NewPassword(os.Getenv("KINGRES_SEAL_PASSWORD"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Promote(tu.SecretID, 1); err != nil {
+		t.Fatal(err)
+	}
+	c, err := tu.Canonical()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("KINGRES_SEAL_MARKER_FILE"), []byte(HookMarker(tu.SecretID, c)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

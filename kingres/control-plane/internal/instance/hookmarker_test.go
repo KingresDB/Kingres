@@ -4,6 +4,8 @@
 package instance
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -99,5 +101,27 @@ func TestStoreDirIsWrittenWithTheLibrary(t *testing.T) {
 	got, err = RenderManaged(ManagedSettings{Port: 5432, Preload: "kingres_shard,kingres_ledger"})
 	if err != nil || strings.Contains(got, "store_dir") {
 		t.Fatalf("a list without the library must not carry its setting: %v\n%s", err, got)
+	}
+}
+
+// hookReady fails closed: an installation whose pg_config cannot be run is not one that has the library (libraryExists, for the optional libraries of the preload
+// list, answers true then).
+func TestHookReadyFailsClosedWhenPgConfigCannotRun(t *testing.T) {
+	bin := fakeInstallation(t, true)
+	m2, err := New(Options{Root: t.TempDir(), BinDir: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m2.hookReady() {
+		t.Fatal("an installation with the library is not ready")
+	}
+	if err := os.WriteFile(filepath.Join(bin, "pg_config"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if m2.hookReady() {
+		t.Fatal("pg_config fails and the library is taken for there")
+	}
+	if !m2.libraryExists(HookLibrary) {
+		t.Fatal("the optional libraries of the preload list keep their old answer")
 	}
 }
