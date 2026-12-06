@@ -4,11 +4,72 @@
 package instance
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
+
+// HookLibrary is the preload library that gives the bind password to the server at login (release 0.3.1, contrib/kingres_ldap_password).
+const HookLibrary = "kingres_ldap_password"
+
+// hookReady says whether the installation has the library of the hook, so that a reference is never sent to a directory as if it were a password.
+func (m *Manager) hookReady() bool { return m.libraryExists(HookLibrary) }
+
+// withHookReady makes a resolver refuse every reference while the library of the hook is not available on this server (the check is made once, at the first
+// reference of a render).
+func withHookReady(res SecretResolver, ready func() bool) SecretResolver {
+	if res == nil || ready == nil {
+		return res
+	}
+	var done, ok bool
+	return func(ref string) (string, string, error) {
+		if !done {
+			done, ok = true, ready()
+		}
+		if !ok {
+			return "", "", errSecretUnavailable
+		}
+		return res(ref)
+	}
+}
+
+var bindPasswordRE = regexp.MustCompile(`(?i)ldapbindpasswd\s*=\s*(?:"([^"]*)"|(\S+))`)
+
+// bindPasswordValues returns the value of every ldapbindpasswd option of a text.
+func bindPasswordValues(text string) []string {
+	var out []string
+	for _, m := range bindPasswordRE.FindAllStringSubmatch(text, -1) {
+		out = append(out, m[1]+m[2])
+	}
+	return out
+}
+
+// checkBindPasswords fails when a file carries an ldapbindpasswd that is not a reference of the hook library, or any while the gate is closed.
+func checkBindPasswords(text string) error {
+	n := strings.Count(strings.ToLower(text), "ldapbindpasswd")
+	if n == 0 {
+		return nil
+	}
+	if !secretstore.StoredPasswordAvailable() {
+		return errors.New("the stored LDAP bind password is not available: ldapbindpasswd is never written")
+	}
+	vals := bindPasswordValues(text)
+	if n != len(vals) {
+		return errors.New("an ldapbindpasswd of the file could not be read as one value")
+	}
+	for _, v := range vals {
+		if !secretstore.IsHookMarker(v) {
+			return errors.New("ldapbindpasswd is written only as a reference of the library " + HookLibrary + ", never as a password")
+		}
+	}
+	return nil
+}
 
 // SetRenderPolicy gives the manager what it needs to render the access rules of this server (phase 16, design 4.3a A.2 and A.9): res resolves a stored bind
 // password from the ACTIVE slot of the store of this server, and ldapVerified says whether the LDAP client library verifies the certificate of the directory
@@ -20,7 +81,7 @@ func (m *Manager) SetRenderPolicy(res SecretResolver, ldapVerified func() bool) 
 
 // policy is the policy of this moment: the check of the TLS is made when the file is written, not cached here.
 func (m *Manager) policy() RenderPolicy {
-	p := RenderPolicy{Secrets: m.secrets, Real: true}
+	p := RenderPolicy{Secrets: m.secrets, Real: true, HookReady: m.hookReady}
 	if m.ldapVerified != nil && !m.ldapVerified() {
 		p.LdapUnverified = true
 	}
@@ -41,7 +102,7 @@ func (m *Manager) PolicyRejectedRules(rules []HBARule) []int {
 			continue
 		}
 		if r.Options != nil && r.Options.BindPasswordRef != "" && pol.Secrets != nil {
-			if _, err := renderRuleWith(r, false, pol.Secrets); err == errSecretUnavailable { //nolint:errorlint // the sentinel is returned as it is
+			if _, err := renderRuleWith(r, false, withHookReady(pol.Secrets, pol.HookReady)); err == errSecretUnavailable { //nolint:errorlint // the sentinel is returned as it is
 				out = append(out, i)
 			}
 		}
@@ -133,19 +194,38 @@ func syncDirOf(dir string) error {
 	return nil
 }
 
-// RejectBindPasswordLines rewrites, in the text of a pg_hba.conf, every rule that carries ldapbindpasswd into a reject rule with the same type, databases, users
-// and address, and returns the text and how many rules it changed. While the stored bind password is held out of the release (secretstore/gate.go) no file may
-// carry one, whatever wrote it (a file left by a build that had the feature): the start of the instance turns such a line into a reject and does not keep the password.
+// RejectBindPasswordLines rewrites, in the text of a pg_hba.conf, every rule that carries an ldapbindpasswd that is not a reference of the hook library into a
+// reject rule with the same type, databases, users and address (every such rule while the gate of secretstore/gate.go is closed), and returns the text and how many
+// rules it changed. No file may carry a clear bind password, whatever wrote it (a file left by a build that had the feature in 0.3.0 code, or one edited by hand):
+// the start of the instance turns such a line into a reject and does not keep the password.
 func RejectBindPasswordLines(text string) (string, int) {
 	lines := strings.Split(text, "\n")
 	changed := 0
+	open := secretstore.StoredPasswordAvailable()
 	for i, ln := range lines {
 		f := strings.Fields(ln)
 		if len(f) < 5 || strings.HasPrefix(f[0], "#") || !strings.HasPrefix(f[0], "host") || !strings.Contains(strings.ToLower(ln), "ldapbindpasswd") {
+			continue
+		}
+		if vals := bindPasswordValues(ln); open && len(vals) == 1 && secretstore.IsHookMarker(vals[0]) && strings.Count(strings.ToLower(ln), "ldapbindpasswd") == 1 {
 			continue
 		}
 		lines[i] = f[0] + " " + f[1] + " " + f[2] + " " + f[3] + " reject # " + RejectSecretMarker
 		changed++
 	}
 	return strings.Join(lines, "\n"), changed
+}
+
+var ldapSecretDir atomic.Pointer[string]
+
+// SetLdapSecretDir tells the renderer of the managed file where the secret store of this server is, so that kingres_ldap_password.store_dir is written (kingresd
+// sets it once at its start, before any instance is rendered).
+func SetLdapSecretDir(dir string) { ldapSecretDir.Store(&dir) }
+
+// LdapSecretDir returns the directory of the secret store, empty when it was not set.
+func LdapSecretDir() string {
+	if p := ldapSecretDir.Load(); p != nil {
+		return *p
+	}
+	return ""
 }

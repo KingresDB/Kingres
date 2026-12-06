@@ -15,7 +15,8 @@ import (
 
 // TestRenderedBindPasswordParsesBackToOneRule (design 4.3 requirement 8, 7.3): a password with every character that the write-only call accepts and that is awkward
 // in a file (a hash, a comma, a space, quotes of the other kind, a percent, a dollar, a semicolon, a non-ASCII letter) is written as one quoted token; the server reads the
-// file back (pg_hba_file_rules) as exactly one ldap rule with exactly the expected options, and the password in the view is exactly the one that was stored. The
+// file back (pg_hba_file_rules) as exactly one ldap rule with exactly the expected options, and the view shows the reference of the hook library and never the
+// password (release 0.3.1; the password has no characters to fear in the file any more, the test keeps the awkward ones to show that nothing of them is written). The
 // build of the test installation may lack LDAP: then the server answers with its own error and the test says so and stops (the rendered text is still checked).
 func TestRenderedBindPasswordParsesBackToOneRule(t *testing.T) {
 	in := pgtest.Start(t, nil)
@@ -63,8 +64,8 @@ func TestRenderedBindPasswordParsesBackToOneRule(t *testing.T) {
 				}
 				got[k] = v
 			}
-			if got["ldapbindpasswd"] != pw {
-				t.Errorf("the server reads %q, stored %q", got["ldapbindpasswd"], pw)
+			if want := secretstore.HookMarker("dirpw", canon); got["ldapbindpasswd"] != want || strings.Contains(strings.Join(opts, " "), pw) {
+				t.Errorf("the server reads %q, want the reference %q and never the password %q", got["ldapbindpasswd"], want, pw)
 			}
 			if len(got) != 6 || got["ldapserver"] != "ldap.example.org" || got["ldapscheme"] != "ldaps" || got["ldapbasedn"] != "ou=people,dc=example,dc=org" ||
 				got["ldapsearchattribute"] != "uid" || got["ldapbinddn"] != "cn=svc,dc=example,dc=org" {

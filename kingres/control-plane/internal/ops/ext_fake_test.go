@@ -95,8 +95,8 @@ func newFakeCP(servers ...string) *fakeCP {
 		featErrOn: map[string]bool{}, featuresOn: map[string]map[string]featureUse{}, depsErr: map[string]bool{}, depsOn: map[string][]api.ExtensionDependent{}}
 	for _, s := range servers {
 		f.states[s] = &extServerState{Server: s, Reachable: true, Major: 18, Available: map[string]string{"fx_pure": "1.0", "fx_files": "1.0", "fx_preload": "1.0", "fx_second": "1.0", "fx_free": "1.0", "fx_locker": "1.0", "fx_req": "1.0"},
-			Installed: map[string]extInstalled{"kingres_shard": {Version: "0.8", Schema: "kingres"}}, Preload: []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib"},
-			PreloadConfigured: []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib"},
+			Installed: map[string]extInstalled{"kingres_shard": {Version: "0.8", Schema: "kingres"}}, Preload: []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password", "fxlib"},
+			PreloadConfigured: []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password", "fxlib"},
 			Settings:          map[string]string{"fxlib.mode": "on"},
 			Digests:           map[string]string{"$extdir/fx_files/fx_files.so": dGood, "$extdir/fx_files/fx_files.control": dGood}}
 	}
@@ -266,7 +266,7 @@ func (b *fakePreloadBackend) Refresh(context.Context) error {
 	b.f.mu.Lock()
 	defer b.f.mu.Unlock()
 	s := b.f.states[b.server]
-	s.PreloadConfigured = append([]string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements"}, b.extra...)
+	s.PreloadConfigured = append([]string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password"}, b.extra...)
 	return nil
 }
 

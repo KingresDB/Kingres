@@ -593,6 +593,12 @@ mkdir -p "$(dirname "${bi}")"
     echo "PostgreSQL: ${pg_version} (major ${pg_major})"
     echo "platform: ${KINGRES_PLATFORM:-ubuntu2404-amd64}"
     echo "kingres extensions: ${kingres_exts[*]}"
+    # a preload library that is not an extension (no control file): the hook that gives the stored LDAP bind password to the server at login (release 0.3.1)
+    if [ -f "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" ]; then
+        echo "kingres preload libraries: kingres_ldap_password (ldap_password_hook, stored LDAP bind password)"
+    else
+        echo "kingres preload libraries: none (kingres_ldap_password was not built: a build without OpenSSL)"
+    fi
     echo "kingres extension versions: $(printf '%s, ' "${kingres_ext_versions[@]}" | sed 's/, $//')"
     if [ -s "${info}/bundled-extensions" ]; then
         echo "bundled third-party extensions: $(awk '{ printf "%s%s %s (%s)", sep, $1, $2, $3; sep = ", " }' "${info}/bundled-extensions")"
