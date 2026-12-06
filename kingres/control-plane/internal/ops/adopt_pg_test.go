@@ -601,3 +601,194 @@ func TestIntegrationAdoptionOfACustomDurability(t *testing.T) {
 		t.Errorf("the durability was not recorded")
 	}
 }
+
+// ForeignConn is the connection of the service role with event triggers off in its startup parameters (cluster.Service.ForeignConn). Its application name
+// lets the tests tell what a trigger saw.
+func (s dbService) ForeignConn(ctx context.Context, db string) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(s.in.DSN(db))
+	if err != nil {
+		return nil, err
+	}
+	cfg.RuntimeParams["event_triggers"] = "off"
+	cfg.RuntimeParams["application_name"] = "adopt-foreign"
+	return pgx.ConnectConfig(ctx, cfg)
+}
+
+// eventTriggerDatabase makes a database with a log table and a function, owned by a superuser, that logs the application name of the session that caused the event.
+func (e *adoptEnv) eventTriggerDatabase(t *testing.T, name string) *pgx.Conn {
+	t.Helper()
+	ctx := context.Background()
+	c := e.sqlMade(t, name)
+	for _, s := range []string{
+		`CREATE TABLE public.calls (app text)`,
+		`CREATE FUNCTION public.log_event() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO public.calls VALUES (current_setting('application_name')); END $$`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	return c
+}
+
+// HIGH of the review: an event trigger of the database runs as the superuser that causes the event. A login trigger would fire on the connection of the preflight
+// itself and a DDL trigger on the CREATE EXTENSION of the install. Both connections carry event_triggers = off in their startup parameters (it is settable by the
+// service role at connect on this major), so neither trigger runs; the triggers are reported (a warning to acknowledge), and a plain connection does fire them.
+func TestIntegrationAdoptionRunsNoEventTriggerOfTheDatabase(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	c := e.eventTriggerDatabase(t, "kexp")
+	for _, s := range []string{
+		`CREATE EVENT TRIGGER ddl_log ON ddl_command_start EXECUTE FUNCTION public.log_event()`,
+		`CREATE EVENT TRIGGER login_log ON login EXECUTE FUNCTION public.log_event()`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	// the control: a plain session fires the login trigger, so the triggers do work in this database
+	plain, err := pgx.ParseConfig(e.o.Service.(dbService).in.DSN("kexp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain.RuntimeParams["application_name"] = "plain-probe"
+	pc, err := pgx.ConnectConfig(ctx, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pc.Close(ctx)
+	var n int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM public.calls WHERE app = 'plain-probe'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("the login trigger did not fire for a plain session: %d %v", n, err)
+	}
+
+	pf, err := e.o.GetDatabaseAdoption(ctx, "kexp")
+	if err != nil || !pf.Adoptable || !has(codes(pf, api.AdoptionWarn), checkEventTriggerThere) {
+		t.Fatalf("preflight %+v %v", pf, err)
+	}
+	// without the acknowledgement: 422
+	_, _, err = e.o.PrepareAdoptDatabase(ctx, "adm", "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", Ledger: &api.AdoptLedger{Mode: "optIn"}})
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.ValidationFailed {
+		t.Fatalf("without the acknowledgement: %v", err)
+	}
+	tk := e.run(t, "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", Ledger: &api.AdoptLedger{Mode: "optIn"}, Acknowledge: []string{checkEventTriggerThere, checkSearchPathObjects}})
+	if tk.State != task.Done {
+		t.Fatalf("task %s: %+v", tk.State, tk.Error)
+	}
+	var ext int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_extension WHERE extname = 'kingres_ledger'`).Scan(&ext); err != nil || ext != 1 {
+		t.Fatalf("the ledger was not installed: %d %v", ext, err)
+	}
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM public.calls WHERE app = 'adopt-foreign'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("an event trigger of the database ran for a connection of the adoption: %d %v", n, err)
+	}
+}
+
+// An event trigger whose function a role that is not a superuser owns (it could replace it) is a refusal, before anything runs.
+func TestIntegrationAdoptionRefusesAnEventTriggerOfAFunctionThatAnotherRoleOwns(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	c := e.eventTriggerDatabase(t, "kexp")
+	for _, s := range []string{
+		`ALTER FUNCTION public.log_event() OWNER TO app`,
+		`CREATE EVENT TRIGGER ddl_log ON ddl_command_end EXECUTE FUNCTION public.log_event()`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	_, _, err := e.o.PrepareAdoptDatabase(ctx, "adm", "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", Acknowledge: []string{checkSearchPathObjects, checkEventTriggerThere}})
+	refusedWith(t, err, checkEventTriggerUnsafe)
+	var n int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM public.calls WHERE app = 'adopt-foreign'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the trigger ran: %d %v", n, err)
+	}
+	if got := e.count(t, `SELECT count(*) FROM kingres_cp.database_setting`); got != 0 {
+		t.Errorf("registered: %d", got)
+	}
+}
+
+// One server with the ledger and another that has the database without it is refused (M2 of the review). A ledger extension that lacks kingres.ledger_verify or a
+// chain identity cannot be made in a real instance (the extension guards its own members), so that half is tested against facts, in TestEachRefusalOfThePreflight.
+func TestIntegrationAdoptionRefusesAnUnevenLedger(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	c := e.sqlMade(t, "uneven")
+	if _, err := c.Exec(ctx, `CREATE EXTENSION kingres_ledger`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.b.Exec(ctx, `CREATE DATABASE uneven OWNER app`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := e.o.PrepareAdoptDatabase(ctx, "adm", "uneven", api.AdoptDatabaseRequest{Confirm: "uneven", Ledger: &api.AdoptLedger{Mode: "optIn"}})
+	refusedWith(t, err, checkLedgerDiffers)
+}
+
+// M1 of the review: the commit reads the state again on every server that has the database and fails when a step did not do what was asked (a database that went
+// away after a failover, an owner that was not changed, a ledger that is not there, a durability that was not applied); nothing is registered then.
+func TestIntegrationAdoptionDoesNotRegisterWhatNobodyChecked(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	e.sqlMade(t, "kexp")
+	if _, err := e.b.Exec(ctx, `CREATE DATABASE kexp OWNER app`); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := e.o.PrepareAdoptDatabase(ctx, "adm", "kexp", api.AdoptDatabaseRequest{Confirm: "kexp", General: &api.AdoptGeneral{Owner: "other"},
+		Ledger: &api.AdoptLedger{Mode: "optIn"}, Replication: &api.AdoptReplication{Durability: "async"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(in)
+	env := &task.Env{Task: task.Task{ID: 9, Input: raw}}
+	register := func(what string) {
+		t.Helper()
+		if err := e.o.stepAdoptRegister(ctx, env); err == nil {
+			t.Fatalf("%s: the registration succeeded", what)
+		}
+		if n := e.count(t, `SELECT count(*) FROM kingres_cp.database_setting`); n != 0 {
+			t.Fatalf("%s: %d rows were written", what, n)
+		}
+	}
+	register("no step ran: the owner, the ledger and the durability are not there")
+	// the steps run on this server only; the other server is behind
+	steps := []func(context.Context, *task.Env) error{e.o.stepAdoptOwner, e.o.stepAdoptLedger, e.o.stepAdoptDurability}
+	for _, st := range steps {
+		if err := st(ctx, env); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register("the other server was not brought along")
+	// the other server loses the database altogether (what a failover that moved the instance would look like to a step that skips it)
+	if _, err := e.b.Exec(ctx, `DROP DATABASE kexp`); err != nil {
+		t.Fatal(err)
+	}
+	register("the database is gone from the other server")
+	// and a step on a server that does not have the database is an error, not a silent skip
+	if err := e.peer.applyAdopt(ctx, ApplyAdoptLedger, json.RawMessage(`{"name":"kexp"}`)); err == nil {
+		t.Error("the ledger step skipped a server that has no database")
+	}
+	if err := e.peer.applyAdopt(ctx, ApplyAdoptDurability, json.RawMessage(`{"name":"kexp","durability":"async"}`)); err == nil {
+		t.Error("the durability step skipped a server that has no database")
+	}
+	if err := e.peer.applyAdopt(ctx, ApplyAdoptOwner, json.RawMessage(`{"name":"kexp","owner":"other"}`)); err == nil {
+		t.Error("the owner step skipped a server that has no database")
+	}
+}
+
+// The install checks the database again on its own connection (the preflight is about an earlier moment): a schema kingres that appeared after it is refused,
+// and nothing is created.
+func TestIntegrationInstallLedgerLooksAgain(t *testing.T) {
+	e := newAdoptEnv(t)
+	ctx := context.Background()
+	c := e.sqlMade(t, "kexp")
+	if _, err := c.Exec(ctx, `CREATE SCHEMA kingres AUTHORIZATION app`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.o.installLedger(ctx, "kexp"); err == nil {
+		t.Fatal("the ledger was installed beside a schema kingres that no extension owns")
+	}
+	var n int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_extension WHERE extname = 'kingres_ledger'`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("the extension was created: %d %v", n, err)
+	}
+}

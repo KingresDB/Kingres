@@ -1173,7 +1173,7 @@ export interface paths {
          * List the databases that the control plane does not manage
          * @description Added in 0.91.0 (issue 59; a placeholder revision number that the integrator replaces at the merge). The databases that exist on the answering server (the primary of the map group), accept
          *     connections, are no template and no private database of a task, and have no row in the registry of the control plane (they were made by SQL `CREATE DATABASE`, which is how a migrated
-         *     or restored database arrives). Each carries whether it can be adopted and the number of refusals; `GET /databases/{databaseName}/adoption` has the checks. It is a top-level path
+         *     or restored database arrives). Each carries whether it can be adopted and the number of refusals; at most 25 databases are checked in one answer (the answer is kept for 30 seconds), the others are listed unchecked (`adoptable` false, no refusal counted) and are checked one by one with `getDatabaseAdoption`; `GET /databases/{databaseName}/adoption` has the checks. It is a top-level path
          *     because `/databases/unmanaged` would be shadowed by a database of that name. Not audited (a read).
          */
         get: operations["listUnmanagedDatabases"];
@@ -1233,7 +1233,7 @@ export interface paths {
          *     chain and needs `ledger.mode: optIn`), change the owner or set the durability. It never enables sharding and never installs the analytics extensions. `confirm` must be the name of the database
          *     (422 `validation_failed` otherwise); every warning of the preflight must be listed in `acknowledge` (422, field `/acknowledge`, code `not_acknowledged`). 409 `adoption_refused` with
          *     `checks` when a check refuses (the database is unchanged); 409 `operation_in_progress` while a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of the same database is
-         *     unfinished (the adoption gives way; a failover is never refused for an adoption). There is no way back in 0.4.0: the row is removed only by dropping the database through the control plane.
+         *     unfinished (the adoption gives way), and a failover or the restore of the preferred primaries is refused with 409 `operation_in_progress` while an adoption is pending or running (the adoption waits for a server for three minutes at most, so that exclusion is short). There is no way back in 0.4.0: the row is removed only by dropping the database through the control plane.
          *     Audited as `adoptDatabase`, also when refused.
          */
         post: operations["adoptDatabase"];
@@ -7395,7 +7395,7 @@ export interface components {
         };
         /** @description Added in 0.91.0 (issue 59; placeholder revision). One check of the preflight of an adoption. */
         AdoptionCheck: {
-            /** @description The check: `name_unsupported`, `private_database`, `already_managed`, `connections_not_allowed`, `server_unreachable`, `not_here_or_elsewhere`, `owner_missing`, `owner_superuser`, `locale`, `missing_on`, `shard_extension_present`, `schema_kingres_foreign`, `extension_refused`, `extension_unlisted`, `ledger_present`, `ledger_stale`, `ledger_chain_shared`, `ledger_verify_failed`, `ledger_requires_optin`, `ledger_adds_event_triggers`, `ledger_blocks_clone`, `durability_custom`, `cluster_busy`, `search_path_objects`, `connections`, `size`. */
+            /** @description The check: `name_unsupported`, `private_database`, `already_managed`, `connections_not_allowed`, `server_unreachable`, `not_here_or_elsewhere`, `owner_missing`, `owner_superuser`, `locale`, `missing_on`, `shard_extension_present`, `schema_kingres_foreign`, `extension_refused`, `extension_unlisted`, `ledger_present`, `ledger_stale`, `ledger_chain_shared`, `ledger_verify_failed`, `ledger_requires_optin`, `ledger_incomplete`, `ledger_differs`, `event_trigger_unsafe`, `event_trigger_present`, `ledger_adds_event_triggers`, `ledger_blocks_clone`, `durability_custom`, `cluster_busy`, `search_path_objects`, `connections`, `size`. */
             code: string;
             /** @enum {string} */
             severity: "refuse" | "warn" | "info";

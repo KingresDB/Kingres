@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -168,7 +170,56 @@ func anyExists(f adoptFacts) bool {
 
 // ListUnmanagedDatabases lists the databases of this server that have no row, with whether each can be adopted (the full preflight is run for each).
 func (o *Ops) ListUnmanagedDatabases(ctx context.Context) (api.UnmanagedDatabaseList, error) {
+	if v, ok := o.adoptList.get(); ok {
+		return v, nil
+	}
+	v, err := o.listUnmanagedDatabases(ctx)
+	if err == nil {
+		o.adoptList.set(v)
+	}
+	return v, err
+}
+
+// adoptListCache keeps the answer of ListUnmanagedDatabases for adoptListTTL; an adoption that ends drops it.
+type adoptListCache struct {
+	mu  sync.Mutex
+	at  time.Time
+	val api.UnmanagedDatabaseList
+}
+
+const (
+	adoptListTTL = 30 * time.Second
+	// adoptListChecked is how many databases of the list are checked on every server in one answer; the rest are listed unchecked (adoptable false, no
+	// refusal counted) and are checked one by one with getDatabaseAdoption. adoptListBudget bounds the time of the checks.
+	adoptListChecked = 25
+	adoptListBudget  = 25 * time.Second
+)
+
+func (c *adoptListCache) get() (api.UnmanagedDatabaseList, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() || time.Since(c.at) > adoptListTTL {
+		return api.UnmanagedDatabaseList{}, false
+	}
+	return c.val, true
+}
+
+func (c *adoptListCache) set(v api.UnmanagedDatabaseList) {
+	c.mu.Lock()
+	c.at, c.val = time.Now(), v
+	c.mu.Unlock()
+}
+
+func (c *adoptListCache) drop() {
+	c.mu.Lock()
+	c.at = time.Time{}
+	c.mu.Unlock()
+}
+
+func (o *Ops) listUnmanagedDatabases(ctx context.Context) (api.UnmanagedDatabaseList, error) {
 	out := api.UnmanagedDatabaseList{Items: []api.UnmanagedDatabase{}}
+	budget, stop := context.WithTimeout(ctx, adoptListBudget)
+	defer stop()
 	var names []string
 	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT datname::pg_catalog.text FROM pg_catalog.pg_database d
@@ -191,9 +242,17 @@ func (o *Ops) ListUnmanagedDatabases(ctx context.Context) (api.UnmanagedDatabase
 	if err != nil {
 		return out, wrap(err)
 	}
-	for _, n := range names {
+	for i, n := range names {
 		u := api.UnmanagedDatabase{Name: n}
-		f, err := o.gatherAdoption(ctx, n)
+		if i >= adoptListChecked || budget.Err() != nil {
+			// not checked in this answer: listed with what pg_database says, not adoptable until it is checked
+			if in, err := o.InspectDatabaseLocalShallow(ctx, n); err == nil && in.Exists && !in.Private {
+				u.Owner, u.Encoding, u.SizeBytes = in.Owner, in.Encoding, in.SizeBytes
+				out.Items = append(out.Items, u)
+			}
+			continue
+		}
+		f, err := o.gatherAdoption(budget, n)
 		if err != nil {
 			// a database that cannot be read is listed, not adoptable
 			u.RefusalCount = 1
@@ -345,15 +404,15 @@ func (o *Ops) adoptDefinition() task.Definition {
 		steps := []task.Step{{Name: "Check the database again", Run: o.stepAdoptCheck}}
 		if p.Owner != "" {
 			steps = append(steps, task.Step{Name: "Change the owner", Run: o.stepAdoptOwner})
-			steps = append(steps, o.perServer(p.Servers, "Change the owner on server %s", o.stepAdoptOwnerOn)...)
+			steps = append(steps, o.adoptPerServer(p.Servers, "Change the owner on server %s", o.stepAdoptOwnerOn)...)
 		}
 		if p.InstallLedger {
 			steps = append(steps, task.Step{Name: "Install the ledger", Run: o.stepAdoptLedger})
-			steps = append(steps, o.perServer(p.Servers, "Install the ledger on server %s", o.stepAdoptLedgerOn)...)
+			steps = append(steps, o.adoptPerServer(p.Servers, "Install the ledger on server %s", o.stepAdoptLedgerOn)...)
 		}
 		if p.Durability != "" {
 			steps = append(steps, task.Step{Name: "Set the durability", Run: o.stepAdoptDurability})
-			steps = append(steps, o.perServer(p.Servers, "Set the durability on server %s", o.stepAdoptDurabilityOn)...)
+			steps = append(steps, o.adoptPerServer(p.Servers, "Set the durability on server %s", o.stepAdoptDurabilityOn)...)
 		}
 		return append(steps, task.Step{Name: "Register the database", Run: o.stepAdoptRegister}), nil
 	}}
@@ -389,6 +448,11 @@ func (o *Ops) stepAdoptOwner(ctx context.Context, env *task.Env) error {
 	}
 	// as the signed-in role: PostgreSQL decides (the same as updateDatabase)
 	return wrap(o.asRole(ctx, "postgres", p.Actor, func(tx pgx.Tx) error {
+		if ok, err := dbExists(ctx, tx, p.Name); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("the database %s is not on this server", p.Name)
+		}
 		return run(ctx, tx, stmt().Text("ALTER DATABASE").ID(sqlx.MustIdent(p.Name)).Text("OWNER TO").ID(sqlx.MustIdent(p.Owner)))
 	}))
 }
@@ -436,8 +500,10 @@ func (o *Ops) stepAdoptDurabilityOn(ctx context.Context, env *task.Env, server s
 // setDurabilityOf sets the durability of an existing database on this server (ALTER DATABASE ... SET synchronous_commit).
 func (o *Ops) setDurabilityOf(ctx context.Context, name, level string) error {
 	return wrap(o.asService(ctx, "postgres", func(tx pgx.Tx) error {
-		if ok, err := dbExists(ctx, tx, name); err != nil || !ok {
-			return err // gone, or never here: nothing to set
+		if ok, err := dbExists(ctx, tx, name); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("the database %s is not on this server", name)
 		}
 		return o.setDurability(ctx, tx, name, level)
 	}))
@@ -450,15 +516,24 @@ func (o *Ops) installLedger(ctx context.Context, db string) error {
 	if protectedDB[db] || !dbNameRE.MatchString(db) {
 		return errors.New("this database name cannot be adopted")
 	}
-	c, err := o.Service.ServiceConn(ctx, db)
+	fc, ok := o.Service.(ForeignConnector)
+	if !ok {
+		return problem.New(problem.UnsupportedOp, "This server cannot open a connection with event triggers switched off; it cannot install the ledger in a database that was not made by the control plane.")
+	}
+	// event triggers off in the startup parameters: the CREATE EXTENSION below would fire a DDL trigger of the database as the superuser
+	c, err := fc.ForeignConn(ctx, db)
 	if err != nil {
 		var pe interface{ SQLState() string }
 		if errors.As(err, &pe) && pe.SQLState() == "3D000" {
-			return nil // the database is not on this server
+			return fmt.Errorf("the database %s is not on this server", db) // an adoption that expects it here has failed
 		}
 		return connectProblem(err)
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	// the checks of the preflight again, on this connection, right before the install: what was true when the request was made may not be true now
+	if err := adoptTrustAgain(ctx, c); err != nil {
+		return err
+	}
 	if err := extguard.PreInstallExtension(ctx, c, extguard.Ledger); err != nil {
 		return err
 	}
@@ -475,14 +550,11 @@ func (o *Ops) stepAdoptRegister(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	owner := adoptFirst(p.Owner, p.OwnerBefore)
-	// the identity of the chain at adoption, for a ledger that was there or was installed (read after the install)
-	chain := ""
-	if p.LedgerMode == "optIn" {
-		in, err := o.InspectDatabaseLocal(ctx, DatabaseInspectRequest{Database: p.Name})
-		if err != nil {
-			return err
-		}
-		chain = in.LedgerChainID
+	// Before the commit: what the earlier steps did is read again, on every server that has the database, and the task fails when it is not as it was asked
+	// (a failover or a restore may have changed the primary under a step; nothing is registered on a state that nobody checked).
+	chain, err := o.verifyAdopted(ctx, env, p)
+	if err != nil {
+		return err
 	}
 	pre, err := json.Marshal(p.Preflight.Checks)
 	if err != nil {
@@ -492,6 +564,7 @@ func (o *Ops) stepAdoptRegister(ctx context.Context, env *task.Env) error {
 	if ack == nil {
 		ack = []string{}
 	}
+	defer o.adoptList.drop() // after the commit: the list is read again
 	return wrap(o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO kingres_cp.database_setting
 			(database_name, sharding_enabled, bucket_count, durability, ledger_mode, ledger_digest_interval, created_by)
@@ -536,8 +609,10 @@ func (o *Ops) applyAdopt(ctx context.Context, kind string, raw json.RawMessage) 
 		}
 		// the service role: the signed-in role passed PostgreSQL's checks on the leader
 		return wrap(o.asService(ctx, "postgres", func(tx pgx.Tx) error {
-			if ok, err := dbExists(ctx, tx, p.Name); err != nil || !ok {
+			if ok, err := dbExists(ctx, tx, p.Name); err != nil {
 				return err
+			} else if !ok {
+				return fmt.Errorf("the database %s is not on this server", p.Name)
 			}
 			return run(ctx, tx, stmt().Text("ALTER DATABASE").ID(sqlx.MustIdent(p.Name)).Text("OWNER TO").ID(sqlx.MustIdent(p.Owner)))
 		}))

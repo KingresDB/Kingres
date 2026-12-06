@@ -13,6 +13,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
 // The read of one server for the adoption of a database (issue 59, ADR 0070; the internal call POST /database/inspect, design section 10). It changes nothing.
@@ -28,6 +29,8 @@ type DatabaseInspectRequest struct {
 	Roles []string `json:"roles,omitempty"`
 	// WithOwner adds the owner of the database to the roles that are read (the owner must exist on every server).
 	WithOwner bool `json:"withOwner,omitempty"`
+	// Shallow reads the row of pg_database only and opens no connection to the database (a local use, not part of the internal call).
+	Shallow bool `json:"-"`
 }
 
 // RoleFacts is what is read of a role.
@@ -72,16 +75,27 @@ type DatabaseInspection struct {
 	UserObjects int `json:"userObjects"`
 	// SearchPathObjects are functions, operators and types of the schema public that no extension owns (at most 20).
 	SearchPathObjects []string `json:"searchPathObjects,omitempty"`
-	LedgerPresent     bool     `json:"ledgerPresent"`
-	LedgerVersion     string   `json:"ledgerVersion,omitempty"`
+	// EventTriggers are the event triggers (login ones included) that no extension owns (at most 20).
+	EventTriggers []InspectedEventTrigger `json:"eventTriggers,omitempty"`
+	LedgerPresent bool                    `json:"ledgerPresent"`
+	LedgerVersion string                  `json:"ledgerVersion,omitempty"`
 	// LedgerLibrary is the newest version of the extension that this server has installed.
 	LedgerLibrary string `json:"ledgerLibrary,omitempty"`
 	// LedgerChainID is the identity of the chain, in hex.
 	LedgerChainID string `json:"ledgerChainId,omitempty"`
-	// LedgerVerifyProblems is the number of rows of kingres.ledger_verify() (0: consistent; -1: not read because the ledger is stale).
+	// LedgerVerifyProblems is the number of rows of kingres.ledger_verify() (0: consistent; -1: not read because the ledger is stale; -2: the extension is there and
+	// has no kingres.ledger_verify, which is not "consistent").
 	LedgerVerifyProblems int `json:"ledgerVerifyProblems"`
 	// ChainSharedWith are the other databases of this instance whose chain has the same identity.
 	ChainSharedWith []string `json:"chainSharedWith,omitempty"`
+}
+
+// InspectedEventTrigger is an event trigger of the database that no extension owns. FunctionOwnerSuper says whether the function that it runs is owned by a
+// superuser (a function that another role owns can be replaced by that role, and it runs as the superuser that causes the event).
+type InspectedEventTrigger struct {
+	Name               string `json:"name"`
+	Event              string `json:"event"`
+	FunctionOwnerSuper bool   `json:"functionOwnerSuper"`
 }
 
 // DatabaseInspector reads another server for an adoption (the internal call POST /database/inspect of the leader). A server that cannot be reached gives an error
@@ -127,6 +141,42 @@ UNION ALL
   WHERE n.nspname = 'public' AND t.typtype IN ('b', 'd', 'e', 'r', 'm') AND t.typcategory <> 'A'
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::pg_catalog.regclass AND d.objid = t.oid AND d.deptype = 'e')
   ORDER BY 1 LIMIT 20)`
+
+// eventTriggersSQL lists the event triggers that no extension owns, with whether the function that each runs is owned by a superuser.
+const eventTriggersSQL = `
+SELECT e.evtname::pg_catalog.text, e.evtevent::pg_catalog.text, coalesce(r.rolsuper, false)
+  FROM pg_catalog.pg_event_trigger e
+  LEFT JOIN pg_catalog.pg_proc p ON p.oid = e.evtfoid
+  LEFT JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+ WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_event_trigger'::pg_catalog.regclass AND d.objid = e.oid AND d.deptype = 'e')
+ ORDER BY 1 LIMIT 20`
+
+// ForeignConnector opens a service connection to a database that the service role does not trust, with event triggers switched off in the startup
+// parameters (cluster.Service.ForeignConn). Every connection that an adoption opens to the database that is looked at, and to every other database for the
+// comparison of the chains, is one of these: an event trigger of such a database runs its function as the superuser that causes the event.
+type ForeignConnector interface {
+	ForeignConn(ctx context.Context, db string) (*pgx.Conn, error)
+}
+
+// asForeignRO is asServiceRO on a connection of the service role with event triggers off. A service that cannot open one is a refusal: the connection is
+// never opened the ordinary way for a database that is not yet trusted.
+func (o *Ops) asForeignRO(ctx context.Context, db string, f func(tx pgx.Tx) error) error {
+	fc, ok := o.Service.(ForeignConnector)
+	if !ok {
+		return problem.New(problem.UnsupportedOp, "This server cannot open a connection with event triggers switched off; it cannot look at a database that is not managed.")
+	}
+	c, err := fc.ForeignConn(ctx, db)
+	if err != nil {
+		return connectProblem(err)
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	tx, err := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return connectProblem(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	return f(tx)
+}
 
 // providerName maps pg_database.datlocprovider to its name.
 func providerName(c string) string {
@@ -204,7 +254,7 @@ func (o *Ops) InspectDatabaseLocal(ctx context.Context, req DatabaseInspectReque
 	out.Provider = providerName(prov)
 	out.Private = importdb.IsPrivate(req.Database, comment, byService)
 	// No connection to a database that accepts none, to a template, or to the private database of a task (design section 4, the order of the checks).
-	if !out.AllowConn || out.Template || out.Private || unsupported {
+	if !out.AllowConn || out.Template || out.Private || unsupported || req.Shallow {
 		return out, nil
 	}
 	if err := o.inspectInside(ctx, req.Database, &out); err != nil {
@@ -216,7 +266,7 @@ func (o *Ops) InspectDatabaseLocal(ctx context.Context, req DatabaseInspectReque
 // inspectInside reads the database itself. It is a read of the catalog first; the schema kingres is read, and a function of it called, only when the shard
 // extension is absent and the trust check of every extension of KingresDB has passed.
 func (o *Ops) inspectInside(ctx context.Context, db string, out *DatabaseInspection) error {
-	return o.asServiceRO(ctx, db, func(tx pgx.Tx) error {
+	return o.asForeignRO(ctx, db, func(tx pgx.Tx) error {
 		out.Connected = true
 		rows, err := tx.Query(ctx, `SELECT extname::pg_catalog.text, extversion::pg_catalog.text FROM pg_catalog.pg_extension ORDER BY 1`)
 		if err != nil {
@@ -285,6 +335,22 @@ func (o *Ops) inspectInside(ctx context.Context, db string, out *DatabaseInspect
 		if err := spRows.Err(); err != nil {
 			return err
 		}
+		etRows, err := tx.Query(ctx, eventTriggersSQL)
+		if err != nil {
+			return err
+		}
+		for etRows.Next() {
+			var e InspectedEventTrigger
+			if err := etRows.Scan(&e.Name, &e.Event, &e.FunctionOwnerSuper); err != nil {
+				etRows.Close()
+				return err
+			}
+			out.EventTriggers = append(out.EventTriggers, e)
+		}
+		etRows.Close()
+		if err := etRows.Err(); err != nil {
+			return err
+		}
 		out.LedgerVersion, out.LedgerPresent = have[extguard.Ledger]
 		if !out.LedgerPresent || out.ShardPresent || out.SchemaForeign {
 			return nil
@@ -316,10 +382,12 @@ func (o *Ops) inspectLedger(ctx context.Context, tx pgx.Tx, db string, out *Data
 	if err := tx.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure('kingres.ledger_verify(bigint,bigint)') IS NOT NULL`).Scan(&inst); err != nil {
 		return err
 	}
-	if inst {
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM kingres.ledger_verify()`).Scan(&out.LedgerVerifyProblems); err != nil {
-			return err
-		}
+	if !inst {
+		out.LedgerVerifyProblems = -2 // the extension is there and cannot verify itself: that is not a clean ledger
+		return nil
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM kingres.ledger_verify()`).Scan(&out.LedgerVerifyProblems); err != nil {
+		return err
 	}
 	if out.LedgerChainID == "" {
 		return nil
@@ -360,7 +428,7 @@ func (o *Ops) chainsEqualTo(ctx context.Context, db, id string) ([]string, error
 			continue
 		}
 		var got string
-		err := o.asServiceRO(ctx, n, func(tx pgx.Tx) error {
+		err := o.asForeignRO(ctx, n, func(tx pgx.Tx) error {
 			info, err := extguard.Verify(ctx, tx, extguard.Ledger)
 			if err != nil || !info.Present {
 				return nil // untrusted or absent: it has no readable chain

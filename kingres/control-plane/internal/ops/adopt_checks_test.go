@@ -115,6 +115,36 @@ func TestEachRefusalOfThePreflight(t *testing.T) {
 			i.LedgerPresent, i.LedgerVersion, i.LedgerLibrary, i.LedgerVerifyProblems = true, "0.3", "0.3", 2
 			f.Insp["a"] = i
 		}, checkLedgerVerifyFailed},
+		{"an event trigger whose function a role that is no superuser owns", func(f *adoptFacts) {
+			i := f.Insp["a"]
+			i.EventTriggers = []InspectedEventTrigger{{Name: "audit", Event: "login", FunctionOwnerSuper: false}}
+			f.Insp["a"] = i
+		}, checkEventTriggerUnsafe},
+		{"an extension that is there with no chain identity", func(f *adoptFacts) {
+			i := f.Insp["a"]
+			i.LedgerPresent, i.LedgerVersion, i.LedgerLibrary, i.LedgerChainID = true, "0.3", "0.3", ""
+			f.Insp["a"] = i
+		}, checkLedgerIncomplete},
+		{"an extension that has no kingres.ledger_verify", func(f *adoptFacts) {
+			i := f.Insp["a"]
+			i.LedgerPresent, i.LedgerVersion, i.LedgerLibrary, i.LedgerChainID, i.LedgerVerifyProblems = true, "0.3", "0.3", strings.Repeat("ab", 32), -2
+			f.Insp["a"] = i
+		}, checkLedgerIncomplete},
+		{"the ledger on one server and not on the other that has the database", func(f *adoptFacts) {
+			i := f.Insp["a"]
+			i.LedgerPresent, i.LedgerVersion, i.LedgerLibrary, i.LedgerChainID = true, "0.3", "0.3", strings.Repeat("ab", 32)
+			f.Insp["a"] = i
+			f.Insp["b"] = healthy().Insp["a"]
+		}, checkLedgerDiffers},
+		{"two versions of the ledger", func(f *adoptFacts) {
+			i := f.Insp["a"]
+			i.LedgerPresent, i.LedgerVersion, i.LedgerLibrary, i.LedgerChainID = true, "0.3", "0.3", strings.Repeat("ab", 32)
+			f.Insp["a"] = i
+			j := i
+			j.LedgerVersion = "0.2"
+			j.LedgerLibrary = "0.2"
+			f.Insp["b"] = j
+		}, checkLedgerDiffers},
 		{"a failover that is unfinished", func(f *adoptFacts) { f.Busy = "server.failover" }, checkClusterBusy},
 		{"a mixed cluster", func(f *adoptFacts) { f.MixedTarget = "0.4.0" }, checkClusterBusy},
 	}
@@ -137,6 +167,11 @@ func TestEachWarningOfThePreflightNeedsItsAcknowledgement(t *testing.T) {
 		want string
 	}{
 		{"an owner that is a superuser", func(f *adoptFacts) { f.Insp["a"].Roles["app"] = RoleFacts{Exists: true, Super: true} }, checkOwnerSuperuser},
+		{"an event trigger of a superuser's function", func(f *adoptFacts) {
+			i := f.Insp["a"]
+			i.EventTriggers = []InspectedEventTrigger{{Name: "audit", Event: "ddl_command_start", FunctionOwnerSuper: true}}
+			f.Insp["a"] = i
+		}, checkEventTriggerThere},
 		{"an extension that the registry does not list", func(f *adoptFacts) {
 			i := f.Insp["a"]
 			i.Extensions = append(i.Extensions, InspectedExtension{Name: "made_up_ext", Version: "1"})
@@ -260,5 +295,37 @@ func TestTheApplyKindsOfAnAdoptionRefuseWhatIsNotTheirs(t *testing.T) {
 		if err := o.applyAdopt(context.Background(), c.kind, json.RawMessage(c.params)); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+// An owner that is a superuser on the other server only is found too (the owner is the same role by name, but a role can differ between servers).
+func TestTheOwnerThatIsASuperuserOnAnotherServerWarns(t *testing.T) {
+	f := healthy()
+	f.Insp["b"].Roles["app"] = RoleFacts{Exists: true, Super: true}
+	p := evaluateAdoption(f, nil)
+	var servers []string
+	for _, c := range p.Checks {
+		if c.Code == checkOwnerSuperuser {
+			servers = c.Servers
+		}
+	}
+	if len(servers) != 1 || servers[0] != "b" {
+		t.Fatalf("%+v", p.Checks)
+	}
+}
+
+// The list of the databases that are not managed is kept for a short time and dropped when an adoption commits.
+func TestTheListOfUnmanagedDatabasesIsKeptAndDropped(t *testing.T) {
+	var c adoptListCache
+	if _, ok := c.get(); ok {
+		t.Fatal("an empty cache answered")
+	}
+	c.set(api.UnmanagedDatabaseList{Items: []api.UnmanagedDatabase{{Name: "kexp"}}})
+	if v, ok := c.get(); !ok || len(v.Items) != 1 {
+		t.Fatalf("%v %v", v, ok)
+	}
+	c.drop()
+	if _, ok := c.get(); ok {
+		t.Fatal("a dropped cache answered")
 	}
 }

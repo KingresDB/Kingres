@@ -36,6 +36,10 @@ const (
 	checkLedgerChainShared  = "ledger_chain_shared"
 	checkLedgerVerifyFailed = "ledger_verify_failed"
 	checkLedgerNeedsOptIn   = "ledger_requires_optin"
+	checkLedgerIncomplete   = "ledger_incomplete"
+	checkLedgerDiffers      = "ledger_differs"
+	checkEventTriggerUnsafe = "event_trigger_unsafe"
+	checkEventTriggerThere  = "event_trigger_present"
 	checkLedgerTriggers     = "ledger_adds_event_triggers"
 	checkLedgerBlocksClone  = "ledger_blocks_clone"
 	checkDurabilityCustom   = "durability_custom"
@@ -145,8 +149,16 @@ func evaluateAdoption(f adoptFacts, req *api.AdoptDatabaseRequest) api.DatabaseA
 	if owner != "" && len(missingOwner) > 0 {
 		addObj(checkOwnerMissing, api.AdoptionRefuse, owner, "The owner role "+owner+" does not exist on every server; roles are replicated by name, so the owner must exist everywhere.", missingOwner...)
 	}
-	if owner != "" && f.Insp[f.Self].Roles[owner].Super {
-		addObj(checkOwnerSuperuser, api.AdoptionWarn, owner, "The owner "+owner+" is a superuser: the operations of the control plane would run the owner's code as a superuser. Name another owner in general.owner, or acknowledge.")
+	if owner != "" {
+		var supers []string
+		for _, s := range f.Order {
+			if in, ok := f.Insp[s]; ok && in.Roles[owner].Super {
+				supers = append(supers, s)
+			}
+		}
+		if len(supers) > 0 {
+			addObj(checkOwnerSuperuser, api.AdoptionWarn, owner, "The owner "+owner+" is a superuser: the operations of the control plane would run the owner's code as a superuser. Name another owner in general.owner, or acknowledge.", supers...)
+		}
 	}
 	add(checkLocale, api.AdoptionInfo, fmt.Sprintf("Encoding %s, locale %s / %s, provider %s. Adoption creates no database, so no locale has to exist elsewhere.", self.Encoding, self.LcCollate, self.LcCtype, self.Provider))
 	if len(missingOn) > 0 {
@@ -194,6 +206,57 @@ func evaluateAdoption(f adoptFacts, req *api.AdoptDatabaseRequest) api.DatabaseA
 		}
 		if bad := f.serversWhere(func(i DatabaseInspection) bool { return i.LedgerVerifyProblems > 0 }); len(bad) > 0 {
 			addObj(checkLedgerVerifyFailed, api.AdoptionRefuse, extguard.Ledger, "kingres.ledger_verify() reports problems: a ledger that is already inconsistent is not taken in silently.", bad...)
+		}
+	}
+	if st := f.serversWhere(func(i DatabaseInspection) bool {
+		return i.LedgerPresent && i.Connected && !i.ShardPresent && !i.SchemaForeign && (i.LedgerVerifyProblems == -2 || (i.LedgerChainID == "" && i.LedgerVerifyProblems != -1))
+	}); len(st) > 0 {
+		addObj(checkLedgerIncomplete, api.AdoptionRefuse, extguard.Ledger, "The ledger extension is installed but it has no chain identity or no kingres.ledger_verify(): it cannot be checked, and a ledger that cannot be checked is not taken in.", st...)
+	}
+	// the same ledger on every server that has the database: present or absent, and one version
+	{
+		states := map[string][]string{}
+		for _, s := range f.Order {
+			if in, ok := f.Insp[s]; ok && in.Exists && in.Connected {
+				k := "absent"
+				if in.LedgerPresent {
+					k = "version " + in.LedgerVersion
+				}
+				states[k] = append(states[k], s)
+			}
+		}
+		if len(states) > 1 {
+			var all []string
+			var parts []string
+			for k, v := range states {
+				all = append(all, v...)
+				parts = append(parts, k+" on "+strings.Join(v, ", "))
+			}
+			sort.Strings(parts)
+			addObj(checkLedgerDiffers, api.AdoptionRefuse, extguard.Ledger, "The servers that have the database do not have the same ledger ("+strings.Join(parts, "; ")+"). Bring them to one state first.", all...)
+		}
+	}
+	// event triggers that no extension owns run as the superuser that causes the event
+	{
+		var unsafe, there []string
+		var first InspectedEventTrigger
+		for _, s := range f.Order {
+			for _, e := range f.Insp[s].EventTriggers {
+				if first.Name == "" {
+					first = e
+				}
+				if !e.FunctionOwnerSuper {
+					unsafe = append(unsafe, s)
+				} else {
+					there = append(there, s)
+				}
+			}
+		}
+		if len(unsafe) > 0 {
+			add(checkEventTriggerUnsafe, api.AdoptionRefuse, "An event trigger ("+first.Name+" on "+first.Event+") runs a function that a role that is not a superuser owns and can replace; it would run as a superuser. Drop the trigger or give the function to a superuser first.", unsafe...)
+		}
+		if len(there) > 0 {
+			add(checkEventTriggerThere, api.AdoptionWarn, "The database has event triggers that no extension owns ("+first.Name+" on "+first.Event+"); their functions are owned by a superuser. The control plane looks at the database and installs the ledger with event triggers switched off, but every later operation that runs DDL there runs them as a superuser: acknowledge that you trust them.", there...)
 		}
 	}
 	wantLedger := req != nil && req.Ledger != nil && req.Ledger.Mode == "optIn"

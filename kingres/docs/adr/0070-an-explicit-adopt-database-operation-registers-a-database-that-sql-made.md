@@ -33,4 +33,6 @@ The control plane keeps the settings of a database (sharding, the ledger mode, d
 - **Enable the ledger directly on an unmanaged database**: the control plane would not know the extension is there; the row is the precondition.
 - **`adopt: true` on `POST /databases`**: create and adopt differ in every step.
 
+Note, 2026-12-06 (review of the branch, **the owner is asked to confirm**): point 4 is amended. A failover and the restore of the preferred primaries are now refused while a `database.adopt` is pending or running (exclusion code `KX-I59-C`, expected `KX024`, one more placeholder), because a failover that starts between the steps leaves a step on the wrong instance; the adoption's waits for a server are bounded to three minutes so that the exclusion cannot hold a failover back for long, and the commit step reads the database again on every server before it registers. The rest of point 4 stands (the adoption creates no database, is not in the set that a failover excludes for the databases it walks, gives way to the other tasks). Also from the review: every connection of the control plane to a database that is not yet trusted carries `event_triggers = off` in its startup parameters.
+
 Note, 2026-12-06: the owner answered Q59-1 (a database that already has the ledger is accepted, with the three checks) and Q59-2 (no way back in 0.4.0).

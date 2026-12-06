@@ -1545,7 +1545,7 @@ func (e *ExcludedError) Problem() *problem.Problem {
 		// KX-I59-B (the adoption gives way) and KX-I59-A (another task of the same database): migration 0990, placeholder codes
 		return problem.New(problem.OperationInProgress, "The adoption waits: a task of kind "+e.Other+" is unfinished (a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of this database); start it again when that has ended.")
 	case e.Other == KindDatabaseAdopt:
-		return problem.New(problem.OperationInProgress, "The database is being adopted into the control plane; wait until the adoption has ended.")
+		return problem.New(problem.OperationInProgress, "A database is being adopted into the control plane; the operation starts again when the adoption has ended (it waits at most a few minutes for a server).")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")
 	case e.Other == "database.import":
