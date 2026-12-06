@@ -35,9 +35,19 @@ func TestAlertsOfAServerWhoseHomeInstanceIsAStandby(t *testing.T) {
 			if s.server != old.Host || s.state == "" || s.state == "rebuilding" {
 				continue
 			}
-			conn := old.ServicePG("kingres_system")
+			// Not old.ServicePG: that one fails the test at once when the instance is down for a moment (it is restarted as a standby), and this wait is made for that moment.
+			pw, err := os.ReadFile(filepath.Join(old.DataDir, "service-credentials"))
+			if err != nil {
+				return false
+			}
+			cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			conn, err := old.PG(cctx, "kingresd", strings.TrimSpace(string(pw)), "kingres_system")
+			if err != nil {
+				return false
+			}
 			var rec bool
-			err := conn.QueryRow(context.Background(), "SELECT pg_is_in_recovery()").Scan(&rec)
+			err = conn.QueryRow(cctx, "SELECT pg_is_in_recovery()").Scan(&rec)
 			_ = conn.Close(context.Background())
 			return err == nil && rec
 		}
