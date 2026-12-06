@@ -49,12 +49,33 @@ instance_runs() {
                 ;;
         esac
     fi
-    # shellcheck disable=SC2046 # two numbers
-    set -- $(sed -n 7p "${pidfile}" 2>/dev/null)
-    if [ "$#" -eq 2 ] && [ "$2" != 0 ] && awk -v id="$2" 'NR > 1 && ($2 + 0) == (id + 0) && ($7 + 0) > 0 { found = 1 } END { exit !found }' /proc/sysvipc/shm 2>/dev/null; then
-        return 0
-    fi
-    return 1
+    # The seventh line names the segment: "key id".  It is read without any globbing (awk, then read), so a line such as "*" is only text.  Fail closed: a line that is
+    # cut off, that is not two numbers, or a table that cannot be read, keeps the files (the same as kingresd, which then does not remove anything either).
+    shm_table="${KINGRES_SHM_TABLE:-/proc/sysvipc/shm}"
+    line7="$(awk 'NR == 7 { seen = 1; print; exit } END { if (!seen) print "CUT" }' "${pidfile}" 2>/dev/null)" || return 0
+    [ "${line7}" != "CUT" ] || return 0
+    shm_key=""
+    shm_id=""
+    shm_rest=""
+    read -r shm_key shm_id shm_rest <<EOT || true
+${line7}
+EOT
+    if [ -z "${shm_key}" ] && [ -z "${shm_id}" ]; then return 1; fi # the postmaster has not made its segment yet
+    case "${shm_key}${shm_id}" in *[!0-9]*) return 0 ;; esac
+    [ -n "${shm_key}" ] && [ -n "${shm_id}" ] && [ -z "${shm_rest}" ] || return 0
+    if [ "${shm_key}" -eq 0 ] 2>/dev/null && [ "${shm_id}" -eq 0 ] 2>/dev/null; then return 1; fi # "0 0": no segment named
+    [ -r "${shm_table}" ] || return 0 # a segment is named and cannot be looked up
+    rc=0
+    # The key is a 32 bit value that the table prints signed; the id is compared as a number, and 0 is a valid id.
+    awk -v key="${shm_key}" -v id="${shm_id}" 'NR > 1 {
+        k = $1 + 0; if (k < 0) k += 4294967296
+        if (($2 + 0) == (id + 0) && k == (key % 4294967296) && ($7 + 0) > 0) found = 1
+    } END { exit (found ? 0 : 1) }' "${shm_table}" 2>/dev/null || rc=$?
+    case "${rc}" in
+        0) return 0 ;; # processes are attached
+        1) return 1 ;; # the segment is not there, or nobody is attached
+        *) return 0 ;; # awk failed: not known
+    esac
 }
 sock_dir="${KINGRES_SOCKET_DIR:-${data_dir}/run}"
 if [ -d "${sock_dir}" ]; then

@@ -118,6 +118,8 @@ type Manager struct {
 	procs procView
 	// shm replaces the lookup of shared memory segments in a test (nil: read /proc/sysvipc/shm).
 	shm shmView
+	// sockProbe replaces the connection to a postmaster socket in the liveness test of a lock, in a test (nil: connect to the Unix socket).
+	sockProbe func(path string) bool
 }
 
 // New validates the options and returns a Manager.

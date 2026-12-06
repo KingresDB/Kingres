@@ -7,6 +7,7 @@ package instance
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,5 +168,43 @@ func TestAGenuinePostmasterKeepsItsLocksWhateverTheClockSaid(t *testing.T) {
 				t.Fatalf("lock written %v from now: %s was removed", shift, p)
 			}
 		}
+	}
+}
+
+// M1 with a real Unix socket: a listener on <socket dir>/.s.PGSQL.<port> keeps the lock; the same file with nobody listening (a stale socket) does not.
+func TestARealListeningSocketKeepsTheLocks(t *testing.T) {
+	unrelated := fakeProcs{48: {Alive: true, Exe: "/usr/bin/sleep", Cmdline: "sleep 600"}}
+	other, err := os.MkdirTemp("", "kws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	sockPath := filepath.Join(other, ".s.PGSQL.5432")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Skip("no unix sockets here: ", err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	m, data, sock := staleMgr(t, unrelated, fakeShm{})
+	lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
+	if err := os.WriteFile(lock, []byte(lockTextSock(48, data, "5432", other)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.clearStaleSocketLocks(sock, data)
+	if !exists(lock) {
+		t.Fatal("a lock was removed although a postmaster accepts connections on its socket")
+	}
+	_ = ln.Close() // the listener is gone: its socket file is gone
+	m.clearStaleSocketLocks(sock, data)
+	if exists(lock) {
+		t.Fatal("a socket nobody listens on kept the lock")
 	}
 }

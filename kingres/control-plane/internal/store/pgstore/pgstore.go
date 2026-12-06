@@ -80,6 +80,7 @@ type Store struct {
 	probeMu  sync.Mutex
 	probeSem chan struct{}
 	probed   map[string]*probeState
+	mono     func() time.Duration // replaces the monotonic clock of the probe cache in a test
 }
 
 var _ store.Store = (*Store)(nil)

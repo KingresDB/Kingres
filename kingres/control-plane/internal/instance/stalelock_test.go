@@ -354,3 +354,78 @@ func (c changingProcs) Info(pid int) (procInfo, error) {
 	_ = os.WriteFile(c.path, []byte(c.replace), 0o600)
 	return c.fakeProcs.Info(pid)
 }
+
+// lockTextSock is a lock file with the port and the socket directory of the lock chosen.
+func lockTextSock(pid int, data, port, sock string) string {
+	return strconv.Itoa(pid) + "\n" + data + "\n1700000000\n" + port + "\n" + sock + "\n*\n" + shmLine + "\nready   \n"
+}
+
+func TestParseLockReadsThePortAndTheSocketDirectory(t *testing.T) {
+	d := filepath.ToSlash(t.TempDir())
+	l, ok := parseLock([]byte(lockTextSock(48, d, "5433", "/run/pg")))
+	if !ok || l.port != "5433" || l.sockDir != "/run/pg" {
+		t.Fatalf("%+v %v", l, ok)
+	}
+	l, ok = parseLock([]byte("48\n" + d + "\n1700000000\n5432\n"))
+	if !ok || l.port != "5432" || l.sockDir != "" {
+		t.Fatalf("a lock without the socket line: %+v %v", l, ok)
+	}
+}
+
+// M1: a postmaster that accepts connections on the socket named by the lock keeps everything, whatever the proofs say (it may run in another namespace).
+func TestALiveSocketVetoesTheRemoval(t *testing.T) {
+	unrelated := fakeProcs{48: {Alive: true, Exe: "/usr/bin/sleep", Cmdline: "sleep 600"}}
+	for _, live := range []bool{true, false} {
+		m, data, sock := staleMgr(t, unrelated, fakeShm{})
+		var asked []string
+		m.sockProbe = func(p string) bool { asked = append(asked, p); return live }
+		lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
+		if err := os.WriteFile(lock, []byte(lockTextSock(48, data, "5432", "/some/sockdir")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.clearStaleSocketLocks(sock, data)
+		if got := !exists(lock); got == live {
+			t.Errorf("live=%v: removed=%v", live, got)
+		}
+		if len(asked) != 1 || asked[0] != filepath.Join("/some/sockdir", ".s.PGSQL.5432") {
+			t.Errorf("live=%v: probed %v", live, asked)
+		}
+	}
+	// No port or a relative socket directory: nothing to ask, nothing learned.
+	m, data, sock := staleMgr(t, unrelated, fakeShm{})
+	m.sockProbe = func(string) bool { t.Error("probed without a valid port and directory"); return true }
+	for _, text := range []string{lockTextSock(48, data, "", "/s"), lockTextSock(48, data, "x", "/s"), lockTextSock(48, data, "5432", "rel"), lockTextSock(48, data, "70000", "/s")} {
+		lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
+		if err := os.WriteFile(lock, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.clearStaleSocketLocks(sock, data)
+		if exists(lock) {
+			t.Errorf("not removed: %q", text)
+		}
+	}
+}
+
+// M2: the data directory of another instance named by the lock must be visible here; if it is not, it is a postmaster of another mount namespace.
+func TestADataDirectoryNotVisibleHereVetoes(t *testing.T) {
+	unrelated := fakeProcs{48: {Alive: true, Exe: "/usr/bin/sleep", Cmdline: "sleep 600"}}
+	visible := t.TempDir()
+	for _, c := range []struct {
+		name    string
+		dir     string
+		removed bool
+	}{
+		{"absent", filepath.Join(visible, "no-such-dir"), false},
+		{"present", visible, true},
+	} {
+		m, data, sock := staleMgr(t, unrelated, fakeShm{})
+		lock := filepath.Join(sock, ".s.PGSQL.5432.lock")
+		if err := os.WriteFile(lock, []byte(lockText(48, filepath.ToSlash(c.dir), lockTime)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m.clearStaleSocketLocks(sock, data)
+		if got := !exists(lock); got != c.removed {
+			t.Errorf("%s: removed=%v", c.name, got)
+		}
+	}
+}

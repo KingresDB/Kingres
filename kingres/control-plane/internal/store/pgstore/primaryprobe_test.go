@@ -42,10 +42,21 @@ var errRefused = &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 type fakeClock struct {
 	mu sync.Mutex
 	t  time.Time
+	m  time.Duration // the monotonic clock: moved by add, not by a step of the wall clock
 }
 
 func (c *fakeClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
 func (c *fakeClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.m += d
+	c.mu.Unlock()
+}
+
+func (c *fakeClock) mono() time.Duration { c.mu.Lock(); defer c.mu.Unlock(); return c.m }
+
+// step moves the wall clock only (an NTP step, a resume): the monotonic clock does not follow.
+func (c *fakeClock) step(d time.Duration) {
 	c.mu.Lock()
 	c.t = c.t.Add(d)
 	c.mu.Unlock()
@@ -54,7 +65,7 @@ func (c *fakeClock) add(d time.Duration) {
 func newClock() *fakeClock { return &fakeClock{t: time.Unix(1_700_000_000, 0)} }
 
 func probeStore(clk *fakeClock, probe func(context.Context, string, int) error) *Store {
-	s := &Store{opts: Options{Logger: slog.New(slog.DiscardHandler)}, now: clk.now}
+	s := &Store{opts: Options{Logger: slog.New(slog.DiscardHandler)}, now: clk.now, mono: clk.mono}
 	s.probe = probe
 	return s
 }
@@ -136,19 +147,23 @@ func TestOnlyFailuresOfTheConnectionCountAsDown(t *testing.T) {
 		err  error
 		down bool
 	}{
-		"refused":                   {fmt.Errorf("failed to connect to `host=10.0.0.2`: %w", errRefused), true},
-		"timeout at dial":           {&net.OpError{Op: "dial", Err: timeoutErr{}}, true},
-		"deadline exceeded":         {fmt.Errorf("x: %w", context.DeadlineExceeded), true},
-		"closed by the peer":        {fmt.Errorf("x: %w", io.EOF), true},
-		"cut off":                   {io.ErrUnexpectedEOF, true},
-		"starting up":               {&pgconn.PgError{Code: "57P03", Message: "the database system is starting up"}, true},
-		"password rejected":         {&pgconn.PgError{Code: "28P01", Message: "password authentication failed"}, false},
-		"pg_hba rejects":            {&pgconn.PgError{Code: "28000", Message: "no pg_hba.conf entry"}, false},
-		"too many clients":          {&pgconn.PgError{Code: "53300", Message: "sorry, too many clients already"}, false},
-		"tls alert":                 {&net.OpError{Op: "remote error", Err: errors.New("tls: bad certificate")}, false},
-		"no certificate to present": {fmt.Errorf("%w: no certificate for the node connection", store.ErrUnavailable), false},
-		"invalid port":              {errors.New("invalid port 0 for node x"), false},
-		"no error":                  {nil, false},
+		"refused":                       {fmt.Errorf("failed to connect to `host=10.0.0.2`: %w", errRefused), true},
+		"timeout at dial":               {&net.OpError{Op: "dial", Err: timeoutErr{}}, true},
+		"deadline exceeded":             {fmt.Errorf("x: %w", context.DeadlineExceeded), true},
+		"closed by the peer":            {fmt.Errorf("x: %w", io.EOF), true},
+		"cut off":                       {io.ErrUnexpectedEOF, true},
+		"starting up":                   {&pgconn.PgError{Code: "57P03", Message: "the database system is starting up"}, true},
+		"password rejected":             {&pgconn.PgError{Code: "28P01", Message: "password authentication failed"}, false},
+		"pg_hba rejects":                {&pgconn.PgError{Code: "28000", Message: "no pg_hba.conf entry"}, false},
+		"too many clients":              {&pgconn.PgError{Code: "53300", Message: "sorry, too many clients already"}, false},
+		"tls alert":                     {&net.OpError{Op: "remote error", Err: errors.New("tls: bad certificate")}, false},
+		"no certificate to present":     {fmt.Errorf("%w: no certificate for the node connection", store.ErrUnavailable), false},
+		"no descriptor left (EMFILE)":   {&net.OpError{Op: "dial", Net: "tcp", Err: syscall.EMFILE}, false},
+		"no file table room (ENFILE)":   {&net.OpError{Op: "dial", Net: "tcp", Err: fmt.Errorf("socket: %w", syscall.ENFILE)}, false},
+		"no local port (EADDRNOTAVAIL)": {&net.OpError{Op: "dial", Net: "tcp", Err: syscall.EADDRNOTAVAIL}, false},
+		"no buffers (ENOBUFS)":          {&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ENOBUFS}, false},
+		"invalid port":                  {errors.New("invalid port 0 for node x"), false},
+		"no error":                      {nil, false},
 	} {
 		if got := connectionFailure(tc.err); got != tc.down {
 			t.Errorf("%s: down=%v, want %v", name, got, tc.down)
@@ -282,5 +297,27 @@ func TestClusterHealthSeesAnUnreachablePrimary(t *testing.T) {
 	noMap := store.ClusterSummary{MapGroupAvailable: false}
 	if got := clusterHealth(noMap, 1); got != "critical" {
 		t.Errorf("the map group down: %s", got)
+	}
+}
+
+// L5: the age of an answer is read on the monotonic clock. A step of the wall clock (backwards or forwards) neither keeps a stale answer nor drops a fresh one.
+func TestTheProbeCacheFollowsTheMonotonicClock(t *testing.T) {
+	clk := newClock()
+	var calls atomic.Int32
+	s := probeStore(clk, func(context.Context, string, int) error { calls.Add(1); return errRefused })
+	cat := twoGroupCatalog()
+	s.unreachablePrimaries(context.Background(), cat)
+	first := calls.Load()
+	clk.step(-time.Hour) // the wall clock jumps back
+	s.unreachablePrimaries(context.Background(), cat)
+	clk.step(time.Hour * 48) // and far forward
+	s.unreachablePrimaries(context.Background(), cat)
+	if calls.Load() != first {
+		t.Fatalf("a step of the wall clock made a new probe: %d, then %d", first, calls.Load())
+	}
+	clk.add(primaryProbeTTL + time.Millisecond)
+	s.unreachablePrimaries(context.Background(), cat)
+	if calls.Load() == first {
+		t.Fatal("the answer outlived its time on the monotonic clock")
 	}
 }

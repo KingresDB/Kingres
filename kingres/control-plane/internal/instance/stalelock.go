@@ -8,8 +8,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Stale lock files (issue 65).
@@ -77,6 +79,8 @@ type shmView interface {
 type lockFile struct {
 	pid     int
 	dataDir string
+	port    string // the fourth line; empty when absent
+	sockDir string // the fifth line (the first socket directory); empty when absent
 }
 
 // parseLock reads the first three lines. ok is false for a file that is not complete.
@@ -97,7 +101,36 @@ func parseLock(b []byte) (lockFile, bool) {
 	if err != nil || secs <= 0 {
 		return lockFile{}, false
 	}
-	return lockFile{pid: pid, dataDir: data}, true
+	l := lockFile{pid: pid, dataDir: data, port: strings.TrimSpace(lines[3])}
+	if len(lines) > 4 {
+		l.sockDir = strings.TrimSpace(lines[4])
+	}
+	return l, true
+}
+
+// socketProbeTimeout is how long the liveness test waits for a connection to a socket.
+const socketProbeTimeout = 500 * time.Millisecond
+
+// liveSocket is the test across namespaces (M1 of the second review): a postmaster that runs in another process id or IPC namespace, but whose socket
+// directory is visible here (a shared volume), accepts a connection on <socket dir>/.s.PGSQL.<port>, whatever the process id of its lock means here. Only a
+// connection that is accepted counts: a refusal, a missing socket, a bad path or a timeout say nothing.
+func (m *Manager) liveSocket(l lockFile) bool {
+	if l.port == "" || l.sockDir == "" || !(strings.HasPrefix(l.sockDir, "/") || filepath.IsAbs(l.sockDir)) {
+		return false
+	}
+	if n, err := strconv.Atoi(l.port); err != nil || n <= 0 || n > 65535 {
+		return false
+	}
+	path := filepath.Join(l.sockDir, ".s.PGSQL."+l.port)
+	if m.sockProbe != nil {
+		return m.sockProbe(path)
+	}
+	c, err := net.DialTimeout("unix", path, socketProbeTimeout)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // shmKey is the shared memory segment that postmaster.pid names on its seventh line ("%9lu %9lu": key and id).
@@ -142,8 +175,15 @@ func readShmKey(dataDir string) shmKey {
 // directory and of the data directory that the lock names must not name a shared memory segment that processes are attached to, and a segment that is named
 // must be possible to look up.
 func (m *Manager) vetoStaleRemoval(ownData string, l lockFile) string {
+	if m.liveSocket(l) {
+		return "a postmaster accepts connections on the socket " + filepath.Join(l.sockDir, ".s.PGSQL."+l.port) + " (it may run in another namespace)"
+	}
 	dirs := []string{ownData}
 	if l.dataDir != "" && filepath.Clean(l.dataDir) != filepath.Clean(ownData) {
+		// The data directory of another instance that cannot be seen here belongs to a postmaster of another mount namespace: its shared memory cannot be asked.
+		if _, err := os.Stat(l.dataDir); err != nil {
+			return "the data directory named by the lock is not visible here"
+		}
 		dirs = append(dirs, l.dataDir)
 	}
 	for _, d := range dirs {

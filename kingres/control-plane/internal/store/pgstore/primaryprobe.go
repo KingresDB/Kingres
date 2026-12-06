@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,9 +34,21 @@ const (
 	primaryProbeParallel = 8
 )
 
+// primaryProbeEpoch is the start of the monotonic clock that the age of an answer is read on (time.Since uses the monotonic reading).
+var primaryProbeEpoch = time.Now()
+
+// monotonic is the time on the monotonic clock; a test gives another (Store.mono).
+func (s *Store) monotonic() time.Duration {
+	if s.mono != nil {
+		return s.mono()
+	}
+	return time.Since(primaryProbeEpoch)
+}
+
 // probeState is what is known of one instance: the number of connection failures in a row, the time of the latest probe and the probe under way.
 type probeState struct {
-	at     time.Time
+	at     time.Duration // on the monotonic clock of the process (primaryProbeEpoch), never the wall clock: a step of the clock must not keep or drop an answer
+	have   bool          // an answer has been recorded
 	fails  int
 	err    error
 	flight chan struct{} // closed when the probe under way ends; nil when none
@@ -55,10 +68,23 @@ func (s *Store) probeInstance(ctx context.Context, host string, port int) error 
 	return conn.Close(context.WithoutCancel(ctx))
 }
 
+// localResourceError says that the failure is of this process or host (no free descriptor, buffer or local port, a refused permission), not of the server.
+func localResourceError(err error) bool {
+	for _, e := range []error{syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM, syscall.EADDRNOTAVAIL, syscall.EACCES, syscall.EPERM} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
 // connectionFailure says whether the error means that nothing accepts a connection (as opposed to something answering and saying no).
 func connectionFailure(err error) bool {
 	if err == nil {
 		return false
+	}
+	if localResourceError(err) {
+		return false // our own limits (descriptors, buffers, ports) say nothing about the server
 	}
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
@@ -92,7 +118,7 @@ func (s *Store) primaryDown(ctx context.Context, key, host string, port int) (do
 			st = &probeState{}
 			s.probed[key] = st
 		}
-		if !st.at.IsZero() && s.now().Sub(st.at) < primaryProbeTTL {
+		if st.have && s.monotonic()-st.at < primaryProbeTTL {
 			d := st.fails >= primaryProbeFailures
 			s.probeMu.Unlock()
 			return d, true
@@ -129,7 +155,7 @@ func (s *Store) runProbe(ctx context.Context, st *probeState, f chan struct{}, h
 	} else {
 		st.fails, st.err = 0, nil
 	}
-	st.at = s.now()
+	st.at, st.have = s.monotonic(), true
 	st.flight = nil
 	d := st.fails >= primaryProbeFailures
 	lastErr := st.err
