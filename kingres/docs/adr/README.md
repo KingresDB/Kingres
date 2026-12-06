@@ -75,6 +75,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0069](0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md) | A default partition that is empty at run time is accepted by the partition policy | Accepted | 2026-12-06 | - |
 | [0070](0070-an-explicit-adopt-database-operation-registers-a-database-that-sql-made.md) | An explicit adopt-database operation registers a database that SQL made | Accepted | 2026-12-06 | - |
 | [0071](0071-kingresd-serves-the-openapi-document-of-its-own-version.md) | kingresd serves the OpenAPI document of its own version | Accepted | 2026-12-06 | - |
+| [0074](0074-release-0-4-0-also-carries-phase-8-after-phase-23.md) | Release 0.4.0 also carries phase 8, after phase 23 | Accepted | 2026-12-06 | changes 0058 point 6 |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
