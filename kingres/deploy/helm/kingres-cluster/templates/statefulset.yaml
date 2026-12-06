@@ -204,7 +204,7 @@ spec:
             {{- end }}
             {{- if .Values.ingress.console.enabled }}
             - name: KINGRES_TRUSTED_PROXIES
-              value: {{ join "," .Values.ingress.console.trustedProxyRanges | quote }}
+              value: {{ include "kingres.netsJoined" .Values.ingress.console.trustedProxyRanges | quote }}
             {{- end }}
             {{- range .Values.extraEnv }}
             - name: {{ .name }}

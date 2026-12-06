@@ -224,3 +224,19 @@ func TestInitialNetworkRulesAccepted(t *testing.T) {
 		t.Fatalf("refused: %v", p)
 	}
 }
+
+// A range of the Ingress with host bits set is not refused (kingresd and nginx mask it); the condition RangesMasked says so.
+func TestIngressRangesWithHostBitsAreAcceptedAndReported(t *testing.T) {
+	kc := valid()
+	kc.Spec.Services.Console.Ingress = IngressSpec{
+		Enabled: true, ClassName: "nginx", Preset: "nginx", Host: "h.example.com", TLSSecretName: "t",
+		AllowedSourceRanges: []string{"192.0.2.7/24", "198.51.100.7"}, TrustedProxyRanges: []string{"10.42.7.9/16"},
+	}
+	if p := kc.Validate(nil); len(p) != 0 {
+		t.Fatalf("refused: %v", p)
+	}
+	got := strings.Join(kc.MaskedRanges(), "; ")
+	if got != "allowedSourceRanges 192.0.2.7/24: 192.0.2.0/24; trustedProxyRanges 10.42.7.9/16: 10.42.0.0/16" {
+		t.Errorf("%q", got)
+	}
+}
