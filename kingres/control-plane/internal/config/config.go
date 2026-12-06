@@ -379,7 +379,7 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.InternalListen })},
 	{key: "server-host", env: "KINGRES_SERVER_HOST", usage: "host name this server registers in the cluster catalog (default: the machine's host name)",
 		apply: str(func(c *Config) *string { return &c.ServerHost })},
-	{key: "certificate-dns-names", env: "KINGRES_CERTIFICATE_DNS_NAMES", usage: "further DNS names (comma-separated, at most 8) that the PostgreSQL server certificates signed by this server carry besides the server id and localhost, for example the names of a Kubernetes client Service so that sslmode=verify-full works through it (default none)",
+	{key: "certificate-dns-names", env: "KINGRES_CERTIFICATE_DNS_NAMES", usage: "further DNS names (comma-separated, at most 8) that the PostgreSQL server certificates signed by this server carry besides the server id and localhost, for example the names of a Kubernetes client Service so that a client that verifies the server name (verify-full) works through it (default none)",
 		apply: func(c *Config, v string) error {
 			c.CertificateDNSNames = nil
 			for _, f := range strings.Split(v, ",") {
