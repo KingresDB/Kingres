@@ -317,7 +317,7 @@ func (m *Manager) AddServer(ctx context.Context, actor string, req api.AddServer
 	cert, err := introduceWithFallback(m.log(), prep,
 		func() (wire.PrepareResponse, error) {
 			var p wire.PrepareResponse
-			_, perr := peerclient.BootstrapCall(ctx, internal, seen, "POST", "/bootstrap/prepare", hdr, wire.Empty{}, &p)
+			_, perr := peerclient.BootstrapCall(ctx, internal, seen, "POST", "/bootstrap/prepare", hdr, wire.PrepareRequest{ServerNamesOnly: true}, &p)
 			return p, perr
 		},
 		func(p wire.PrepareResponse) (string, error) {
@@ -978,7 +978,8 @@ func (m *Manager) ensurePeer(in addInput) {
 // introduceWithFallback introduces the new server with the request it prepared. When this CA refuses it (422: the new server asked for certificate names that this CA does not allow, because
 // it is of another version or has another certificate-dns-names), the new server is asked for its request again (prepare), which it answers with its server names only, and the introduction is
 // made once more with that. Only a 422 is retried, and only once: another error, a failed second prepare, a second prepare that names another server, and a refusal of the second request are
-// returned as they are.
+// returned as they are. The 422 of introduce is the problem type Unprocessable for every refusal of a request (the names, the key, the common name); it does not tell the names apart, so a refusal for
+// another reason costs one more prepare and is refused again by the second request, which is returned.
 func introduceWithFallback(log *slog.Logger, first wire.PrepareResponse, prepare func() (wire.PrepareResponse, error), introduce func(wire.PrepareResponse) (string, error)) (string, error) {
 	cert, err := introduce(first)
 	if !cluster.CertificateRefusedProblem(err) {

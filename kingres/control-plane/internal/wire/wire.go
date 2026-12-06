@@ -159,6 +159,12 @@ type ApplyRequest struct {
 	Params json.RawMessage `json:"params"`
 }
 
+// PrepareRequest is the body of the bootstrap call /bootstrap/prepare. ServerNamesOnly is the explicit signal of a leader whose CA refused the request with the further certificate names:
+// the passive server then answers with its server names only. Without it the server always asks for the full set.
+type PrepareRequest struct {
+	ServerNamesOnly bool `json:"serverNamesOnly,omitempty"`
+}
+
 // Empty is the answer of calls without a result.
 type Empty struct{}
 

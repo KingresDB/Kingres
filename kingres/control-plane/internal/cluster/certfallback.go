@@ -41,16 +41,12 @@ func (s *Service) AskWithNameFallback(ask func(base bool) error) error {
 }
 
 // PrepareMemberForLeader answers the call /bootstrap/prepare of a leader that adds this server. The leader that signs may be of an older version (or have another certificate-dns-names) and
-// refuse a request that names more; this server is passive there, so a second ask before an install is taken to mean that the first request was refused, and it answers with the server names
-// only (with a warning). The state ends with the install of the certificate.
-func (s *Service) PrepareMemberForLeader(version string) (wire.PrepareResponse, error) {
-	s.memberMu.Lock()
-	again := s.preparedForLeader
-	s.preparedForLeader = true
-	s.memberMu.Unlock()
-	base := again && s.HasExtraCertificateNames()
+// refuse a request that names more; this server is passive there, so the leader says so explicitly (serverNamesOnly, after a refusal) and only then does this server answer with its server
+// names. Nothing is remembered between calls: an add that was aborted leaves no trace, and the next add asks for the full set again.
+func (s *Service) PrepareMemberForLeader(version string, serverNamesOnly bool) (wire.PrepareResponse, error) {
+	base := serverNamesOnly && s.HasExtraCertificateNames()
 	if base {
-		s.log.Warn("the leader asked for the certificate request again before installing a certificate: the request with the extra certificate names was refused; answering with the server names only")
+		s.log.Warn("the leader reports that it refused the certificate request with the extra certificate names: answering with the server names only")
 	}
 	return s.PrepareMemberNames(version, base)
 }

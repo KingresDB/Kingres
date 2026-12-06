@@ -151,8 +151,9 @@ func TestACertificateRefusedForFurtherNamesIsAskedAgainWithTheBaseNames(t *testi
 	}
 }
 
-// A leader that adds this server may refuse the request with the extra names (an older CA): this server is passive, so the second ask before an install is answered with the server names only.
-func TestASecondPrepareBeforeAnInstallAnswersWithTheServerNamesOnly(t *testing.T) {
+// A leader that adds this server may refuse the request with the extra names (an older CA): this server is passive, so the leader says so explicitly in its second ask. Nothing is remembered:
+// an add that was aborted leaves no trace and the next add gets the full names.
+func TestOnlyTheExplicitSignalOfTheLeaderMakesTheServerAnswerWithServerNamesOnly(t *testing.T) {
 	svc := newFingerprintService(t, setup.Uninitialized)
 	svc.cfg.ServerHost = "db1"
 	svc.cfg.CertificateDNSNames = []string{"kdb-client"}
@@ -166,16 +167,32 @@ func TestASecondPrepareBeforeAnInstallAnswersWithTheServerNamesOnly(t *testing.T
 		}
 		return csr.DNSNames
 	}
-	first, err := svc.PrepareMemberForLeader("0.4.0")
-	if err != nil || !slices.Contains(dnsOf(first), "kdb-client") {
-		t.Fatalf("first: %v %v", dnsOf(first), err)
+	// an aborted add: the leader asked, got the full set, and never came back
+	for i := 0; i < 3; i++ {
+		r, err := svc.PrepareMemberForLeader("0.4.0", false)
+		if err != nil || !slices.Contains(dnsOf(r), "kdb-client") {
+			t.Fatalf("ask %d without the signal: %v %v", i, dnsOf(r), err)
+		}
 	}
-	second, err := svc.PrepareMemberForLeader("0.4.0")
-	if err != nil || slices.Contains(dnsOf(second), "kdb-client") || !slices.Contains(dnsOf(second), "db1") {
-		t.Fatalf("second: %v %v", dnsOf(second), err)
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("a warning without the signal: %q", logs.String())
+	}
+	// the explicit signal
+	r, err := svc.PrepareMemberForLeader("0.4.0", true)
+	if err != nil || slices.Contains(dnsOf(r), "kdb-client") || !slices.Contains(dnsOf(r), "db1") {
+		t.Fatalf("with the signal: %v %v", dnsOf(r), err)
 	}
 	if !strings.Contains(logs.String(), "level=WARN") {
 		t.Errorf("no warning: %q", logs.String())
+	}
+	// and the next normal add asks for the full set again
+	if r, _ := svc.PrepareMemberForLeader("0.4.0", false); !slices.Contains(dnsOf(r), "kdb-client") {
+		t.Errorf("after the retry: %v", dnsOf(r))
+	}
+	// a server without further names has nothing to drop
+	svc.cfg.CertificateDNSNames = nil
+	if r, _ := svc.PrepareMemberForLeader("0.4.0", true); slices.Contains(dnsOf(r), "kdb-client") {
+		t.Error("names from nowhere")
 	}
 	if !CertificateRefusedProblem(problem.New(problem.Unprocessable, "x")) || CertificateRefusedProblem(errors.New("x")) {
 		t.Error("CertificateRefusedProblem")

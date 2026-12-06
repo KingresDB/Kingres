@@ -92,8 +92,6 @@ type Service struct {
 
 	pki      pkiState
 	memberMu sync.Mutex
-	// preparedForLeader says that a leader already asked this server (before an install) for its certificate request: a second ask means the first request was refused.
-	preparedForLeader bool
 	// trustMu serialises the writers of the node rules: ApplyTrust and the refresh of
 	// the addresses of peers (K21-C3).
 	trustMu sync.Mutex

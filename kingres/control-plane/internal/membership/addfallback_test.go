@@ -69,11 +69,11 @@ func TestTheLeaderAsksTheNewServerAgainAfterARefusalForExtraNames(t *testing.T) 
 
 	run := func(t *testing.T, srv *cluster.Service, sign func(csr []byte) error) (cert string, err error, prepares, introductions int) {
 		t.Helper()
-		first, perr := srv.PrepareMemberForLeader("0.4.0")
+		first, perr := srv.PrepareMemberForLeader("0.4.0", false)
 		if perr != nil {
 			t.Fatal(perr)
 		}
-		prepare := func() (wire.PrepareResponse, error) { prepares++; return srv.PrepareMemberForLeader("0.4.0") }
+		prepare := func() (wire.PrepareResponse, error) { prepares++; return srv.PrepareMemberForLeader("0.4.0", true) }
 		introduce := func(p wire.PrepareResponse) (string, error) {
 			introductions++
 			if err := sign([]byte(p.CSR)); err != nil {
@@ -104,10 +104,10 @@ func TestTheLeaderAsksTheNewServerAgainAfterARefusalForExtraNames(t *testing.T) 
 			t.Errorf("no warning: %q", logs.String())
 		}
 	})
-	t.Run("the second prepare answers with the server names only", func(t *testing.T) {
+	t.Run("the prepare with the signal answers with the server names only", func(t *testing.T) {
 		srv := passiveServer(t)
-		first, _ := srv.PrepareMemberForLeader("0.4.0")
-		second, _ := srv.PrepareMemberForLeader("0.4.0")
+		first, _ := srv.PrepareMemberForLeader("0.4.0", false)
+		second, _ := srv.PrepareMemberForLeader("0.4.0", true)
 		if !slices.Contains(csrNames(t, first), "kdb-client") || slices.Contains(csrNames(t, second), "kdb-client") {
 			t.Errorf("first %v second %v", csrNames(t, first), csrNames(t, second))
 		}
