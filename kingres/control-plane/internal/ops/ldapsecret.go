@@ -442,6 +442,7 @@ func (o *Ops) readSecretServers(ctx context.Context, id string) secretServers {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				o.Log.Warn("the state of a stored password could not be read from a server", "server", m, "error", err.Error())
 				out.down[m] = err
 				return
 			}
