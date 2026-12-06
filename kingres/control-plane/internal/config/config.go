@@ -27,8 +27,21 @@ import (
 	"time"
 )
 
-// certDNSRE is a DNS host name for certificate-dns-names (the same shape as pki accepts).
-var certDNSRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+// certDNSLabelRE is one label of a DNS name for certificate-dns-names: 1 to 63 letters, digits and hyphens, no hyphen at either end.
+var certDNSLabelRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+// validCertDNSName says that s is a DNS host name (labels as above, at most 253 characters in all) and not an IP address.
+func validCertDNSName(s string) bool {
+	if s == "" || len(s) > 253 || net.ParseIP(s) != nil {
+		return false
+	}
+	for _, l := range strings.Split(s, ".") {
+		if !certDNSLabelRE.MatchString(l) {
+			return false
+		}
+	}
+	return true
+}
 
 // Config is the complete runtime configuration of kingresd. It is parsed
 // once in main and passed to constructors; nothing reads it globally.
@@ -367,7 +380,7 @@ var settings = []setting{
 				if f = strings.TrimSpace(f); f == "" {
 					continue
 				}
-				if !certDNSRE.MatchString(f) {
+				if !validCertDNSName(f) {
 					return fmt.Errorf("invalid DNS name %q in certificate-dns-names", f)
 				}
 				c.CertificateDNSNames = append(c.CertificateDNSNames, strings.ToLower(f))
@@ -548,6 +561,11 @@ func applyFile(cfg *Config, path string) error {
 // Validate checks cross-field constraints and fills derived defaults.
 func (c *Config) Validate() error {
 	var errs []error
+	for _, n := range c.CertificateDNSNames {
+		if c.ServerHost != "" && strings.EqualFold(n, c.ServerHost) {
+			errs = append(errs, fmt.Errorf("certificate-dns-names names %q, which is this server's own id: the certificate carries it already", n))
+		}
+	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("listen %q is not host:port: %w", c.Listen, err))
 	}

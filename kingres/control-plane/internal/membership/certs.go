@@ -276,12 +276,18 @@ func (m *Manager) RenewViaLeader(ctx context.Context, leaderID string) (time.Tim
 	if leaderID == m.Self {
 		return m.RenewSelf(ctx)
 	}
-	csr, err := m.Svc.RenewalCSR()
-	if err != nil {
-		return time.Time{}, err
-	}
 	var res wire.RenewResponse
-	if err := m.do(ctx, leaderID, "POST", "/pki/renew", wire.RenewRequest{CSR: string(csr)}, &res); err != nil {
+	if err := m.Svc.AskWithNameFallback(func(base bool) error {
+		csr, err := m.Svc.RenewalCSR()
+		if base {
+			csr, err = m.Svc.RenewalCSRBase()
+		}
+		if err != nil {
+			return err
+		}
+		res = wire.RenewResponse{}
+		return m.do(ctx, leaderID, "POST", "/pki/renew", wire.RenewRequest{CSR: string(csr)}, &res)
+	}); err != nil {
 		return time.Time{}, err
 	}
 	if err := m.installRenewed(ctx, res); err != nil {

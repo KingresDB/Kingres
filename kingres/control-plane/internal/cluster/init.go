@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 
 	"path/filepath"
 	"regexp"
 
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -215,7 +215,7 @@ const (
 func (s *Service) CertificateNames(id string, ips []net.IP) pki.Names {
 	n := pki.Names{CommonName: id, DNS: []string{"localhost"}, IPs: ips}
 	for _, d := range s.cfg.CertificateDNSNames {
-		if d != id {
+		if !strings.EqualFold(d, id) {
 			n.DNS = append(n.DNS, d)
 		}
 	}

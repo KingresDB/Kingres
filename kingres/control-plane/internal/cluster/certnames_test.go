@@ -4,11 +4,16 @@
 package cluster
 
 import (
+	"bytes"
+	"errors"
+	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 )
@@ -69,5 +74,75 @@ func TestCertificateRequestWithAnUnallowedServiceNameIsRefused(t *testing.T) {
 	ips := []net.IP{net.ParseIP("127.0.0.1")}
 	if _, _, err := ca.Sign(csr, pki.Names{CommonName: "db1", DNS: []string{"localhost"}, IPs: ips}, time.Now()); err == nil {
 		t.Fatal("a name that the signer does not vouch for was signed")
+	}
+}
+
+// Mixed versions: a CA of an older version (or with another certificate-dns-names) refuses the request that names the client Service. The requester asks once more with its own names,
+// logs a warning, and gets a certificate without the further names; the CA stays strict.
+func TestACertificateRefusedForFurtherNamesIsAskedAgainWithTheBaseNames(t *testing.T) {
+	svc := newFingerprintService(t, setup.Uninitialized)
+	svc.cfg.ServerHost = "db1"
+	svc.cfg.CertificateDNSNames = []string{"kdb-client", "kdb-client.db.svc"}
+	var logs bytes.Buffer
+	svc.log = slog.New(slog.NewTextHandler(&logs, nil))
+	ca, err := pki.CreateCA(t.TempDir(), "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ips := []net.IP{net.ParseIP("127.0.0.1")}
+	oldCA := pki.Names{CommonName: "db1", DNS: []string{"localhost"}, IPs: ips} // allows no further name
+	var issued []byte
+	calls := 0
+	ask := func(base bool) error {
+		calls++
+		_, csr, err := pki.NewKeyAndCSR(svc.RequestNames())
+		if base {
+			_, csr, err = pki.NewKeyAndCSR(svc.ServerNames())
+		}
+		if err != nil {
+			return err
+		}
+		crt, _, err := ca.Sign(csr, oldCA, time.Now())
+		if err != nil {
+			return &peerclient.APIError{Status: 422, Code: "unprocessable", Message: err.Error()}
+		}
+		issued = crt
+		return nil
+	}
+	if err := svc.AskWithNameFallback(ask); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("%d asks, want the full request and one base request", calls)
+	}
+	cert, err := pki.ParseCertPEM(issued)
+	if err != nil || slices.Contains(cert.DNSNames, "kdb-client") {
+		t.Fatalf("%v %v", cert.DNSNames, err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "client Service") {
+		t.Errorf("no warning: %q", logs.String())
+	}
+	// the next renewal asks for the full set again
+	calls = 0
+	_ = svc.AskWithNameFallback(ask)
+	if calls != 2 {
+		t.Errorf("the second renewal did not start with the full set: %d asks", calls)
+	}
+	// a refusal of the base request, or any other error, is returned and not repeated
+	other := errors.New("the leader is not reachable")
+	calls = 0
+	if err := svc.AskWithNameFallback(func(bool) error { calls++; return other }); err != other || calls != 1 {
+		t.Errorf("%v %d", err, calls)
+	}
+	calls = 0
+	if err := svc.AskWithNameFallback(func(bool) error { calls++; return &peerclient.APIError{Status: 422} }); !CertificateRefused(err) || calls != 2 {
+		t.Errorf("%v %d", err, calls)
+	}
+	// a server that asked for no further names is not asked twice
+	svc.cfg.CertificateDNSNames = nil
+	calls = 0
+	_ = svc.AskWithNameFallback(func(bool) error { calls++; return &peerclient.APIError{Status: 422} })
+	if calls != 1 {
+		t.Errorf("%d asks without further names", calls)
 	}
 }

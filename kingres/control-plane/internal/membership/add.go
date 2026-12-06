@@ -210,6 +210,9 @@ func (m *Manager) introduce(ctx context.Context, in introduction) (string, error
 		}
 		crt, serial, err := ca.Sign([]byte(in.CSR), names, time.Now())
 		if err != nil {
+			if errors.Is(err, pki.ErrInvalidRequest) {
+				return problem.New(problem.Unprocessable, "The certificate request was refused: "+err.Error())
+			}
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.server (server_id, status, internal_address, pg_port, certificate_serial, certificate_pem,

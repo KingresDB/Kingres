@@ -72,6 +72,15 @@ func (s *Service) SetupBusy(ctx context.Context) bool {
 // key (once; it never leaves this directory) and a certificate request for
 // its server id. internalPort is the port of its internal API.
 func (s *Service) PrepareMember(version string) (wire.PrepareResponse, error) {
+	return s.PrepareMemberNames(version, false)
+}
+
+// PrepareMemberNames is PrepareMember; base asks for the names of ServerNames only (no further names of certificate-dns-names), which a CA of an older version accepts.
+func (s *Service) PrepareMemberNames(version string, base bool) (wire.PrepareResponse, error) {
+	names := s.RequestNames()
+	if base {
+		names = s.ServerNames()
+	}
 	if !s.Enabled() {
 		return wire.PrepareResponse{}, ErrDisabled
 	}
@@ -87,11 +96,11 @@ func (s *Service) PrepareMember(version string) (wire.PrepareResponse, error) {
 	keyPath := filepath.Join(dir, pki.ServerKeyFile)
 	var csr []byte
 	if key, err := os.ReadFile(keyPath); err == nil { //nolint:gosec // fixed name below the pki directory
-		if csr, err = pki.CSRFromKey(key, s.RequestNames()); err != nil {
+		if csr, err = pki.CSRFromKey(key, names); err != nil {
 			return wire.PrepareResponse{}, err
 		}
 	} else {
-		key, c, err := pki.NewKeyAndCSR(s.RequestNames())
+		key, c, err := pki.NewKeyAndCSR(names)
 		if err != nil {
 			return wire.PrepareResponse{}, err
 		}
