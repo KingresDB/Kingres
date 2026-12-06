@@ -16,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peers"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
@@ -192,6 +193,19 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
 		}
 		res, err := m.Ops.PreloadInstancesLocal(ctx)
+		if err != nil {
+			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+		}
+		return res, nil
+	case "POST /database/inspect":
+		req, err := decode[ops.DatabaseInspectRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		res, err := m.Ops.InspectDatabaseLocal(ctx, req)
 		if err != nil {
 			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
 		}

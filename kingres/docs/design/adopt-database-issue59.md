@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Adopting an existing database into the control plane (issue 59)
 
-Status: design, written 2026-12-06 after the owner's decision of the same day (an explicit "adopt database" operation, designed and reviewed, in release 0.4.0). Nothing of it is built. It is one of four designs that come from GitHub issues ([ADR 0070](../adr/0070-an-explicit-adopt-database-operation-registers-a-database-that-sql-made.md)). The migration number, the contract revision, the exclusion codes and the task kind are placeholders taken at the merge from [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md) (sections 2.3, 4.2 and 6.3). What is marked **[Needs verification]** was not settled by reading the tree and names the test that settles it.
+Status: design, written 2026-12-06 after the owner's decision of the same day (an explicit "adopt database" operation, designed and reviewed, in release 0.4.0). **Built on the branch `040-i59-adopt-db` (2026-12-06)** with the placeholders migration 0990, contract 0.91.0 and the codes `KX022` and `KX023` for `KX-I59-A` and `KX-I59-B`; the tests that need a cluster of three servers (V59-1, V59-1b, V59-4) are owed (see the work log). It is one of four designs that come from GitHub issues ([ADR 0070](../adr/0070-an-explicit-adopt-database-operation-registers-a-database-that-sql-made.md)). The migration number, the contract revision, the exclusion codes and the task kind are placeholders taken at the merge from [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md) (sections 2.3, 4.2 and 6.3). What is marked **[Needs verification]** was not settled by reading the tree and names the test that settles it.
 
 ## 1. What the issue asks, and what the owner decided
 

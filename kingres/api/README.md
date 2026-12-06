@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.41.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.91.0, a placeholder revision number) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
 
 ```
@@ -156,6 +156,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `partition.maintain` (0.17.0) | `table` | `database/schema.table`: one run of the time-partitioning policy of the table. Steps: `Begin the run`, `Create partitions`, `Convert partitions`, `Retire partitions`, `Finish the run`. The task's `createdBy` is `system` for a scheduled run and the role for `runPartitionPolicy` |
 | `table.distribute`, `table.undistribute`, `table.alter`, `table.partition` | `table` | `database/schema.table` (0.14.0: the table the request named; one table task per colocation group) |
 | `database.export` (0.29.0) | `database` | The database name: one unfinished database task per database, and a table task of the database is refused while it runs (and the reverse). Steps: `Check the request`, `Take the structure`, `Normalise the schema`, `Write the data`, `Check the archive`, `Seal`; its `detail` is `transfer <id>` when done. Failing codes of its own: `schema_changed`, `schema_unrecognised` |
+| `database.adopt` (0.91.0, placeholder) | `database` | The name of the database that is adopted: one unfinished database task per database, and (by migration 0990, a placeholder number) no task of the same database beside it. Steps: `Check the database again`, `Change the owner` (and `... on server <id>`, only when the request names an owner), `Install the ledger` (and `... on server <id>`, only when the request asks for `optIn` and the extension is absent), `Set the durability` (and `... on server <id>`, only when the request names one), `Register the database`. It creates no database on any server and moves no data; the registry rows are written by the last step |
 | `database.import` (0.30.0) | `database` | The name of the new database (the final name; the work is done in `kingres_import_<task id>`): one unfinished database task per database. Steps: `Check the archive`, `Create the private database` (and `Create the private database on server <id>` for each other server), `Install the extensions`, `Check the functions`, `Create the tables`, `Distribute the tables`, `Create the views`, `Load the data`, `Create the indexes and constraints`, `Set the sequences`, `Enable the ledger and the policies`, `Verify`, `Take the final name`; its `detail` when done lists the disabled time-partition policies and the ledger chains that started again. Failing codes of its own: `archive_statement_refused`, `foreign_key_violation` |
 | `archive.validate` (0.29.0) | `upload` | `<upload id>`. Steps: `Check the upload`, `Read the archive`, `Check the plan`, `Store the report`; the report is stored with the upload and read with `getDataUpload` |
 | `table.export`, `table.import` (0.19.0) | `table` | `database/schema.table`: one unfinished task per table. `table.export` steps: `Check the request`, `Read the table class`, `Write the file`, `Seal`; its `detail` is `transfer <id>` when done. `table.import` steps: `Check the upload`, `Check the table`, `Load rows` (load and commit), `Confirm the commit`, `Clean up`; `Task.cancellable` is false once the commit was sent |
@@ -419,6 +420,25 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
 ## Changelog
+
+### 0.91.0
+
+Adoption of an existing database (GitHub issue 59, ADR 0070; **the number 0.91.0 is a placeholder** that the integrator replaces at the merge, as the migration number 0990 and the two exclusion codes are). Summary for the panel:
+3 operations added (260 operations, 208 paths): `listUnmanagedDatabases` (`GET /unmanaged-databases`), `getDatabaseAdoption` (`GET /databases/{databaseName}/adoption`, the read-only preflight) and `adoptDatabase` (`POST /databases/{databaseName}/adopt`, task kind `database.adopt`); `Database.managed` and `Database.adoption`; the problem code `adoption_refused` with `Problem.checks`; the audit action `adoptDatabase`; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- The three operations above, all for `kingres_admin`. Adoption registers a database that SQL made (the row of `kingres_cp.database_setting` and the record `kingres_cp.database_adoption`); it creates no database on any server, moves no data, and installs the ledger, changes the owner or sets the durability only when the request asks. A database that already has the ledger is adopted with `ledger.mode: optIn`, after the checks `ledger_stale`, `ledger_chain_shared` and `ledger_verify_failed`. There is no way back in 0.4.0.
+- `Database.managed` (always present) and `Database.adoption` (null for a database that the control plane made); `Problem.checks` for `adoption_refused` (409).
+- The internal call `POST /internal/v1/database/inspect` (leader to server) and three kinds of `POST /internal/v1/apply` (see `control-plane/internal-api.md`); they are not part of this contract.
+
+#### Documentation
+
+- The three 409 answers of an unmanaged database (`configureApproximateAggregates`, `updateDatabase`, `enableTableLedger`) now say that the database is not managed and point to `POST /databases/{databaseName}/adopt`; their codes (`conflict`) do not change.
 
 ### 0.41.0
 

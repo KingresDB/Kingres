@@ -7,6 +7,7 @@
 import { api, unwrap } from './client'
 import type {
   ClusterSettingsUpdateRequest,
+  AdoptDatabaseRequest,
   DatabaseCreateRequest,
   DatabaseUpdateRequest,
   GrantRequest,
@@ -201,6 +202,11 @@ export const endpoints = {
   createDatabase: (body: DatabaseCreateRequest) => j(api.POST('/databases', { body })),
   updateDatabase: (databaseName: string, body: DatabaseUpdateRequest) =>
     j(api.PATCH('/databases/{databaseName}', { params: { path: { databaseName } }, body })),
+  listUnmanagedDatabases: () => j(api.GET('/unmanaged-databases')),
+  getDatabaseAdoption: (databaseName: string) =>
+    j(api.GET('/databases/{databaseName}/adoption', { params: { path: { databaseName } } })),
+  adoptDatabase: (databaseName: string, body: AdoptDatabaseRequest) =>
+    j(api.POST('/databases/{databaseName}/adopt', { params: { path: { databaseName } }, body })),
   dropDatabase: (databaseName: string) =>
     j(
       api.DELETE('/databases/{databaseName}', {

@@ -187,6 +187,7 @@ const STATUS: Record<ProblemCode, number> = {
   statement_invalid: 422,
   use_cancel_upgrade: 422,
   upgrade_upload_order: 409,
+  adoption_refused: 409,
   data_transfer_disabled: 403,
   insecure_transport: 403,
   transfer_quota_exceeded: 409,

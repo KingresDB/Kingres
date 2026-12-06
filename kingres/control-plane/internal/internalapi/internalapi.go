@@ -114,6 +114,8 @@ var Calls = map[string]Policy{
 	"POST /node/reset":        LeaderOrJoining,
 	"POST /apply":             LeaderOnly,
 	"POST /preload/instances": LeaderOnly,
+	// The read of one server for the adoption of a database (issue 59): the database, its extensions, the ledger, the roles; it changes nothing.
+	"POST /database/inspect": LeaderOnly,
 	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
 	"POST /host/facts": LeaderOnly,
 	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
@@ -258,7 +260,7 @@ var handled = map[string]bool{
 	"POST /leave-cluster": true, "POST /leave-status": true,
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
-	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
+	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /database/inspect": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
 	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,

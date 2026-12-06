@@ -17,6 +17,7 @@ import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
 import { ldapSecretHandlers } from './ldapsecrets'
 import { upgradeHandlers } from './upgrade'
+import { adoptionHandlers } from './adoption'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
@@ -942,6 +943,8 @@ function newDatabase(s: MockState, b: S['DatabaseCreateRequest']): Database {
     health: { underReplicatedBuckets: 0, unavailableBuckets: 0 },
     ledgerSummary: { verificationState: 'never', lastVerifiedBlockHeight: null },
     rebalanceRequired: false,
+    managed: true,
+    adoption: null,
     createdBy: s.session?.username ?? 'admin',
     createdAt: nowIso(),
   }
@@ -1416,6 +1419,7 @@ export function createHandlers(): HttpHandler[] {
     ...warmupHandlers(),
     ...ldapSecretHandlers(),
     ...upgradeHandlers(),
+    ...adoptionHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),

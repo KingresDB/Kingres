@@ -51,6 +51,8 @@ var leaderBoundReads = map[string]bool{
 	"listTasks": true, "getTask": true, "getClusterSettings": true, "getCaEscrow": true,
 	// The extension versions of the other servers are read by the leader (the internal call exec is leader-only).
 	"getApproximateAggregates": true,
+	// The preflight of an adoption reads every server through the internal call database/inspect (leader only), and the list of the unmanaged databases is the one of the map group primary (issue 59).
+	"getDatabaseAdoption": true, "listUnmanagedDatabases": true,
 	// The policies, their runs and the partitions of a plain table are read from the instance that the leader runs.
 	"getPartitionPolicy": true, "listPartitionPolicyRuns": true, "getPartitionPolicyRun": true, "listTablePartitions": true,
 	// The operation indicator of a table (contract 0.32.0) reads the tasks of the leader's system database; the related tables are read on the instance of the leader.

@@ -343,7 +343,7 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 			"replication.restorePreferredPrimaries", "ledger.verify", "networkAccess.apply", "replicate.apply",
 			"certificate.renew", "certificate.revoke", "standby.reconcile", "config.apply", "config.restart",
 			"ledger.key.create", "ledger.key.rotate", "ledger.key.retire", "ledger.key.revoke", "ledger.key.distribute",
-			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import",
+			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import", "database.adopt",
 			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check", "memory.run", "memory.apply", "warmup.install", "wal.move", "ldapSecret.stage", "ldapSecret.activate", "ldapSecret.delete", "cluster.upgrade", "upgrade.fetch"),
 	}
 	page := pp.page()

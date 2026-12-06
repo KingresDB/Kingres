@@ -197,6 +197,8 @@ const (
 	StatementInvalid         Code = "statement_invalid"
 	UseCancelUpgrade         Code = "use_cancel_upgrade"
 	UpgradeUploadOrder       Code = "upgrade_upload_order"
+	// Contract 0.91.0 (issue 59, adoption of a database; a placeholder revision).
+	AdoptionRefused Code = "adoption_refused"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -243,6 +245,8 @@ type Problem struct {
 	Reasons any `json:"reasons,omitempty"`
 	// Instances are the figures of every instance for warm_budget_exceeded (contract 0.41.0).
 	Instances any `json:"instances,omitempty"`
+	// Checks are the refusing checks of the preflight of an adoption (adoption_refused; contract 0.91.0, placeholder).
+	Checks any `json:"checks,omitempty"`
 
 	// retryAfter, when positive, is sent as a Retry-After header (seconds).
 	retryAfter int
@@ -413,6 +417,7 @@ var specs = map[Code]struct {
 	StatementInvalid:                {422, "The statement is not valid", "statement-invalid"},
 	UseCancelUpgrade:                {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
 	UpgradeUploadOrder:              {409, "The sums and the note come first", "upgrade-upload-order"},
+	AdoptionRefused:                 {409, "The database cannot be adopted", "adoption-refused"},
 }
 
 // New returns a Problem for the code with the standard status, title and
@@ -500,6 +505,12 @@ func (p *Problem) WithBlockers(b any) *Problem {
 // WithReasons attaches the reasons of an archive problem or of export_not_readable, in the shape of the blockers (contract 0.29.0).
 func (p *Problem) WithReasons(r any) *Problem {
 	p.Reasons = r
+	return p
+}
+
+// WithChecks attaches the refusing checks of an adoption to an adoption_refused problem (contract 0.91.0, placeholder).
+func (p *Problem) WithChecks(c any) *Problem {
+	p.Checks = c
 	return p
 }
 

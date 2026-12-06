@@ -124,7 +124,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | session | `login`, `logout`, `whoami`, `version` |
 | cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `health live`, `health ready`, `node state` |
 | servers | `server list`, `show`, `add`, `update`, `drain-preview`, `drain`, `remove`, `failover` (graceful is the switchover), `server-group list`, `create`, `delete` |
-| databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive` |
+| databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive`; adoption of a database that SQL made (issue 59): `database unmanaged`, `adopt-check` (exit status 7 when the database cannot be adopted) and `adopt` (`--confirm` the name again, `--ack CODE` for each warning, `--ledger-mode optIn`, `--durability`, `--owner`) |
 | schemas, tables | `schema list`, `show`, `distribute`, `undistribute`, `move`; `table list`, `show`, `related`, `partitions`, `distribute`, `reference`, `undistribute`, `alter`, `export`, `import` |
 | rebalance, buckets | `rebalance status`, `plan`, `start`, `stop`, `reports`, `report`; `bucket list`, `distribution`, `split-preview`, `split`; `colocation list` |
 | standbys, failover | `cluster topology`, `failover status`, `reports`, `report`, `restore-primaries`, `abandon`, `reset-counter` |

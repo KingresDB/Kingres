@@ -92,6 +92,8 @@ export const keys = {
   server: (id: string) => ['server', id] as const,
   serverGroups: ['serverGroups'] as const,
   databases: ['databases'] as const,
+  unmanagedDatabases: ['unmanagedDatabases'] as const,
+  adoption: (name: string) => ['adoption', name] as const,
   createOptions: ['databaseCreateOptions'] as const,
   table: (db: string, schema: string, table: string) => ['table', db, schema, table] as const,
   database: (name: string) => ['database', name] as const,
@@ -259,6 +261,26 @@ export const useDatabases = () =>
     queryKey: keys.databases,
     queryFn: endpoints.listDatabases,
     refetchInterval: every(POLL.normal),
+  })
+
+/** The databases that SQL made and the control plane does not manage (issue 59); an admin reads them, the page asks only for an admin. */
+export const useUnmanagedDatabases = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.unmanagedDatabases,
+    queryFn: endpoints.listUnmanagedDatabases,
+    // every database in the list is checked on every server, so the list is read slowly (and again when an adoption ends)
+    refetchInterval: every(POLL.slow),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** The preflight of an adoption: read-only, read again each time the dialog opens. */
+export const useDatabaseAdoption = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.adoption(toValue(name))),
+    queryFn: () => endpoints.getDatabaseAdoption(toValue(name)),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
   })
 
 export const useDatabaseCreateOptions = () =>
