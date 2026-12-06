@@ -2,6 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-operator: the operator of KingresDB on Kubernetes
 
+**Step-by-step guide: [docs/guide/kubernetes-howto.md](../../../docs/guide/kubernetes-howto.md).** **The image `kingres/operator:0.3.0` (`image.repository`) is not on Docker Hub in 0.3.0: build it from the source tree of the tag (`bash kingres/operator/scripts/build-image.sh --arch amd64`) and make it pullable by the nodes.** The chart is installed from the source tree of the tag; it is not published to a chart repository.
+
 **Released in 0.3.0 (2026-12-05).** Phase 21, design section 16 ([design](../../../docs/design/kubernetes-phase21.md)). It installs the `KingresCluster` CRD and the controller, which forms, scales, drains, rotates its own password and finalizes a cluster (see [kingres/operator/README.md](../../../operator/README.md); the update run is not built and waits for phase 19). It has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18; the evidence and what is not proved (the pg19 packaging, storage classes, upgrades) are in `kingres/deploy/test/chart/CLUSTER-TEST-RECORD.md`.
 
 The operator is optional. The chart `kingres-cluster` works without it, and a cluster that the chart made is never touched by an operator unless a person labels it (K13). The operator is not on the path of the data: with it stopped, a cluster serves and fails over as before.

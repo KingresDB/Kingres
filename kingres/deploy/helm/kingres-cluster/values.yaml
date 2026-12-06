@@ -98,7 +98,9 @@ image:
 imagePullSecrets: []
 
 # The formation Job (K-o) runs once after install and upgrade, from the
-# operator image, with no controller: the command `kingres-operator form`.
+# operator image, with no controller: the command `kingres-operator form`. In 0.3.0 that image
+# (kingres/operator:<appVersion>) is NOT on Docker Hub: build it (operator/scripts/build-image.sh)
+# and make it pullable by the nodes, or set formation.image.repository.
 formation:
   image:
     repository: kingres/operator

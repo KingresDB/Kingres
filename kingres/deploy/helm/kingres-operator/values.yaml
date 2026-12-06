@@ -4,6 +4,8 @@
 # Values of the kingres-operator chart (phase 21; released in
 # 0.3.0). See README.md.
 
+# In 0.3.0 the image kingres/operator:<appVersion> is NOT on Docker Hub: build it
+# (operator/scripts/build-image.sh) and make it pullable by the nodes, or set repository.
 image:
   repository: kingres/operator
   tag: ""                 # default: appVersion

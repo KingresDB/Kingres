@@ -2,6 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-cluster: a KingresDB cluster on Kubernetes
 
+**Step-by-step guide: [docs/guide/kubernetes-howto.md](../../../docs/guide/kubernetes-howto.md).** **The image `kingres/operator:0.3.0`, which the formation Job runs (`formation.image`), is not on Docker Hub in 0.3.0: build it from the source tree of the tag (`bash kingres/operator/scripts/build-image.sh --arch amd64`) and make it pullable by the nodes.** The chart is installed from the source tree of the tag; it is not published to a chart repository.
+
 **Released in 0.3.0 (2026-12-05).** Phase 21 of the roadmap. The design is [docs/design/kubernetes-phase21.md](../../../docs/design/kubernetes-phase21.md) and the decisions are in [ADR 0053](../../../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md). The chart is rendered, linted and schema-checked offline (`kingres/deploy/test/chart/`) and has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18 (CLUSTER-TEST-RECORD.md there); not proved: the packaging of PostgreSQL 19, storage classes other than the local provisioner, an upgrade.
 
 One pod is one KingresDB server (its primary and the standbys of other groups live inside it). The chart creates Kubernetes objects and nothing else: failover, fencing, standby building, membership and the settings of PostgreSQL stay in `kingresd` (ADR 0021). The chart never promotes, never restarts an instance and never deletes a pod or a volume claim.
@@ -58,7 +60,7 @@ kubectl -n db create secret generic prod-formation --from-literal=key="$(openssl
 
 ## TLS
 
-The REST port is HTTPS only. Either `tls.existingSecret` (a `kubernetes.io/tls` Secret that also has `ca.crt`; the formation reads the CA from it) with names `localhost`, `*.kingres-hl.<ns>.svc`, `kingres-hl.<ns>.svc`, `<release>-console`, `<release>-console.<ns>`, `<release>-console.<ns>.svc`; or `tls.certManager.enabled` with `tls.certManager.issuerRef`, which makes one Certificate with those names plus `tls.extraDnsNames`. The certificate is one for the whole cluster (a StatefulSet template cannot name a different Secret per pod); every server of a cluster already fully trusts every other (design 8.3). The certificate is read at start: a renewal is a restart of the pods, done by you (a change of `kingresd` to reload it is planned).
+The REST port is HTTPS only. Either `tls.existingSecret` (a `kubernetes.io/tls` Secret that also has `ca.crt`; the formation reads the CA from it) with names `localhost`, `*.kingres-hl.<ns>.svc`, `kingres-hl.<ns>.svc`, `<release>-console`, `<release>-console.<ns>`, `<release>-console.<ns>.svc`; or `tls.certManager.enabled` with `tls.certManager.issuerRef`, which makes one Certificate with those names plus `tls.extraDnsNames`. The certificate is one for the whole cluster (a StatefulSet template cannot name a different Secret per pod); every server of a cluster already fully trusts every other (design 8.3). `kingresd` reloads the REST certificate when its files change, without a restart (checked on kind: about 40 seconds after the Secret changed, same pod, no restart; a Secret volume itself takes up to about a minute to update), so a renewal needs no restart of the pods.
 
 ## How the cluster forms
 
@@ -75,7 +77,7 @@ A scale-up (`helm upgrade --set servers=5`) creates the pods and the `post-upgra
 
 ## Memory
 
-`resources.memory` is the container limit and request (equal). The quota given to the cluster is `floor(limit x 0.5 / (1 + standbysPerGroup))`, at least 512 MiB, so the shared buffers of all instances of a pod are 12.5 percent of the limit; the rest is for backends, the file cache that the container is charged for, `/dev/shm` and the headroom for the worst case after a failover. Size a pod for that worst case. `kingresd` today reads the memory of the machine and not the container limit (a planned change, K21-C2): until it does, a quota above the limit is not refused, and phase 20's profiles must not be used in a pod. There is no CPU limit by default (a limit throttles PostgreSQL).
+`resources.memory` is the container limit and request (equal). The quota given to the cluster is `floor(limit x 0.5 / (1 + standbysPerGroup))`, at least 512 MiB, so the shared buffers of all instances of a pod are 12.5 percent of the limit; the rest is for backends, the file cache that the container is charged for, `/dev/shm` and the headroom for the worst case after a failover. Size a pod for that worst case. Since 0.3.0 `kingresd` reads the memory limit of the container as the memory of the server (checked on kind, test T10). The use of the memory profiles of phase 20 inside a pod has not been tested. There is no CPU limit by default (a limit throttles PostgreSQL).
 
 ## Stopping, probes, security
 

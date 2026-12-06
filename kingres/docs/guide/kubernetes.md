@@ -2,6 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB on Kubernetes
 
+> **Step-by-step instructions (install, first sign-in, connecting applications, scaling, manual upgrade, removal, troubleshooting, every value and field) are in [kubernetes-howto.md](kubernetes-howto.md).** This page is the reference: the model, the limits and what was tested. **The operator image `kingres/operator:0.3.0` (which both charts use, the Job of the chart and the operator Deployment) is not on Docker Hub in 0.3.0:** build it from the source tree of the tag (`bash kingres/operator/scripts/build-image.sh --arch amd64`) and make it pullable by the nodes before you install.
+
 > **Released in 0.3.0 (2026-12-05). There is no console or operator upgrade on Kubernetes in 0.3.0: use the manual procedure (see "Upgrade" below).** This page describes the Helm chart `kingres-cluster` and the operator of phase 21 as they are in the source of the tags `kingres-0.3.0-pg18` and `kingres-0.3.0-pg19`. Both have run on clusters (kind 1.35 and 1.37, k3d) with images built from the branch for PostgreSQL 18: the formation, scale-up and scale-down, the finalizer, the operator and its Job killed, a stopped node, Pod Security "restricted", the network policy, ingress-nginx and Traefik. **Not proved:** the packaging of PostgreSQL 19 (the pg19 server image of the tests was the released 0.2.0 image with the branch `kingresd` copied over it), storage classes other than the local provisioner, and any upgrade (the operator answers `UpgradeUnsupported`; the update run by the operator is not part of 0.3.0, and upgrades on Kubernetes are manual). The server images are the release images (`kingres/kingres:0.3.0-pg18` and `kingres/kingres:0.3.0-pg19`); the charts are in the source tree of the tags and are not published to a chart repository or to an OCI registry. The evidence is in `kingres/deploy/test/chart/CLUSTER-TEST-RECORD.md`; the design is [design/kubernetes-phase21.md](../design/kubernetes-phase21.md); the files are in `kingres/deploy/helm/kingres-cluster/` and `kingres/operator/`.
 
 ## The model
@@ -57,7 +59,7 @@ kubectl -n db port-forward svc/kdb-console 8091:8091     # https://localhost:809
 
 ## Memory
 
-The chart derives the quota of every server from the container limit: `floor(limit x 0.5 / (1 + standbys))`, at least 512 MiB. Today `kingresd` reads the memory of the machine, not of the container, so it does not refuse a quota above the limit and phase 20's profiles must not be used in a pod; a change that fixes this is part of the same phase.
+The chart derives the quota of every server from the container limit: `floor(limit x 0.5 / (1 + standbys))`, at least 512 MiB. Since 0.3.0 `kingresd` reads the memory limit of the container (its cgroup) as the memory of the server (`/this-server/resources` `totalBytes`; checked on kind: a 2Gi limit on a node of 31 GB gives 2147483648). The chart sends the quota when a server forms or joins; neither the chart nor the operator changes it later, and a change of the limit restarts nothing by itself (check the quota after the restart). The use of the memory profiles of phase 20 inside a pod has not been tested.
 
 ## What the chart alone does not do
 
