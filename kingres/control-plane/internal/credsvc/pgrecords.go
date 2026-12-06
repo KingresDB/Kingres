@@ -95,9 +95,9 @@ var _ RecordStore = PGRecords{}
 
 // RolesThatCanReadTheStore lists the database roles that can read the files of the store because the instances run as the operating-system user of the control
 // plane (design 6.7): a superuser, or a member of pg_read_server_files, pg_write_server_files or pg_execute_server_program, other than the role named in exclude
-// (the role of the service itself).
+// (the role of the service itself) and than the predefined roles themselves (their names start with pg_).
 func RolesThatCanReadTheStore(ctx context.Context, tx pgx.Tx, exclude string) ([]string, error) {
-	rows, err := tx.Query(ctx, `SELECT rolname FROM pg_catalog.pg_roles r WHERE r.rolname <> $1
+	rows, err := tx.Query(ctx, `SELECT rolname FROM pg_catalog.pg_roles r WHERE r.rolname <> $1 AND left(r.rolname, 3) <> 'pg_'
 		AND (r.rolsuper OR pg_catalog.pg_has_role(r.oid, 'pg_read_server_files', 'MEMBER') OR pg_catalog.pg_has_role(r.oid, 'pg_write_server_files', 'MEMBER')
 			OR pg_catalog.pg_has_role(r.oid, 'pg_execute_server_program', 'MEMBER'))
 		ORDER BY rolname`, exclude)
