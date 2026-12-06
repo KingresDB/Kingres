@@ -314,15 +314,15 @@ func (m *Manager) AddServer(ctx context.Context, actor string, req api.AddServer
 		return task.Task{}, problem.New(problem.Unprocessable,
 			fmt.Sprintf("The new server calls itself %q, which is not the host %q it was reached at (set its server-host).", prep.ServerID, host))
 	}
-	cert, err := m.introduce(ctx, introduction{ServerID: prep.ServerID, CSR: prep.CSR, InternalAddress: internal, PGPort: prep.PGPort, Seen: seen, Pinned: pin != ""})
-	if cluster.CertificateRefusedProblem(err) {
-		// the new server asked for certificate names that this CA does not allow (it is of another version or has another certificate-dns-names): ask it again, which it answers with its server names only
-		m.log().Warn("the certificate request of the new server was refused; asking it again for the request with its server names only", "server", prep.ServerID, "error", err)
-		var prep2 wire.PrepareResponse
-		if _, perr := peerclient.BootstrapCall(ctx, internal, seen, "POST", "/bootstrap/prepare", hdr, wire.Empty{}, &prep2); perr == nil && prep2.ServerID == prep.ServerID {
-			cert, err = m.introduce(ctx, introduction{ServerID: prep2.ServerID, CSR: prep2.CSR, InternalAddress: internal, PGPort: prep2.PGPort, Seen: seen, Pinned: pin != ""})
-		}
-	}
+	cert, err := introduceWithFallback(m.log(), prep,
+		func() (wire.PrepareResponse, error) {
+			var p wire.PrepareResponse
+			_, perr := peerclient.BootstrapCall(ctx, internal, seen, "POST", "/bootstrap/prepare", hdr, wire.Empty{}, &p)
+			return p, perr
+		},
+		func(p wire.PrepareResponse) (string, error) {
+			return m.introduce(ctx, introduction{ServerID: p.ServerID, CSR: p.CSR, InternalAddress: internal, PGPort: p.PGPort, Seen: seen, Pinned: pin != ""})
+		})
 	switch {
 	case errors.Is(err, ErrExists):
 		return task.Task{}, conflictProblem("A server with this id is already a member of the cluster.")
@@ -973,4 +973,21 @@ func (m *Manager) ensurePeer(in addInput) {
 	}
 	m.log().Warn("the address of a server that is being added was missing from the directory; recorded again", "server", in.ServerID)
 	_ = m.Peers.Put(peers.Peer{ServerID: in.ServerID, InternalAddr: in.InternalAddress})
+}
+
+// introduceWithFallback introduces the new server with the request it prepared. When this CA refuses it (422: the new server asked for certificate names that this CA does not allow, because
+// it is of another version or has another certificate-dns-names), the new server is asked for its request again (prepare), which it answers with its server names only, and the introduction is
+// made once more with that. Only a 422 is retried, and only once: another error, a failed second prepare, a second prepare that names another server, and a refusal of the second request are
+// returned as they are.
+func introduceWithFallback(log *slog.Logger, first wire.PrepareResponse, prepare func() (wire.PrepareResponse, error), introduce func(wire.PrepareResponse) (string, error)) (string, error) {
+	cert, err := introduce(first)
+	if !cluster.CertificateRefusedProblem(err) {
+		return cert, err
+	}
+	log.Warn("the certificate request of the new server was refused; asking it again for the request with its server names only", "server", first.ServerID, "error", err)
+	second, perr := prepare()
+	if perr != nil || second.ServerID != first.ServerID {
+		return cert, err
+	}
+	return introduce(second)
 }
