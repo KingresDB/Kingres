@@ -1,0 +1,28 @@
+{
+  "state": "submitted",
+  "evidence": {
+    "digest": "abe559127568afce16b7d7f690fe5c794d088e3c6eebef79d9a6d879a39f037f",
+    "submitted_at": "2026-12-06T05:59:09Z",
+    "calendars": [
+      {
+        "uri": "https://alice.btc.calendar.opentimestamps.org",
+        "fragment_b64": "8AiwIMDfONRVjQjwEAVIXQZcac/BDDEEkytNOLQI8SAtZhAAYf41cc74WOgQm6U7mTxL4iC8P8z7HHJlIpM3AwjxIPVMzjRI6RiRk3XjwrhDI+z5s9uGuA7cELKWMrWPvwY7CPEgiDxN8WpFh+jxadH8acO5aLL16vENIOoaXkYqIYR018EI8QRrFPmu8AjOGLPFr4vMjQCD3+MNLvkMji4taHR0cHM6Ly9hbGljZS5idGMuY2FsZW5kYXIub3BlbnRpbWVzdGFtcHMub3Jn"
+      },
+      {
+        "uri": "https://bob.btc.calendar.opentimestamps.org",
+        "fragment_b64": "8Ai52BV5ZY9WEgjwEEUK2xbc0b3y21jN4g/mL3wI8CAI6J0id+QC7jCNeLHIz8du93OyoT/RRy/Qd8556L82bQjxIBq4Z3LqdFskkpuhfBCdQuryeVWtRJMWO6uKlhfyCgZKCPAg9oZiQVrZVcS7m4q1qlnmcM9UhW5vZVczQ/mXBvLztjoI8QRrFPmv8Ajza4F+BHHULQCD3+MNLvkMjiwraHR0cHM6Ly9ib2IuYnRjLmNhbGVuZGFyLm9wZW50aW1lc3RhbXBzLm9yZw=="
+      },
+      {
+        "uri": "https://finney.calendar.eternitywall.com",
+        "fragment_b64": "8BB35q+Pn5XUluRnITMzstSQCPEg7VC8zn6pELHkNuM84UhgbU2fToruCxoCx2w+0dHqrNoI8CCcP7RCWh9EYqZa+RTIzLCe/lBRQeTBCb0RU8g3gXKOrQjwIOYdpZmVIXl3CbCkF1gprJ3HOY6J9YqcXRL3fAlR6Xq8CPEEaxT5rvAIevOl16rvPlQAg9/jDS75DI4pKGh0dHBzOi8vZmlubmV5LmNhbGVuZGFyLmV0ZXJuaXR5d2FsbC5jb20="
+      },
+      {
+        "uri": "https://ots.btc.catallaxy.com",
+        "fragment_b64": "8BCI6av+7NLGav0KbVh+e8WFCPAg5aGMEmwSABXhoCfg/mMR99+PwCEQyGAIrlt4vlBj6owI8QRrFPmv8Ago5OdLSnQPogCD3+MNLvkMjiMiaHR0cHM6Ly9idGMuY2FsZW5kYXIuY2F0YWxsYXh5LmNvbQ=="
+      }
+    ],
+    "bitcoin": null,
+    "contradicted": [],
+    "dropped": []
+  }
+}

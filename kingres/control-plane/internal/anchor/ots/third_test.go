@@ -348,8 +348,10 @@ func TestDifficultyOneIsBelowTheFloor(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 	// the floor of every height after the last checkpoint is 16 times its target
-	want := new(big.Int).Mul(mustTarget(0x17022b91), big.NewInt(16))
-	if MaxTargetAt(912095, 16).Cmp(want) != 0 || MaxTargetAt(5_000_000, 16).Cmp(want) != 0 || MaxTargetAt(912094, 16).Cmp(want) == 0 {
+	newest := checkpoints[len(checkpoints)-1]
+	want := new(big.Int).Mul(mustTarget(newest.bits), big.NewInt(16))
+	want912 := new(big.Int).Mul(mustTarget(0x17022b91), big.NewInt(16))
+	if MaxTargetAt(newest.height, 16).Cmp(want) != 0 || MaxTargetAt(5_000_000, 16).Cmp(want) != 0 || MaxTargetAt(newest.height-1, 16).Cmp(want912) != 0 || MaxTargetAt(912094, 16).Cmp(want912) == 0 {
 		t.Fatal("the floor is not 16 times the target of the nearest earlier checkpoint")
 	}
 	// WorkSlack is the option, and it has an upper bound (A4-05): a slack of 2^48,

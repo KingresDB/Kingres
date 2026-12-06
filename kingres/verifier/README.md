@@ -240,6 +240,7 @@ unknown subcommand.
 | `consistency` | 0, 1, 2, 3 |
 | `aggregate` | 0, 1, 2, 3 |
 | `anchors` | 0, 1, 2, 3 |
+| `ots` | 0, 1, 2, 3 |
 | `bundle verify` | 0, 1, 2, 3 |
 | `bundle fetch` | 0, 1, 2, 3 |
 | `monitor` | 0, 1, 2, 3 |
@@ -2299,3 +2300,20 @@ Every single-byte change of a token is refused except inside the copy of the roo
 stays revoked in every command. The design must state first: which anchor kinds may date (a WORM store's clock and a Bitcoin time field are not the same kind of word), whether
 the comparison with `compromised-since` is strict, what "covered by the anchor" means for a chain checkpoint (the consistency with the member `log_root` of an anchored aggregate whose leaf names the
 chain at a height), and that the anchor itself must be verified with the inputs above.
+
+## One OpenTimestamps file: `ots` (phase 18, task 2)
+
+```
+kingres-verify ots --proof FILE.ots (--digest HEX | --file FILE) [--headers TABLE ...] [--btc-header HEIGHT:HEX80 ...] [--json]
+```
+
+`ots` checks one detached OpenTimestamps file offline: what the reference client writes, and what `kingres-ots-run` of the control plane saves (the recorded runs against the public calendars are in `docs/evidence/` of the repository, see [../docs/design/ots-recorded-run-phase18.md](../docs/design/ots-recorded-run-phase18.md)). It needs no publication and no trust file. The file must stamp the digest you name (`--digest`, lower case hex) or the SHA-256 of a file you give (`--file`); it is a file of version 1 made with SHA-256 (other hash operations of the format are refused by name). The operations from the digest are **recomputed here**, never read from the file, with the same limits and the same refusals as the anchors of `anchors` (an operation that is not computed here is a failure by name). Each Bitcoin attestation is checked against a block header **you** supply: `--headers` names a table of lines `HEIGHT BLOCK-ID HEADER-HEX` (the table `testdata/headers.txt` of the control plane's package `ots` and the `headers.txt` of a recorded run are such tables; every line is checked for its own work and for its block id, and two different headers for one height are an input error), `--btc-header` gives one. Output: `VERIFIED` when at least one attestation matches a header you gave, with the earliest block time ("the digest existed no later than"); the others that had no header are listed in a note.
+
+| Status | Meaning |
+|---|---|
+| 0 | at least one Bitcoin attestation reaches the merkle root of the header you gave for its height, and the header is a mined header (a work check against its own bits field) |
+| 1 | the file does not stamp the digest, it cannot be walked (truncated, an operation not computed here, over a limit), a header you gave is not a mined header, or the merkle root at the end of the tree is not that of the header you gave for that height |
+| 2 | usage or input error (a flag, a file that cannot be read, a table line whose block id is not the hash of its header, two headers for one height) |
+| 3 | nothing was proved: the file holds only pending attestations (the calendars had not confirmed), or reaches a Bitcoin attestation for which you gave no header; never `VERIFIED` |
+
+What it does not show (printed with every result): that the time is true (it is the miner's time field, within hours) and that the header is on the best chain (a work check only; you obtained the header yourself, ideally from more than one source).

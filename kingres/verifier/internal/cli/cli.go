@@ -76,6 +76,7 @@ Commands:
   bundle        verify (verify) or copy (fetch) a bundle or a publication
   monitor       watch a publication for a rollback, a fork or a rewrite
   attestation   verify a client attestation of a ledger entry
+  ots           check a detached OpenTimestamps (.ots) file offline against block headers you give
   release       check the signed sums note of a release, and binaries against it
   trust         create (init), print (show) or follow the key events of (follow) a trust file
   version       print the version
@@ -159,10 +160,12 @@ func dispatch(args []string, stdout, stderr io.Writer, version string) int {
 		return e.runMonitor(args[1:])
 	case "attestation":
 		return e.runAttestation(args[1:])
+	case "ots":
+		return e.runOTS(args[1:])
 	case "release":
 		return e.runRelease(args[1:])
 	}
-	fmt.Fprintf(stderr, "kingres-verify: unknown command %s, expected one of proof, row-hash, digest-chain, blocks, checkpoint, consistency, aggregate, anchors, bundle, monitor, attestation, release, trust, version\n", untrusted(fmt.Sprintf("%q", args[0])))
+	fmt.Fprintf(stderr, "kingres-verify: unknown command %s, expected one of proof, row-hash, digest-chain, blocks, checkpoint, consistency, aggregate, anchors, bundle, monitor, attestation, ots, release, trust, version\n", untrusted(fmt.Sprintf("%q", args[0])))
 	return exit(ExitUsage)
 }
 
