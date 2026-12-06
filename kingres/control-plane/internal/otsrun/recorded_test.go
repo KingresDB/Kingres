@@ -39,8 +39,8 @@ func TestRecordedRunStillVerifies(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 		for _, r := range rs {
-			if r.Status == "failed" {
-				t.Errorf("%s %s: %v", name, r.ID, r.Lines)
+			if r.Status != "verified" {
+				t.Errorf("%s %s: status %q, want verified: %v", name, r.ID, r.Status, r.Lines)
 			}
 		}
 	}
