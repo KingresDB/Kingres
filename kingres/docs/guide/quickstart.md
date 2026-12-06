@@ -59,6 +59,8 @@ A one-node cluster has no standby and no failover. Add servers to get them.
 
 A cluster is formed by joining servers to the first one. Install the same package on the three machines, then give each machine its own settings **before** the cluster is created or joined.
 
+> **Every server needs its internal API, before you join anything.** Servers of one cluster talk to each other on a second port: `internal-listen` (environment `KINGRES_INTERNAL_LISTEN`), for example `0.0.0.0:8092`, **the REST port plus one**. It is off by default, and a server without it can neither be joined nor join another one. Set it on **every** server (the first one too) and restart before step 2. The container image does not set it: a custom Docker Compose file or `docker run` needs `KINGRES_INTERNAL_LISTEN=0.0.0.0:8092` (the provided `compose.yaml` has it), and the port must be reachable between the containers (it need not be published to the host).
+
 1. On each machine, set these in `/etc/kingres/kingresd.json` (or as `KINGRES_*` variables in `/etc/kingres/kingresd.env`), using the machine's own name:
 
    | Setting | Value (example for `db2.example.com`) | Why |
@@ -105,3 +107,20 @@ docker compose up -d
 ```
 
 The nodes are `kingres-1` to `kingres-3` with consoles on `127.0.0.1:8091`, `8092` and `8093`. Create the cluster on the first, then add the others as above (the addresses are `kingres-2:8091` and `kingres-3:8091`). The packaging README ([../../packaging/README.md](../../packaging/README.md), "Making the three nodes one cluster") has the details. The compose cluster is for development: its test does not exercise removing a server, failover or rebalance.
+
+### If joining or adding a server fails with "connection refused"
+
+The symptom, before 0.3.1, was a task that failed at the step "Ask the cluster to add this server" with
+
+```
+the existing server could not be reached: peerclient: the server cannot be reached: 6ff0636dbf31:8092 dial tcp 172.21.0.2:8092: connect: connection refused (step: Ask the cluster to add this server)
+```
+
+The cause is nearly always that **nothing listens on the internal API port of the existing server** (it was started without `internal-listen` / `KINGRES_INTERNAL_LISTEN`, or with another port than the REST port plus one). From 0.3.1 the join looks at that port before it starts a task, and answers at once (503 `service_unavailable`; the same for adding a server from the cluster) with
+
+```
+The existing server could not be reached: nothing listens on 172.21.0.2:8092: the internal API of that server is off or on another port; set internal-listen (environment KINGRES_INTERNAL_LISTEN, for example 0.0.0.0:8092, the REST port plus one) on every server and restart it
+```
+
+What to do: set `KINGRES_INTERNAL_LISTEN=0.0.0.0:8092` (the REST port plus one) on the existing server **and** on the one that joins, restart both, and try again. If the answer says the address "did not answer in time", the port is closed on the way (a firewall, a security group, or a wrong address): open the internal port between the servers. A name that "cannot be resolved" must resolve from the server that makes the call. `kingresd` logs a warning when a join or an add is asked for on a server whose internal API is off.
+
