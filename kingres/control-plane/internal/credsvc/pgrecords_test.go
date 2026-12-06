@@ -61,7 +61,7 @@ func TestPGRecordsRoundTripAndConstraints(t *testing.T) {
 		t.Fatal("a record that does not exist")
 	}
 	r.ActiveGen, r.StagedGen, r.ActiveToken, r.StagedToken = 3, 0, r.StagedToken, ""
-	r.LastUsedAt = now
+	// last_used_at is written by Touch only (M2), never by Put
 	if err := p.Put(ctx, &r); err != nil {
 		t.Fatal(err)
 	}
