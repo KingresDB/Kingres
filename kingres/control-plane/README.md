@@ -1340,7 +1340,7 @@ generating a digest and starting a verification answer 422 `unsupported_operatio
 the digest list is empty and the verification fields of the status stay null; after the upgrade the same database
 works (tested). `ledger_status` supplies the table counts and the last verification. History tables of updatable
 tables are not listed as tables; the table shows `ledger.historyTable`. A verification runs `ledger_verify_recorded`
-as a task (scope `full` or since the last clean one; verification against a given digest is not supported yet).
+as a task (scope `full` or since the last clean one). Since 0.3.1 `digestId` also checks the chain against that recorded digest with `ledger_verify_digest` (see the operator guide, "Checking the chain against a digest"); a digest supplied in the request is not built.
 The records of verifications, the proofs and the link of a record to its task are in "Inclusion proofs and verification
 records" below.
 The task subject of a verification is the database name, because the verification id exists only after the run.

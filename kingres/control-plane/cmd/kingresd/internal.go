@@ -110,7 +110,7 @@ func serveInternal(ctx context.Context, d internalDeps) {
 		if d.members == nil {
 			return false, nil
 		}
-		return d.members.IsMember(ctx, peer)
+		return memberChecker(me, leaderOf(d), d.members.IsMember, d.members.AskMember)(ctx, peer)
 	}
 	be := internalapi.Backend{
 		// While this server's instance is stopped on purpose nothing can be read to check a

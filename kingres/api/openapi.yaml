@@ -17397,7 +17397,7 @@ components:
             - integer
             - 'null'
           format: int64
-          description: Digest to verify against; null uses the latest digest.
+          description: A recorded digest (kingres.ledger_digest) to check the chain against, in addition to the chain check; null checks no digest.
         checks:
           type: array
           description: 'Added in 0.11.0, optional. What to check: `chain` (the chain itself, the default), `publication` (re-read the chains from block 0, compare with the published leaves and verify the stored checkpoints) and `anchors`. A server that does not implement a check answers 422 `unsupported_operation` for it. Since 0.36.0 the check `anchors` is implemented: it verifies on the server what `kingres-verify anchors` verifies offline for every anchor record of the database (WORM object read back from the store, RFC 3161 token against the roots of its target, OpenTimestamps proof as far as it can be checked without a Bitcoin header), stores a report with its evidence (`listLedgerCheckReports` with the `taskId` of the task) and fails the task only for a difference; an input that is missing makes the result `incomplete`, never `ok`. A server that does not anchor answers 422 `unsupported_operation` for it.'
@@ -17439,8 +17439,7 @@ components:
         extension's record: `clean` is `passed`; `problems` is `failed` with `inconsistencies` filled
         (at most the first 100); the extension's `failed` (the run itself aborted) is `failed` with
         `inconsistencies` empty, the cause being in the error of the task `taskId`. `scope` is `full` when
-        the run started at height 0 and `sinceLastVerified` otherwise; `digestId` is null (a run against
-        a given digest is not supported yet).
+        the run started at height 0 and `sinceLastVerified` otherwise; `digestId` is the digest the run was checked against, or null.
 
         **What it covered (0.6.0).** A run checks one chain, that of the shard group of the server that ran it.
         `state: passed` means that chain was checked and is clean. `complete` says whether that chain is the

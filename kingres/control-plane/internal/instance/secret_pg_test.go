@@ -5,8 +5,18 @@ package instance_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
@@ -23,6 +33,7 @@ func TestRenderedBindPasswordParsesBackToOneRule(t *testing.T) {
 	ctx := context.Background()
 	m := in.Manager
 	m.SetBuildOptionsHook(func() instance.BuildOptions { return instance.BuildOptions{LDAP: true} })
+	enableSSL(t, in)
 	tup := secretstore.Tuple{SecretID: "dirpw", Servers: []string{"ldap.example.org"}, Scheme: "ldaps", BindDN: "cn=svc,dc=example,dc=org", BaseDN: "ou=people,dc=example,dc=org"}
 	canon, err := tup.Canonical()
 	if err != nil {
@@ -67,6 +78,7 @@ func TestRenderedBindPasswordParsesBackToOneRule(t *testing.T) {
 			if want := secretstore.HookMarker("dirpw", canon); got["ldapbindpasswd"] != want || strings.Contains(strings.Join(opts, " "), pw) {
 				t.Errorf("the server reads %q, want the reference %q and never the password %q", got["ldapbindpasswd"], want, pw)
 			}
+			delete(got, "ldapscope") // the view shows the default scope that the server fills in (ldapscope=2); the rule does not write it
 			if len(got) != 6 || got["ldapserver"] != "ldap.example.org" || got["ldapscheme"] != "ldaps" || got["ldapbasedn"] != "ou=people,dc=example,dc=org" ||
 				got["ldapsearchattribute"] != "uid" || got["ldapbinddn"] != "cn=svc,dc=example,dc=org" {
 				t.Errorf("the options for %q: %v", pw, got)
@@ -77,4 +89,40 @@ func TestRenderedBindPasswordParsesBackToOneRule(t *testing.T) {
 			t.Fatalf("%q: %d ldap rules, want exactly 1", pw, n)
 		}
 	}
+}
+
+// enableSSL switches SSL on in the test server with a throw-away self-signed certificate. The ldap method needs a hostssl rule, and a hostssl rule in a server without SSL
+// is reported by pg_hba_file_rules as an error ("hostssl record cannot match because SSL is disabled"), which ended this test in a skip even on a build with LDAP.
+func enableSSL(t *testing.T, in *pgtest.Instance) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "localhost"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kb, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	crt, pk := filepath.Join(dir, "server.crt"), filepath.Join(dir, "server.key")
+	if err := os.WriteFile(crt, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pk, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	defer c.Close(ctx)
+	for _, q := range []string{"ALTER SYSTEM SET ssl_cert_file = '" + crt + "'", "ALTER SYSTEM SET ssl_key_file = '" + pk + "'", "ALTER SYSTEM SET ssl = on", "SELECT pg_reload_conf()"} {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	time.Sleep(time.Second) // the reload is asynchronous
 }

@@ -109,6 +109,9 @@ type Ops struct {
 	// digests of the cluster (ledger phase 7, step 5: internal/ledgerround); nil keeps the digest of this server's own chain.
 	LedgerDigest  func(ctx context.Context, db, actor string) (api.LedgerDigest, error)
 	LedgerDigests func(ctx context.Context, db string, p store.Page) (api.LedgerDigestPage, error)
+	// LedgerDigestByID reads one digest by the id the API handed out (the stored digest of the cluster when LedgerDigests is set); false when there is none. With it
+	// nil the ids are those of kingres.ledger_digest of this server's chain, as listLedgerDigests then shows them.
+	LedgerDigestByID func(ctx context.Context, db string, id int64) (api.LedgerDigest, bool, error)
 	// LedgerRetireDatabase, when set, ends the publication of the chains of a database before it is dropped: a final round, the
 	// chain-retired events and the aggregate leaf in which every member is retired (step 6). It does nothing for a database with no log.
 	LedgerRetireDatabase func(ctx context.Context, db string) error

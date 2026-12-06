@@ -21,22 +21,25 @@ use PostgreSQL::Test::Utils;
 use PostgreSQL::Test::Cluster;
 use Test::More;
 
-# the helper of the tests of the server for LDAP
+# the helper of the tests of the server for LDAP. LdapServer.pm has an INIT block, so it must be loaded at compile time (use), not with require at run time
 my $ldapdir;
-for my $d ($ENV{LDAP_TEST_DIR}, "$FindBin::RealBin/../../../src/test/ldap", ($ENV{top_srcdir} ? "$ENV{top_srcdir}/src/test/ldap" : ()))
+BEGIN
 {
-	next unless defined $d && -f "$d/LdapServer.pm";
-	$ldapdir = $d;
-	last;
+	for my $d ($ENV{LDAP_TEST_DIR}, "$FindBin::RealBin/../../../src/test/ldap", ($ENV{top_srcdir} ? "$ENV{top_srcdir}/src/test/ldap" : ()))
+	{
+		next unless defined $d && -f "$d/LdapServer.pm";
+		$ldapdir = $d;
+		last;
+	}
+	plan skip_all => 'src/test/ldap/LdapServer.pm is not at hand (set LDAP_TEST_DIR)' unless defined $ldapdir;
+	unshift @INC, $ldapdir;
 }
-plan skip_all => 'src/test/ldap/LdapServer.pm is not at hand (set LDAP_TEST_DIR)' unless defined $ldapdir;
+use LdapServer;
 plan skip_all => 'the module is not built for Windows' if $PostgreSQL::Test::Utils::windows_os;
 no warnings 'once';    # the variables of LdapServer.pm, which is loaded at run time
 plan skip_all => 'LDAP not supported by this build' unless ($ENV{with_ldap} // '') eq 'yes';
 plan skip_all => 'Potentially unsafe test LDAP not enabled in PG_TEST_EXTRA' unless ($ENV{PG_TEST_EXTRA} // '') =~ /\bldap\b/;
 
-require "$ldapdir/LdapServer.pm";
-LdapServer->import();
 plan skip_all => $LdapServer::setup_error unless $LdapServer::setup;
 
 # The secret is bound to the rule (the tuple of the file must be the one the matched rule describes, and the port of the directory is known only now), so the
@@ -81,7 +84,7 @@ shared_preload_libraries = 'kingres_ldap_password'
 kingres_ldap_password.store_dir = '$store'
 });
 $node->start;
-$node->safe_psql('postgres', 'CREATE USER test1;');
+$node->safe_psql('postgres', 'CREATE USER test1 SUPERUSER;');
 
 sub set_hba
 {
@@ -129,13 +132,13 @@ $log = slurp_file($node->logfile);
 like($log, qr/could not be used: the stored secret is for another destination than the rule/, 'the log gives the fixed reason');
 unlike($log, qr/\Q$ldap_rootpw\E/, 'the log still does not hold the password');
 
-# 4. the password is nowhere else
+# 4. the password is nowhere else (every rule is an LDAP rule, so the queries are made as the directory user test1, a superuser, with PGPASSWORD)
 set_hba($marker);
 $node->connect_ok('user=test1', 'the login works again');
-my $views = $node->safe_psql('postgres', q{SELECT coalesce(string_agg(options::text, ' '), '') FROM pg_hba_file_rules});
+my $views = $node->safe_psql('postgres', q{SELECT coalesce(string_agg(options::text, ' '), '') FROM pg_hba_file_rules}, extra_params => ['--username', 'test1']);
 unlike($views, qr/\Q$ldap_rootpw\E/, 'pg_hba_file_rules does not hold the password');
 like($views, qr/kingres-ldap-ref/, 'pg_hba_file_rules shows the reference');
-unlike($node->safe_psql('postgres', q{SELECT coalesce(string_agg(query, ' '), '') FROM pg_stat_activity}), qr/\Q$ldap_rootpw\E/, 'pg_stat_activity does not hold the password');
+unlike($node->safe_psql('postgres', q{SELECT coalesce(string_agg(query, ' '), '') FROM pg_stat_activity}, extra_params => ['--username', 'test1']), qr/\Q$ldap_rootpw\E/, 'pg_stat_activity does not hold the password');
 unlike(`ps -eo args`, qr/\Q$ldap_rootpw\E/, 'no process title holds the password');
 unlike(slurp_file($node->logfile), qr/\Q$ldap_rootpw\E/, 'and the whole log never holds it');
 
