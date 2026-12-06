@@ -512,7 +512,6 @@ _PG_init(void)
 	kingres_shard_merge_init();
 	kingres_shard_write_from_init();
 	kingres_shard_ser_guard_init();
-	MarkGUCPrefixReserved("kingres_shard");
 
 	/* Two-phase commit needs prepared transactions on every node. */
 	if (max_prepared_xacts == 0)
@@ -535,6 +534,12 @@ _PG_init(void)
 	kingres_shard_remote_scan_init();
 	kingres_shard_row_router_init();
 	kingres_shard_schema_ddl_init();
+
+	/*
+	 * After every setting is defined: a value in postgresql.conf or postgresql.auto.conf of a setting that is defined later is
+	 * dropped at start as an invalid name.
+	 */
+	MarkGUCPrefixReserved("kingres_shard");
 }
 
 /*
