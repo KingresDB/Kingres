@@ -39,8 +39,10 @@ var closurePause = 100 * time.Millisecond
 // door closed and that shows up after a round that found none.
 var closureRoundHook func(ctx context.Context, round int)
 
-// ownGIDRE is the form of the global identifier of a distributed transaction of the sharding extension (kingres_<node>_...); any other prepared transaction is a user's.
-var ownGIDRE = regexp.MustCompile(`^kingres_[0-9]+_`)
+// ownGIDRE is the form of the global identifier of a distributed transaction of the sharding extension; any other prepared transaction is a user's. The extension makes three
+// forms (recovery.c): kingres_h<origin group>_<timeline>_... (the one of 0.5 and later, with a tag), kingres_g<origin group>_... and kingres_<origin node>_... (0.4 and older).
+// The tag is not checked here: a name of this form that a user made is waited for until the time given and then reported as not resolved, which is retryable.
+var ownGIDRE = regexp.MustCompile(`^kingres_[hg]?[0-9]+_`)
 
 // cloneConn opens the service connection of a step to database db on the named instance: the instance must be one this server runs as a primary.
 func (o *Ops) cloneConn(ctx context.Context, instanceID int, db string) (*pgx.Conn, error) {

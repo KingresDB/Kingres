@@ -22,3 +22,18 @@ func TestTheServersOfACloneAreCheckedWithoutThisServer(t *testing.T) {
 		t.Fatalf("no servers gave %v", got)
 	}
 }
+
+// The identifier of a distributed transaction has three forms (contrib/kingres_shard/src/recovery.c); the quiet step must know all of them as the extension's, or a clone
+// under a distributed write load ends with "a prepared transaction that is not one of the extension's" (found by the first cluster run of TestCloneAtomicCutUnderLoad).
+func TestTheThreeFormsOfADistributedTransactionNameAreTheExtensions(t *testing.T) {
+	for _, gid := range []string{"kingres_h1_1_1015978_878_1_9abab956f5a70eda", "kingres_g2_1_4242_77_3", "kingres_3_4242_77_1", "kingres_3_4242_77_1_2"} {
+		if !ownGIDRE.MatchString(gid) {
+			t.Errorf("%q is a name of the extension and is not recognised", gid)
+		}
+	}
+	for _, gid := range []string{"mine", "kingres_", "kingresx_1_2", "xkingres_1_2", "kingres_hx_1_2", "kingres_h_1"} {
+		if ownGIDRE.MatchString(gid) {
+			t.Errorf("%q is not a name of the extension and is recognised", gid)
+		}
+	}
+}
