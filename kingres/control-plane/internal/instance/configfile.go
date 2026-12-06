@@ -301,6 +301,23 @@ func (m *Manager) fixedPreloadFor(id int) string { return m.preloadListWith(id, 
 
 // libraryExists tells whether the installation has the library file lib (lib.so, or the extension of the platform), through pg_config --pkglibdir.
 // When pg_config cannot be run the library is assumed to be there, which is what the product did before.
+// libraryExistsStrict is libraryExists that fails CLOSED: when pg_config cannot be run the answer is false. A reference that no library turns into a password must
+// never be written on a guess (libraryExists answers true then, so that an optional library of the preload list is not dropped by one failed run of pg_config).
+func (m *Manager) libraryExistsStrict(lib string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := m.run(ctx, "pg_config", "--pkglibdir")
+	if err != nil || out == "" {
+		return false
+	}
+	for _, ext := range []string{".so", ".dylib", ".dll"} {
+		if _, err := os.Stat(filepath.Join(out, lib+ext)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) libraryExists(lib string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

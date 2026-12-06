@@ -19,7 +19,12 @@ import (
 const HookLibrary = "kingres_ldap_password"
 
 // hookReady says whether the installation has the library of the hook, so that a reference is never sent to a directory as if it were a password.
-func (m *Manager) hookReady() bool { return m.libraryExists(HookLibrary) }
+func (m *Manager) hookReady() bool {
+	if m.hookLibrary != nil { // a test says whether the installation has the library
+		return m.hookLibrary()
+	}
+	return m.libraryExistsStrict(HookLibrary)
+}
 
 // withHookReady makes a resolver refuse every reference while the library of the hook is not available on this server (the check is made once, at the first
 // reference of a render).

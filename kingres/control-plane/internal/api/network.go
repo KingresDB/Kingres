@@ -47,7 +47,8 @@ type NetworkRuleOptions struct {
 	SearchAttribute string   `json:"searchAttribute,omitempty"`
 	SearchFilter    string   `json:"searchFilter,omitempty"`
 	// BindDN and BindPasswordRef are the service account of a search and bind and the reference of its stored password; AcknowledgeClearPassword confirms that the
-	// password stands in clear text in pg_hba.conf (contract 0.40.0, phase 16).
+	// administrator has read what stays exposed: the password is sealed in the store of every server and pg_hba.conf holds only a reference, but code that runs as the
+	// service user can read it (contract 0.40.0, phase 16; the wording of 0.3.0, "clear text in pg_hba.conf", is outdated since 0.3.1).
 	BindDN                   string `json:"bindDn,omitempty"`
 	BindPasswordRef          string `json:"bindPasswordRef,omitempty"`
 	AcknowledgeClearPassword bool   `json:"acknowledgeClearPassword,omitempty"`

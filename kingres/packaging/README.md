@@ -97,7 +97,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   write (it registers a WAL resource manager). **What the product preloads
   is described in
   [The preload of `kingres_columnar`](#the-preload-of-kingres_columnar).** In
-  short: since phase 12 `kingresd` preloads `kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements`
+  short: since phase 12 `kingresd` preloads `kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password`
   (`instance.PreloadLibraries`; an instance made by an earlier package gets the new list when
   `kingresd` starts and the instance is restarted); without the preload `CREATE EXTENSION` works,
   a columnar table can be read, and creating one, a write, and the conversion of a
@@ -873,9 +873,9 @@ Verified by the tests against the commit built:
 ## The preload of `kingres_columnar`
 
 **What the product does.** `kingresd` writes
-`shared_preload_libraries = 'kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements'` for every instance
+`shared_preload_libraries = 'kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password'` for every instance
 (`instance.PreloadLibraries`; `EnsureConfig` brings an older `kingres-managed.conf` up to date at the start of
-`kingresd` and reloads a running instance, and the list takes effect at a restart). An optional library (`kingres_columnar`, `pg_stat_statements`) is left out when
+`kingresd` and reloads a running instance, and the list takes effect at a restart). An optional library (`kingres_columnar`, `pg_stat_statements`, `kingres_ldap_password`) is left out when
 the installation has no file for it. The parameter is managed: the settings API refuses a change of it
 (`config_parameter_managed`). **Until an instance has been restarted with the new list** (an instance made by an
 earlier package, or any instance of a cluster that was not restarted):
@@ -923,7 +923,7 @@ dead weight in the package without it. What it costs every backend, from reading
   never be taken away from an instance that holds columnar data.
 
 **Preload behaviour.** `kingresd` writes `shared_preload_libraries` as `kingres_shard`, `kingres_ledger`,
-`kingres_columnar` and `pg_stat_statements` (in this order; `kingres_shard` stays first) for every instance it makes.
+`kingres_columnar`, `pg_stat_statements` and `kingres_ldap_password` (the library of the stored LDAP bind password, release 0.3.1; in this order; `kingres_shard` stays first) for every instance it makes.
 The last two are left out when the installation has no library file for them. `kingres_columnar` is kept in the list
 of an instance that has had it, even when the file is missing, because the instance may hold columnar WAL that it can
 replay only with the library. `EnsureConfig` re-renders `kingres-managed.conf` at the start of `kingresd` when its list

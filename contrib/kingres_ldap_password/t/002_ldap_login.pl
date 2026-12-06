@@ -39,25 +39,37 @@ require "$ldapdir/LdapServer.pm";
 LdapServer->import();
 plan skip_all => $LdapServer::setup_error unless $LdapServer::setup;
 
-my $fx = "$FindBin::Bin/fixture";
-my $marker = do { open(my $f, '<', "$fx/marker-ldaproot.txt") or die; my $l = <$f>; chomp $l; $l };
-my $ldap_rootpw = 'Sl4pd-r00t-pw';    # the password of the secret "ldaproot" of the fixture
+# The secret is bound to the rule (the tuple of the file must be the one the matched rule describes, and the port of the directory is known only now), so the
+# store is made when the test runs, by the Go code of the secret store: KLP_CP_DIR is kingres/control-plane (Go on the PATH), as for the cluster tests.
+plan skip_all => 'KLP_CP_DIR (kingres/control-plane, to seal the secret with the Go store) is not set' unless ($ENV{KLP_CP_DIR} // '') ne '' && -d $ENV{KLP_CP_DIR};
+my $ldap_rootpw = 'Sl4pd-r00t-pw';
 
 my $tmp = PostgreSQL::Test::Utils::tempdir;
 my $store = "$tmp/secrets";
-mkdir $store, 0700 or die;
-chmod 0700, $store;
-for my $n ('store.key', 'ldaproot.active.sealed')
-{
-	copy("$fx/$n", "$store/$n") or die "copy $n: $!";
-	chmod 0600, "$store/$n";
-}
 
 note "setting up the LDAP server";
 my $ldap = LdapServer->new($ldap_rootpw, 'users');    # no anonymous search
 $ldap->ldapadd_file("$ldapdir/authdata.ldif");
 $ldap->ldapsetpw('uid=test1,dc=example,dc=net', 'secret1');
 my ($ldap_server, $ldap_port, $ldap_basedn, $ldap_rootdn) = $ldap->prop(qw(server port basedn rootdn));
+
+# the rule below has no ldapscheme and no ldaptls: the scheme is ldap, without startTLS (the renderer of kingresd never writes such a rule; PostgreSQL accepts it)
+my $marker;
+{
+	local $ENV{KINGRES_SEAL_DIR} = $store;
+	local $ENV{KINGRES_SEAL_ID} = 'ldaproot';
+	local $ENV{KINGRES_SEAL_PASSWORD} = $ldap_rootpw;
+	local $ENV{KINGRES_SEAL_SERVERS} = $ldap_server;
+	local $ENV{KINGRES_SEAL_SCHEME} = 'ldap';
+	local $ENV{KINGRES_SEAL_PORT} = $ldap_port;
+	local $ENV{KINGRES_SEAL_BINDDN} = $ldap_rootdn;
+	local $ENV{KINGRES_SEAL_BASEDN} = $ldap_basedn;
+	local $ENV{KINGRES_SEAL_MARKER_FILE} = "$tmp/marker";
+	my $rc = system("cd '$ENV{KLP_CP_DIR}' && go test -count=1 -run '^TestSealForHook\$' ./internal/secretstore > '$tmp/seal.log' 2>&1");
+	is($rc, 0, 'the secret is sealed by the Go store') or BAIL_OUT(slurp_file("$tmp/seal.log"));
+	$marker = slurp_file("$tmp/marker");
+	chomp $marker;
+}
 
 note "setting up the PostgreSQL instance";
 my $node = PostgreSQL::Test::Cluster->new('node');
@@ -83,6 +95,7 @@ sub set_hba
 # 1. the reference is the password of the service account
 set_hba($marker);
 unlike(slurp_file($node->data_dir . '/pg_hba.conf'), qr/\Q$ldap_rootpw\E/, 'pg_hba.conf does not hold the password');
+like(slurp_file($node->data_dir . '/pg_hba.conf'), qr/ldapbindpasswd="kingres-ldap-ref:1:ldaproot:/, 'pg_hba.conf holds the reference');
 $ENV{PGPASSWORD} = 'secret1';
 $node->connect_ok('user=test1', 'search+bind login succeeds with the password that the hook gives',
 	log_like => [qr/connection authenticated: identity="uid=test1,dc=example,dc=net" method=ldap/]);
@@ -94,6 +107,18 @@ my $log = slurp_file($node->logfile);
 like($log, qr/Connection matched file .*pg_hba\.conf.*ldapbindpasswd/, 'the failed login logs the matched line of pg_hba.conf');
 like($log, qr/\Q$marker\E/, 'the line holds the reference');
 unlike($log, qr/\Q$ldap_rootpw\E/, 'the log does not hold the password of the service account');
+
+# 2b. the reference is bound to the rule: the same reference on a rule that points to another directory port is refused by the hook
+{
+	unlink($node->data_dir . '/pg_hba.conf');
+	my $other = $ldap_port + 1;
+	$node->append_conf('pg_hba.conf',
+		qq{local all all ldap ldapserver=$ldap_server ldapport=$other ldapbasedn="$ldap_basedn" ldapbinddn="$ldap_rootdn" ldapbindpasswd="$marker"});
+	$node->restart;
+	$ENV{PGPASSWORD} = 'secret1';
+	$node->connect_fails('user=test1', 'the reference copied onto a rule for another port fails');
+	like(slurp_file($node->logfile), qr/could not be used: the stored secret is for another destination than the rule/, 'and the log says it is another destination');
+}
 
 # 3. an unusable reference ends the login with a fixed reason, never an anonymous bind
 my $bad = $marker; $bad =~ s/[0-9a-f]{32}$/00000000000000000000000000000000/;
