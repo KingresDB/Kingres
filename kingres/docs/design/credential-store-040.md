@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # The shared credential store of 0.4.0: design, threat model and independent review
 
-Status: written 2026-12-05 for release 0.4.0 (phases 22, 23, 24, 17); **proposed, not decided**: the questions that are the owner's are in section 14, each with a recommendation. The ADR is [NNNN](../adr/NNNN-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md) (the number is taken at merge). Documents only: no product code is changed by this branch. The contract revision is written `0.x.0 (taken at merge)` and the migration `NNNN_credstore` (taken at merge).
+Status: written 2026-12-05 for release 0.4.0 (phases 22, 23, 24, 17); **decided by the owner on 2026-12-05**: the answers to the five questions are recorded in section 14. The ADR is [0067](../adr/0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md). Documents only: no product code is changed by this branch. The contract revision is written `0.x.0 (taken at merge)` and the migration `NNNN_credstore` (taken at merge).
 
 What is **sourced** (read in the tree or on the branches `p22-impl`, `p23-impl`, `p24-impl` on 2026-12-05) is kept apart from what is a **[Recommendation]** and from what is **[Needs verification]** (a named test settles it), as in [architecture.md](../architecture.md). Section 15 is an independent review of sections 1 to 13; every critical and high finding is answered in the text, and the places that changed are marked "(revised after R-x)".
 
@@ -363,6 +363,18 @@ Each has a recommendation. They are the owner's; nothing here is decided until a
 - A. **Accept, say it in the guide and raise `secretReadableByDbRole`.** *[Recommendation]*
 - B. Plan a split of users (a separate OS user for the instances) as a later phase, with a design of its own.
 
+**Owner's answers of 2026-12-05 (recorded; they replace the recommendations above as decisions).**
+
+| Q | Answer | What it means for the build |
+|---|---|---|
+| Q1 | **B** | The default key file plus a setting `secrets.keyFile` that names a key file provided from outside (systemd credentials, a Kubernetes Secret, an encrypted volume, a Vault agent). No KMS or Vault client in 0.4.0; a key manager can be added later behind the same key-provider interface. |
+| Q2 | **A** | The anchor credentials of the ledger stay as they are in 0.4.0. Decided by the coordinator as recommended (the owner left it to the coordinator). |
+| Q3 | **A** | No export of the store. A restored cluster asks for each secret again; only the repository key of phase 22 has its one-time recovery sheet. |
+| Q4 | **A** | Warn, and require the acknowledgement `target_may_log_password` at every start of a push; the replication password is rotated automatically after the copy phase (11.5). |
+| Q5 | **A** | The bound is accepted: a PostgreSQL superuser can read the store because the instances and the control plane share one OS user. The guide says so, and the alert `secretReadableByDbRole` is raised. No split of users is planned. |
+
+Status after the answers: the design and [ADR 0067](../adr/0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md) are decided (ADR accepted). The credential store is **0.4.0 work**: it was not built in 0.3.0, because the stored LDAP password was held out of 0.3.0 (ADR 0062).
+
 ## 15. Independent security review of this design
 
 Method: a read of sections 1 to 13 as an attacker and as an operator, against the phase 16 reviews (the early review of 4.3a, the final review of 2026-12-04), ADR 0062 and the code on `p22-impl` and `p24-impl`. Severity: **critical** (one compromised member or one request yields every secret or all data), **high** (a secret reaches a place that readers other than the owner can see, or a binding is bypassed), **medium**, **low**. "Draft" is the first version of this document before the review. **Every critical and high finding below is answered in the text above** (the section is named); the text marked "revised after R-x" is the revision.
@@ -424,3 +436,5 @@ V-S1 which leader proof (`fwdproof` or `fence`) fits a body that carries a secre
 First draft: the store of phase 16 generalised, the anchor-style push of secrets by generation with the phase 16 catch-up by fetch, phase 22's credential store and the environment variable for the private key as described by their designs, phase 24's `SessionHardening` and R4 as written.
 
 Changed after the review: 4 (no fingerprint), 5.1 (provider and the location warning), 6.3 (binding at every use), 6.5 (per-kind gates), 6.7 (surroundings), 7.2 and 7.4 (leader-only push, no get, leader proof), 7.3 (audiences), 8.2 (wipe and rotation reminders), 11 (rules G1 to G6), 11.2 (private key by file), 11.5 (hardening and acknowledgement, rotation after the copy phase), 11.6 (hook fails closed), 12 (T4, T5, T6, T7, T13 and the canary harness), 13 (phase 22 and 24 changes). Sections 1, 2, 3, 8.1, 8.3, 9 and 10 changed in wording only.
+
+2026-12-05, later the same day: the owner's answers to Q1 to Q5 recorded in section 14 (Q1 B, Q2 A, Q3 A, Q4 A, Q5 A); ADR 0067 accepted and numbered; the notes pointing here added to the designs of phases 22 and 24 and to the integration plan. No design text changed.

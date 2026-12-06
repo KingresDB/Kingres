@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR NNNN: One credential store, sealed per server, with each secret bound to where it may be sent
+# ADR 0067: One credential store, sealed per server, with each secret bound to where it may be sent
 
-- Status: Proposed (the number NNNN is taken at merge; the owner's questions Q1 to Q5 of the design are open)
+- Status: Accepted (the owner answered the five questions of the design on 2026-12-05: Q1 B, Q2 A, Q3 A, Q4 A, Q5 A)
 - Date: 2026-12-05
 - Source: [../design/credential-store-040.md](../design/credential-store-040.md) (sections 2 to 11 and the review in section 15); [ADR 0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md); [ADR 0055](0055-a-live-transfer-is-applied-by-kingresd-through-the-router-and-the-outgoing-direction-is-pushed-first.md); phase 16 design 4.3 and 4.3a; phase 22 design 8.5 and 17; phase 24 design R4
 
@@ -40,4 +40,12 @@ Release 0.4.0 must keep secrets of other systems and use them without a person: 
 - **Fetch by generation from any holder (phase 16's catch-up).** Any member could read every secret of any holder. Replaced by a leader push.
 - **A built-in key manager client now.** More code and dependencies and one more credential to store; the provider interface leaves room. Deferred (Q1 C).
 - **An export for disaster recovery.** A second portable copy of every secret under a passphrase. Not offered (Q3 A).
-- **Refuse a push to a target that may log the password.** Safest, and blocks managed services. Left to the owner (Q4).
+- **Refuse a push to a target that may log the password.** Safest, and blocks managed services. Not chosen: the owner answered Q4 A on 2026-12-05 (warn and require the acknowledgement at every start).
+
+## Owner's answers of 2026-12-05
+
+- Q1 = B: the default key file plus the setting `secrets.keyFile` for a key provided from outside; no KMS or Vault client in 0.4.0.
+- Q2 = A: the anchor credentials of the ledger are left alone (decided by the coordinator as recommended).
+- Q3 = A: no export of the store; only the one-time recovery sheet of the repository key.
+- Q4 = A: warn, and require the acknowledgement `target_may_log_password` at every start of a push; automatic rotation of the replication password after the copy phase.
+- Q5 = A: the bound that a PostgreSQL superuser can read the store is accepted, stated in the guide, with the alert `secretReadableByDbRole`.
