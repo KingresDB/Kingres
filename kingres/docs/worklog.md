@@ -7,6 +7,15 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 
+## 2026-12-06 (branch p23-impl, second entry): the point closure:open:before is reached by a clone and a snapshot; p22-impl merged again; the two long tests are not diagnosed yet
+
+Not landed.
+
+- **`closure:open:before` of `TestClosureHeldAtEachPointRefusesClientsAndReleases`: cause found by reading, fix made, not yet run.** A clone and a snapshot do not use the closure's own "Open the source" step: they replace it with `cloneStepOpenSource` and `snapStepOpenSource`, and only the closure's own step called the fault point, so the hold never happened and the source opened while the test connected. Both steps now call `ClosurePoint(faultClosureOpenBefore)` just before they open the source. The same gap made the exit point of `TestClosureCutByTheLeaderEndingAtEachPoint` unreachable for `closure:open:before`: the test waits five minutes for a process that never ends there, and that is a likely part of the 31 minutes (the other points are still to be run).
+- **`TestCloneWithAServerKilledAtEachSecond` (20 minutes):** read, not run. The test waits for the task before it starts the killed server again; a task whose step must reach the dead server's kingresd cannot end by itself, so the wait runs out. Whether the task should end as failed (the closure's `OnFail` only logs a reopen it cannot make) or the test should start the server first needs the run and the kept logs; owed.
+- `p22-impl` was merged again (the engine step of a cluster restore, the hold that keeps the node certificates, the start of a running instance that a restore has). Windows: `go build`, `go vet`, `go test` of ops, fault, backup/jobs and instance pass (an unrelated Windows temp-directory flake of the standby package passes on the second run).
+- Owed: the three tests on both majors, one at a time, after the heavy slot is handed over again.
+
 ## 2026-12-06 (branch p22-impl, second entry): the engine step of a cluster restore is decided and built (a), and the cluster restore runs to the claim step; the five cluster tests are not yet green
 
 Not landed. Placeholders unchanged.
