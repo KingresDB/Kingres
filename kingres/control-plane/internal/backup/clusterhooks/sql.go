@@ -220,9 +220,9 @@ func Reconcile(ctx context.Context, db catalog.DB, in ReconcileInput) (Reconcile
 		if kind == "" {
 			kind = "cluster"
 		}
-		if _, err := db.Exec(ctx, `INSERT INTO kingres_cp.backup_restore (id, kind, target, plan, confirm_digest, state, started_at, actor)
-			OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, 'running', $6, $7) ON CONFLICT (id) DO NOTHING`,
-			in.RestoreID, kind, string(target), string(plan), in.Digest, now, actor); err != nil {
+		if _, err := db.Exec(ctx, `INSERT INTO kingres_cp.backup_restore (id, task_id, kind, target, plan, confirm_digest, state, started_at, actor)
+			OVERRIDING SYSTEM VALUE VALUES ($1, NULLIF($8::bigint, 0), $2, $3::jsonb, $4::jsonb, $5, 'running', $6, $7) ON CONFLICT (id) DO UPDATE SET task_id = COALESCE(kingres_cp.backup_restore.task_id, EXCLUDED.task_id)`,
+			in.RestoreID, kind, string(target), string(plan), in.Digest, now, actor, own); err != nil {
 			return res, fmt.Errorf("recording the restore: %w", err)
 		}
 		// the identity column goes on from what it was at the point: a row made later must not take the id of this one

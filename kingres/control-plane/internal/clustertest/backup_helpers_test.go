@@ -315,8 +315,11 @@ func bkKeepManagersUp(t *testing.T, c *clustertest.Cluster) {
 func bkRestoreOf(t *testing.T, n *clustertest.Node, task any) map[string]any {
 	t.Helper()
 	var found map[string]any
+	var lastSt int
+	var lastBody map[string]any
 	until(t, time.Minute, "the restore of the task", func() bool {
 		st, b := n.Do("GET", "/backup/restores", nil, nil)
+		lastSt, lastBody = st, b
 		if st == 401 {
 			// the restored system database holds the sessions of the restore point
 			n.Login(clustertest.AdminUser, clustertest.AdminPass)
@@ -332,6 +335,9 @@ func bkRestoreOf(t *testing.T, n *clustertest.Node, task any) map[string]any {
 		}
 		return false
 	})
+	if found == nil {
+		t.Fatalf("no restore of the task: the last answer was %d %v", lastSt, lastBody)
+	}
 	return found
 }
 
