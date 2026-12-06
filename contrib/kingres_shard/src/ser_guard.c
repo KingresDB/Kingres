@@ -15,10 +15,14 @@
  * SERIALIZABLE and no setting is promised for them.
  *
  * A group is reached by a statement of a user in two ways: through a session to a node (a
- * routed statement, a scan, a fan-out, COPY, a lock of a reference table write; every one of
- * them calls kingres_shard_ser_note_conn before it sends anything), and by the local node when
- * the executor of a statement opened a table of the user on a node that holds a shard group
- * (the hook of ExecutorEnd below).  Not counted: what runs inside a control call (control
+ * routed statement, a scan, a fan-out write to a distributed table, COPY and batched inserts;
+ * every one of them calls kingres_shard_ser_note_conn before it sends anything), and by the
+ * local node when the executor of a statement opened a table of the user (any table that is
+ * not a reference table, distributed or not) on a node that holds a shard group.  The hook is
+ * the one of ExecutorStart, after the plan is initialised and before it runs, so that a
+ * refused statement returns no row and a cursor counts when it is opened.  A local COPY into
+ * or out of a table does not go through the executor and is not noted.  Not counted: the
+ * lock that a write to a reference table takes on every node, what runs inside a control call (control
  * calls are refused in a SERIALIZABLE transaction anyway), the propagation of DDL, the moves
  * of buckets and the other work of the extension on its own tables, and the writes to
  * reference tables, which go to every node (every node then sees the same transactions, which
@@ -65,7 +69,7 @@ static const struct config_enum_entry ser_options[] = {
 static int	first_group = KS_NO_GROUP;
 static bool warned = false;
 
-static ExecutorEnd_hook_type prev_ExecutorEnd = NULL;
+static ExecutorStart_hook_type prev_ExecutorStart = NULL;
 
 /* The group of a node, or KS_NO_GROUP when the node is not (or no longer) in the catalog. */
 static int
@@ -137,7 +141,7 @@ kingres_shard_ser_note_conn(KsConn *kc)
 	note_group(group_of_node(kc->node_id));
 }
 
-/* A table of a user that this node holds data of was opened by the statement that ends. */
+/* A table of a user that this node holds data of was opened by the statement that starts. */
 static void
 note_local_tables(QueryDesc *queryDesc)
 {
@@ -182,13 +186,16 @@ note_local_tables(QueryDesc *queryDesc)
 }
 
 static void
-ser_executor_end(QueryDesc *queryDesc)
+ser_executor_start(QueryDesc *queryDesc, int eflags)
 {
-	note_local_tables(queryDesc);
-	if (prev_ExecutorEnd)
-		prev_ExecutorEnd(queryDesc);
+	if (prev_ExecutorStart)
+		prev_ExecutorStart(queryDesc, eflags);
 	else
-		standard_ExecutorEnd(queryDesc);
+		standard_ExecutorStart(queryDesc, eflags);
+
+	/* the plan is initialised, so the scans have opened their tables; nothing has run yet, and a cursor counts when it is opened */
+	if ((eflags & EXEC_FLAG_EXPLAIN_ONLY) == 0)
+		note_local_tables(queryDesc);
 }
 
 static void
@@ -222,6 +229,6 @@ kingres_shard_ser_guard_init(void)
 							 PGC_SUSET, 0,
 							 NULL, NULL, NULL);
 	RegisterXactCallback(ser_xact_callback, NULL);
-	prev_ExecutorEnd = ExecutorEnd_hook;
-	ExecutorEnd_hook = ser_executor_end;
+	prev_ExecutorStart = ExecutorStart_hook;
+	ExecutorStart_hook = ser_executor_start;
 }
