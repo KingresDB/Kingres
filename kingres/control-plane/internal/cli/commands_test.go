@@ -139,6 +139,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"config revert", []string{"config", "revert", "12"}, "/api/v1/config/changes/12/revert", "", ""},
 		{"ledger verify", []string{"ledger", "verify", "sales", "--scope", "full"}, "/api/v1/databases/sales/ledger/verifications", `{"scope":"full"}`, ""},
 		{"ledger verify with checks", []string{"ledger", "verify", "sales", "--checks", "chain,anchors"}, "/api/v1/databases/sales/ledger/verifications", `{"checks":["chain","anchors"]}`, ""},
+		{"ledger verify against a digest", []string{"ledger", "verify", "sales", "--scope", "full", "--checks", "chain", "--digest-id", "1"}, "/api/v1/databases/sales/ledger/verifications", `{"scope":"full","digestId":1,"checks":["chain"]}`, ""},
 		{"ledger audit-ack", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored"}`, ""},
 		{"ledger audit-ack one group", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--shard-group", "1", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored","shardGroupId":1}`, ""},
 		{"ledger audit-ack needs a reason", []string{"ledger", "audit-ack", "sales", "--yes"}, "", "", ""},
