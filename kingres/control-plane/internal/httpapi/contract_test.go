@@ -38,8 +38,8 @@ func TestRoutingMatchesContract(t *testing.T) {
 	for _, op := range doc.Operations {
 		want[op.Method+" /api/v1"+op.Path] = op.ID
 	}
-	if len(want) != 265 {
-		t.Errorf("contract has %d operations, this test was written for 265", len(want))
+	if len(want) != 267 {
+		t.Errorf("contract has %d operations, this test was written for 267", len(want))
 	}
 	got := map[string]string{}
 	for _, r := range e.srv.Routes() {
@@ -235,6 +235,7 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	}{
 		{"getHealth", "/api/v1/healthz"},
 		{"getReadiness", "/api/v1/readyz"},
+		{"getOpenApiJson", "/api/v1/openapi.json"},
 		{"getNodeState", "/api/v1/setup/state"},
 		{"getSession", "/api/v1/auth/session"},
 		{"getCluster", "/api/v1/cluster"},
@@ -359,7 +360,7 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	// Every implemented operation except the cookie/side-effect ones must be
 	// covered by the table above.
 	for id := range e.srv.handlers() {
-		if id == "login" || id == "logout" || id == "checkSetupToken" || covered[id] || mutating[id] {
+		if id == "login" || id == "logout" || id == "checkSetupToken" || id == "getOpenApiYaml" /* not JSON: TestServedBytesAreTheEmbeddedBytes */ || covered[id] || mutating[id] {
 			continue
 		}
 		t.Errorf("implemented operation %s has no response validation case", id)

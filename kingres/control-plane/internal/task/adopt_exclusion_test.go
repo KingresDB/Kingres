@@ -12,7 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// adoptExclusionCases runs the rules of migration 0051 (placeholder number; the codes KX-I59-A and KX-I59-B are placeholders) against a store: the in-process
+// adoptExclusionCases runs the rules of migration 0051 (the codes KX-I59-A and KX-I59-B are KX022 and KX023) against a store: the in-process
 // store and the trigger of the system database must give the same answers.
 func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, target string)) {
 	t.Helper()

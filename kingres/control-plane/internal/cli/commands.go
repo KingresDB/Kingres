@@ -298,7 +298,7 @@ func Commands() []*Command {
 	out = append(out, trustedOwnersCommands()...)
 	out = append(out, upgradeUploadCommand())
 	out = append(out, configCommands()...)
-	out = append(out, ledgerProofCommand(), queryCommand())
+	out = append(out, ledgerProofCommand(), queryCommand(), openapiCommand())
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

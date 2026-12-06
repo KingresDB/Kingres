@@ -5,6 +5,9 @@
 
 package contract
 
+// Revision is info.version of the contract this build was generated from (the revision that kingres-cli was built against).
+const Revision = "0.47.0"
+
 // operations is the operation table of the contract.
 var operations = []Operation{
 	{ID: "listAlerts", Method: "GET", Path: "/alerts", Tag: "Alerts", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: []string{"cursor", "limit", "severity", "state"}},
@@ -158,6 +161,8 @@ var operations = []Operation{
 	{ID: "listLedgerStatus", Method: "GET", Path: "/ledger/status", Tag: "Ledger", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
 	{ID: "listLogs", Method: "GET", Path: "/logs", Tag: "Logs", Role: "kingres_ops", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: []string{"component", "cursor", "from", "level", "limit", "q", "serverId", "to"}},
 	{ID: "queryMetrics", Method: "GET", Path: "/metrics/query", Tag: "Metrics", Role: "kingres_stats", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: []string{"databaseName", "from", "groupBy", "metric", "serverId", "step", "to"}},
+	{ID: "getOpenApiJson", Method: "GET", Path: "/openapi.json", Tag: "Reference", Role: "kingres_stats", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
+	{ID: "getOpenApiYaml", Method: "GET", Path: "/openapi.yaml", Tag: "Reference", Role: "kingres_stats", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
 	{ID: "executeQuery", Method: "POST", Path: "/query", Tag: "Query", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: nil, QueryParams: nil},
 	{ID: "cancelStatement", Method: "POST", Path: "/query/statements/{statementId}/cancel", Tag: "Query", Role: "kingres_readonly", Security: []string{"bearerAuth", "sessionCookie"}, PathParams: []string{"statementId"}, QueryParams: nil},
 	{ID: "getReadiness", Method: "GET", Path: "/readyz", Tag: "Health", Role: "none", Security: nil, PathParams: nil, QueryParams: nil},

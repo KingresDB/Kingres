@@ -1415,6 +1415,8 @@ async function executeStatement(ctx: Ctx): Promise<S['QueryResult']> {
 
 // --- the table of handlers -----------------------------------------------------------------------------
 
+const MOCK_CONTRACT_REVISION = '0.47.0'
+
 export function createHandlers(): HttpHandler[] {
   const h: Partial<Record<OperationId, Handler>> = {
     ...configHandlers(),
@@ -1433,6 +1435,26 @@ export function createHandlers(): HttpHandler[] {
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),
     getHealth: () => ok({ status: 'ok' }),
+    // The OpenAPI document of the server (issue 61): the mock sends a small stand-in with the revision of this build, not the megabyte.
+    getOpenApiYaml: () => ({
+      status: 200,
+      rawBody: new TextEncoder().encode(`openapi: 3.1.0
+info:
+  title: KingresDB Management API
+  version: ${MOCK_CONTRACT_REVISION}
+paths: {}
+`),
+      headers: { 'Content-Type': 'application/yaml', 'Cache-Control': 'private, no-cache' },
+    }),
+    getOpenApiJson: () => ({
+      status: 200,
+      rawJson: JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'KingresDB Management API', version: MOCK_CONTRACT_REVISION },
+        paths: {},
+      }),
+      headers: { 'Cache-Control': 'private, no-cache' },
+    }),
     getReadiness: (c) =>
       ok({
         status: 'ready',
