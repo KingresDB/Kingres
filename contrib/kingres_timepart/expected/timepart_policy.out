@@ -22,9 +22,25 @@ SELECT kingres.timepart_set_policy('tp.p_int', '1 day');
 ERROR:  partition column "n" of tp.p_int must be of type date, timestamp or timestamptz
 CREATE TABLE tp.p_def (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
 CREATE TABLE tp.p_def_default PARTITION OF tp.p_def DEFAULT;
+-- a default partition does not stop a policy: whether a range can be created is decided when it is created (timepart_default)
 SELECT kingres.timepart_set_policy('tp.p_def', '1 day');
-ERROR:  table tp.p_def has a default partition "p_def_default"
-HINT:  ATTACH PARTITION scans the default partition under a strong lock, and DETACH ... CONCURRENTLY is refused; create partitions far enough ahead instead.
+ timepart_set_policy 
+---------------------
+ 
+(1 row)
+
+SELECT count(*) AS p_def_policies FROM kingres.timepart_policy WHERE table_name = 'p_def';
+ p_def_policies 
+----------------
+              1
+(1 row)
+
+SELECT kingres.timepart_unset_policy('tp.p_def');
+ timepart_unset_policy 
+-----------------------
+ 
+(1 row)
+
 CREATE TABLE tp.p_date (d date NOT NULL) PARTITION BY RANGE (d);
 SELECT kingres.timepart_set_policy('tp.p_date', '6 hours');
 ERROR:  partition_every in hours needs a timestamp or timestamptz column, not date
@@ -309,19 +325,19 @@ SELECT kingres.timepart_unset_policy('tp.p_plain');
 ERROR:  tp.p_plain is not a partitioned table
 -- Checks, at a time of our choice.
 SELECT * FROM kingres.timepart_check(as_of => '2026-03-10 05:30 UTC');
- schema_name | table_name |  problem   |                                      detail                                      
--------------+------------+------------+----------------------------------------------------------------------------------
- tp          | pol        | ahead_low  | the last partition ends at 2026-03-11 00:00:00+00, before 2026-03-11 17:30:00+00
- tp          | pol2       | ahead_low  | the last partition ends at 2026-03-06 00:00:00+00, before 2026-03-10 17:30:00+00
+ schema_name | table_name |  problem   |                                           detail                                           
+-------------+------------+------------+--------------------------------------------------------------------------------------------
+ tp          | pol        | ahead_low  | the partitions without a hole end at 2026-03-11 00:00:00+00, before 2026-03-11 17:30:00+00
+ tp          | pol2       | ahead_low  | no partition holds the time of the check
  tp          | pol2       | misaligned | partitions with bounds off the grid: pol2_odd
 (3 rows)
 
 -- the last partition of tp.pol ends 2026-03-11: more than half of 3 days is
 -- not ahead at 2026-03-10; asking for less passes it
 SELECT * FROM kingres.timepart_check('1 hour', '2026-03-10 05:30 UTC');
- schema_name | table_name |  problem   |                                      detail                                      
--------------+------------+------------+----------------------------------------------------------------------------------
- tp          | pol2       | ahead_low  | the last partition ends at 2026-03-06 00:00:00+00, before 2026-03-10 06:30:00+00
+ schema_name | table_name |  problem   |                    detail                     
+-------------+------------+------------+-----------------------------------------------
+ tp          | pol2       | ahead_low  | no partition holds the time of the check
  tp          | pol2       | misaligned | partitions with bounds off the grid: pol2_odd
 (2 rows)
 
@@ -332,13 +348,13 @@ SELECT kingres.timepart_set_policy('tp.chk_def', '1 day');
  
 (1 row)
 
+-- an empty default partition is not a finding
 CREATE TABLE tp.chk_def_default PARTITION OF tp.chk_def DEFAULT;
 SELECT * FROM kingres.timepart_check('1 hour', '2026-03-10 05:30 UTC') WHERE table_name = 'chk_def';
- schema_name | table_name |          problem          |              detail               
--------------+------------+---------------------------+-----------------------------------
- tp          | chk_def    | default_partition_present | default partition chk_def_default
- tp          | chk_def    | ahead_low                 | the table has no partitions
-(2 rows)
+ schema_name | table_name |  problem  |           detail            
+-------------+------------+-----------+-----------------------------
+ tp          | chk_def    | ahead_low | the table has no partitions
+(1 row)
 
 -- an orphan: the schema was renamed, so the policy names a table that is gone
 CREATE SCHEMA tp_old;
