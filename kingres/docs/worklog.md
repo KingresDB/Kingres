@@ -8,6 +8,22 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch p8-ext, third entry): the second review
+
+### What was done
+
+M-A (recovery bypassed the wait of the origin: it measured the age of a decision from the row that is written before the commit record; it now measures from its first sighting, in shared memory), the corrected Fix 2 (the seed bound of a participant row whose origin is in the statement and has no row of it is the whole window; the first version widened the origin's own row, the never-exposed side), M-B (the member row needs the keyed tag of its dtx_id: the label setting of the first form was a user setting), L-A, L-B, L-C; design 21.1 corrected.
+
+### How it was verified
+
+PostgreSQL 18 and 19: `t/370` to `t/375` (423 tests on each major), pg_regress 27 of 27.  `t/375` has the reviewer's two scenarios as regular tests (the writer held at `after_log` with a reader held between the snapshots of two groups, and the same with recovery passes during the wait of the origin) and the mutants of each rule fail it.  `t/373` loop on PostgreSQL 18: 30 runs, 30 passed.  An earlier loop had one failure that was a fault of the test, not of the protocol: the twin rows did not start equal (the tests before left different values in them), so a read before the first transaction of the writer looked fractured; the test now makes them equal first (the one fractured read of the first entry may have been the same, it was not kept).
+
+### What is still open
+
+As before: the full TAP suite and cluster tests, the P8-T harness with the process-pause nemesis, B12, B13, L3, L5.
+
+---
+
 ## 2026-12-06 (branch p8-ext, second entry): the repairs of the independent review
 
 ### What was done

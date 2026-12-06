@@ -222,6 +222,8 @@ sub release
 	}
 	append_to_file($sql, $body);
 	av_enable('enforce', 'autocommit', @nodes);
+	# the twin rows start equal (the tests before left other values in them: a read before the first transaction of the writer would be unequal, not fractured)
+	is((run_sql($n1, "BEGIN; UPDATE public.kv SET val = 's0' WHERE id = $k1; UPDATE public.kv SET val = 's0' WHERE id = $k2; COMMIT;"))[2], '', 'the twin rows are made equal');
 	my $overruns0 = av_counter($n3, 'dtx_window_overrun_total');
 	my $w = IPC::Run::start([ 'psql', '-X', '-At', '-h', $n3->host, '-p', $n3->port, '-d', 'postgres', '-f', $sql ], '>', \my $wout, '2>', \my $werr);
 	my ($reads, $fractured, $errors) = (0, 0, 0);
