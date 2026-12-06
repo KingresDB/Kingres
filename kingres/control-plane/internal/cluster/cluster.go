@@ -70,6 +70,8 @@ type Config struct {
 	// CertificateLifetime is the validity of the certificates this server's CA
 	// signs (0: pki.ServerLifetime).
 	CertificateLifetime time.Duration
+	// CertificateDNSNames are further DNS names of every server certificate this server's CA signs (the client Service on Kubernetes).
+	CertificateDNSNames []string
 	// TLSCertFile and TLSKeyFile enable TLS on the instance.
 	TLSCertFile, TLSKeyFile string
 	// Logger receives diagnostics, never secrets.

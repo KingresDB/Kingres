@@ -750,6 +750,9 @@ Manual steps (this script never pushes and never contacts GitHub):
        helm package kingres/deploy/helm/kingres-operator kingres/deploy/helm/kingres-cluster && helm push kingres-operator-${version}.tgz oci://ghcr.io/kingresdb/charts && helm push kingres-cluster-${version}.tgz oci://ghcr.io/kingresdb/charts
        docker logout ghcr.io
      The images carry the label org.opencontainers.image.source, so a new package connects to the repository by itself; make each new package public in its settings, and compare the digests (docker buildx imagetools inspect) with Docker Hub.
+  8. After the push (also of the operator image and of the ghcr.io copies), record the registry digest of every image and sign the list (decided by the owner on 2026-12-06): the digests exist only once the images are in the registries, so this is a second signed list beside kingres-SHA256SUMS, not a line of it:
+       packaging/release/registry-digests.sh --version ${version} --out ${out} --key-file <the release key> --release-tool <kingres-release-tool> --verify-tool <kingres-verify>
+     It reads the digest of each tag from Docker Hub and from ghcr.io, refuses a tag whose content differs, and writes kingres-image-digests, kingres-image-digests.note (signed) and IMAGE-DIGESTS.md. Attach the first two to both GitHub releases and add IMAGE-DIGESTS.md to their notes (gh release edit <tag> --notes-file ...).
 STEPS
 }
 

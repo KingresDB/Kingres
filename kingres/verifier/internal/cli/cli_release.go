@@ -147,6 +147,12 @@ func releaseVerifyRun(r *result, a releaseVerifyArgs) outcome {
 	if err != nil {
 		return failedOut("sums-format", err)
 	}
+	if release.IsImageDigests(entries) {
+		if len(bins) > 0 {
+			return failedOut("sums-kind", errors.New("these sums are a signed list of registry digests of images (kingres-image-digests), not the checksums of the files of a release: no --binary can be checked against them"))
+		}
+		r.ok("sums-kind", "the sums are a signed list of registry digests of release images: each line is the digest without sha256: and the image reference with every character that is not a letter, digit, dot or dash turned into _")
+	}
 	r.ok("sums-format", fmt.Sprintf("the sums list %d file(s): %s", len(entries), listNames(entries)))
 	r.info = map[string]any{"key_id": fmt.Sprintf("%08x", key.ID()), "files": len(entries)}
 	shown := false       // the RELEASE file was given and its content is shown

@@ -43,7 +43,8 @@ describe('labels', () => {
     // 0.41.0 added memory.run, memory.apply, warmup.install and wal.move: 60.
     // 0.43.0 added secret.rekey: 61.
     // 0.46.0 added database.adopt: 62.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(62)
+    // 0.48.0 added cluster.upgrade.image: 63.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(63)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

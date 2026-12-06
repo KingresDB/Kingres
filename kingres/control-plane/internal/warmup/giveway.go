@@ -35,6 +35,7 @@ var giveWayKinds = map[string]bool{
 	"ledger.upgrade": true,
 	// Phase 19: a mixed cluster is never warmed (the kind is in the contract since 0.39.0).
 	"cluster.upgrade": true,
+	"cluster.upgrade.image": true,
 }
 
 // notMatterKinds are the kinds that are known not to matter to warming. Every kind of the contract is in this list or in giveWayKinds; the test of

@@ -23,6 +23,9 @@ import (
 // ServerInfo is what the topology says of a server for the Upgrade page.
 type ServerInfo struct {
 	ID, Name, Version, Platform string
+	FromImage                   bool
+	Orchestrator                string
+	ImageRun                    bool
 	Packages                    []string
 	HelperVersion               string
 	HelperPresent               bool
@@ -62,7 +65,8 @@ type KeyHelper interface {
 
 // Planner is the cluster-reading part of a start: the checks of the preflight and the input of the task.
 type Planner interface {
-	Preflight(ctx context.Context, version string) (Preflight, error)
+	// Preflight reads the facts and evaluates the checks; driver is DriverOperator for the start of an operator and DriverConsole for every other.
+	Preflight(ctx context.Context, version, driver string) (Preflight, error)
 	BuildInput(ctx context.Context, req StartRequest) (clusterupgrade.Input, error)
 	// FetchInput builds the input of upgrade.fetch.
 	FetchInput(ctx context.Context, version string) (clusterupgrade.FetchInput, error)
@@ -116,14 +120,16 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{State: st, TargetVersion: target, Servers: []ServerState{}}
+	out := Status{State: st, TargetVersion: target, Servers: []ServerState{}, ImageRun: len(servers) > 0}
 	oldest := ""
 	for _, x := range servers {
 		if oldest == "" || versionLess(x.Version, oldest) {
 			oldest = x.Version
 		}
 		out.Servers = append(out.Servers, ServerState{ServerID: x.ID, Name: x.Name, Version: x.Version, Platform: x.Platform, Packages: nonNil(x.Packages),
-			HelperVersion: x.HelperVersion, HelperPresent: x.HelperPresent, StoreVerified: x.StoreVerified, Keys: x.TrustedKeys})
+			HelperVersion: x.HelperVersion, HelperPresent: x.HelperPresent, StoreVerified: x.StoreVerified, Keys: x.TrustedKeys,
+			FromImage: x.FromImage, Orchestrator: x.Orchestrator})
+		out.ImageRun = out.ImageRun && x.ImageRun
 	}
 	rels, err := s.Repo.Releases(ctx)
 	if err != nil {
@@ -136,10 +142,20 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 			break
 		}
 	}
-	if t, err := s.Tasks.Unfinished(ctx, clusterupgrade.Kind); err == nil && t != nil {
+	if t, err := s.unfinishedRun(ctx); err == nil && t != nil {
 		id := t.ID
 		out.TaskID = &id
 		out.PointOfNoReturn = strings.HasPrefix(t.Mark, "committed:") || t.Mark == task.MarkUnreadable
+		out.Variant = VariantPackages
+		if t.Kind == clusterupgrade.KindImage {
+			out.Variant = VariantImage
+			// the marker is read only from a run that goes on: a paused, failed or ended run has another detail (the guard of the design, section 4.2)
+			if t.State == task.Running || t.State == task.Pending {
+				if a, ok := clusterupgrade.ParseAwaiting(t.Detail); ok {
+					out.Awaiting = &Awaiting{ServerID: a.Server, Since: a.Since}
+				}
+			}
+		}
 	}
 	return out, nil
 }
@@ -281,14 +297,20 @@ func (s *Service) Fetch(ctx context.Context, version, actor string) (task.Task, 
 // ---- preflight and start
 
 // Preflight runs the checks; it changes nothing.
-func (s *Service) Preflight(ctx context.Context, version string) (Preflight, error) {
+func (s *Service) Preflight(ctx context.Context, version, driver string) (Preflight, error) {
+	if driver == "" {
+		driver = DriverConsole
+	}
+	if driver != DriverConsole && driver != DriverOperator {
+		return Preflight{}, fieldErr("The driver is console or operator.", "/driver", "not a driver", "enum")
+	}
 	if !versionRE.MatchString(version) {
 		return Preflight{}, fieldErr("The version is three numbers separated by dots.", "/version", "not a version", "pattern")
 	}
 	if _, ok := s.known(ctx, version); !ok {
 		return Preflight{}, problem.New(problem.NotFound, "No such release: ask GitHub with checkUpgrade, or upload its files.")
 	}
-	p, err := s.Planner.Preflight(ctx, version)
+	p, err := s.Planner.Preflight(ctx, version, driver)
 	if err != nil {
 		return Preflight{}, err
 	}
@@ -315,10 +337,11 @@ func (s *Service) Start(ctx context.Context, req StartRequest, actor string) (ta
 	if !req.ConfirmBackup {
 		errs = append(errs, problem.FieldError{Field: "/confirmBackup", Message: "must be true", Code: "required"})
 	}
+	errs = append(errs, driverErrors(req)...)
 	if len(errs) > 0 {
 		return task.Task{}, problem.Validation("The request does not say what it must.", errs...)
 	}
-	if t, err := s.Tasks.Unfinished(ctx, clusterupgrade.Kind); err != nil {
+	if t, err := s.unfinishedRun(ctx); err != nil {
 		return task.Task{}, err
 	} else if t != nil {
 		return task.Task{}, problem.New(problem.UpgradeInProgress, fmt.Sprintf("The upgrade of task %d is unfinished: finish or cancel it first.", t.ID))
@@ -330,7 +353,7 @@ func (s *Service) Start(ctx context.Context, req StartRequest, actor string) (ta
 	if st == "mixed" && target != req.Version {
 		return task.Task{}, problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+target+": finish that upgrade first.")
 	}
-	pf, err := s.Preflight(ctx, req.Version)
+	pf, err := s.Preflight(ctx, req.Version, req.Driver)
 	if err != nil {
 		return task.Task{}, err
 	}
@@ -366,13 +389,17 @@ func (s *Service) Start(ctx context.Context, req StartRequest, actor string) (ta
 	}
 	// a request to pause that nobody consumed belongs to the run before: this run starts without it
 	_ = s.Repo.ClearPause(ctx)
-	return s.Tasks.Start(ctx, clusterupgrade.Kind, clusterupgrade.SubjectType, clusterupgrade.SubjectID, in, actor)
+	kind := clusterupgrade.Kind
+	if in.IsImage() {
+		kind = clusterupgrade.KindImage
+	}
+	return s.Tasks.Start(ctx, kind, clusterupgrade.SubjectType, clusterupgrade.SubjectID, in, actor)
 }
 
 // run returns the task of an upgrade by id: another kind or another id is a 404.
 func (s *Service) run(ctx context.Context, id int64) (task.Task, error) {
 	t, err := s.Tasks.Get(ctx, id)
-	if err != nil || t.Kind != clusterupgrade.Kind {
+	if err != nil || !isRun(t) {
 		return task.Task{}, problem.New(problem.NotFound, "No such upgrade run.")
 	}
 	return t, nil
@@ -449,7 +476,7 @@ func (s *Service) Clear(ctx context.Context, req ClearRequest) (Status, error) {
 		return s.Status(ctx)
 	}
 	// A run that is unfinished still has steps to do (the migration, the extensions): clearing the state under it would lift the exclusion while it goes on.
-	if t, err := s.Tasks.Unfinished(ctx, clusterupgrade.Kind); err != nil {
+	if t, err := s.unfinishedRun(ctx); err != nil {
 		return Status{}, err
 	} else if t != nil {
 		return Status{}, problem.New(problem.UpgradeInProgress, fmt.Sprintf("The upgrade of task %d is unfinished: let it finish or cancel it first.", t.ID))
@@ -680,7 +707,7 @@ func (s *Service) RetireKey(ctx context.Context, fingerprint, statement string) 
 	if rec == nil {
 		return Key{}, problem.New(problem.NotFound, "No such key.")
 	}
-	if t, err := s.Tasks.Unfinished(ctx, clusterupgrade.Kind); err == nil && t != nil {
+	if t, err := s.unfinishedRun(ctx); err == nil && t != nil {
 		return Key{}, problem.New(problem.UpgradeInProgress, "A key is not retired while a run goes on.")
 	}
 	if s.Keys == nil {
@@ -697,4 +724,50 @@ func (s *Service) RetireKey(ctx context.Context, fingerprint, statement string) 
 		return Key{}, err
 	}
 	return Key{Fingerprint: fingerprint, State: "retired", Endorsed: rec.Endorsed}, nil
+}
+
+// unfinishedRun is the unfinished run of the upgrade, of either kind (one run at a time is the subject of the task).
+func (s *Service) unfinishedRun(ctx context.Context) (*task.Task, error) {
+	for _, kind := range []string{clusterupgrade.Kind, clusterupgrade.KindImage} {
+		t, err := s.Tasks.Unfinished(ctx, kind)
+		if err != nil {
+			return nil, err
+		}
+		if t != nil {
+			return t, nil
+		}
+	}
+	return nil, nil
+}
+
+// isRun says that a task is a run of the upgrade, of either kind.
+func isRun(t task.Task) bool {
+	return t.Kind == clusterupgrade.Kind || t.Kind == clusterupgrade.KindImage
+}
+
+var imageDigestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// driverErrors are the faults of the driver members of a start. The operator of Kubernetes says who approved the run and the digest of the image it approved, and nobody else may
+// send them; the operator must send both.
+func driverErrors(req StartRequest) []problem.FieldError {
+	var errs []problem.FieldError
+	switch req.Driver {
+	case "", DriverConsole:
+		if req.ApprovedBy != "" {
+			errs = append(errs, problem.FieldError{Field: "/approvedBy", Message: "only with driver operator", Code: "not_allowed"})
+		}
+		if req.ImageDigest != "" {
+			errs = append(errs, problem.FieldError{Field: "/imageDigest", Message: "only with driver operator", Code: "not_allowed"})
+		}
+	case DriverOperator:
+		if n := utf8.RuneCountInString(req.ApprovedBy); n < 1 || n > 256 || strings.ContainsAny(req.ApprovedBy, "\x00\r\n") {
+			errs = append(errs, problem.FieldError{Field: "/approvedBy", Message: "the Kubernetes user that approved, 1 to 256 characters on one line", Code: "required"})
+		}
+		if !imageDigestRE.MatchString(req.ImageDigest) {
+			errs = append(errs, problem.FieldError{Field: "/imageDigest", Message: "sha256: and 64 lower-case hexadecimal characters", Code: "pattern"})
+		}
+	default:
+		errs = append(errs, problem.FieldError{Field: "/driver", Message: "console or operator", Code: "enum"})
+	}
+	return errs
 }

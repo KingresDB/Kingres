@@ -878,4 +878,7 @@ check_eq "el10 has a set of vector only: pg_cron is named as missing" "pg_cron" 
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
 
+note "the registry digests of the release images (registry-digests.sh, run after the push; its own test)"
+check "registry-digests.sh passes its test (digests of both registries, one signed list, the refusals)" bash "${here}/test-registry-digests.sh" --work "${run}"
+
 summary

@@ -28,7 +28,7 @@ type fakePlan struct {
 	err error
 }
 
-func (p fakePlan) Preflight(context.Context, string) (upgradesvc.Preflight, error) {
+func (p fakePlan) Preflight(context.Context, string, string) (upgradesvc.Preflight, error) {
 	return p.pf, p.err
 }
 

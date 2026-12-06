@@ -194,6 +194,14 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 	if err != nil {
 		return 0, true, err
 	}
+	// An update that was approved (design kubernetes-upgrade-image-run.md, section 6).
+	udelay, err := r.update(ctx, kc, cl, obs)
+	if err != nil {
+		return 0, true, err
+	}
+	if udelay > 0 && (delay == 0 || udelay < delay) {
+		delay = udelay
+	}
 	if err := r.togglePDB(ctx, kc, obs); err != nil {
 		return 0, true, err
 	}

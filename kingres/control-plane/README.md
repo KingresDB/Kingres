@@ -1,3 +1,4 @@
+| `certificate-dns-names` | `KINGRES_CERTIFICATE_DNS_NAMES` | empty | further DNS names (comma separated, at most 8) that the PostgreSQL server certificates signed by this server's CA carry besides the server id and `localhost`; the operator and the chart set the four names of the client Service so that `sslmode=verify-full` works through it. Every server of a cluster has the same value; a request for a name that the CA's server does not have is refused |
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingresd: the KingresDB control plane

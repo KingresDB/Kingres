@@ -60,3 +60,21 @@ admissionPolicy:
 # the Certificate "<cluster>-rest" of each listed cluster.
 certManager:
   enabled: false
+
+# update.imageCheck: Pod of a KingresCluster makes the operator run a short-lived pod per node (kingresd -version of the target image) before an update starts, so that a node that cannot pull
+# the image stops the update while nothing was touched. It needs the verb create on pods, which no other part of the operator needs, so it is off. With enabled: true the Role gets that verb and the
+# chart renders the ValidatingAdmissionPolicy kingres-operator-image-check (CEL, no webhook; Kubernetes 1.30 or newer; the right to create cluster-scoped objects), which lets the operator's account
+# create only a pod of one container of an image of imageRepository with a digest, a node name, no volume, no service account token and no host namespace or privilege.
+imageCheck:
+  enabled: false
+  # The repositories of the images of the clusters (spec.image.repository of the managed clusters; the default of a cluster is kingres/kingres). A check pod whose image does not start with
+  # one of them and a colon (repository:tag@sha256:...) is refused: "registry.example/team/kingres" allows registry.example/team/kingres:0.4.0-pg18@sha256:... and not registry.example/team/kingres-x.
+  # imageRepository is one repository (set it to "" to use only the list); imageRepositories adds more, for example a private registry.
+  imageRepository: kingres/kingres
+  imageRepositories: []
+  # The names of the pull Secrets (spec.image.pullSecrets of the managed clusters) that a check pod may use; none by default. A cluster that names a pull secret not listed here has its check refused.
+  pullSecrets: []
+  # PriorityClasses that a check pod may have, and the highest priority it may have (default: none, and 0). A cluster with a globalDefault PriorityClass gets that class and its value written
+  # into every pod by the API server, and the check is refused until the class is listed here and maxPriority is at least its value.
+  allowedPriorityClasses: []
+  maxPriority: 0

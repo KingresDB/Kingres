@@ -153,11 +153,12 @@ func (s *Server) getUpgradePreflight(c *call, w http.ResponseWriter, r *http.Req
 	}
 	var in struct {
 		Version string `json:"version"`
+		Driver  string `json:"driver"`
 	}
 	if err := s.bodyClosed(w, r, &in); err != nil {
 		return err
 	}
-	out, err := u.Preflight(r.Context(), in.Version)
+	out, err := u.Preflight(r.Context(), in.Version, in.Driver)
 	if err != nil {
 		return s.upgradeErr(w, r, err)
 	}
@@ -176,7 +177,7 @@ func (s *Server) startUpgrade(c *call, w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	// the audit event of the start is written before the first install: the task is made here, and its first step is the preflight
-	c.addDetails(map[string]any{"version": in.Version, "confirmBackup": in.ConfirmBackup, "acceptOutageGroups": in.AcceptOutageGroups, "acceptVisibilityGap": in.AcceptVisibilityGap})
+	c.addDetails(map[string]any{"version": in.Version, "confirmBackup": in.ConfirmBackup, "acceptOutageGroups": in.AcceptOutageGroups, "acceptVisibilityGap": in.AcceptVisibilityGap, "driver": in.Driver, "approvedBy": in.ApprovedBy, "imageDigest": in.ImageDigest})
 	t, err := u.Start(r.Context(), in, c.session.Username)
 	if err != nil {
 		return s.upgradeErr(w, r, err)

@@ -73,7 +73,7 @@ func (o *Ops) Definitions() []task.Definition {
 	return append(defs, o.upgradeDefinitions()...)
 }
 
-// upgradeDefinitions registers the two kinds of phase 19. A build without a backend registers them with the one that answers that it is not built (clusterupgrade.Unavailable).
+// upgradeDefinitions registers the kinds of phase 19 (the package run, the image run and the fetch). A build without a backend registers them with the one that answers that it is not built (clusterupgrade.Unavailable).
 func (o *Ops) upgradeDefinitions() []task.Definition {
 	var c clusterupgrade.Cluster = clusterupgrade.Unavailable{}
 	if o.UpgradeCluster != nil {
@@ -83,7 +83,7 @@ func (o *Ops) upgradeDefinitions() []task.Definition {
 	if o.UpgradeFetch != nil {
 		f = o.UpgradeFetch
 	}
-	return []task.Definition{clusterupgrade.Definition(clusterupgrade.Deps{Cluster: c}), clusterupgrade.FetchDefinition(f)}
+	return []task.Definition{clusterupgrade.Definition(clusterupgrade.Deps{Cluster: c}), clusterupgrade.DefinitionImage(clusterupgrade.Deps{Cluster: c}), clusterupgrade.FetchDefinition(f)}
 }
 
 func (o *Ops) baseDefinitions() []task.Definition {

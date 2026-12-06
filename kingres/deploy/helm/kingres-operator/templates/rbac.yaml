@@ -7,11 +7,11 @@ namespace of a managed cluster, and nothing cluster-wide. Every verb that change
 an object is limited to the names of the objects of the listed clusters
 (resourceNames); only get, list and watch of objects (which the cache of the
 controller needs) and create (which a name cannot limit) are not. What it does not
-grant: delete or change of volume claims, delete or create of pods, pods/exec, list
+grant: delete or change of volume claims, create or change of pods, pods/exec, list
 or watch of Secrets, any verb on nodes or on other namespaces. What it grants and
 what that really allows (it can run any pod of its namespace through the
 StatefulSet verbs and read any log through pods/log) is said in README.md and in
-the design, Th10: the namespace is the operator's trust boundary. The render test
+the design, Th10: the namespace is the operator's trust boundary. It may delete a pod (the one pod that the image run of an upgrade awaits; a Role cannot name a pod by a pattern). The render test
 checks this file against a table of exactly these verbs.
 */ -}}
 {{- if not .Values.managedClusters -}}
@@ -89,11 +89,23 @@ rules:
     resources: ["statefulsets"]
     resourceNames: {{ $names | toJson }}
     verbs: ["update", "patch", "delete"]
-  # Read only: the operator deletes no pod and creates none in this version (an update run
-  # of phase 19 will need pods delete, and the chart will grant it then).
+  # Read: pods and claims. The operator creates no pod and never touches a claim (K4).
   - apiGroups: [""]
     resources: ["pods", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch"]
+  # The upgrade (docs/design/kubernetes-upgrade-image-run.md): the operator deletes the one pod that the image run of kingresd awaits, a normal delete with the UID of the pod as a
+  # precondition, and nothing else of a pod. A rule cannot name a pod by a pattern (resourceNames are whole names), so the verb is on the pods of the namespace, as the verbs on StatefulSets
+  # already are (Th10).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+  {{- if $.Values.imageCheck.enabled }}
+  # update.imageCheck: Pod (docs/design/kubernetes-upgrade-image-run.md, section 14): the operator makes the short-lived check pod of each node before an update starts. Only with imageCheck.enabled,
+  # and then together with the ValidatingAdmissionPolicy kingres-operator-image-check, which lets its account create nothing but that pod.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]

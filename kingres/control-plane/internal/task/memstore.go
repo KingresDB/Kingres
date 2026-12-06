@@ -461,7 +461,7 @@ func (m *MemStore) upgradeExcludedLocked(t Task) error {
 	if m.upgradeState != "mixed" {
 		return nil
 	}
-	if t.Kind == "cluster.upgrade" {
+	if t.Kind == "cluster.upgrade" || t.Kind == "cluster.upgrade.image" {
 		var in struct {
 			Version string `json:"version"`
 		}

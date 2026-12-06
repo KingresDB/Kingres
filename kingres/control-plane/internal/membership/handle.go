@@ -287,7 +287,11 @@ func (r *Receiver) Bootstrap(ctx context.Context, key string, req *http.Request,
 			if m.Svc.SetupBusy(ctx) && !m.Svc.Joining() {
 				return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "operation_in_progress", Message: "A setup task is running on this server."}
 			}
-			return prepareAnswer(m)
+			req, derr := decode[wire.PrepareRequest](body)
+			if derr != nil {
+				return nil, derr
+			}
+			return prepareAnswer(m, req.ServerNamesOnly)
 		}
 		in, err := decode[wire.InstallRequest](body)
 		if err != nil {
@@ -305,8 +309,8 @@ func (r *Receiver) Bootstrap(ctx context.Context, key string, req *http.Request,
 
 var errTokenGone = errors.New("token no longer valid")
 
-func prepareAnswer(m *Manager) (any, error) {
-	res, err := m.Svc.PrepareMember(m.Version)
+func prepareAnswer(m *Manager, namesOnly bool) (any, error) {
+	res, err := m.Svc.PrepareMemberForLeader(m.Version, namesOnly)
 	if err != nil {
 		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "node_state_invalid", Message: err.Error()}
 	}

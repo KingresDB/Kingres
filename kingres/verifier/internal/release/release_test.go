@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -236,5 +237,24 @@ func TestSignAllMakesANoteThatEitherKeyVerifies(t *testing.T) {
 	}
 	if _, err := SignAll([]ed25519.PrivateKey{a, {1, 2}}, text); err == nil {
 		t.Error("a short key was accepted")
+	}
+}
+
+func TestImageDigestsMarker(t *testing.T) {
+	h := sha256.Sum256([]byte(ImageDigestsMarkerText))
+	good := hex.EncodeToString(h[:]) + "  " + ImageDigestsMarker + "\n" + strings.Repeat("a", 64) + "  docker.io_kingres_kingres_0.4.0-pg18\n"
+	es, err := ParseSums([]byte(good))
+	if err != nil || !IsImageDigests(es) {
+		t.Fatalf("%v %v", err, es)
+	}
+	// the name without its hash is not the marker
+	forged := strings.Repeat("b", 64) + "  " + ImageDigestsMarker + "\n"
+	es, err = ParseSums([]byte(forged))
+	if err != nil || IsImageDigests(es) {
+		t.Fatalf("a marker with another hash counted: %v", err)
+	}
+	es, _ = ParseSums([]byte(strings.Repeat("c", 64) + "  kingres_0.4.0.deb\n"))
+	if IsImageDigests(es) {
+		t.Fatal("checksums of files are not a digest list")
 	}
 }

@@ -178,11 +178,24 @@ type Timing struct {
 	// pauses (the delay doubles).
 	BackoffStart, BackoffMax time.Duration
 	Tries                    int
+	// AwaitTimeout is how long a server may take to run the new image (the operator deletes the pod, Kubernetes pulls the image and starts it) before an image run pauses.
+	// Zero is DefaultAwaitTimeout.
+	AwaitTimeout time.Duration
+}
+
+// DefaultAwaitTimeout is the wait for an image: longer than the install of a package, because a node may have to pull the image.
+const DefaultAwaitTimeout = 30 * time.Minute
+
+func (t Timing) awaitTimeout() time.Duration {
+	if t.AwaitTimeout > 0 {
+		return t.AwaitTimeout
+	}
+	return DefaultAwaitTimeout
 }
 
 // DefaultTiming is what the design recommends.
 func DefaultTiming() Timing {
-	return Timing{WaitTimeout: 15 * time.Minute, Poll: 5 * time.Second, BackoffStart: 10 * time.Second, BackoffMax: 10 * time.Minute, Tries: 3}
+	return Timing{WaitTimeout: 15 * time.Minute, Poll: 5 * time.Second, BackoffStart: 10 * time.Second, BackoffMax: 10 * time.Minute, Tries: 3, AwaitTimeout: DefaultAwaitTimeout}
 }
 
 // Deps are what the definition of the task needs.

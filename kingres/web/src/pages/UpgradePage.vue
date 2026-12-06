@@ -28,6 +28,12 @@ const releases = useUpgradeReleases()
 const keys = useUpgradeKeys()
 
 const mixed = computed(() => status.data.value?.state === 'mixed')
+// A cluster whose servers all run from the container image is upgraded by the Kubernetes operator (contract 0.48.0): the console shows the run and does not start it.
+const imageCluster = computed(() => {
+  const s = status.data.value?.servers ?? []
+  return s.length > 0 && s.every((x) => x.fromImage === true)
+})
+const awaiting = computed(() => status.data.value?.awaiting)
 const refresh = (): void => {
   void client.invalidateQueries({ queryKey: ['upgrade'] })
 }
@@ -277,7 +283,28 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         </ul>
       </section>
 
-      <section aria-labelledby="up-pre-h" class="stack">
+      <section
+        v-if="imageCluster"
+        aria-labelledby="up-image-h"
+        class="banner"
+        role="status"
+        data-testid="upgrade-image"
+      >
+        <h2 id="up-image-h">Managed by the Kubernetes operator</h2>
+        <p>
+          Every server runs from the container image, so the upgrade is not started here: change the
+          version and the image digest in the KingresCluster resource and approve the staged
+          revision there. The operator starts the run, and then replaces the pod of the server that
+          the run waits for, one at a time, the manager leader's server last. You can pause, resume
+          and cancel the run below.
+        </p>
+        <p v-if="awaiting" data-testid="upgrade-awaiting">
+          The run waits for <strong><SafeName :value="awaiting.serverId" :max="80" /></strong> to
+          run the new image.
+        </p>
+      </section>
+
+      <section v-if="!imageCluster" aria-labelledby="up-pre-h" class="stack">
         <h2 id="up-pre-h">Checks and start</h2>
         <div class="row">
           <label for="up-version">Target version</label>

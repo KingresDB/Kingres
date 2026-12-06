@@ -68,6 +68,8 @@ The REST contract goes from 0.37.0 (0.2.1 to 0.2.3) to **0.41.0**, **additively 
 
 The Helm chart and the operator are new, and **upgrades on Kubernetes are manual in 0.3.0:** the operator reports `UpgradeUnsupported`, and the procedure is the one of the [Kubernetes guide](kubernetes.md) ("What the chart alone does not do", the item "Upgrade": change the image, delete the pods one at a time with the manager leader's last, then update the extensions, which 0.3.0 does not need). A 0.2.x cluster that was made by hand is not taken over by the operator unless you follow the adoption steps of that guide.
 
+From 0.4.0 (the image run of the upgrade; decided by the owner on 2026-12-06, written on the branch `031-k8s-upgrade`; not in 0.3.0), a cluster of the operator is upgraded by changing `spec.version` and `spec.image.digest` and approving the staged revision: see "Upgrade by the operator" in the [Kubernetes guide](kubernetes.md). The step into 0.4.0 is still the manual procedure.
+
 ### What cannot be undone or needs care
 
 - **There is no rollback** of the package, of the system database migrations or of an extension update. Restore from the backup.

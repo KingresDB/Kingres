@@ -74,6 +74,7 @@ describe('contract 0.4.0', () => {
       '0.45.0', // the default partition of a policy (issue 58)
       '0.46.0', // adoption of an existing database (issue 59)
       '0.47.0', // the OpenAPI document served by kingresd (issue 61)
+      '0.48.0', // the image run of the upgrade
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
     // listFailoverReports, getFailoverReport, resetAutoFailoverCounter): 104. 0.11.0 added the 28 operations of the ledger of
@@ -120,6 +121,7 @@ describe('contract 0.4.0', () => {
       '0.45.0': 262,
       '0.46.0': 265,
       '0.47.0': 267,
+      '0.48.0': 267,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

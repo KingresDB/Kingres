@@ -367,6 +367,7 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'ldapSecret.delete': 'Delete a stored LDAP bind password',
   'secret.rekey': 'Move the secrets of a server to a new root key',
   'cluster.upgrade': 'Upgrade the cluster',
+  'cluster.upgrade.image': 'Upgrade the cluster (image run)',
   'upgrade.fetch': 'Fetch a release',
 }
 

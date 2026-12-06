@@ -161,7 +161,7 @@ func (m *Manager) issueRenewal(ctx context.Context, id, csr string) (issued, err
 			return issued{}, problem.New(problem.Unprocessable, "The certificate request uses another key than the server was admitted with.")
 		}
 	}
-	names := pki.Names{CommonName: id, DNS: []string{"localhost"}, IPs: serverIPs()}
+	names := m.Svc.CertificateNames(id, serverIPs())
 	crt, serial, err := ca.Sign([]byte(csr), names, time.Now())
 	if err != nil {
 		return issued{}, problem.New(problem.Unprocessable, "The certificate request was refused.")
@@ -276,12 +276,18 @@ func (m *Manager) RenewViaLeader(ctx context.Context, leaderID string) (time.Tim
 	if leaderID == m.Self {
 		return m.RenewSelf(ctx)
 	}
-	csr, err := m.Svc.RenewalCSR()
-	if err != nil {
-		return time.Time{}, err
-	}
 	var res wire.RenewResponse
-	if err := m.do(ctx, leaderID, "POST", "/pki/renew", wire.RenewRequest{CSR: string(csr)}, &res); err != nil {
+	if err := m.Svc.AskWithNameFallback(func(base bool) error {
+		csr, err := m.Svc.RenewalCSR()
+		if base {
+			csr, err = m.Svc.RenewalCSRBase()
+		}
+		if err != nil {
+			return err
+		}
+		res = wire.RenewResponse{}
+		return m.do(ctx, leaderID, "POST", "/pki/renew", wire.RenewRequest{CSR: string(csr)}, &res)
+	}); err != nil {
 		return time.Time{}, err
 	}
 	if err := m.installRenewed(ctx, res); err != nil {
