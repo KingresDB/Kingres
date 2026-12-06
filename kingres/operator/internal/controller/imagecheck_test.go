@@ -433,7 +433,7 @@ func TestImageCheckReadsThePolicyAndTheNamespaceOfTheBinding(t *testing.T) {
 		{"a binding by a label that is not the namespace name", func(u *upl) {
 			u.policy(admissionregistrationv1.Fail)
 			u.binding(&metav1.LabelSelector{MatchLabels: map[string]string{"team": "a"}}, admissionregistrationv1.Deny)
-		}, "does not select the namespace db"},
+		}, "uses the label team"},
 	}
 	for _, c := range cases {
 		u := newUpl(t)
@@ -482,5 +482,58 @@ func TestImageCheckWithoutTheAdmissionAPIIsAnAnswerNotAnError(t *testing.T) {
 	bl := cond(u.get(), v1.ConditionUpdateBlocked)
 	if bl == nil || bl.Reason != v1.ReasonImageCheckPolicyMissing || !strings.Contains(bl.Message, "does not serve the API") || len(u.checkPods()) != 0 {
 		t.Fatalf("%+v", bl)
+	}
+}
+
+// The ServiceAccount admission plugin copies the pull secrets of the default ServiceAccount into a pod that has none; the operator names them on the pod itself, so that the policy sees them.
+func TestImageCheckPodNamesThePullSecretsOfTheDefaultServiceAccount(t *testing.T) {
+	u := newUpl(t).imageCheckOn()
+	u.onNodes("node-a")
+	u.clock(waitAt)
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "db"}, ImagePullSecrets: []corev1.LocalObjectReference{{Name: "regcred"}, {Name: "other"}}}
+	if err := u.c.Create(context.Background(), sa); err != nil {
+		t.Fatal(err)
+	}
+	u.stage()
+	u.approve()
+	u.reconcile()
+	pods := u.checkPods()
+	if len(pods) != 1 || len(pods[0].Spec.ImagePullSecrets) != 2 || pods[0].Spec.ImagePullSecrets[0].Name != "regcred" || pods[0].Spec.ImagePullSecrets[1].Name != "other" {
+		t.Fatalf("%d pods, secrets %+v", len(pods), pods)
+	}
+	// the cluster's own list wins and the default ServiceAccount is not read for it
+	u2 := newUpl(t).imageCheckOn()
+	u2.onNodes("node-a")
+	u2.clock(waitAt)
+	u2.edit(func(kc *v1.KingresCluster) { kc.Spec.Image.PullSecrets = []string{"mine"} })
+	if err := u2.c.Create(context.Background(), &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "db"}, ImagePullSecrets: []corev1.LocalObjectReference{{Name: "regcred"}}}); err != nil {
+		t.Fatal(err)
+	}
+	u2.stage()
+	u2.approve()
+	u2.reconcile()
+	if p := u2.checkPods(); len(p) != 1 || len(p[0].Spec.ImagePullSecrets) != 1 || p[0].Spec.ImagePullSecrets[0].Name != "mine" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestImageCheckRefusesANamespaceSelectorOnAnotherLabel(t *testing.T) {
+	for name, sel := range map[string]*metav1.LabelSelector{
+		"matchLabels":      {MatchLabels: map[string]string{"kubernetes.io/metadata.name": "db", "team": "a"}},
+		"matchExpressions": {MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "env", Operator: metav1.LabelSelectorOpExists}}},
+	} {
+		u := newUpl(t)
+		u.edit(func(kc *v1.KingresCluster) { kc.Spec.Update.ImageCheck = "Pod" })
+		u.policy(admissionregistrationv1.Fail)
+		u.binding(sel, admissionregistrationv1.Deny)
+		u.onNodes("node-a")
+		u.clock(waitAt)
+		u.stage()
+		u.approve()
+		u.reconcile()
+		bl := cond(u.get(), v1.ConditionUpdateBlocked)
+		if bl == nil || bl.Reason != v1.ReasonImageCheckPolicyMissing || !strings.Contains(bl.Message, "only kubernetes.io/metadata.name is understood") || len(u.checkPods()) != 0 {
+			t.Errorf("%s: %+v", name, bl)
+		}
 	}
 }

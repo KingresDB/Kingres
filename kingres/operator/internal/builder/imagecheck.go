@@ -46,17 +46,18 @@ func ImageCheckPodName(cluster string, revision int64, node string) string {
 	return fmt.Sprintf("%s-imgchk-%d-%x", cluster, revision, h[:4])
 }
 
-// ImageCheckPod is the check pod of a node. image is the full reference of the image of the target version with the approved digest (Image of the resource as the template will have it).
+// ImageCheckPod is the check pod of a node. pullSecrets are set explicitly (the cluster's own, or else those of the default service account that the operator read): the ServiceAccount
+// admission plugin copies the secrets of the default service account into a pod that has none, which would then differ from what the policy was shown. image is the full reference of the image of the target version with the approved digest (Image of the resource as the template will have it).
 // The pod has no volume, no service account token, no service links, no host namespace and no port; the same user and container security context as the servers; it is owned by the
 // resource (the caller sets the owner reference), so deleting the resource deletes it.
-func ImageCheckPod(kc *v1.KingresCluster, revision int64, node, image string) *corev1.Pod {
+func ImageCheckPod(kc *v1.KingresCluster, revision int64, node, image string, pullSecrets []string) *corev1.Pod {
 	pull := corev1.PullPolicy(kc.Spec.Image.PullPolicy)
 	if pull == "" {
 		pull = corev1.PullIfNotPresent
 	}
-	var pullSecrets []corev1.LocalObjectReference
-	for _, n := range kc.Spec.Image.PullSecrets {
-		pullSecrets = append(pullSecrets, corev1.LocalObjectReference{Name: n})
+	var refs []corev1.LocalObjectReference
+	for _, n := range pullSecrets {
+		refs = append(refs, corev1.LocalObjectReference{Name: n})
 	}
 	labels := ImageCheckSelector(kc.Name)
 	labels["app.kubernetes.io/part-of"] = "kingresdb"
@@ -78,7 +79,7 @@ func ImageCheckPod(kc *v1.KingresCluster, revision int64, node, image string) *c
 				RunAsGroup:     int64p(10001),
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
-			ImagePullSecrets: pullSecrets,
+			ImagePullSecrets: refs,
 			Containers: []corev1.Container{{
 				Name:            "check",
 				Image:           image,

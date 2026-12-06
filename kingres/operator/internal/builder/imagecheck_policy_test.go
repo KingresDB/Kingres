@@ -20,7 +20,7 @@ import (
 // rule, which it must refuse with the full message of that rule. The evaluation is on dynamic objects: the cost and the typing of the expressions against the Pod schema of a real API server are
 // not covered here (owed on kind).
 
-func renderImageCheckPolicy(t *testing.T) policy {
+func renderImageCheckPolicy(t *testing.T, extra ...string) policy {
 	t.Helper()
 	helm := os.Getenv("KINGRES_HELM")
 	if helm == "" {
@@ -34,6 +34,7 @@ func renderImageCheckPolicy(t *testing.T) policy {
 	cmd := exec.Command(helm, "template", "kop", admissionChart, "-n", "kingres-system",
 		"--set", "imageCheck.enabled=true", "--set", "imageCheck.imageRepositories[0]=registry.example/team/kingres", "--set", "imageCheck.pullSecrets[0]=regcred",
 		"--set", "managedClusters[0].name=rel", "--set", "managedClusters[0].namespace=db")
+	cmd.Args = append(cmd.Args, extra...)
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("%v %s", err, errb.String())
@@ -60,15 +61,15 @@ func realCheckPod(t *testing.T) map[string]any {
 		kc.Spec.Image.PullSecrets = []string{"regcred"}
 	})
 	kc.Spec.Version, kc.Spec.Image.Digest = "0.4.0", checkDigest
-	return asMap(t, ImageCheckPod(kc, 3, "node-a", Image(kc)))
+	return asMap(t, ImageCheckPod(kc, 3, "node-a", Image(kc), kc.Spec.Image.PullSecrets))
 }
 
 func specOf(o map[string]any) map[string]any { return o["spec"].(map[string]any) }
 func ctr(o map[string]any) map[string]any {
 	return specOf(o)["containers"].([]any)[0].(map[string]any)
 }
-func csc(o map[string]any) map[string]any  { return ctr(o)["securityContext"].(map[string]any) }
-func sctx(o map[string]any) map[string]any { return specOf(o)["securityContext"].(map[string]any) }
+func csc(o map[string]any) map[string]any    { return ctr(o)["securityContext"].(map[string]any) }
+func sctx(o map[string]any) map[string]any   { return specOf(o)["securityContext"].(map[string]any) }
 func metaOf(o map[string]any) map[string]any { return o["metadata"].(map[string]any) }
 func labelsOf(o map[string]any) map[string]any {
 	return metaOf(o)["labels"].(map[string]any)
@@ -98,10 +99,11 @@ const (
 	msgPrivileged   = "the check pod has no host port, is not privileged and adds no capability"
 	msgCommand      = "the check pod runs exactly kingresd -version"
 	msgCtrFields    = "the check container sets no probe, lifecycle, mount, device, working directory, stdin, tty, port, envFrom, resize policy or restart policy"
-	msgPriority     = "the check pod has no priority class and no priority"
+	msgPriority     = "the check pod has no priority class and no priority above 0, except a class of imageCheck.allowedPriorityClasses up to imageCheck.maxPriority (a cluster with a globalDefault PriorityClass needs both set)"
 	msgPodSC        = "the check pod has the pod security context of the operator's check pod and no other"
 	msgCtrSC        = "the check container has the container security context of the operator's check pod and no other"
-	msgLimits       = "the check container has a cpu and a memory limit"
+	msgLimits       = "the check container has exactly the cpu and memory requests and limits of the operator's check pod"
+	msgCtrDefaults  = "the check container keeps the default termination message path and policy and a standard pull policy"
 	msgAccount      = "the check pod runs under the default service account and sets neither hostUsers nor shareProcessNamespace"
 	msgPlacement    = "the check pod sets no placement or runtime field beyond its node name"
 	msgTolerations  = "the check pod has no tolerations except the two that the API server adds"
@@ -110,7 +112,7 @@ const (
 
 func TestImageCheckPolicyAcceptsThePodThatTheBuilderMakes(t *testing.T) {
 	p := renderImageCheckPolicy(t)
-	if len(p.Spec.Validations) != 21 {
+	if len(p.Spec.Validations) != 22 {
 		t.Fatalf("%d validations", len(p.Spec.Validations))
 	}
 	if applies, refused := p.decide(t, withOwner(realCheckPod(t)), opUser); !applies || len(refused) != 0 {
@@ -206,6 +208,14 @@ func TestImageCheckPolicyRefusesWhatItSays(t *testing.T) {
 		{"no limits", del(ctr, "resources"), msgLimits},
 		{"no cpu limit", cf("resources", map[string]any{"limits": map[string]any{"memory": "64Mi"}}), msgLimits},
 		{"no memory limit", cf("resources", map[string]any{"limits": map[string]any{"cpu": "100m"}}), msgLimits},
+		{"an extra limit", cf("resources", map[string]any{"limits": map[string]any{"cpu": "100m", "memory": "64Mi", "ephemeral-storage": "1Ti"}, "requests": map[string]any{"cpu": "10m", "memory": "16Mi"}}), msgLimits},
+		{"a larger cpu limit", cf("resources", map[string]any{"limits": map[string]any{"cpu": "64", "memory": "64Mi"}, "requests": map[string]any{"cpu": "10m", "memory": "16Mi"}}), msgLimits},
+		{"a larger memory limit", cf("resources", map[string]any{"limits": map[string]any{"cpu": "100m", "memory": "512Gi"}, "requests": map[string]any{"cpu": "10m", "memory": "16Mi"}}), msgLimits},
+		{"no requests", func(o map[string]any) { delete(ctr(o)["resources"].(map[string]any), "requests") }, msgLimits},
+		{"larger requests", cf("resources", map[string]any{"limits": map[string]any{"cpu": "100m", "memory": "64Mi"}, "requests": map[string]any{"cpu": "10m", "memory": "64Mi"}}), msgLimits},
+		{"another termination message path", cf("terminationMessagePath", "/etc/passwd"), msgCtrDefaults},
+		{"another termination message policy", cf("terminationMessagePolicy", "FallbackToLogsOnError"), msgCtrDefaults},
+		{"a pull policy that does not exist", cf("imagePullPolicy", "Sometimes"), msgCtrDefaults},
 		// container security context
 		{"privileged", cs("privileged", true), msgPrivileged},
 		{"added capability", cs("capabilities", map[string]any{"drop": []any{"ALL"}, "add": []any{"NET_ADMIN"}}), msgPrivileged},
@@ -319,4 +329,39 @@ func TestImageCheckPolicyRefusesWhatItSays(t *testing.T) {
 		}
 	}
 	t.Logf("%d mutants, %d rules", len(cases), len(p.Spec.Validations))
+}
+
+// A cluster with a globalDefault PriorityClass gets that class and its value written into every pod by the API server: with the class and the value allowed in the chart the check pod passes, and
+// nothing else does.
+func TestImageCheckPolicyAllowsTheClassesOfTheChartOnly(t *testing.T) {
+	p := renderImageCheckPolicy(t, "--set", "imageCheck.allowedPriorityClasses[0]=cluster-default", "--set", "imageCheck.maxPriority=1000")
+	with := func(class string, prio float64) map[string]any {
+		o := withOwner(realCheckPod(t))
+		specOf(o)["priorityClassName"], specOf(o)["priority"] = class, prio
+		return o
+	}
+	if _, refused := p.decide(t, with("cluster-default", 1000), opUser); len(refused) != 0 {
+		t.Errorf("the default class of the cluster: %v", refused)
+	}
+	if _, refused := p.decide(t, with("cluster-default", 0), opUser); len(refused) != 0 {
+		t.Errorf("the default class with priority 0: %v", refused)
+	}
+	for name, o := range map[string]map[string]any{
+		"a class that is not listed":      with("system-node-critical", 1000),
+		"a priority above the maximum":    with("cluster-default", 1001),
+		"a priority without a class":      with("", 5000),
+		"a listed class, a huge priority": with("cluster-default", 2000000000),
+	} {
+		if name == "a priority without a class" {
+			delete(specOf(o), "priorityClassName")
+		}
+		found := false
+		_, refused := p.decide(t, o, opUser)
+		for _, m := range refused {
+			found = found || m == msgPriority
+		}
+		if !found {
+			t.Errorf("%s: %v", name, refused)
+		}
+	}
 }

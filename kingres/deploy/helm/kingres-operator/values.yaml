@@ -72,3 +72,7 @@ imageCheck:
   imageRepositories: []
   # The names of the pull Secrets (spec.image.pullSecrets of the managed clusters) that a check pod may use; none by default. A cluster that names a pull secret not listed here has its check refused.
   pullSecrets: []
+  # PriorityClasses that a check pod may have, and the highest priority it may have (default: none, and 0). A cluster with a globalDefault PriorityClass gets that class and its value written
+  # into every pod by the API server, and the check is refused until the class is listed here and maxPriority is at least its value.
+  allowedPriorityClasses: []
+  maxPriority: 0

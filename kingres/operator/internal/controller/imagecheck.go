@@ -107,9 +107,17 @@ func (r *Reconciler) imageCheck(ctx context.Context, kc *v1.KingresCluster) (boo
 		return false, r.updateBlocked(kc, v1.ReasonImageCheckPolicyMissing, why+". Nothing was started"), nil
 	}
 
+	secrets, why, err := r.checkPullSecrets(ctx, kc)
+	if err != nil {
+		return false, 0, err
+	}
+	if why != "" {
+		u.ImageCheck = nil
+		return false, r.updateBlocked(kc, v1.ReasonImageCheckNotAllowed, why+". Nothing was started"), nil
+	}
 	// make the pods that do not exist (a pass that is repeated finds what it made)
 	for _, node := range pods.nodes {
-		pod := builder.ImageCheckPod(kc, u.Revision, node, image)
+		pod := builder.ImageCheckPod(kc, u.Revision, node, image, secrets)
 		if err := controllerutil.SetControllerReference(kc, pod, r.Scheme); err != nil {
 			return false, 0, err
 		}
@@ -322,10 +330,53 @@ func (r *Reconciler) imageCheckPolicyInForce(ctx context.Context, kc *v1.Kingres
 	}
 	// the binding covers the namespace of the cluster: its namespace selector, if there is one, is evaluated against the label that every namespace has
 	if mr := b.Spec.MatchResources; mr != nil && mr.NamespaceSelector != nil {
+		if key := foreignSelectorKey(mr.NamespaceSelector); key != "" {
+			return false, "the namespace selector of the ValidatingAdmissionPolicyBinding " + name + " uses the label " + key + ", which the operator cannot read from the namespace: only kubernetes.io/metadata.name is understood (list the namespace of the cluster in managedClusters of the operator chart)", nil
+		}
 		sel, serr := metav1.LabelSelectorAsSelector(mr.NamespaceSelector)
 		if serr != nil || !sel.Matches(labels.Set{"kubernetes.io/metadata.name": kc.Namespace}) {
 			return false, "the namespace selector of the ValidatingAdmissionPolicyBinding " + name + " does not select the namespace " + kc.Namespace + " (only the label kubernetes.io/metadata.name is considered): list the namespace of the cluster in managedClusters of the operator chart", nil
 		}
 	}
 	return true, "", nil
+}
+
+// checkPullSecrets are the pull secrets of the check pod: the cluster's own spec.image.pullSecrets, or else those of the default ServiceAccount of the namespace. They are set explicitly on the
+// pod, because the ServiceAccount admission plugin copies the secrets of the default ServiceAccount into a pod that has none: the pod must show them to the admission policy, which allows only
+// the names of imageCheck.pullSecrets (a secret that is not listed makes the policy refuse the pod, and the refusal names the rule). The second result is a reason when they cannot be read.
+func (r *Reconciler) checkPullSecrets(ctx context.Context, kc *v1.KingresCluster) ([]string, string, error) {
+	if len(kc.Spec.Image.PullSecrets) > 0 {
+		return kc.Spec.Image.PullSecrets, "", nil
+	}
+	var sa corev1.ServiceAccount
+	err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: "default"}, &sa)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, "", nil
+	case apierrors.IsForbidden(err):
+		return nil, "update.imageCheck is Pod but the operator may not read the default ServiceAccount of the namespace, whose pull secrets the check pod must name (" + err.Error() + ")", nil
+	case err != nil:
+		return nil, "", err
+	}
+	var out []string
+	for _, s := range sa.ImagePullSecrets {
+		out = append(out, s.Name)
+	}
+	return out, "", nil
+}
+
+// foreignSelectorKey is the first key of a namespace selector that is not kubernetes.io/metadata.name ("" when there is none): the operator evaluates the selector against that label only.
+func foreignSelectorKey(s *metav1.LabelSelector) string {
+	const own = "kubernetes.io/metadata.name"
+	for k := range s.MatchLabels {
+		if k != own {
+			return k
+		}
+	}
+	for _, e := range s.MatchExpressions {
+		if e.Key != own {
+			return e.Key
+		}
+	}
+	return ""
 }

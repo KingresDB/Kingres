@@ -8,7 +8,7 @@ of refusals: CEL on a typed object cannot iterate the keys it does not know, so 
 Kubernetes 1.35, the chart's kubeVersion; a field that a later Kubernetes adds is not covered until it is added here, which is a step of every Kubernetes upgrade of the project). The pod:
   - one container (no init and no ephemeral container) whose command is exactly /opt/kingres/bin/kingresd -version, with no args, no environment, no envFrom, no port, no probe, no lifecycle,
     no volume mount or device, no working directory, no stdin or tty, no resize policy and no container restart policy;
-  - no volume, no service account token, the service account default (or none), no priority class and no priority other than 0, no tolerations except the two that the API server adds to every
+  - no volume, no service account token, the service account default (or none), no priority class and no priority other than 0 (unless imageCheck.allowedPriorityClasses and imageCheck.maxPriority say otherwise, for a cluster whose PriorityClass is set by default), no tolerations except the two that the API server adds to every
     pod (not-ready and unreachable, NoExecute), no hostUsers, no shareProcessNamespace, no node selector or affinity (nodeName is the placement), no runtime class, host aliases, DNS config,
     readiness gates, overhead, topology constraints, scheduling gates, resource claims, hostname, subdomain, pod-level resources; an os of linux; the default DNS policy and scheduler;
     imagePullSecrets only from imageCheck.pullSecrets; an active deadline of at most 600 seconds;
@@ -52,6 +52,10 @@ spec:
   variables:
     - name: repositories
       expression: {{ $repos | toJson | quote }}
+    - name: priorityClasses
+      expression: {{ (default (list) .Values.imageCheck.allowedPriorityClasses) | toJson | quote }}
+    - name: maxPriority
+      expression: {{ (default 0 .Values.imageCheck.maxPriority) | int | quote }}
     - name: pullSecrets
       expression: {{ (default (list) .Values.imageCheck.pullSecrets) | toJson | quote }}
   validations:
@@ -81,14 +85,16 @@ spec:
       message: "the check pod runs exactly kingresd -version"
     - expression: "object.spec.containers.all(c, !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe) && !has(c.lifecycle) && !has(c.volumeMounts) && !has(c.volumeDevices) && !has(c.workingDir) && !has(c.stdin) && !has(c.stdinOnce) && !has(c.tty) && !has(c.ports) && !has(c.envFrom) && !has(c.resizePolicy) && !has(c.restartPolicy))"
       message: "the check container sets no probe, lifecycle, mount, device, working directory, stdin, tty, port, envFrom, resize policy or restart policy"
-    - expression: "!has(object.spec.priorityClassName) && (!has(object.spec.priority) || object.spec.priority == 0)"
-      message: "the check pod has no priority class and no priority"
+    - expression: "(!has(object.spec.priorityClassName) || object.spec.priorityClassName in variables.priorityClasses) && (!has(object.spec.priority) || object.spec.priority <= int(variables.maxPriority))"
+      message: "the check pod has no priority class and no priority above 0, except a class of imageCheck.allowedPriorityClasses up to imageCheck.maxPriority (a cluster with a globalDefault PriorityClass needs both set)"
     - expression: "has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot) && object.spec.securityContext.runAsNonRoot && has(object.spec.securityContext.runAsUser) && object.spec.securityContext.runAsUser == 10001 && has(object.spec.securityContext.runAsGroup) && object.spec.securityContext.runAsGroup == 10001 && has(object.spec.securityContext.seccompProfile) && has(object.spec.securityContext.seccompProfile.type) && object.spec.securityContext.seccompProfile.type == 'RuntimeDefault' && !has(object.spec.securityContext.appArmorProfile) && !has(object.spec.securityContext.fsGroup) && !has(object.spec.securityContext.fsGroupChangePolicy) && !has(object.spec.securityContext.seLinuxOptions) && !has(object.spec.securityContext.seLinuxChangePolicy) && !has(object.spec.securityContext.supplementalGroups) && !has(object.spec.securityContext.supplementalGroupsPolicy) && !has(object.spec.securityContext.sysctls) && !has(object.spec.securityContext.windowsOptions)"
       message: "the check pod has the pod security context of the operator's check pod and no other"
     - expression: "object.spec.containers.all(c, has(c.securityContext) && has(c.securityContext.runAsNonRoot) && c.securityContext.runAsNonRoot && has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 10001 && has(c.securityContext.runAsGroup) && c.securityContext.runAsGroup == 10001 && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) && 'ALL' in c.securityContext.capabilities.drop && has(c.securityContext.seccompProfile) && has(c.securityContext.seccompProfile.type) && c.securityContext.seccompProfile.type == 'RuntimeDefault' && (!has(c.securityContext.procMount) || c.securityContext.procMount == 'Default') && !has(c.securityContext.appArmorProfile) && !has(c.securityContext.seLinuxOptions) && !has(c.securityContext.windowsOptions))"
       message: "the check container has the container security context of the operator's check pod and no other"
-    - expression: "object.spec.containers.all(c, has(c.resources) && has(c.resources.limits) && 'memory' in c.resources.limits && 'cpu' in c.resources.limits)"
-      message: "the check container has a cpu and a memory limit"
+    - expression: "object.spec.containers.all(c, has(c.resources) && has(c.resources.limits) && c.resources.limits.size() == 2 && 'cpu' in c.resources.limits && c.resources.limits['cpu'] == '100m' && 'memory' in c.resources.limits && c.resources.limits['memory'] == '64Mi' && has(c.resources.requests) && c.resources.requests.size() == 2 && 'cpu' in c.resources.requests && c.resources.requests['cpu'] == '10m' && 'memory' in c.resources.requests && c.resources.requests['memory'] == '16Mi')"
+      message: "the check container has exactly the cpu and memory requests and limits of the operator's check pod"
+    - expression: "object.spec.containers.all(c, (!has(c.terminationMessagePath) || c.terminationMessagePath == '/dev/termination-log') && (!has(c.terminationMessagePolicy) || c.terminationMessagePolicy == 'File') && (!has(c.imagePullPolicy) || c.imagePullPolicy in ['IfNotPresent', 'Always', 'Never']))"
+      message: "the check container keeps the default termination message path and policy and a standard pull policy"
     - expression: "(!has(object.spec.serviceAccountName) || object.spec.serviceAccountName == 'default') && (!has(object.spec.serviceAccount) || object.spec.serviceAccount == 'default') && !has(object.spec.hostUsers) && !has(object.spec.shareProcessNamespace)"
       message: "the check pod runs under the default service account and sets neither hostUsers nor shareProcessNamespace"
     - expression: "!has(object.spec.nodeSelector) && !has(object.spec.affinity) && !has(object.spec.runtimeClassName) && !has(object.spec.hostAliases) && !has(object.spec.dnsConfig) && !has(object.spec.readinessGates) && !has(object.spec.overhead) && !has(object.spec.topologySpreadConstraints) && !has(object.spec.setHostnameAsFQDN) && !has(object.spec.schedulingGates) && !has(object.spec.resourceClaims) && !has(object.spec.hostname) && !has(object.spec.subdomain) && !has(object.spec.resources) && (!has(object.spec.os) || object.spec.os.name == 'linux') && (!has(object.spec.dnsPolicy) || object.spec.dnsPolicy == 'ClusterFirst') && (!has(object.spec.schedulerName) || object.spec.schedulerName == 'default-scheduler')"
