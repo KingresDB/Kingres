@@ -190,6 +190,8 @@ check_postgres_modules() {
         check "${p}: ${m} install script" "$@" sh -c "ls ${share}/${m}--*.sql"
         check "${p}: ${m} library" "$@" test -f "${lib}/${m}.so"
     done
+    # the preload library of the stored LDAP bind password (release 0.3.1) has no control file; it is in the package and the server can load it as a preload library
+    check "${p}: kingres_ldap_password library" "$@" test -f "${lib}/kingres_ldap_password.so"
 }
 
 # check_smoke_output PREFIX MAJOR OUTPUT: what test/pg-smoke.sh printed for the

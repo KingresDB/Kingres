@@ -111,6 +111,19 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
  && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ${packages} tzdata tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* /tmp/shlibs.depends
 
+# The libc locale en_US.UTF-8. The Ubuntu base image has only C, C.utf8 and POSIX, so a database made with
+# lcCollate/lcCtype en_US.utf8 failed ("invalid LC_COLLATE locale name") and a database moved from a PostgreSQL that uses that locale
+# changed its sort order. The locale is compiled into its own directory (--no-archive) and the `locales` package, which is only the
+# source of the compile, is removed again: about 3 MB stay. No LANG is set; the default of a new database does not change.
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && retry apt-get -o Acquire::Retries=5 update \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends locales \
+ && localedef --no-archive -i en_US -f UTF-8 en_US.UTF-8 \
+ && apt-get purge -y locales \
+ && rm -rf /var/lib/apt/lists/* \
+ && locale -a | grep -qx en_US.utf8 \
+ && LC_ALL=en_US.utf8 locale charmap | grep -qx UTF-8
+
 # A fixed uid/gid so that bind-mounted volumes can be prepared on the host.
 RUN groupadd --gid 10001 kingres \
  && useradd --uid 10001 --gid kingres --home-dir /var/lib/kingres \

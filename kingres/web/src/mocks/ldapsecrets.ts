@@ -90,7 +90,7 @@ export function ldapSecretHandlers(): Partial<Record<OperationId, Handler>> {
       if (b.acknowledgeClearPassword !== true)
         throw problem(
           'unprocessable',
-          'The exposure must be acknowledged: the password is written in clear text in pg_hba.conf of every server.',
+          'The exposure must be acknowledged: the password is sealed in the store of every server and code that runs as the server user can read it.',
         )
       if (!b.password || b.password.length > 256 || FORBIDDEN.test(b.password))
         throw problem('unprocessable', 'The password contains a character that is not allowed.')

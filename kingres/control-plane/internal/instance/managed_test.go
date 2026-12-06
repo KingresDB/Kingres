@@ -190,7 +190,7 @@ func TestMajorOfVersionNum(t *testing.T) {
 // as out of date (EnsureConfig rewrites it): without the library columnar writes and every
 // kingres_timepart conversion are refused.
 func TestPreloadListNamesColumnar(t *testing.T) {
-	if PreloadLibraries != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements" {
+	if PreloadLibraries != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password" {
 		t.Fatalf("PreloadLibraries = %q", PreloadLibraries)
 	}
 	got, err := RenderManaged(ManagedSettings{Port: 5432})
@@ -294,8 +294,10 @@ func fakeInstallationLibs(t *testing.T, withColumnar, withStatements bool) (bin 
 		}
 	}
 	if withStatements {
-		if err := os.WriteFile(filepath.Join(lib, "pg_stat_statements.so"), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
+		for _, f := range []string{"pg_stat_statements.so", HookLibrary + ".so"} {
+			if err := os.WriteFile(filepath.Join(lib, f), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	script := "#!/bin/sh\necho " + lib + "\n"
@@ -493,8 +495,10 @@ func TestStatStatementsIsLeftOutWhenTheInstallationLacksIt(t *testing.T) {
 	// the package is repaired
 	lib, _ := os.ReadFile(filepath.Join(bin, "pg_config"))
 	libDir := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(lib)), "#!/bin/sh\necho "))
-	if err := os.WriteFile(filepath.Join(libDir, "pg_stat_statements.so"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"pg_stat_statements.so", HookLibrary + ".so"} {
+		if err := os.WriteFile(filepath.Join(libDir, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if changed, err := m2.EnsureConfig(1); err != nil || !changed {
 		t.Fatalf("EnsureConfig after the library came back: %v %v", changed, err)

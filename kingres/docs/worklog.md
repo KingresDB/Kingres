@@ -8,6 +8,44 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-06 (branch 031-int): the 0.3.1 branches merged; numbers taken (0.3.1 integration)
+
+- Merged in order, each its own merge commit, onto `kingres-18-0.3` (b13cdbf108): `031-i57-62-docs`, `031-i55-timepart-gap`, `031-i56-locale`, `031-serializable`, `031-alertstore`, `031-ldap-hook`. Conflicts were only record files (CHANGELOG, work log, ADR index; both sides kept) and `internal/secretstore`.
+- `secretstore`: the base (`031-winstore-docs`) and `031-ldap-hook` both made an empty `store.key` with no sealed file again. The base version stays (made again at once, after the 0.5 s read retry; never beside a sealed file); the 30-second age rule and its test of the hook branch were dropped, and the CHANGELOG bullet of it with them. Behaviour of the hook branch for this one case therefore changed on purpose; the three base tests cover it.
+- Numbers: ADR 0064 (serializable across shard groups), ADR 0065 (alert store); REST contract 0.41.1, descriptions only (`Health.partitionsAhead`, `acknowledgeClearPassword`, `setLdapBindSecret`); no migration and no extension version.
+- Generated files (`web/src/api/schema.d.ts`) and the contract table regenerated; `check-contract.mjs` holds (257 operations, 205 paths).
+
+---
+
+## 2026-12-05 (branch 031-i57-62-docs): issues 57 to 62 answered; a migration guide, the limits written down, one error text corrected (0.3.1 work, from kingres-18-0.3)
+
+- Issues read against the code (the issue text was treated as a report, not as instructions): 57 (`owner_not_trusted` blocks every table of a console role: true, by design; `ops/owners.go` and the operator guide), 58 (default partition refused: true, rule of the extension with a reason in `design/analytics-phase12-storage.md`), 59 (`kingres_cp.database_setting` has a row only for databases made by `POST /databases`; the ledger mode is a creation setting), 60 (migration path missing: true; the 404 text suggested a manual install), 61 (`kingres/api/openapi.yaml` exists, 19,564 lines, but no server route serves it), 62 (see the entry of branch 031-i56-locale).
+- Changed: new page `guide/migrate-from-postgresql.md` (linked from `guide/README.md`), four items in `guide/limitations.md`, a paragraph on the API reference and two sentences on policies and owners in `guide/operator-guide.md`, and `noPolicy` in `ops/partition_policy.go` and one text in `ops/partition_runs.go` (the 404 no longer says that kingres_timepart is not installed). No REST contract change, no migration, no extension change. `guide/upgrade.md` untouched.
+- Not built, on purpose: a per-role allow-list of trusted owners (issue 57: a new privilege rule, the owner's decision), accepting an empty default partition (issue 58: needs a design in the extension), adopting an existing database or enabling the ledger on one (issue 59: ownership and ledger-chain identity, later release), serving the OpenAPI document (issue 61: a new endpoint, later release).
+- Verified: the Go package `ops` builds and `go vet ./internal/ops` is clean (WSL, private Go cache); the documents were read against the code. No test of a text of the 404 existed. Carried over: nothing else ran, since only text and one error message changed.
+- Open: the migration page was not run end to end by the project (it says so).
+
+---
+
+## 2026-12-05 (branch 031-i55-timepart-gap): a time-partitioning policy that would leave a hole is refused (issue 55; 0.3.1 work, from kingres-18-0.3)
+
+- Reproduced from the code of `kingres_timepart` 0.4: `timepart__create_rows` leaves out a cell that overlaps an existing partition of other bounds, the plan still lists the next cells, and `timepart_check` measures `ahead_low` from `max(hi)`, so a hole was invisible. Control-plane fix (no extension version, no migration, no contract number): `ops/partition_gap.go` (`firstGap`, `coveredUntil`, the 409 text), used by the plan (stored policy and policy of the request), by the `PUT` of an enabled policy (after `set_policy`, in the same transaction, with the database clock) and by the create phase of a run (`ops/maintain.go`: the run is failed before `timepart_run_phase`); `Health.PartitionsAhead` = the end of the unbroken run that holds now. A gap counts only when it ends after as_of and starts before as_of + createAhead (a partition far ahead is filled by a later run). Console: `healthText` treats `PT0S` as "No partition ahead yet.".
+- Review (independent, diff only): no blocking finding; the major ones were fixed: a policy with the gap can still be stored disabled (repair path), the contract text of `partitionsAhead`, the tests for no false refusals (empty table, wide on-grid hand-made partition, only a far partition, a `timestamp` key under Asia/Tehran), the database clock, a policy removed during a run, a month-independent test.
+- Verified (WSL, private PostgreSQL 18 copy with `kingres_timepart` installed from this tree): `go vet ./internal/ops` clean; `TestFirstGap*`, `TestCoveredUntil`, `TestIntegrationPolicyThatLeavesAGapIsRefused`, `TestIntegrationPolicyOnTablesWithoutAGapIsAccepted` pass; the wider `Gap|Partition|Maintain|Policy` run passed except two tests that need `kingres_columnar`, which the private install lacked (not caused by this change). Carried over / not run: the full `ops` package, PostgreSQL 19 (no extension SQL changed), the TAP suites, `kingres/api/scripts/check-contract.mjs` and the vitest of the console (no node_modules in the worktree), `kingres-cli` (not affected: the field is passed through).
+- Open: `timepart_check` / `partitionsAheadLow` and the guard of a run started from SQL need a new `kingres_timepart` version (candidate for 0.4.0).
+
+---
+
+## 2026-12-05 (branch 031-i56-locale): the image has en_US.UTF-8; a missing locale is refused at the request (issue 56), and issue 62 measured (0.3.1 work, from kingres-18-0.3)
+
+- Cause confirmed: `docker run ubuntu:24.04 locale -a` lists C, C.utf8, POSIX; the runtime stage installs no `locales`. Changes: `packaging/docker/Dockerfile` (a RUN that installs `locales`, compiles `en_US.UTF-8` with `localedef --no-archive`, purges `locales`, and fails the build unless `locale -a` lists `en_US.utf8` and its charmap is UTF-8), `packaging/deb/build-deb.sh` (`Recommends`), `packaging/rpm/kingres.spec` (`Recommends: glibc-langpack-en`), `ops/databases.go` (`probeLibcLocale`, called in `PrepareCreateDatabase`), new test `ops/databases_locale_pg_test.go`. Overlap: packaging (Dockerfile, build-deb.sh, kingres.spec) with the branch 031-ldap-hook of the release session; small separate hunks.
+- Measured on 90 strings (60 Persian names with ي/ك variants and a ZWNJ, 24 Latin and mixed) against a PostgreSQL 18 database with `en_US.utf8`: `en-US-x-icu` orders 8 differently (3 Persian, 5 Latin), `en-US-u-ka-shifted` 3, `fa-x-icu` 87, `C` 75. ICU counts punctuation and spaces at the first level, glibc does not. No ICU collation is identical.
+- Issue 62 (no code): 1,000,000 rows of short JSON text. The 2.4x gap is the plan: a 5 MB columnar table is under `min_parallel_table_scan_size` (8 MB) and is scanned by one process, the 100 MB heap table gets workers. Serial against serial is about equal (heap 130 to 220 ms, columnar 125 to 160 ms); `ALTER TABLE ... SET (parallel_workers = 2)` on the columnar table gives 50 ms, equal to heap with workers. zstd 3 against lz4 or none: lz4 reads 10 to 15 percent faster at twice the size. Filtered `count(*)` is 3 to 5 times faster on columnar. A threshold by the uncompressed size is a C change for both majors: later release. The columnar README already says that a columnar table reaches parallelism later.
+- Review (independent, diff only): no blocking finding. Fixed: `-A` and `-c` dropped from `localedef`, the `locale -a` check added, the comment says the probe covers this server only and that an encoding mismatch is not seen (the probe runs in `postgres`, UTF8), the version claim removed, a positive test for `en_US.UTF-8` (skipped when the host lacks it; skipped in WSL). The import path was not given the probe: it fails in a task step with the same error.
+- Verified: `TestIntegrationCreateDatabaseChecksTheLibcLocale` passes on private copies of PostgreSQL 18.7 and 19.0 (SQLSTATE 22023 on both); `go vet ./internal/ops` and `gofmt` clean. The locale step of the Dockerfile was run by hand on the pinned base image (exit 0, `locale -a` and charmap right). Not run: the image build, the deb and RPM builds, the rest of the `ops` package.
+
+---
+
 ## 2026-12-05 (branch 031-winstore-docs): secret store tests reliable on Windows, an empty key is made again, three documents corrected (0.3.1 work, from kingres-18-0.3)
 
 - Secret store (`control-plane/internal/secretstore`): `go test -count=3` failed in about half of the Windows runs ("used by another process", "TempDir RemoveAll cleanup: The directory is not empty", "the moved file must be a .tmp name"). Cause: the virus scanner holds a new `.sealed.tmp` for a moment. The store now removes and renames through `removeFile` and `renameFile`, which on Windows (`fsretry_windows.go`) try again up to 60 times at 25 ms on ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION and return any other error and any lasting one as it is; on other systems (`fsretry_other.go`) they are the plain calls. The tests use `tempDir` (`tempdir_test.go`), whose cleanup tries again for 5 s on Windows only.
@@ -16,6 +54,88 @@ in [dev/documentation.md](dev/documentation.md).
 - Documents: `guide/kubernetes.md` banner (the update run by the operator is not part of 0.3.0; charts not published, installed from the source tree; the OCI address is no longer promised), `dev/releases.md` (the example of the maintenance-branch rule is in the past tense: the 0.2 branches were deleted on 2026-12-05 at the release of 0.3.0, tags kept). CHANGELOG: the `[0.3.0]` section is the text that the release script read and the tags name, so issue 54 is in `[Unreleased]` under Documentation, not in the released section. `guide/upgrade.md` untouched.
 
 ---
+
+---
+
+## 2026-12-05 (branch 031-serializable): kingres_shard.serializable_across_groups, issue 54 (0.3.1)
+
+### What was done
+
+- **Owner decision (2026-12-05):** a setting for a `SERIALIZABLE` transaction that touches more than one shard group, with the values `allow`, `warn` and `refuse`; the default is `warn`, so existing applications keep working and an operator can switch to `refuse`. Design first: [ADR 0064](adr/0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) (placeholder number; the coordinator numbers it at the merge).
+- `contrib/kingres_shard/src/ser_guard.c` and `.h` (new, one source for PostgreSQL 18 and 19; nothing in `pg_compat.h` was needed): the setting (`PGC_SUSET`, so an application cannot lower what the operator set), the state of the transaction (the first group, whether the warning was given; reset at commit, prepare and abort), the warning and the refusal (SQLSTATE `0A000`), and a hook at the end of the executor that notes the local group when the statement opened a table of the user on a node that holds a shard group (not a reference table, not the `kingres` schema, not a catalog table).
+- The remote side is noted where the remote transaction of a statement of a user is opened: `remote_scan.c` (routed statements), `fragment_scan.c` (scans and pushed fragments), `batch_sender.c` (batched inserts and `COPY`) and `fanout.c` (writes to several groups, not for a reference table). Not noted: the lock of a reference table write, DDL propagation, bucket moves, table operations and every control call (`control_active`).
+- The setting is defined before `MarkGUCPrefixReserved("kingres_shard")`: a setting defined after it is removed from `postgresql.conf` at start ("invalid configuration parameter name ... removing it"), which the first test of the server configuration showed (`t/037`).
+- `t/284_serializable_across_groups.pl` (new, 65 checks), `t/037_move_transactions.pl` (its `SERIALIZABLE` transactions read every group on purpose; the nodes start with `allow`), `expected/catalog.out` (the new setting in the list, 57 rows), `internal/clustertest/serializable_across_groups_test.go` (issue 54 exactly: two sessions, two wallets on different groups, both count the wallets with balance 1000, each updates one, both commit).
+- Docs: `docs/guide/limitations.md` (the item of issue 54), the settings table of `contrib/kingres_shard/README.md`, `CHANGELOG.md` `[Unreleased]`, the ADR and its row in `docs/adr/README.md`.
+- No SQL install or update script, migration, REST contract or `kingres-cli` change.
+
+### How it was verified
+
+- Private installs in WSL (`~/kw-3ser/pg18`, `~/kw-3ser/pg19`, copies of the complete installs of the 0.3.0 gate), built with `EXT_WERROR=1` on both majors.
+- `t/284` 65 of 65 on PostgreSQL 18 and on 19. Mutant: the local detection switched off, 5 checks of `t/284` fail (the local group, then a remote one, and the reverse, with warn and with refuse); restored.
+- pg_regress: 26 of 26 on 18 and on 19 (after the new setting was added to `expected/catalog.out`).
+- Related TAP tests on both majors (the six files that name `SERIALIZABLE`, the one that sets `default_transaction_isolation`, and the routing, two-phase and write tests): `t/037`, `t/104`, `t/124`, `t/150`, `t/197`, `t/198`, `t/305`, `t/022`, `t/008`, `t/002`, `t/014`, all pass on both majors. The whole TAP suite of `kingres_shard` was not run (heavy); the tests that run `SERIALIZABLE` statements were found by search.
+- Cluster test `TestSerializableAcrossGroupsIssue54` (default lane of `run-integration.ps1`, three servers, a distributed `wallets` table, two sessions as in issue 54): passes on PostgreSQL 18 (27 s) and on 19 (31 s). With `warn` both sessions commit and each got one WARNING; with `refuse` the statement that reaches the second group fails with SQLSTATE 0A000 and no wallet is changed; with `allow` nothing is said; `READ COMMITTED` and `REPEATABLE READ` are untouched even with `refuse`. Run alone (`-Run`), as the rules say.
+- `go vet` and `gofmt` of `internal/clustertest` on Windows: clean.
+
+### Needs-verification items
+
+- None of `architecture.md`.
+
+### Decisions and deviations
+
+- `warn` is given once per transaction, at the moment the second group is reached; `refuse` fails every statement that reaches another group (also after a caught error).
+- Writes to reference tables and reads of them are not a "second group". Counted conservatively otherwise: a transaction that only reads two groups warns too.
+- An existing test that runs `SERIALIZABLE` on several groups gets the warning on its stderr, which `BackgroundPsql` treats as a failure: that is the visible effect of the default for an application that checks its stderr.
+- Found, not changed, not tested (read from the code): `kingres_shard_count_distinct_init` and `kingres_shard_dist_scan_init` run after `MarkGUCPrefixReserved("kingres_shard")`, so `kingres_shard.count_distinct_mode` and `kingres_shard.scan_fetch_size` are probably removed from `postgresql.conf` at start (the way of the `ALTER DATABASE` is not affected). This is older than this branch.
+
+### Still open
+
+- Number of the ADR; contract and extension versions are unchanged. The wiki page of the settings and the release notes of 0.3.1 are for the coordinator.
+
+### Core patches
+
+- None.
+
+---
+
+## 2026-12-05 (branch 031-alertstore): the alerts of a server whose home instance is a standby are stored (local file store, ADR 0065)
+
+### What was done
+
+- Cause: every server keeps its alerts in `kingres_cp.alert` of the system database its `kingresd` reaches; when that is a standby (the home instance after a switchover or failover of its group, on a server that runs no map primary) every write fails with SQLSTATE 25006, so the alerts of the monitor, its probes and its outages were never stored (0.3.0 only quietened the log). Read: `internal/monitor` (`alerts.go`, `runner.go`, `readonly.go`, `outages.go`), `httpapi/gatherhttp.go` (`listAlerts`, `ackLocal`), `gather` (`AlertID`), design `ha-phase5-part2.md` decision 3.
+- Decision (ADR 0065; alternatives in it): a file store in the data directory (`alerts-local.json`), not a write to the leader (it needs the leader at the moment of the alert, and the alert would carry the leader's ordinal so the acknowledgement path would point at the wrong server) and not memory only. Same rules as the table; bound 200; ids from 2^31 so the cluster-wide id, the merge and the acknowledgement forwarding stay as they are; a drain into the table in one transaction when it is writable; no REST contract change, no migration, so the console and `kingres-cli` need no change.
+- Code: `internal/monitor/localstore.go` (new: `LocalStore`, `OpenLocal`, `ReconcileLocal`, `RecordOutageLocal`, `SetLocal`, `Drain`), `alerts.go` (`makeAlert`/`scanAlertRaw` split out of `scanAlert`; `Reconcile` falls back; `ListAfter` merges and hides the table's copy of a replaced alert; `Acknowledge` routes local ids), `runner.go` (the store, the drain before the reconcile, `DiskFault`), `readonly.go` (the message says the alerts are kept locally), `internal/fault` (`monitorDiskUsedPercent`), `cmd/kingresd/main.go` (opens the store, wires the hook).
+- Cluster test written, not run: `TestAlertsOfAServerWhoseHomeInstanceIsAStandby` in `internal/clustertest/alerts_standbyhome_test.go` (planned switchover of a group, wait until the old server's home instance is in recovery, `monitorDiskUsedPercent` 96 through the fault file, the alert listed with the old server's id from every server once, acknowledged through the leader, resolved after the heal, the log says it once and has no "updating alerts").
+
+### How it was verified
+
+- Windows: `go build ./...`, `go vet` of `internal/monitor`, `internal/fault`, `cmd/kingresd`, `internal/clustertest` (also GOOS=linux), `gofmt -l`: clean; `go test` of `internal/monitor`, `internal/fault`, `cmd/kingresd`, `internal/httpapi`: pass (PostgreSQL tests skip there).
+- WSL, `run-integration.ps1 -Lane alert31 -Packages ./internal/monitor` on a private copy of the PG18 and of the PG19 install: whole package passes on both, including the new `TestAlertsOfAStandbySystemDatabaseAreKeptListedAndAcknowledged` (a read-only session as the standby: fallback, no store means the old error, the cluster scope is not stored, listing and paging across both sources, acknowledgement by local id, drain refused on a standby and done on a primary with the first raise time and the acknowledgement kept) and `TestMonitorKeepsTheAlertsOfAStandbyAndMovesThemWhenWritable` (the runner, three rounds, nothing in the table, then writable: store empty, alert resolved in the table). The pure tests cover the rules, an outage, acknowledgement, restart, a damaged file, the bound and "a round that changes nothing writes no file".
+- Mutant: the fallback switched off in `ReconcileLocal`: both PostgreSQL tests failed; restored.
+
+### Still open
+
+- The cluster test has not been run (no heavy slot): `.\scripts\run-integration.ps1 -Lane <lane> -Install <install> -Packages ./internal/clustertest -Run '^TestAlertsOfAServerWhoseHomeInstanceIsAStandby$'` on both majors, one test at a time.
+- ADR number 0065 (taken at the integration).
+- Alerts raised outside the monitor and the renewal job (the standby bootstrap, leader alerts) are not routed to the store; while the home instance is down its alerts are not listed.
+
+### Core patches
+
+none
+
+---
+
+---
+
+## 2026-12-05 (branch 031-ldap-hook): the stored LDAP bind password through `ldap_password_hook` (release 0.3.1)
+
+- **What:** the real fix of ADR 0062 (design option (c) of phase 16, 4.3) is built. `pg_hba.conf` carries `ldapbindpasswd="kingres-ldap-ref:1:<name>:<32 hex>"` (the name of the sealed secret and a digest of its tuple) and never the password; the new preload library `contrib/kingres_ldap_password` sets `ldap_password_hook` (present in `auth.c` of 18 and `libpq/auth.h` of 19, called once, right before `ldap_simple_bind_s` of the search step, receiving only the text of the option) and opens the active slot of the store that `kingresd` writes. Design: [design/ldap-password-hook-0.3.1.md](design/ldap-password-hook-0.3.1.md); ADR 0062 has a "Lifted in 0.3.1" section.
+- **Library:** one source for 18 and 19 (`src/pg_compat.h` holds the module magic and the JSON lexer name), OpenSSL for AES-256-GCM and HMAC (HKDF written out; no salt, info `kingres-secret-v1`, the exact derivation and authenticated data of `secretstore`), the server's JSON parser for the sealed file, `O_NOFOLLOW` and `fstat` checks (owner, no group/other access, size), no cache, a static buffer wiped by `ClientAuthentication_hook` and at exit, fixed failure reasons, a reference that is damaged or of another version is refused (never passed to the directory), FATAL for the login and no empty bind. A server built without LDAP gets a module that logs and does nothing.
+- **kingresd:** the renderer writes the reference (`secretstore.HookMarker`, `IsHookMarker`), checks the tuple on every server as before, renders `reject` when the installation lacks the library (`HookReady`), and guards every file (`checkBindPasswords`) and every start (`RejectBindPasswordLines` now keeps references and turns any other `ldapbindpasswd` into `reject`). `kingres_ldap_password` is the fifth entry of `instance.PreloadLibraries` (optional like `pg_stat_statements`) and `kingres_ldap_password.store_dir` (`<data dir>/secrets`) is written to the managed file only when the library is in the list (`SetLdapSecretDir`, a managed setting). The gate `secretstore.StoredPasswordAvailable()` is open by default (inverted atomic); the tests of the hold-out close it. Console, command-line help and server messages: the new exposure text. `secretstore`: an empty key left by a crashed first writer is made again after 30 s when nothing is sealed (the 0.3.1 item of the gate triage).
+- **Packaging:** the library is built by meson with the other contrib modules (only with OpenSSL, not on Windows), is in the Debian package, the RPMs and the image through the staged tree, is listed in `packaging/deb/copyright`, in `share/BUILD-INFO` and in the checks of `packaging/test/lib.sh` and `flow.sh` (the preload line). The upgrade manifest records the preload change by itself (the release tool reads the constant).
+- **Verified (PostgreSQL 18 and 19, private copies of the complete installs; they have no LDAP):** `t/001_hook.pl` 115 of 115 on each major from one source with `-Werror`; three mutants (digest check, private-file checks, wipe) each fail it. Go (Windows): `secretstore`, `instance`, `ops`, `httpapi`, `cli`, `pgconfig`, `cluster`, `wire`, `cmd/kingresd` pass; the console test file of the panel passes (7 of 7).
+- **Owed:** see section 8 of the design: `t/002_ldap_login.pl` (a real login against OpenLDAP; written, not run), the adapted cluster tests of the stored password with a directory, the PostgreSQL test on an LDAP build, the package tests (deb, RPM, image) and the manual upgrade from 0.3.0, and the wording of the contract descriptions.
 
 ## 2026-12-05 (branch gate-triage): five failures of the 0.3.0 gate triaged: one product bug (the first key of the secret store), two test defects (stub tables), two artifacts of the gate's working directory
 

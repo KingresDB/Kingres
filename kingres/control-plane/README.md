@@ -469,7 +469,7 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.41.0** of the contract (257 operations, 205
+The server implements revision **0.41.1** of the contract (257 operations, 205
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
 **HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **257 of 257 operations are real; 0 answer "not yet".**

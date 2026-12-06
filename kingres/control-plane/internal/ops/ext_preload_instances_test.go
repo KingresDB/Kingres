@@ -19,7 +19,7 @@ import (
 // The standby/preload race, part ii: the read back of the preload task, the state page and the alert look at EVERY instance, the copies included.
 
 var (
-	fixedHead = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements"}
+	fixedHead = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password"}
 	oldList   = append(append([]string(nil), fixedHead...), "fxlib")
 	newList   = append(append([]string(nil), fixedHead...), "fxlib", "fxlib2")
 )
