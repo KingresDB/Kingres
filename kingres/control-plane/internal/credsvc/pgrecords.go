@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
@@ -20,14 +21,14 @@ type PGRecords struct {
 }
 
 const recordColumns = `secret_id, kind, owner_kind, owner_id, audience, active_generation, staged_generation, max_generation, binding_digest, version_token,
-	staged_version_token, updated_at, updated_by, last_used_at, deleted, tombstone_generation`
+	staged_version_token, updated_at, updated_by, last_used_at, deleted, tombstone_generation, version`
 
 func scanRecord(row pgx.Row) (Record, error) {
 	var r Record
 	var kind, aud string
 	var last *time.Time
 	if err := row.Scan(&r.ID, &kind, &r.OwnerKind, &r.OwnerID, &aud, &r.ActiveGen, &r.StagedGen, &r.MaxGen, &r.BindingDigest, &r.ActiveToken, &r.StagedToken,
-		&r.UpdatedAt, &r.UpdatedBy, &last, &r.Deleted, &r.TombstoneGen); err != nil {
+		&r.UpdatedAt, &r.UpdatedBy, &last, &r.Deleted, &r.TombstoneGen, &r.Version); err != nil {
 		return Record{}, err
 	}
 	r.Kind, r.Audience = secretstore.Kind(kind), secretstore.Audience(aud)
@@ -51,21 +52,44 @@ func (p PGRecords) Get(ctx context.Context, id string) (Record, bool, error) {
 	return out, err == nil, err
 }
 
-// Put implements RecordStore: an insert, or an update of every column but the id and the kind (a secret never changes its kind).
-func (p PGRecords) Put(ctx context.Context, r Record) error {
-	var last *time.Time
-	if !r.LastUsedAt.IsZero() {
-		last = &r.LastUsedAt
+// Put implements RecordStore. A record that was never written (Version 0) is inserted; any other is updated only when the stored version is the one that the caller
+// read (ErrConflict otherwise, so that a second leader or a second task cannot overwrite a newer record). The kind of a secret never changes, and last_used_at is
+// written by Touch only.
+func (p PGRecords) Put(ctx context.Context, r *Record) error {
+	err := p.Run(ctx, func(tx pgx.Tx) error {
+		var tag pgconn.CommandTag
+		var err error
+		if r.Version == 0 {
+			tag, err = tx.Exec(ctx, `INSERT INTO kingres_cp.secret_ref (secret_id, kind, owner_kind, owner_id, audience, active_generation, staged_generation, max_generation,
+				binding_digest, version_token, staged_version_token, updated_at, updated_by, deleted, tombstone_generation, version)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1) ON CONFLICT (secret_id) DO NOTHING`,
+				r.ID, string(r.Kind), r.OwnerKind, r.OwnerID, string(r.Audience), r.ActiveGen, r.StagedGen, r.MaxGen, r.BindingDigest, r.ActiveToken, r.StagedToken,
+				r.UpdatedAt, r.UpdatedBy, r.Deleted, r.TombstoneGen)
+		} else {
+			tag, err = tx.Exec(ctx, `UPDATE kingres_cp.secret_ref SET owner_kind = $3, owner_id = $4, active_generation = $5, staged_generation = $6, max_generation = $7,
+				binding_digest = $8, version_token = $9, staged_version_token = $10, updated_at = $11, updated_by = $12, deleted = $13, tombstone_generation = $14,
+				version = version + 1 WHERE secret_id = $1 AND kind = $2 AND version = $15`,
+				r.ID, string(r.Kind), r.OwnerKind, r.OwnerID, r.ActiveGen, r.StagedGen, r.MaxGen, r.BindingDigest, r.ActiveToken, r.StagedToken,
+				r.UpdatedAt, r.UpdatedBy, r.Deleted, r.TombstoneGen, r.Version)
+		}
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrConflict
+		}
+		return nil
+	})
+	if err == nil {
+		r.Version++
 	}
+	return err
+}
+
+// Touch implements RecordStore: one UPDATE of last_used_at that cannot undo a deletion or a rotation.
+func (p PGRecords) Touch(ctx context.Context, id string, at time.Time) error {
 	return p.Run(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.secret_ref (`+recordColumns+`)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-			ON CONFLICT (secret_id) DO UPDATE SET owner_kind = $3, owner_id = $4, active_generation = $6, staged_generation = $7, max_generation = $8,
-				binding_digest = $9, version_token = $10, staged_version_token = $11, updated_at = $12, updated_by = $13, last_used_at = $14, deleted = $15,
-				tombstone_generation = $16
-			WHERE kingres_cp.secret_ref.kind = $2`,
-			r.ID, string(r.Kind), r.OwnerKind, r.OwnerID, string(r.Audience), r.ActiveGen, r.StagedGen, r.MaxGen, r.BindingDigest, r.ActiveToken, r.StagedToken,
-			r.UpdatedAt, r.UpdatedBy, last, r.Deleted, r.TombstoneGen)
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.secret_ref SET last_used_at = $2 WHERE secret_id = $1 AND NOT deleted`, id, at)
 		return err
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
@@ -33,15 +34,47 @@ func (r *MemRecords) Get(_ context.Context, id string) (Record, bool, error) {
 	return v, ok, nil
 }
 
-// Put implements RecordStore.
-func (r *MemRecords) Put(_ context.Context, rec Record) error {
+// Put implements RecordStore (the same version check as the table).
+func (r *MemRecords) Put(_ context.Context, rec *Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.Err != nil {
 		return r.Err
 	}
-	r.m[rec.ID] = rec
+	cur, have := r.m[rec.ID]
+	if (!have && rec.Version != 0) || (have && cur.Version != rec.Version) {
+		return ErrConflict
+	}
+	rec.Version++
+	keep := rec.LastUsedAt
+	if have {
+		keep = cur.LastUsedAt
+	}
+	stored := *rec
+	stored.LastUsedAt = keep
+	r.m[rec.ID] = stored
 	return nil
+}
+
+// Touch implements RecordStore.
+func (r *MemRecords) Touch(_ context.Context, id string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Err != nil {
+		return r.Err
+	}
+	if cur, ok := r.m[id]; ok && !cur.Deleted {
+		cur.LastUsedAt = at
+		r.m[id] = cur
+	}
+	return nil
+}
+
+// Restore overwrites a record without any check: what a restore of the system database from an older copy does (tests).
+func (r *MemRecords) Restore(rec Record) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.m[rec.ID] = rec
 }
 
 // List implements RecordStore.

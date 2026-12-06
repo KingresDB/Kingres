@@ -161,6 +161,8 @@ func (s *Service) Stage(ctx context.Context, req StageRequest) (Staged, error) {
 		return res, ErrDeleted
 	case have && (rec.Kind != req.Kind || rec.BindingDigest != digest):
 		return res, ErrBindingChange
+	case have && rec.OwnerKind != "" && (rec.OwnerKind != req.Owner.Kind || rec.OwnerID != req.Owner.ID):
+		return res, ErrOwnerChange
 	case !have:
 		rec = Record{ID: id, Kind: req.Kind, Audience: secretstore.AudienceOf(req.Kind), BindingDigest: digest}
 	}
@@ -177,7 +179,7 @@ func (s *Service) Stage(ctx context.Context, req StageRequest) (Staged, error) {
 	// The record goes first: a generation is never used twice, not even by a stage that fails half way, and the receivers find the record they compare with.
 	rec.MaxGen, rec.StagedGen, rec.StagedToken = gen, gen, token
 	rec.UpdatedAt, rec.UpdatedBy = s.now(), req.Actor
-	if err := s.Records.Put(ctx, rec); err != nil {
+	if err := s.Records.Put(ctx, &rec); err != nil {
 		return res, err
 	}
 	w := PutWire{ID: id, Kind: req.Kind, Slot: secretstore.SlotStaged, Gen: gen, Binding: canon, Token: token, Fields: map[string]WireSecret{}}
@@ -303,7 +305,7 @@ func (s *Service) Activate(ctx context.Context, actor, id string, gen int64) (Re
 	}
 	rec.ActiveGen, rec.ActiveToken, rec.StagedGen, rec.StagedToken = gen, rec.StagedToken, 0, ""
 	rec.UpdatedAt, rec.UpdatedBy = s.now(), actor
-	if err := s.Records.Put(ctx, rec); err != nil {
+	if err := s.Records.Put(ctx, &rec); err != nil {
 		return rec, err
 	}
 	s.audit(ctx, Event{Action: ActionActivate, ID: id, Kind: rec.Kind, Owner: OwnerRef{Kind: rec.OwnerKind, ID: rec.OwnerID}, Gen: gen, Servers: sorted(members), Actor: actor, Result: "ok"})
@@ -339,7 +341,7 @@ func (s *Service) Discard(ctx context.Context, actor, id string, gen int64) (Rec
 	g := rec.StagedGen
 	rec.StagedGen, rec.StagedToken = 0, ""
 	rec.UpdatedAt, rec.UpdatedBy = s.now(), actor
-	if err := s.Records.Put(ctx, rec); err != nil {
+	if err := s.Records.Put(ctx, &rec); err != nil {
 		return rec, err
 	}
 	s.audit(ctx, Event{Action: ActionDiscard, ID: id, Kind: rec.Kind, Gen: g, Servers: sorted(members), Actor: actor, Result: "ok"})
@@ -383,7 +385,7 @@ func (s *Service) Delete(ctx context.Context, actor, id string) (Deleted, error)
 	rec.MaxGen = rec.TombstoneGen
 	rec.ActiveGen, rec.StagedGen, rec.ActiveToken, rec.StagedToken = 0, 0, "", ""
 	rec.UpdatedAt, rec.UpdatedBy = s.now(), actor
-	if err := s.Records.Put(ctx, rec); err != nil {
+	if err := s.Records.Put(ctx, &rec); err != nil {
 		return Deleted{}, err
 	}
 	out := Deleted{TombstoneGen: rec.TombstoneGen}
@@ -558,10 +560,7 @@ func (s *Service) AuditUse(ctx context.Context, actor string, taskID int64, ids 
 		return
 	}
 	for _, id := range ids {
-		if rec, ok, err := s.Records.Get(ctx, id); err == nil && ok && !rec.Deleted {
-			rec.LastUsedAt = s.now()
-			_ = s.Records.Put(ctx, rec)
-		}
+		_ = s.Records.Touch(ctx, id, s.now()) // one UPDATE: it cannot undo a deletion or a rotation that is running
 	}
 	s.audit(ctx, Event{Action: ActionUse, Actor: actor, TaskID: taskID, IDs: sorted(ids), Result: "ok"})
 }

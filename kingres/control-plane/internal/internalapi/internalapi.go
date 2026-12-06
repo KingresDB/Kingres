@@ -128,10 +128,10 @@ var Calls = map[string]Policy{
 
 	// The shared credential store of 0.4.0 (credential-store-040.md 7.2, ADR 0067): the manager leader PUSHES a secret to the servers of its audience; there is no
 	// call that reads a secret from a server (R-H5). Every call is LeaderOnly: the server accepts it only from the server that its catalog names as the manager
-	// leader, and when the call carries the fence header of a task run (stage and activate are steps of the owner's task) the header must be a live run. The
-	// reconcile loop of the leader makes the same calls without a task and so without the header; what protects a push of the loop is that a receiver compares the
-	// binding of a pushed slot with the record of the system database when it can read it, and that only a generation above its own is accepted. The body of a call
-	// that carries a slot holds the value and is never logged. V-S1 of the design is settled by this paragraph.
+	// leader, and every call that writes carries a fence (fenceRequired): the task run of the owner's step, or, for the reconcile loop of the leader, the term of the
+	// scheduler under the number CredReconcileFenceTask; a call of a leader whose term or run was overtaken is refused (409 fenced). On top of that a receiver
+	// compares the binding of a pushed slot with the record and refuses a push or a promotion when it cannot read the record, and only a generation above its own is
+	// accepted. The body of a call that carries a slot holds the value and is never logged. V-S1 of the design is settled by this paragraph (design 17.3).
 	"POST /secrets/put":     LeaderOnly,
 	"POST /secrets/promote": LeaderOnly,
 	"POST /secrets/discard": LeaderOnly,
@@ -305,7 +305,11 @@ var fenceRequired = map[string]bool{"POST /failover/demote": true, "POST /failov
 	// The WAL root (phase 20, design section 8): the preparation of the root and every phase of a move change files, so they come from a live run of the task only.
 	"POST /wal/prepare": true, "POST /wal/move": true, "POST /standby/move-sync": true,
 	// The sealed store of the stored LDAP bind password (phase 16, security review of increment 11, L1): stage, promote and delete are steps of a task run.
-	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true}
+	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	// The shared credential store (0.4.0): every call that writes carries the fence of a live task run, or of the term of the leader's reconcile loop; a call of a leader whose
+	// term was overtaken is refused. The reads (report) are not fenced.
+	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true,
+	"POST /secrets/wipe": true, "POST /secrets/rekey": true}
 
 // memberRequired are the calls of policy AnyPeer that give out or reveal a secret: a valid certificate is not enough, the caller must also be a current member of
 // the cluster (security review of increment 11, M2). A removed server whose revocation has not arrived, or a server in the middle of its join, holds a valid

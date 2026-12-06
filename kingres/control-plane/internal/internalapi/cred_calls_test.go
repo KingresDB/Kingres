@@ -84,8 +84,17 @@ func TestCredCallsRefuseEveryMemberButTheLeader(t *testing.T) {
 	if st := call(lcl, "21:4"); st != http.StatusConflict {
 		t.Fatalf("a superseded run: %d, want 409", st)
 	}
-	if st := call(lcl, ""); st == http.StatusForbidden || st == http.StatusConflict {
-		t.Fatalf("the reconcile loop of the leader makes the same calls without a run: %d", st)
+	// M1 of the review: every write carries a fence (the task run, or the term of the reconcile loop); without one it is refused, and a read (report) needs none
+	if st := call(lcl, ""); st != http.StatusBadRequest {
+		t.Fatalf("a write without a fence: %d, want 400", st)
+	}
+	for _, k := range []string{"put", "promote", "discard", "delete", "forget", "wipe", "rekey"} {
+		if !fenceRequired["POST /secrets/"+k] {
+			t.Errorf("POST /secrets/%s must need the fence header", k)
+		}
+	}
+	if fenceRequired["POST /secrets/report"] {
+		t.Error("the report is a read")
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
@@ -118,7 +119,7 @@ func TestReceiverRefusals(t *testing.T) {
 	id := st.Record.ID
 	b := c.locals["b"]
 	canon, _ := s3Bind().Canonical()
-	good := PutWire{ID: id, Kind: secretstore.KindBackupS3, Slot: secretstore.SlotStaged, Gen: 7, Binding: canon, Token: "t", Fields: map[string]WireSecret{
+	good := PutWire{ID: id, Kind: secretstore.KindBackupS3, Slot: secretstore.SlotStaged, Gen: 7, Binding: canon, Token: "ab", Fields: map[string]WireSecret{
 		secretstore.FieldAccessKeyID: []byte("a"), secretstore.FieldSecretAccessKey: []byte("b")}}
 
 	// a binding that is not the record's: the attacker's endpoint
@@ -157,12 +158,32 @@ func TestReceiverRefusals(t *testing.T) {
 		t.Fatalf("closed gate: %v", err)
 	}
 	restore()
-	// the system database cannot be read: the other checks stand alone and a good put is accepted
+	// the system database cannot be read: the push is refused, not let through (M1 of the review), and so is a promotion
 	c.records.Err = errors.New("down")
-	if _, err := b.Put(bg, good); err != nil {
-		t.Fatalf("a good put with the database down: %v", err)
+	if _, err := b.Put(bg, good); !errors.Is(err, ErrRecordsUnreadable) {
+		t.Fatalf("a push with the database down must be refused: %v", err)
+	}
+	if err := b.Promote(bg, id, 1); !errors.Is(err, ErrRecordsUnreadable) {
+		t.Fatalf("a promotion with the database down must be refused: %v", err)
 	}
 	c.records.Err = nil
+	if _, err := b.Put(bg, good); err != nil {
+		t.Fatalf("a good put: %v", err)
+	}
+	// a promotion of a generation that the record does not name is refused
+	if err := b.Promote(bg, id, 99); !errors.Is(err, ErrNothingStaged) {
+		t.Fatalf("a generation that is not the record's: %v", err)
+	}
+	// a token that is not hex, and one that is too long
+	bad := good
+	bad.Token = "not hex!"
+	if _, err := b.Put(bg, bad); !errors.Is(err, ErrBadToken) {
+		t.Fatalf("%v", err)
+	}
+	bad.Token = strings.Repeat("a", 65)
+	if _, err := b.Put(bg, bad); !errors.Is(err, ErrBadToken) {
+		t.Fatalf("%v", err)
+	}
 	if !c.ev.hasLocal("pushRefused:"+id+":binding_not_record") || !c.ev.hasLocal("pushRefused:s-norecord:no_record") || !c.ev.hasLocal("pushRefused:"+id+":kind_unavailable") {
 		t.Fatalf("pushRefused events: %v", c.ev.local)
 	}
@@ -170,7 +191,7 @@ func TestReceiverRefusals(t *testing.T) {
 	cSrv := c.locals["c"]
 	c.owners.SetBinding(connOwner, connBind())
 	_, _ = c.svc("a").Stage(bg, StageRequest{ID: "s-conn", Kind: secretstore.KindTransferConnection, Owner: connOwner, Binding: connBind(), Fields: connFields("x"), Actor: "a"})
-	w = PutWire{ID: "s-conn", Kind: secretstore.KindTransferConnection, Slot: secretstore.SlotStaged, Gen: 5, Binding: cc, Token: "t", Fields: map[string]WireSecret{secretstore.FieldPassword: []byte("p")}}
+	w = PutWire{ID: "s-conn", Kind: secretstore.KindTransferConnection, Slot: secretstore.SlotStaged, Gen: 5, Binding: cc, Token: "ab", Fields: map[string]WireSecret{secretstore.FieldPassword: []byte("p")}}
 	if _, err := cSrv.Put(bg, w); !errors.Is(err, ErrNotInAudience) {
 		t.Fatalf("outside the audience: %v", err)
 	}
@@ -457,7 +478,7 @@ func TestAudienceKeepsTransferSecretsOnTheMapGroup(t *testing.T) {
 		t.Fatal("a server that left the audience keeps the file")
 	}
 	// the receiver refuses a transfer secret on its own when the leader is wrong
-	if _, err := c.locals["d"].Put(bg, PutWire{ID: "s-aud", Kind: secretstore.KindTransferConnection, Slot: secretstore.SlotActive, Gen: 1, Binding: mustCanon(t, connBind()), Fields: map[string]WireSecret{secretstore.FieldPassword: []byte("x")}}); !errors.Is(err, ErrNotInAudience) {
+	if _, err := c.locals["d"].Put(bg, PutWire{ID: "s-aud", Kind: secretstore.KindTransferConnection, Slot: secretstore.SlotActive, Gen: 1, Token: "ab", Binding: mustCanon(t, connBind()), Fields: map[string]WireSecret{secretstore.FieldPassword: []byte("x")}}); !errors.Is(err, ErrNotInAudience) {
 		t.Fatalf("%v", err)
 	}
 	c.noCanary(cn)
@@ -513,12 +534,11 @@ func TestDeleteTombstoneAndReference(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	// an old file does not come back, from the leader or from anywhere
-	old := PutWire{ID: "s-del", Kind: secretstore.KindBackupS3, Slot: secretstore.SlotActive, Gen: 1, Binding: mustCanon(t, s3Bind()), Fields: map[string]WireSecret{secretstore.FieldAccessKeyID: []byte("a"), secretstore.FieldSecretAccessKey: []byte("b")}}
-	c.records.Err = errors.New("db down") // the receiver's check of the record is not needed: the store's tombstone refuses
-	if _, err := c.locals["c"].Put(bg, old); !errors.Is(err, secretstore.ErrTombstoned) {
+	old := PutWire{ID: "s-del", Kind: secretstore.KindBackupS3, Slot: secretstore.SlotActive, Gen: 1, Token: "ab", Binding: mustCanon(t, s3Bind()), Fields: map[string]WireSecret{secretstore.FieldAccessKeyID: []byte("a"), secretstore.FieldSecretAccessKey: []byte("b")}}
+	if err := c.locals["c"].Store.Put(secretstore.PutRequest{ID: "s-del", Kind: secretstore.KindBackupS3, Slot: secretstore.SlotActive, Gen: 1, Binding: s3Bind(), Fields: s3Fields("old")}); !errors.Is(err, secretstore.ErrTombstoned) {
 		t.Fatalf("%v", err)
 	}
-	c.records.Err = nil
+	_ = old
 	// a deleted id is not reused
 	if _, err := c.stageS3(cn, "s-del"); !errors.Is(err, ErrDeleted) {
 		t.Fatalf("%v", err)
@@ -711,7 +731,7 @@ func TestAnOlderSystemDatabaseIsBroughtUpToTheFiles(t *testing.T) {
 	st2, _ := c.stageS3("V2"+cn, "s-old")
 	_, _ = svc.Activate(bg, "admin", "s-old", st2.Record.StagedGen)
 	// the system database is restored to the state of generation 1
-	_ = c.records.Put(bg, old)
+	c.records.Restore(old)
 	res, err := svc.Reconcile(bg)
 	if err != nil || len(res.Adopted) != 1 {
 		t.Fatalf("%v %+v", err, res)
@@ -814,15 +834,23 @@ func TestBindingIsCheckedAtEveryUse(t *testing.T) {
 	if c.locals["a"].Uses()[secretstore.KindBackupS3] != 1 || c.locals["a"].LastUse("s-use").IsZero() {
 		t.Fatalf("uses %v", c.locals["a"].Uses())
 	}
-	// the mismatch is reported once; the next report is clean
+	// M5: reading the state (List, Get, Activate) does not clear a refused use; only the time does
+	_, _ = svc.List(bg)
+	_, _ = svc.Get(bg, "s-use")
+	_, _ = svc.Reconcile(bg)
+	if !c.alerts.has(AlertSecretBindingMismatch, "server:b") {
+		t.Fatal("a read of the state cleared the alert of a refused use")
+	}
+	later := time.Now().Add(mismatchHold + time.Minute)
+	c.locals["b"].Now = func() time.Time { return later }
 	_, _ = svc.Reconcile(bg)
 	if c.alerts.has(AlertSecretBindingMismatch, "server:b") {
-		t.Fatal("the alert does not clear")
+		t.Fatal("the alert does not clear when no use was refused for a while")
 	}
 	// a file whose binding is not the record's (edited on a server) is pushed over and the alarm is raised
 	rec, _, _ := c.records.Get(bg, "s-use")
 	rec.BindingDigest = secretstore.BindingDigest(mustCanon(t, redirected))
-	_ = c.records.Put(bg, rec)
+	c.records.Restore(rec)
 	_, _ = svc.Reconcile(bg)
 	if !c.alerts.has(AlertSecretBindingMismatch, "server:b") {
 		t.Fatalf("alerts:\n%s", c.alerts.text())

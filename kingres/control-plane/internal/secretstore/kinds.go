@@ -206,7 +206,7 @@ func cleanText(s string) bool {
 }
 
 func cleanHost(h string) bool {
-	return cleanText(h) && !strings.ContainsAny(h, "\"'/\\@")
+	return cleanText(h) && !strings.ContainsAny(h, "\"'/\\@,")
 }
 
 func validPort(p int) bool { return p >= 1 && p <= 65535 }

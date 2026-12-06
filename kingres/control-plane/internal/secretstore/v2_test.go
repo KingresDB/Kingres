@@ -150,6 +150,8 @@ func TestBadBindingsAreRefused(t *testing.T) {
 		S3Binding{Host: "", Region: "r", Bucket: "b"},
 		S3Binding{Host: "h", Region: "r", Bucket: "b", CADigest: "zz"},
 		S3Binding{Host: "h/x", Region: "r", Bucket: "b"},
+		S3Binding{Host: "h,evil", Region: "r", Bucket: "b"},
+		ConnectionBinding{Purpose: "source", Host: "a,b", Database: "d", User: "u", SSLMode: "verify-full", RootCertDigest: strings.Repeat("a", 64)},
 		RepoKeyBinding{RepoID: "r", KeyID: "k", Mode: "private-key"},
 		ConnectionBinding{Purpose: "source", Host: "h", Database: "d", User: "u", SSLMode: "require", RootCertDigest: strings.Repeat("a", 64)},
 		ConnectionBinding{Purpose: "source", Host: "h", Database: "d", User: "u", SSLMode: "verify-full"}, // no root certificate digest
@@ -454,19 +456,9 @@ func TestV1FixtureOpensAsLdapBind(t *testing.T) {
 	if !bytes.HasPrefix(b, []byte("{")) {
 		t.Fatal("promoting a file of 0.3.x keeps its format")
 	}
-	// the first write of that secret after the upgrade writes v2
-	if err := st.Put(putFor("dc1", KindLDAPBind, SlotStaged, 5, tp, Fields{FieldPassword: SecretString("new-v2")})); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Promote("dc1", 5); err != nil {
-		t.Fatal(err)
-	}
-	b, _ = os.ReadFile(filepath.Join(dir, "dc1.active.sealed"))
-	if !bytes.HasPrefix(b, []byte(v2Magic)) {
-		t.Fatal("the first write after the upgrade is v2")
-	}
-	if _, _, pw, err := st.Active("dc1"); err != nil || pw.Reveal() != "new-v2" {
-		t.Fatalf("the call of phase 16 reads a v2 file of kind ldap.bind: %v", err)
+	// a v2 file of kind ldap.bind is not written until the hook of 0.3.1 reads it (it reads the file of 0.3.x only)
+	if err := st.Put(putFor("dc1", KindLDAPBind, SlotStaged, 5, tp, Fields{FieldPassword: SecretString("new-v2")})); !errors.Is(err, ErrKindUnavailable) {
+		t.Fatalf("a v2 ldap.bind file was written: %v", err)
 	}
 }
 
@@ -637,7 +629,7 @@ func TestExternalKeyIsNeverMade(t *testing.T) {
 	if _, serr := os.Stat(filepath.Join(st.dir, "store.key")); serr == nil {
 		t.Fatal("the default key file was made beside an external provider")
 	}
-	if err := os.WriteFile(kf, bytes.Repeat([]byte{9}, 32), 0o600); err != nil {
+	if err := os.WriteFile(kf, keyOf(9), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Put(putFor("s-ext", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a"))); err != nil {
@@ -659,12 +651,12 @@ func TestExternalKeyIsNeverMade(t *testing.T) {
 		t.Fatal("regenerated")
 	}
 	// the key comes back: the file opens again
-	_ = os.WriteFile(kf, bytes.Repeat([]byte{9}, 32), 0o600)
+	_ = os.WriteFile(kf, keyOf(9), 0o600)
 	if _, err := st.OpenActive("s-ext", KindBackupS3, s3b()); err != nil {
 		t.Fatal(err)
 	}
 	// another key: unreadable, never overwritten
-	_ = os.WriteFile(kf, bytes.Repeat([]byte{8}, 32), 0o600)
+	_ = os.WriteFile(kf, keyOf(8), 0o600)
 	if _, err := st.OpenActive("s-ext", KindBackupS3, s3b()); !errors.Is(err, ErrUnreadable) {
 		t.Fatalf("%v", err)
 	}
@@ -680,7 +672,7 @@ func TestExternalKeyMustNotBeWide(t *testing.T) {
 		t.Skip("file modes mean nothing on Windows")
 	}
 	kf := filepath.Join(tempDir(t), "k")
-	_ = os.WriteFile(kf, bytes.Repeat([]byte{9}, 32), 0o644)
+	_ = os.WriteFile(kf, keyOf(9), 0o644)
 	_ = os.Chmod(kf, 0o644)
 	st, _ := OpenWith(tempDir(t), Options{KeyFile: kf})
 	if err := st.Put(putFor("s-w", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a"))); !errors.Is(err, ErrKeyUnavailable) {
@@ -778,11 +770,24 @@ func TestLostKeyBesideV2FilesIsNeverRegenerated(t *testing.T) {
 	if err := st.RemoveStaleTemps(); err != nil {
 		t.Fatal(err)
 	}
-	ents, _ := os.ReadDir(dir)
-	for _, e := range ents {
-		if strings.Contains(e.Name(), "unreadable") {
-			t.Fatalf("moved-aside file is not cleaned: %s", e.Name())
+	count := func() int {
+		n := 0
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			if strings.Contains(e.Name(), "unreadable") {
+				n++
+			}
 		}
+		return n
+	}
+	if count() == 0 {
+		t.Fatal("the sweep of the temp files removed what was moved aside")
+	}
+	if err := st.RemoveSlots("s-l"); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatal("the aside copies of an id are not removed with its slots")
 	}
 }
 
@@ -853,27 +858,90 @@ func TestRekeyMovesEveryFileAndDropsTheOldKey(t *testing.T) {
 	readAll(t, st, want)
 }
 
-func TestRekeyUpgradesAV1File(t *testing.T) {
+func TestRekeyIsRefusedWhileAnLDAPSecretExists(t *testing.T) {
 	dir := tempDir(t)
 	for _, n := range []string{"store.key", "dc1.active.sealed", "dc1.staged.sealed"} {
 		b, _ := os.ReadFile(filepath.Join("testdata", "v1-0.3.x", n))
 		_ = os.WriteFile(filepath.Join(dir, n), b, 0o600)
 	}
+	before := mustRead(t, filepath.Join(dir, "store.key"))
 	st, _ := Open(dir)
-	if err := st.Rekey(); err != nil {
+	if err := st.Rekey(); !errors.Is(err, ErrRekeyLDAP) {
+		t.Fatalf("the hook of 0.3.1 reads a raw key and the old file only: %v", err)
+	}
+	if !bytes.Equal(before, mustRead(t, filepath.Join(dir, "store.key"))) || len(before) != 32 {
+		t.Fatal("the key file changed")
+	}
+	if b := mustRead(t, filepath.Join(dir, "dc1.active.sealed")); !bytes.HasPrefix(b, []byte("{")) {
+		t.Fatal("the file of 0.3.x changed")
+	}
+	// an external key file is refused while the stored password may be used
+	defer SetStoredPasswordAvailable(true)()
+	if _, err := OpenWith(tempDir(t), Options{KeyFile: filepath.Join(tempDir(t), "k")}); !errors.Is(err, ErrRekeyLDAP) {
+		t.Fatalf("%v", err)
+	}
+	// and a store with the gate open is not rekeyed even when it holds no ldap file yet
+	st2, _ := Open(tempDir(t))
+	if err := st2.Rekey(); !errors.Is(err, ErrRekeyLDAP) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// H1 of the review: an external key that cannot be read is never a lost key. Nothing is moved aside, however often the server starts, and the files open again when
+// the key comes back.
+func TestExternalKeyMissingNeverMovesFilesAside(t *testing.T) {
+	kf := filepath.Join(tempDir(t), "k")
+	_ = os.WriteFile(kf, keyOf(3), 0o600)
+	st, _ := OpenWith(filepath.Join(tempDir(t), "secrets"), Options{KeyFile: kf})
+	_ = st.Put(putFor("s-x", KindBackupRepoKey, SlotActive, 1, RepoKeyBinding{RepoID: "r", KeyID: "k", Mode: "shared-key"}, Fields{FieldSharedKey: SecretString("repokey")}))
+	_ = os.Remove(kf)
+	for i := 0; i < 3; i++ {
+		if st.KeyLost() {
+			t.Fatal("an external key that is missing was called lost")
+		}
+		if err := st.MoveAside(""); !errors.Is(err, ErrKeyUnavailable) {
+			t.Fatalf("%v", err)
+		}
+		if err := st.RemoveStaleTemps(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ents, _ := os.ReadDir(st.dir)
+	n := 0
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".sealed") {
+			n++
+		}
+		if strings.Contains(e.Name(), "unreadable") {
+			t.Fatalf("a file was moved aside: %s", e.Name())
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d sealed files", n)
+	}
+	_ = os.WriteFile(kf, keyOf(3), 0o600)
+	if _, err := st.OpenActive("s-x", KindBackupRepoKey, RepoKeyBinding{RepoID: "r", KeyID: "k", Mode: "shared-key"}); err != nil {
+		t.Fatalf("the files open again with the key: %v", err)
+	}
+}
+
+func TestExternalKeySanityAndSurroundings(t *testing.T) {
+	kf := filepath.Join(tempDir(t), "k")
+	st, _ := OpenWith(filepath.Join(tempDir(t), "secrets"), Options{KeyFile: kf})
+	for name, k := range map[string][]byte{"zeros": make([]byte, 32), "alike": bytes.Repeat([]byte{7}, 32), "short": keyOf(1)[:16]} {
+		_ = os.WriteFile(kf, k, 0o600)
+		if err := st.KeyState(); !errors.Is(err, ErrKeyUnavailable) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	_ = os.WriteFile(kf, keyOf(5), 0o600)
+	if err := st.KeyState(); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, "dc1.active.sealed"))
-	if !bytes.HasPrefix(b, []byte(v2Magic)) {
-		t.Fatal("the rekey writes v2")
-	}
-	tp := Tuple{SecretID: "dc1", Servers: []string{"ldap1.example.net", "ldap2.example.net"}, Scheme: "ldaps", BindDN: "cn=svc,dc=example,dc=net", BaseDN: "dc=example,dc=net"}
-	d, err := st.OpenActive("dc1", KindLDAPBind, tp)
-	if err != nil || d.Fields[FieldPassword].Reveal() != "fixture-password-v1" || d.Legacy {
-		t.Fatalf("%v %+v", err, d)
-	}
-	if _, _, pw, err := st.Active("dc1"); err != nil || pw.Reveal() != "fixture-password-v1" {
-		t.Fatalf("the call of phase 16 after the rekey: %v", err)
+	// M4: the old key of the default provider still lies beside the files
+	_ = os.WriteFile(filepath.Join(st.dir, "store.key"), keyOf(2), 0o600)
+	if c := codes(st.CheckSurroundings(SurroundOptions{})); !c[FindLocalKeyBesideExternal] {
+		t.Fatal("the old key beside the files is not reported")
 	}
 }
 
@@ -955,7 +1023,7 @@ func TestRekeyKeepsTheOldKeyWhileAFileIsUnreadable(t *testing.T) {
 
 func TestExternalRekeyNeedsBothKeys(t *testing.T) {
 	kf := filepath.Join(tempDir(t), "k")
-	old := bytes.Repeat([]byte{1}, 32)
+	old := keyOf(1)
 	_ = os.WriteFile(kf, old, 0o600)
 	st, _ := OpenWith(tempDir(t), Options{KeyFile: kf})
 	_ = st.Put(putFor("s-e", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
@@ -963,7 +1031,7 @@ func TestExternalRekeyNeedsBothKeys(t *testing.T) {
 		t.Fatal("an external provider cannot be rekeyed by the server alone")
 	}
 	// the administrator supplies both keys, the new one current
-	nk := bytes.Repeat([]byte{2}, 32)
+	nk := keyOf(2)
 	_ = os.WriteFile(kf, keyring{Current: 2, Keys: []keyEntry{{ID: 2, Key: nk}, {ID: 1, Key: old}}}.encode(), 0o600)
 	if _, err := st.OpenActive("s-e", KindBackupS3, s3b()); err != nil {
 		t.Fatalf("the file opens under the old key of the ring: %v", err)
@@ -1048,4 +1116,13 @@ func TestSurroundingsKeyUnreadableAndKeyLocation(t *testing.T) {
 	if f2[FindKeyLocation] || !f2[FindKeyUnread] {
 		t.Fatalf("external provider: %v", f2)
 	}
+}
+
+// keyOf makes a plausible 32-byte key from a seed (the external provider refuses a key that cannot be random).
+func keyOf(seed byte) []byte {
+	k := make([]byte, 32)
+	for i := range k {
+		k[i] = seed*31 + byte(i)*7
+	}
+	return k
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -46,9 +47,12 @@ type Local struct {
 	BackupRoots []string
 
 	mu         sync.Mutex
-	mismatches map[string]bool
-	uses       map[secretstore.Kind]int64
-	lastUse    map[string]time.Time
+	mismatches map[string]time.Time
+	lastEvent  map[string]time.Time
+	// Now is the clock (default time.Now).
+	Now     func() time.Time
+	uses    map[secretstore.Kind]int64
+	lastUse map[string]time.Time
 }
 
 func (l *Local) ev() Events {
@@ -68,6 +72,9 @@ func (l *Local) Put(ctx context.Context, w PutWire) (Ack, error) {
 	if !secretstore.ValidKind(w.Kind) || !secretstore.ValidID(w.ID) {
 		return refuse("bad_request", secretstore.ErrBadTuple)
 	}
+	if !tokenRE.MatchString(w.Token) {
+		return refuse("bad_token", ErrBadToken)
+	}
 	if !secretstore.KindAvailable(w.Kind) {
 		return refuse("kind_unavailable", ErrKindUnavailable)
 	}
@@ -79,14 +86,16 @@ func (l *Local) Put(ctx context.Context, w PutWire) (Ack, error) {
 		return refuse("bad_binding", err)
 	}
 	if l.Records != nil {
+		// The record is the check of a pushed slot (design 7.2 (d)): when it cannot be read the push is refused, not let through. The leader writes the record
+		// before it pushes, and a leader that can write it can be read by the servers; a server whose database is down is brought level by the next pass.
 		rec, ok, rerr := l.Records.Get(ctx, w.ID)
-		if rerr == nil {
-			switch {
-			case !ok || rec.Deleted:
-				return refuse("no_record", ErrNoRecord)
-			case rec.Kind != w.Kind || rec.BindingDigest != secretstore.BindingDigest(w.Binding):
-				return refuse("binding_not_record", ErrBindingNotRecord)
-			}
+		switch {
+		case rerr != nil:
+			return refuse("records_unreadable", ErrRecordsUnreadable)
+		case !ok || rec.Deleted:
+			return refuse("no_record", ErrNoRecord)
+		case rec.Kind != w.Kind || rec.BindingDigest != secretstore.BindingDigest(w.Binding):
+			return refuse("binding_not_record", ErrBindingNotRecord)
 		}
 	}
 	f := secretstore.Fields{}
@@ -101,7 +110,21 @@ func (l *Local) Put(ctx context.Context, w PutWire) (Ack, error) {
 }
 
 // Promote makes the staged slot of the generation the active one (idempotent).
-func (l *Local) Promote(_ context.Context, id string, gen int64) error {
+func (l *Local) Promote(ctx context.Context, id string, gen int64) error {
+	if l.Records != nil {
+		rec, ok, err := l.Records.Get(ctx, id)
+		switch {
+		case err != nil:
+			l.ev().PushRefused(id, "", "records_unreadable")
+			return ErrRecordsUnreadable
+		case !ok || rec.Deleted:
+			l.ev().PushRefused(id, "", "no_record")
+			return ErrNoRecord
+		case rec.StagedGen != gen && rec.ActiveGen != gen:
+			l.ev().PushRefused(id, rec.Kind, "generation_not_record")
+			return ErrNothingStaged
+		}
+	}
 	return l.Store.Promote(id, gen)
 }
 
@@ -117,9 +140,9 @@ func (l *Local) Discard(_ context.Context, id string, gen int64) error {
 // Delete removes both slots and writes the tombstone.
 func (l *Local) Delete(_ context.Context, id string, gen int64) error { return l.Store.Delete(id, gen) }
 
-// Forget removes the slots of a secret that this server must no longer hold (it left the audience, or a file cannot be opened and is to be pushed again), without a
-// tombstone. The key is not touched.
-func (l *Local) Forget(_ context.Context, id string) error { return l.Store.MoveAside(id) }
+// Forget unlinks the slots of a secret that this server must no longer hold (it left the audience, or a file cannot be opened and is to be pushed again) and every
+// aside copy of it, without a tombstone. The key is not touched.
+func (l *Local) Forget(_ context.Context, id string) error { return l.Store.RemoveSlots(id) }
 
 // Wipe removes the whole store of this server, files and key, when the server is removed or leaves the cluster (design 8.2). A key from an external provider is
 // the administrator's and is not touched.
@@ -155,11 +178,16 @@ func (l *Local) Report(_ context.Context) (ServerReport, error) {
 		out.Reports = append(out.Reports, r)
 	}
 	sort.Slice(out.Reports, func(i, j int) bool { return out.Reports[i].ID < out.Reports[j].ID })
+	// A refused use stays in the report for mismatchHold, however many reads of the state there are in between (List, Get and Activate also read it); the alert of
+	// the reconcile clears itself when no use was refused for that long.
 	l.mu.Lock()
-	for id := range l.mismatches {
-		out.Mismatches = append(out.Mismatches, id)
+	for id, at := range l.mismatches {
+		if l.now().Sub(at) <= mismatchHold {
+			out.Mismatches = append(out.Mismatches, id)
+		} else {
+			delete(l.mismatches, id)
+		}
 	}
-	l.mismatches = nil
 	l.mu.Unlock()
 	sort.Strings(out.Mismatches)
 	out.Findings = l.Store.CheckSurroundings(secretstore.SurroundOptions{BackupRoots: l.BackupRoots})
@@ -185,15 +213,48 @@ func (l *Local) Open(id string, kind secretstore.Kind, want secretstore.Binding)
 	case errors.Is(err, secretstore.ErrBindingMismatch):
 		l.mu.Lock()
 		if l.mismatches == nil {
-			l.mismatches = map[string]bool{}
+			l.mismatches = map[string]time.Time{}
 		}
-		l.mismatches[id] = true
+		l.mismatches[id] = l.now()
 		l.mu.Unlock()
-		l.ev().BindingMismatch(id, kind)
+		if l.audible("m:" + id) {
+			l.ev().BindingMismatch(id, kind)
+		}
 	case errors.Is(err, secretstore.ErrUnreadable) || errors.Is(err, secretstore.ErrKeyLost):
-		l.ev().Unreadable(id, kind)
+		if l.audible("u:" + id) {
+			l.ev().Unreadable(id, kind)
+		}
 	}
 	return d, err
+}
+
+// mismatchHold is how long a refused use stays in the report of this server.
+const mismatchHold = 10 * time.Minute
+
+// auditGap is the shortest time between two audit entries of the same refusal of the same secret: a helper that retries every second must not fill the log.
+const auditGap = time.Minute
+
+var tokenRE = regexp.MustCompile("^[0-9a-f]{1,64}$")
+
+func (l *Local) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
+}
+
+// audible says whether a refusal of this kind for this secret may be audited now.
+func (l *Local) audible(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lastEvent == nil {
+		l.lastEvent = map[string]time.Time{}
+	}
+	if at, ok := l.lastEvent[key]; ok && l.now().Sub(at) < auditGap {
+		return false
+	}
+	l.lastEvent[key] = l.now()
+	return true
 }
 
 // Uses is the number of successful opens by kind since the start (the metric kingres_secret_uses_total{kind}); LastUse is the time of the last one by id.

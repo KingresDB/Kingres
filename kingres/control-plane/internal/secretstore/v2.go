@@ -232,6 +232,9 @@ func (s *Store) Put(req PutRequest) error {
 	if req.Binding == nil || req.Binding.SecretKind() != req.Kind {
 		return ErrWrongKind
 	}
+	if req.Kind == KindLDAPBind {
+		return ErrKindUnavailable // the file of 0.3.x is the only format the hook of 0.3.1 reads; v2 ldap.bind is written when the hook reads it
+	}
 	if err := ValidateFields(req.Kind, req.Binding, req.Fields); err != nil {
 		return err
 	}

@@ -44,7 +44,7 @@ func credErr(err error) error {
 
 func (n credNode) Put(ctx context.Context, w credsvc.PutWire) (credsvc.Ack, error) {
 	var ack credsvc.Ack
-	err := n.m.do(ctx, n.server, "POST", "/secrets/put", w, &ack)
+	err := n.m.do(ctx, n.server, "POST", "/secrets/put", w.Wire(), &ack) // the one place where the value is serialised
 	return ack, credErr(err)
 }
 

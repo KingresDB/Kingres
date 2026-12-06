@@ -5,6 +5,7 @@ package credsvc_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestPGRecordsRoundTripAndConstraints(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	r := credsvc.Record{ID: "s-1", Kind: secretstore.KindBackupS3, OwnerKind: "backupRepository", OwnerID: "r1", Audience: secretstore.AudienceAll, ActiveGen: 2, StagedGen: 3, MaxGen: 3,
 		BindingDigest: digest, ActiveToken: strings.Repeat("a", 32), StagedToken: strings.Repeat("b", 32), UpdatedAt: now, UpdatedBy: "admin"}
-	if err := p.Put(ctx, r); err != nil {
+	if err := p.Put(ctx, &r); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := p.Get(ctx, "s-1")
@@ -61,7 +62,7 @@ func TestPGRecordsRoundTripAndConstraints(t *testing.T) {
 	}
 	r.ActiveGen, r.StagedGen, r.ActiveToken, r.StagedToken = 3, 0, r.StagedToken, ""
 	r.LastUsedAt = now
-	if err := p.Put(ctx, r); err != nil {
+	if err := p.Put(ctx, &r); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, _ = p.Get(ctx, "s-1"); !same(got, r) {
@@ -69,7 +70,7 @@ func TestPGRecordsRoundTripAndConstraints(t *testing.T) {
 	}
 	// a deleted record
 	r.Deleted, r.TombstoneGen, r.MaxGen, r.ActiveGen, r.ActiveToken = true, 4, 4, 0, ""
-	if err := p.Put(ctx, r); err != nil {
+	if err := p.Put(ctx, &r); err != nil {
 		t.Fatal(err)
 	}
 	list, err := p.List(ctx)
@@ -80,9 +81,34 @@ func TestPGRecordsRoundTripAndConstraints(t *testing.T) {
 	r2 := r
 	r2.Kind = secretstore.KindTransferRole
 	r2.Deleted, r2.TombstoneGen = false, 0
-	_ = p.Put(ctx, r2)
+	_ = p.Put(ctx, &r2)
 	if got, _, _ = p.Get(ctx, "s-1"); got.Kind != secretstore.KindBackupS3 {
 		t.Fatal("the kind changed")
+	}
+	// M1: a write names the version it read: a stale record, and a record that was never read, cannot overwrite the stored one
+	a, _, _ := p.Get(ctx, "s-1")
+	b2, _, _ := p.Get(ctx, "s-1")
+	a.UpdatedBy = "first"
+	if err := p.Put(ctx, &a); err != nil {
+		t.Fatal(err)
+	}
+	b2.UpdatedBy = "second"
+	if err := p.Put(ctx, &b2); !errors.Is(err, credsvc.ErrConflict) {
+		t.Fatalf("a stale record overwrote a newer one: %v", err)
+	}
+	fresh := credsvc.Record{ID: "s-1", Kind: secretstore.KindBackupS3, Audience: secretstore.AudienceAll, BindingDigest: digest, MaxGen: 1}
+	if err := p.Put(ctx, &fresh); !errors.Is(err, credsvc.ErrConflict) {
+		t.Fatalf("a record that was never read overwrote one: %v", err)
+	}
+	if got, _, _ = p.Get(ctx, "s-1"); got.UpdatedBy != "first" {
+		t.Fatalf("%+v", got)
+	}
+	// M2: Touch writes last_used_at only, and not on a deleted record
+	if err := p.Touch(ctx, "s-1", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = p.Get(ctx, "s-1"); !got.LastUsedAt.Equal(now.Add(time.Hour)) && !got.Deleted {
+		t.Fatalf("%+v", got)
 	}
 	// the constraints of the migration
 	bad := []string{

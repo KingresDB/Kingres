@@ -217,7 +217,7 @@ func (n simNode) Put(ctx context.Context, w PutWire) (Ack, error) {
 		return Ack{}, err
 	}
 	// the wire: the body is serialised and read again, as the internal API does
-	b, _ := json.Marshal(w)
+	b, _ := json.Marshal(w.Wire())
 	var w2 PutWire
 	if err := json.Unmarshal(b, &w2); err != nil {
 		return Ack{}, err

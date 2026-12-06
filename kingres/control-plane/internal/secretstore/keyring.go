@@ -32,6 +32,9 @@ const ringMagic = "KSK2\n"
 // nothing is regenerated (design 5.1).
 var ErrKeyUnavailable = fmt.Errorf("%w: the key of the provider cannot be read", ErrUnreadable)
 
+// ErrRekeyLDAP is a rekey (or an external key file) refused because a stored LDAP bind password exists or may be used: the hook of 0.3.1 cannot read the new formats.
+var ErrRekeyLDAP = errors.New("secretstore: the store holds, or may hold, an LDAP bind password, which the hook of 0.3.1 reads only with a raw key file and the old file format; no rekey and no external key file until the hook reads the new formats")
+
 // ErrRekeyIncomplete is a rekey that could not re-seal every file; the old key is kept.
 var ErrRekeyIncomplete = errors.New("secretstore: not every file could be sealed under the new key; the old key is kept")
 
@@ -96,6 +99,18 @@ func parseRing(b []byte) (keyring, error) {
 	return k, nil
 }
 
+// plausibleKey refuses a key that cannot be random: all bytes alike (a zero-filled file, a placeholder) or fewer than 8 distinct byte values.
+func plausibleKey(k []byte) bool {
+	if len(k) != 32 {
+		return false
+	}
+	seen := map[byte]bool{}
+	for _, c := range k {
+		seen[c] = true
+	}
+	return len(seen) >= 8
+}
+
 func randomBytes(n int) ([]byte, error) {
 	b := make([]byte, n)
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {
@@ -115,6 +130,9 @@ func OpenWith(dir string, o Options) (*Store, error) {
 	s, err := Open(dir)
 	if err != nil {
 		return nil, err
+	}
+	if o.KeyFile != "" && StoredPasswordAvailable() {
+		return nil, ErrRekeyLDAP
 	}
 	s.keyPath = o.KeyFile
 	return s, nil
@@ -211,16 +229,18 @@ func (s *Store) keyring(create bool) (keyring, error) {
 }
 
 func (s *Store) externalRing() (keyring, error) {
-	if err := checkExternalKeyFile(s.keyPath); err != nil {
-		return keyring{}, fmt.Errorf("%w: %v", ErrKeyUnavailable, err)
-	}
-	b, err := readKeyFile(s.keyPath, false)
+	b, err := readExternalKeyFile(s.keyPath)
 	if err != nil {
-		return keyring{}, ErrKeyUnavailable
+		return keyring{}, fmt.Errorf("%w: %v", ErrKeyUnavailable, err)
 	}
 	r, err := parseRing(b)
 	if err != nil {
 		return keyring{}, ErrKeyUnavailable
+	}
+	for _, e := range r.Keys {
+		if !plausibleKey(e.Key) {
+			return keyring{}, fmt.Errorf("%w: the key is not 32 random bytes", ErrKeyUnavailable)
+		}
 	}
 	return r, nil
 }
@@ -296,6 +316,11 @@ const (
 func (s *Store) Rekey() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if StoredPasswordAvailable() || s.hasLDAPSlot() {
+		// The hook of 0.3.1 reads a raw 32-byte store.key and the JSON file of 0.3.x only: a keyring file or a v2 file would turn off the stored-password logins
+		// without a word. Until the hook reads the ring and the v2 file, a store that holds or may hold an ldap.bind secret is not rekeyed.
+		return ErrRekeyLDAP
+	}
 	r, err := s.keyring(false)
 	if err != nil {
 		return err
@@ -371,6 +396,34 @@ func (s *Store) Rekey() error {
 	cur, _ := r.get(r.Current)
 	r = keyring{Current: r.Current, Keys: []keyEntry{{ID: r.Current, Key: cur}}}
 	return s.writeAtomic(filepath.Join(s.dir, keyFile), r.encode())
+}
+
+// hasLDAPSlot reports whether any slot file of this store is an ldap.bind secret (a v1 file is one).
+func (s *Store) hasLDAPSlot() bool {
+	ents, _ := os.ReadDir(s.dir)
+	for _, e := range ents {
+		n := e.Name()
+		var id, slotName string
+		switch {
+		case strings.HasSuffix(n, ".active.sealed"):
+			id, slotName = strings.TrimSuffix(n, ".active.sealed"), kindActive
+		case strings.HasSuffix(n, ".staged.sealed"):
+			id, slotName = strings.TrimSuffix(n, ".staged.sealed"), kindStaged
+		default:
+			continue
+		}
+		b, err := os.ReadFile(s.path(id, slotName+".sealed"))
+		if err != nil {
+			continue
+		}
+		if !bytes.HasPrefix(b, []byte(v2Magic)) { // JSON: phase 16
+			return true
+		}
+		if len(b) > 18 && int(b[17]) == len(KindLDAPBind) && len(b) >= 18+len(KindLDAPBind) && string(b[18:18+len(KindLDAPBind)]) == string(KindLDAPBind) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) step(st rekeyStep) error {

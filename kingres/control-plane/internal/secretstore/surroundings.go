@@ -27,6 +27,8 @@ const (
 	FindStaleTemp   = "staleTempFile"
 	FindKeyUnread   = "keyUnreadable"
 	FindKeyLocation = "secretKeyLocationWarning"
+	// FindLocalKeyBesideExternal: a key file of the default provider still exists although an external key is configured (the old key lies on the disk of the files).
+	FindLocalKeyBesideExternal = "localKeyBesideExternalKey"
 )
 
 // SurroundOptions are what the check needs from outside the store.
@@ -79,6 +81,9 @@ func (s *Store) CheckSurroundings(o SurroundOptions) []Finding {
 		}
 	}
 	if s.KeyProvider() == "external" {
+		if _, err := os.Lstat(filepath.Join(s.dir, keyFile)); err == nil {
+			add(FindLocalKeyBesideExternal, filepath.Join(s.dir, keyFile), "an external key is configured and the old key file still lies beside the sealed files: remove it once the files are sealed under the external key")
+		}
 		if _, err := s.externalRing(); err != nil {
 			add(FindKeyUnread, s.keyPath, "the key file of the external provider cannot be read: every secret is unreadable on this server")
 		}
@@ -112,7 +117,7 @@ func (s *Store) WipeAll() error {
 		if e.IsDir() {
 			continue
 		}
-		if strings.HasSuffix(n, ".sealed") || strings.HasSuffix(n, ".tombstone") || strings.HasSuffix(n, ".tmp") || (n == keyFile && s.keyPath == "") {
+		if strings.HasSuffix(n, ".sealed") || strings.HasSuffix(n, ".tombstone") || strings.HasSuffix(n, ".tmp") || strings.HasSuffix(n, asideSuffix) || (n == keyFile && s.keyPath == "") {
 			if err := removeFile(filepath.Join(s.dir, n)); err != nil && !os.IsNotExist(err) {
 				return err
 			}

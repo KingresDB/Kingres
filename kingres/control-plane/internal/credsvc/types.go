@@ -40,12 +40,17 @@ type Record struct {
 	// Deleted marks a tombstoned secret; TombstoneGen is the generation of the tombstone (above every generation that existed).
 	Deleted      bool
 	TombstoneGen int64
+	// Version is the version of the row that was read; Put writes only when it is still the stored one and raises it.
+	Version int64
 }
 
 // RecordStore is the record table. The leader writes it; every server may read it (7.2 (d)).
 type RecordStore interface {
 	Get(ctx context.Context, id string) (Record, bool, error)
-	Put(ctx context.Context, r Record) error
+	// Put writes a record that was read at r.Version (0: a new one) and raises r.Version; ErrConflict when another writer was first.
+	Put(ctx context.Context, r *Record) error
+	// Touch brings last_used_at up without touching anything else and without a version check.
+	Touch(ctx context.Context, id string, at time.Time) error
 	List(ctx context.Context) ([]Record, error)
 }
 
@@ -59,6 +64,9 @@ type RecordReader interface {
 type WireSecret []byte
 
 // String, GoString and Format hide the value.
+// MarshalJSON never writes the value: a PutWire that is marshalled by accident (a log call, a debug dump) holds no secret. The body of a call is made by
+// PutWire.Wire.
+func (WireSecret) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
 func (WireSecret) String() string               { return "[redacted]" }
 func (WireSecret) GoString() string             { return "[redacted]" }
 func (WireSecret) Format(f fmt.State, _ rune)   { _, _ = f.Write([]byte("[redacted]")) }
@@ -73,6 +81,26 @@ type PutWire struct {
 	Binding string                `json:"binding"`
 	Fields  map[string]WireSecret `json:"fields"`
 	Token   string                `json:"token"`
+}
+
+// RawPut is the body of the internal call: the one place where the value is serialised (base64). It is made by PutWire.Wire, only for the transport.
+type RawPut struct {
+	ID      string            `json:"id"`
+	Kind    secretstore.Kind  `json:"kind"`
+	Slot    string            `json:"slot"`
+	Gen     int64             `json:"gen"`
+	Binding string            `json:"binding"`
+	Fields  map[string][]byte `json:"fields"`
+	Token   string            `json:"token"`
+}
+
+// Wire returns the body of the call. The caller wipes the PutWire after the call.
+func (w PutWire) Wire() RawPut {
+	f := make(map[string][]byte, len(w.Fields))
+	for n, v := range w.Fields {
+		f[n] = []byte(v)
+	}
+	return RawPut{ID: w.ID, Kind: w.Kind, Slot: w.Slot, Gen: w.Gen, Binding: w.Binding, Fields: f, Token: w.Token}
 }
 
 // String and GoString print no value.
@@ -166,6 +194,10 @@ var (
 	ErrBindingNotRecord  = errors.New("credsvc: the binding is not the binding of the record")
 	ErrCheckFailed       = errors.New("credsvc: the check of the new value failed; the old value stays in force")
 	ErrNothingToActivate = errors.New("credsvc: nothing is staged")
+	ErrConflict          = errors.New("credsvc: the record was changed by another writer")
+	ErrOwnerChange       = errors.New("credsvc: the secret belongs to another owner record")
+	ErrRecordsUnreadable = errors.New("credsvc: the record cannot be read, so the push is refused")
+	ErrBadToken          = errors.New("credsvc: the version token is not valid")
 )
 
 // ServersError is a call that needs servers that did not answer or are not level; Servers names them (design 8.1 step 1: a server that cannot be reached blocks and is

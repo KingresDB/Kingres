@@ -413,12 +413,7 @@ func (s *Store) Delete(id string, gen int64) error {
 	if err := s.writeAtomic(s.path(id, "tombstone"), b); err != nil {
 		return err
 	}
-	for _, k := range []string{kindActive, kindStaged} {
-		if err := removeFile(s.path(id, k+".sealed")); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return syncDir(s.dir)
+	return s.unlinkLocked(id, true)
 }
 
 // removeFile and renameFile are os.Remove and os.Rename, tried again for a short bounded time on the Windows sharing errors (see fsretry_windows.go).

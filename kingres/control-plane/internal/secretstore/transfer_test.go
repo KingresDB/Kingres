@@ -142,28 +142,37 @@ func TestMoveAsideThenFetchAgain(t *testing.T) {
 	if g, _, pw, err := s.Active("d"); err != nil || g != 2 || pw.Reveal() != "pw" {
 		t.Fatalf("%d %v", g, err)
 	}
-	var tmp int
-	ents, _ := os.ReadDir(s.dir)
-	for _, e := range ents {
-		if strings.HasSuffix(e.Name(), ".tmp") {
-			tmp++
+	count := func() int {
+		n := 0
+		ents, _ := os.ReadDir(s.dir)
+		for _, e := range ents {
+			if strings.HasSuffix(e.Name(), ".aside") {
+				n++
+			}
 		}
+		return n
 	}
-	if tmp != 1 {
-		t.Fatalf("the moved file must be a .tmp name: %d", tmp)
+	if count() != 1 {
+		t.Fatalf("the moved file must have an .aside name: %d", count())
 	}
+	// the sweep of the temp files never removes it (a lost key may come back); a delete of the id does (M3)
 	if err := s.RemoveStaleTemps(); err != nil {
 		t.Fatal(err)
 	}
-	if ents, _ := os.ReadDir(s.dir); func() bool {
-		for _, e := range ents {
-			if strings.HasSuffix(e.Name(), ".tmp") {
-				return true
-			}
-		}
-		return false
-	}() {
-		t.Fatal("the cleanup left a .tmp")
+	if count() != 1 {
+		t.Fatal("the sweep of the temp files removed a file that was moved aside")
+	}
+	if err := s.Delete("d", 9); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatal("a delete left the aside copy of its id")
+	}
+	if err := s.Stage(tup("d"), 10, NewPassword("again")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Promote("d", 10); err != nil {
+		t.Fatal(err)
 	}
 	if ids := s.IDs(); len(ids) != 1 || ids[0] != "d" {
 		t.Fatalf("%v", ids)

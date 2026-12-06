@@ -24,6 +24,8 @@ What a secret is bound to: every secret carries, inside its sealed file, the pla
 
 `secrets-key-file` in the config file (the setting `secrets.keyFile`) names a key file that you provide. It is read from the config file only: never from a flag or an environment variable. The file is read, never made: if it is missing, every secret on that server is `unreadable` and tasks that need one pause; nothing is regenerated. It holds 32 random bytes, mode `0600` and owned by the service user; a file owned by root with mode `0640` in the group of the service is accepted (what systemd credentials and a mounted Secret look like). Examples: a systemd encrypted credential (`LoadCredentialEncrypted=`, `$CREDENTIALS_DIRECTORY`), a Kubernetes Secret mounted as a file, a file on a volume of its own, a file that a Vault agent writes. A key manager of your own (KMS, Vault transit) is not built in; it would go behind the same seam.
 
+**If you move from the default key file to your own,** the files are sealed under the old key. Put a key file that holds the old and the new key (the new one current) at ` + "`secrets-key-file`" + `, run ` + "`kingres-cli secret rekey <server>`" + ` so that every file is sealed under the new key, drop the old key from your file, and then delete ` + "`<data-dir>/secrets/store.key`" + `: while it is still there the check of the surroundings raises ` + "`secretSurroundingsUnsafe`" + `. Until the stored LDAP bind password has the fix of 0.3.1 for the new formats, ` + "`secrets-key-file`" + ` and ` + "`secret rekey`" + ` are refused on a server that holds or may use it.
+
 The start-up check warns (`secretKeyLocationWarning`) when the key lies beside the sealed files below a path that a file backup of the product carries.
 
 ## What you see

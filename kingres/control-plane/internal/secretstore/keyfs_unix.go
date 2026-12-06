@@ -8,7 +8,9 @@ package secretstore
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -23,28 +25,35 @@ func linkNoReplace(tmp, dst string) error {
 	return os.Remove(tmp)
 }
 
-// checkExternalKeyFile accepts the key file of the external provider when it is a regular file that only the service user can read and write (0600), or a file of
-// root with mode up to 0640 and the group of the service (what systemd credentials and a mounted Secret look like). A wider file is refused.
-func checkExternalKeyFile(p string) error {
-	info, err := os.Stat(p)
+// readExternalKeyFile reads the key file of the external provider through one file descriptor: the path is resolved (a mounted Secret is a symbolic link to a
+// versioned file), the target is opened without following a link, and the mode, the owner and the type are checked on the descriptor that is read, so nothing can be
+// swapped between the check and the read. The file must be a regular file that only the service user can read and write (0600), or a file of root with mode up to
+// 0640 in the group of the service (what systemd credentials look like). It is read up to 64 KiB.
+func readExternalKeyFile(p string) ([]byte, error) {
+	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return errors.New("the key file does not exist or cannot be read")
+		return nil, errors.New("the key file does not exist or cannot be read")
 	}
-	if !info.Mode().IsRegular() {
-		return errors.New("the key file is not a regular file")
+	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the path of the key provider
+	if err != nil {
+		return nil, errors.New("the key file cannot be opened")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("the key file is not a regular file")
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
-	}
 	perm := info.Mode().Perm()
-	switch {
-	case int(st.Uid) == os.Geteuid() && perm&0o077 == 0:
-		return nil
-	case st.Uid == 0 && perm&^0o640 == 0 && int(st.Gid) == os.Getegid():
-		return nil
+	if ok {
+		switch {
+		case int(st.Uid) == os.Geteuid() && perm&0o077 == 0:
+		case st.Uid == 0 && perm&^0o640 == 0 && int(st.Gid) == os.Getegid():
+		default:
+			return nil, fmt.Errorf("the key file must be mode 0600 and owned by the service user (or a root file of mode 0640 in the group of the service); it is mode %04o", perm)
+		}
 	}
-	return fmt.Errorf("the key file must be mode 0600 and owned by the service user (or a root file of mode 0640 in the group of the service); it is mode %04o", perm)
+	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
 // ownedByService reports whether the file belongs to the user this process runs as.

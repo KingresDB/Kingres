@@ -11,12 +11,17 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // The shared credential store (0.4.0, ADR 0067): the REST surface and the task of the root key. The store itself is internal/credsvc (the leader's side) and
 // internal/secretstore (the sealed files of one server). The owners of the secrets (phase 22, 24, 16) call Creds; they are not wired here.
+
+// CredReconcileFenceTask is the number under which the reconcile loop of the leader is fenced (the fence names a task and an epoch; the loop has no task, its epoch is the
+// term of the scheduler). The task ids of the engine count up from 1 and never reach it.
+const CredReconcileFenceTask int64 = 1 << 40
 
 // KindSecretRekey is the task that moves the secrets of one server to a new root key (design 5.3).
 const KindSecretRekey = "secret.rekey"
@@ -191,11 +196,12 @@ func (o *Ops) CredNoteServerGone(ctx context.Context, server string) {
 }
 
 // CredReconcile is the pass of the manager leader that brings the servers level and raises the alerts (every minute, and at the start of a leader).
-func (o *Ops) CredReconcile(ctx context.Context) error {
+func (o *Ops) CredReconcile(ctx context.Context, term int64) error {
 	if o.Creds == nil {
 		return nil
 	}
-	_, err := o.Creds.Reconcile(ctx)
+	// The pass carries the term of the leader as the fence of every call it makes: a server refuses the calls of a leader whose term was overtaken (M1 of the review).
+	_, err := o.Creds.Reconcile(fence.With(ctx, fence.Token{Task: CredReconcileFenceTask, Epoch: term}))
 	return err
 }
 

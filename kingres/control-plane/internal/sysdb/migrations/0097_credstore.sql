@@ -22,6 +22,7 @@ CREATE TABLE kingres_cp.secret_ref (
     updated_at           timestamptz NOT NULL DEFAULT now(),
     updated_by           text NOT NULL DEFAULT '',
     last_used_at         timestamptz,
+    version              bigint NOT NULL DEFAULT 1 CHECK (version >= 1),                                -- optimistic check: a write names the version it read (a second leader cannot overwrite the first)
     deleted              boolean NOT NULL DEFAULT false,
     tombstone_generation bigint NOT NULL DEFAULT 0 CHECK (tombstone_generation >= 0),
     CHECK (active_generation <= max_generation AND staged_generation <= max_generation),

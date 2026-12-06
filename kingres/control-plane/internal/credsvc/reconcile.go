@@ -202,7 +202,7 @@ func (s *Service) reconcileOne(ctx context.Context, rec Record, sv Servers, all 
 		if rec.StagedGen <= rec.ActiveGen {
 			rec.StagedGen, rec.StagedToken = 0, ""
 		}
-		if err := s.Records.Put(ctx, rec); err == nil {
+		if err := s.Records.Put(ctx, &rec); err == nil {
 			res.Adopted = append(res.Adopted, rec.ID)
 		}
 	}
@@ -223,7 +223,7 @@ func (s *Service) reconcileOne(ctx context.Context, rec Record, sv Servers, all 
 			}
 			if leader.Active.Gen == rec.StagedGen {
 				rec.ActiveGen, rec.ActiveToken, rec.StagedGen, rec.StagedToken = rec.StagedGen, rec.StagedToken, 0, ""
-				if err := s.Records.Put(ctx, rec); err == nil {
+				if err := s.Records.Put(ctx, &rec); err == nil {
 					res.Completed = append(res.Completed, rec.ID)
 				}
 			}

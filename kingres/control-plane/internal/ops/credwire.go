@@ -53,7 +53,12 @@ func (d credDirectory) Servers(ctx context.Context) (credsvc.Servers, error) {
 		return sv, err // the audience is not guessed: a pass of the leader that cannot read it does nothing
 	}
 	if len(hosts) == 0 {
-		hosts = []string{o.ServerHost} // a server with no sharding catalog is its own map group
+		// No catalog (a server on its own) is its own map group; but a cluster whose catalog lists no host must not shrink the audience to nothing (a pass would
+		// then remove the transfer secrets from the servers that need them): the pass does nothing until the catalog can be read.
+		if len(all) > 1 {
+			return sv, errors.New("the map group of the cluster cannot be read from the catalog")
+		}
+		hosts = []string{o.ServerHost}
 	}
 	sv.MapGroup = hosts
 	return sv, nil
@@ -95,7 +100,7 @@ func (o *Ops) StartCredStore(store *secretstore.Store, peers credsvc.Peers, owne
 	local.InMapGroup = func(ctx context.Context) bool {
 		sv, err := credDirectory{o}.Servers(ctx)
 		if err != nil {
-			return true
+			return false // fail closed: a transfer secret is not taken on a server that cannot tell that it belongs to the audience
 		}
 		return slices.Contains(sv.MapGroup, o.ServerHost)
 	}

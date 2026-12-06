@@ -7,6 +7,7 @@ package secretstore
 
 import (
 	"errors"
+	"io"
 	"os"
 	"syscall"
 )
@@ -29,12 +30,17 @@ func linkNoReplace(tmp, dst string) error {
 	return err
 }
 
-// checkExternalKeyFile: the file modes of Windows say nothing the check could use; only the existence is checked there (kingresd runs on Linux).
-func checkExternalKeyFile(p string) error {
-	if info, err := os.Stat(p); err != nil || !info.Mode().IsRegular() {
-		return errors.New("the key file does not exist or is not a regular file")
+// readExternalKeyFile reads the key file of the external provider; the file modes of Windows say nothing the check could use (kingresd runs on Linux).
+func readExternalKeyFile(p string) ([]byte, error) {
+	f, err := os.Open(p) //nolint:gosec // the path of the key provider
+	if err != nil {
+		return nil, errors.New("the key file does not exist or cannot be read")
 	}
-	return nil
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("the key file is not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
 func ownedByService(os.FileInfo) bool { return true }
