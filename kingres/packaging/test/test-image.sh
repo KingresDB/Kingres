@@ -172,6 +172,7 @@ check_eq "label org.kingres.postgresql.major" "${major}" "$(label org.kingres.po
 check_eq "label org.kingres.postgresql.version" "${pg_version}" "$(label org.kingres.postgresql.version)"
 check_eq "label org.kingres.version" "${kversion}" "$(label org.kingres.version)"
 check_eq "label org.opencontainers.image.version" "${kversion}-pg${major}" "$(label org.opencontainers.image.version)"
+check_eq "label org.opencontainers.image.source (GitHub Packages connect the image to the repository by it)" "https://github.com/KingresDB/Kingres" "$(label org.opencontainers.image.source)"
 check_eq "label org.opencontainers.image.licenses" "AGPL-3.0-only AND PostgreSQL" "$(label org.opencontainers.image.licenses)"
 check_eq "the server in the image is PostgreSQL ${pg_version}" "postgres (PostgreSQL) ${pg_version}" \
     "$(docker run --rm --entrypoint postgres "${tag}" --version)"

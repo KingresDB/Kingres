@@ -5,6 +5,7 @@ package pgstore
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,9 +83,12 @@ func (s *Store) ledgerStatus(ctx context.Context, h *dbHandle) (api.LedgerStatus
 	} else if has {
 		var at *time.Time
 		var state *string
+		var lastID *int64
 		var tables int
-		err := h.pool.QueryRow(ctx, `SELECT append_only_tables + updatable_tables, last_verification_at, last_verification_state
-			FROM kingres.ledger_status`).Scan(&tables, &at, &state)
+		err := h.pool.QueryRow(ctx, `SELECT append_only_tables + updatable_tables, last_verification_at, last_verification_state, last_verification_id
+			FROM kingres.ledger_status`).Scan(&tables, &at, &state, &lastID)
+		// A run whose check against a digest failed is recorded by the extension as clean (the chain alone): the control plane knows it from the task.
+		skip, unfinished := s.linkedRuns(ctx, h, chain.ShardGroupID)
 		if err != nil {
 			return st, s.wrap("reading kingres.ledger_status", err)
 		}
@@ -92,15 +96,12 @@ func (s *Store) ledgerStatus(ctx context.Context, h *dbHandle) (api.LedgerStatus
 		never := "never"
 		vs := &never
 		if state != nil {
-			m := "failed"
-			if *state == "clean" {
-				m = "passed"
-			}
+			m := verificationStateOf(*state, lastID, skip, unfinished)
 			vs = &m
 			u := at.UTC()
 			st.LastVerifiedAt = &u
 			var to *int64
-			if err := h.pool.QueryRow(ctx, "SELECT max(to_height) FROM kingres.ledger_verification WHERE state = 'clean'").Scan(&to); err == nil {
+			if err := h.pool.QueryRow(ctx, "SELECT max(to_height) FROM kingres.ledger_verification WHERE state = 'clean' AND verification_id <> ALL ($1::bigint[])", append([]int64{}, skip...)).Scan(&to); err == nil {
 				chain.LastVerifiedBlockHeight = to
 			}
 		}
@@ -236,4 +237,55 @@ func (s *Store) otherGroups(ctx context.Context, h *dbHandle, local int32) []int
 		}
 	}
 	return out
+}
+
+// verificationStateOf is the state the status shows for the last record of the extension: its own state, except that a run whose verification task has not
+// finished is running (a check that follows can still fail it) and a run whose check against a digest failed is failed (the extension records the chain alone,
+// so it says clean).
+func verificationStateOf(extState string, lastID *int64, failed, unfinished []int64) string {
+	switch {
+	case lastID != nil && slices.Contains(unfinished, *lastID):
+		return "running"
+	case extState == "clean" && !(lastID != nil && slices.Contains(failed, *lastID)):
+		return "passed"
+	}
+	return "failed"
+}
+
+// linkedRuns lists the records of the extension in this database whose verification task failed its check against a recorded digest (task error code
+// ledger_digest_check_failed, ops.CodeDigestCheck), and those whose task has not finished. Nothing is listed when the system database cannot be read: the
+// status then shows what the extension recorded.
+func (s *Store) linkedRuns(ctx context.Context, h *dbHandle, group int32) (failed, unfinished []int64) {
+	var chainID string
+	if h.pool.QueryRow(ctx, `SELECT encode(chain_id, 'hex') FROM kingres.ledger_chain LIMIT 1`).Scan(&chainID) != nil {
+		return nil, nil
+	}
+	p, err := s.pool(ctx, "")
+	if err != nil {
+		return nil, nil
+	}
+	rows, err := p.Query(ctx, `SELECT v.extension_id, t.error->>'code' = 'ledger_digest_check_failed', t.state IN ('pending', 'running', 'paused')
+		FROM kingres_cp.ledger_verification v JOIN kingres_cp.task t ON t.id = v.task_id
+		WHERE v.database_name = $1 AND v.chain_id = $2 AND v.shard_group_id = $3`, h.name, chainID, group)
+	if err != nil {
+		return nil, nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var bad, open *bool
+		if rows.Scan(&id, &bad, &open) != nil {
+			return nil, nil
+		}
+		if bad != nil && *bad {
+			failed = append(failed, id)
+		}
+		if open != nil && *open {
+			unfinished = append(unfinished, id)
+		}
+	}
+	if rows.Err() != nil {
+		return nil, nil
+	}
+	return failed, unfinished
 }

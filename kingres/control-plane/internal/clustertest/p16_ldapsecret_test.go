@@ -176,7 +176,7 @@ func TestStoredLdapBindPasswordRotation(t *testing.T) {
 	useSecretInARule(t, leader, "dir")
 	for _, n := range c.Nodes {
 		lines := ldapLines(hbaOf(t, n))
-		if len(lines) != 1 || !strings.Contains(lines[0], "ldapbindpasswd=\""+pw1+"\"") {
+		if len(lines) != 1 || !hasRef(lines[0]) || strings.Contains(lines[0], pw1) {
 			t.Errorf("node %d: the ldap lines of pg_hba.conf: %q", n.Index, lines)
 		}
 	}
@@ -191,7 +191,7 @@ func TestStoredLdapBindPasswordRotation(t *testing.T) {
 		t.Fatalf("the staged generation after the second write is %d, want 2", gen)
 	}
 	for _, n := range c.Nodes {
-		if h := hbaOf(t, n); !strings.Contains(h, "ldapbindpasswd=\""+pw1+"\"") || strings.Contains(h, pw2) {
+		if h := hbaOf(t, n); !hasRef(h) || strings.Contains(h, pw1) || strings.Contains(h, pw2) {
 			t.Errorf("node %d: the stage changed the access file", n.Index)
 		}
 		if f := filesHolding(n.DataDir, pw2); len(f) != 0 {
@@ -209,7 +209,7 @@ func TestStoredLdapBindPasswordRotation(t *testing.T) {
 	waitFor(t, c, "the restarted server to hold both generations", 2*time.Minute, func() bool {
 		return strings.HasPrefix(secretStates(t, leader, "dir")[follower.Host], "current/1/2")
 	})
-	if h := hbaOf(t, follower); !strings.Contains(h, "ldapbindpasswd=\""+pw1+"\"") || strings.Contains(h, pw2) {
+	if h := hbaOf(t, follower); !hasRef(h) || strings.Contains(h, pw1) || strings.Contains(h, pw2) {
 		t.Errorf("after the restart the access file of node %d is not the old one", follower.Index)
 	}
 
@@ -225,7 +225,7 @@ func TestStoredLdapBindPasswordRotation(t *testing.T) {
 	if st != 409 || code(body) != "secret_servers_unavailable" || !strings.Contains(fmt.Sprint(body), down.Host) {
 		t.Errorf("activation with a server down: %d %v, want 409 secret_servers_unavailable naming %s", st, body, down.Host)
 	}
-	if h := hbaOf(t, leader); !strings.Contains(h, "ldapbindpasswd=\""+pw1+"\"") {
+	if h := hbaOf(t, leader); !hasRef(h) {
 		t.Errorf("the refused activation changed the access file of the leader")
 	}
 	// A wrong generation is refused, too.
@@ -252,13 +252,15 @@ func TestStoredLdapBindPasswordRotation(t *testing.T) {
 	leader.WaitTaskDone(clustertest.TaskID(body), 3*time.Minute)
 	for _, n := range c.Nodes {
 		lines := ldapLines(hbaOf(t, n))
-		if len(lines) != 1 || !strings.Contains(lines[0], "ldapbindpasswd=\""+pw2+"\"") {
+		if len(lines) != 1 || !hasRef(lines[0]) || strings.Contains(lines[0], pw2) {
 			t.Errorf("node %d after the activation: %q", n.Index, lines)
 		}
 	}
-	for _, n := range c.Nodes {
-		if f := filesHolding(n.DataDir, pw1); len(f) != 0 {
-			t.Errorf("node %d: the old password is still in clear in %v", n.Index, f)
+	for _, n := range c.Nodes { // no file of any server holds a password in clear, the old one or the active one: the sealed store and the reference are all there is
+		for _, pw := range []string{pw1, pw2} {
+			if f := filesHolding(n.DataDir, pw); len(f) != 0 {
+				t.Errorf("node %d: a password is in clear in %v", n.Index, f)
+			}
 		}
 	}
 
@@ -329,7 +331,7 @@ func TestStoredLdapBindPasswordSurvivesTheLeader(t *testing.T) {
 		t.Errorf("no refusal of the activation was seen while a server was down; the last answer: %s", last)
 	}
 	for _, n := range c.Nodes[1:] {
-		if h := hbaOf(t, n); !strings.Contains(h, "ldapbindpasswd=\""+pw1+"\"") || strings.Contains(h, pw2) {
+		if h := hbaOf(t, n); !hasRef(h) || strings.Contains(h, pw1) || strings.Contains(h, pw2) {
 			t.Errorf("node %d: the refused activation changed the access file", n.Index)
 		}
 	}
@@ -372,7 +374,7 @@ func TestStoredLdapBindPasswordSurvivesTheLeader(t *testing.T) {
 			}
 		}
 		for _, n := range c.Nodes {
-			if !strings.Contains(hbaOf(t, n), "ldapbindpasswd=\""+pw2+"\"") {
+			if !hasRef(hbaOf(t, n)) {
 				return false
 			}
 		}
@@ -381,9 +383,9 @@ func TestStoredLdapBindPasswordSurvivesTheLeader(t *testing.T) {
 	_ = last
 }
 
-// TestStoredLdapBindPasswordInCopies (R-P16-1, the accepted exposure, and F3): the copies of an instance that the product makes (the standby copies of a cluster
-// with replicas) hold the clear password in their access file, and hold no `.tmp` file with it; nothing of the secret directory (the key and the sealed slots) is
-// in any instance directory.
+// TestStoredLdapBindPasswordInCopies (ADR 0062 as built in 0.3.1, and F3): the copies of an instance that the product makes (the standby copies of a cluster with
+// replicas) hold only the reference in their access file, no file of any instance directory holds the password (a `.tmp` file included), and nothing of the secret
+// directory (the key and the sealed slots) is in any instance directory.
 func TestStoredLdapBindPasswordInCopies(t *testing.T) {
 	if storedPasswordHeldOut {
 		t.Skip("the stored LDAP bind password is held out of 0.3.0")
@@ -405,7 +407,7 @@ func TestStoredLdapBindPasswordInCopies(t *testing.T) {
 	waitDeadline := time.Now().Add(3 * time.Minute)
 	for {
 		var h int
-		h, inventory = hbaHolders(c, pw)
+		h, inventory = hbaHolders(c)
 		if h >= len(c.Nodes)+1 || time.Now().After(waitDeadline) {
 			break
 		}
@@ -422,13 +424,13 @@ func TestStoredLdapBindPasswordInCopies(t *testing.T) {
 				return nil
 			}
 			b, e := os.ReadFile(p)
-			if e != nil || !bytes.Contains(b, []byte(pw)) {
+			if e != nil {
 				return nil
 			}
-			switch base := filepath.Base(p); {
-			case strings.HasSuffix(base, ".tmp"):
-				t.Errorf("a temporary file holds the password: %s", p)
-			case base == "pg_hba.conf":
+			if bytes.Contains(b, []byte(pw)) {
+				t.Errorf("the password is in clear in %s", p) // an access file, a copy, a temporary file: none may hold it
+			}
+			if filepath.Base(p) == "pg_hba.conf" && bytes.Contains(b, []byte(`ldapbindpasswd="kingres-ldap-ref:1:dir:`)) {
 				holders++
 			}
 			return nil
@@ -448,15 +450,15 @@ func TestStoredLdapBindPasswordInCopies(t *testing.T) {
 			}
 		}
 	}
-	// The primary of every group and its standby have the rule: at least one access file per server holds the password, and the standbys add more.
+	// The primary of every group and its standby have the rule: at least one access file per server holds the reference, and the standbys add more.
 	if holders < len(c.Nodes)+1 {
-		t.Errorf("%d access files hold the password; the instances and at least one standby copy should (the accepted exposure of R-P16-1). The access files:\n%s", holders, strings.Join(inventory, "\n"))
+		t.Errorf("%d access files hold the reference; the instances and at least one standby copy should. The access files:\n%s", holders, strings.Join(inventory, "\n"))
 	}
 }
 
-// hbaHolders counts the access files under the instance directories of every node that hold the password, and describes every access file (path, whether it holds the
-// password, its ldap lines without the password).
-func hbaHolders(c *clustertest.Cluster, pw string) (int, []string) {
+// hbaHolders counts the access files under the instance directories of every node that hold the reference of the secret "dir", and describes every access file
+// (path, whether it holds the reference, its ldap lines).
+func hbaHolders(c *clustertest.Cluster) (int, []string) {
 	n := 0
 	var inv []string
 	for _, nd := range c.Nodes {
@@ -468,13 +470,13 @@ func hbaHolders(c *clustertest.Cluster, pw string) (int, []string) {
 			if e != nil {
 				return nil
 			}
-			has := bytes.Contains(b, []byte(pw))
+			has := bytes.Contains(b, []byte(`ldapbindpasswd="kingres-ldap-ref:1:dir:`))
 			if has {
 				n++
 			}
 			var ld []string
 			for _, l := range ldapLines(string(b)) {
-				ld = append(ld, strings.ReplaceAll(l, pw, "<password>"))
+				ld = append(ld, l)
 			}
 			rej := strings.Count(string(b), " reject # ")
 			inv = append(inv, fmt.Sprintf("node %d %s: holds=%v ldapLines=%q rejectComments=%d", nd.Index, strings.TrimPrefix(p, nd.DataDir), has, ld, rej))
@@ -484,6 +486,12 @@ func hbaHolders(c *clustertest.Cluster, pw string) (int, []string) {
 	return n, inv
 }
 
-// storedPasswordHeldOut is true while the stored LDAP bind password is held out of the release (owner decision of 2026-12-04, internal/secretstore/gate.go): the
-// cluster tests that store a password wait for release 0.3.1, which turns the feature on and sets this to false.
-const storedPasswordHeldOut = true
+// storedPasswordHeldOut was true while the stored LDAP bind password was held out of 0.3.0 (owner decision of 2026-12-04, internal/secretstore/gate.go): the
+// cluster tests that store a password need an LDAP-enabled server and a directory (heavy); 0.3.1 turned the feature on and set this to false.
+const storedPasswordHeldOut = false
+
+// hasRef says whether an access file carries the reference of the hook library for the secret "dir" in ldapbindpasswd (release 0.3.1: the file never carries the
+// password; a rotation does not change the file, which is the point: the library reads the active generation at login).
+func hasRef(h string) bool {
+	return strings.Contains(h, `ldapbindpasswd="kingres-ldap-ref:1:dir:`)
+}

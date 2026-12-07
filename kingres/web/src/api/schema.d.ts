@@ -3345,7 +3345,7 @@ export interface paths {
          * Store a new generation of an LDAP bind password (stage)
          * @description Added in 0.40.0 (phase 16). The write-only call: it stores the new password as the **staged** generation in the sealed store of every server and renders nothing; the generation that is active keeps being rendered, so no login fails (two-phase rotation). `activateLdapBindSecret` renders it. The task ends when every server holds the staged generation; a server that cannot be reached blocks the call and is named (409 `secret_servers_unavailable`).
          *
-         *     **The exposure is told first.** The bind password is written in clear text in the access file `pg_hba.conf` of every server, so it is also in every base backup and every standby copy, and any database superuser can read it with the view `pg_hba_file_rules`. This is how PostgreSQL reads it and it is a deliberate exception to "credentials are stored encrypted". Give the bind account read access to the user entries and nothing else, and change its password when a server is removed. `acknowledgeClearPassword` must be `true` on every write; without it the call is 422.
+         *     **What stays exposed is told first.** The bind password is sealed in the secret store of every server (a file in the data directory of `kingresd`, with its key on the same disk) and `pg_hba.conf` carries only a reference to it, never the password; a small library that is preloaded into the server (`kingres_ldap_password`) reads the sealed password at login. So the password is not in the access file, in a base backup or a standby copy of it, in `pg_hba_file_rules` or in the server log. Code that runs as the server user (a database superuser through `COPY FROM PROGRAM` or an untrusted-language function) can still read the store and its key, and the login process holds the password in memory while it binds. Give the bind account read access to the user entries and nothing else, and change its password when a server is removed. `acknowledgeClearPassword` must be `true` on every write (the name is kept from 0.40.0; it confirms that the administrator has read this); without it the call is 422.
          *
          *     **A reference never changes its tuple.** On an existing reference the tuple (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`) must equal the active one, with or without a password: otherwise 422 "use a new reference name". A tuple change is a new reference, a new password and a rule change (the two-account route). The password is 1 to 256 characters and contains no double quote, backslash, line break or other control character; the problem body never repeats any part of it. `startTls` or `scheme: ldaps` is required, and the call is refused while a server's effective LDAP client setting does not verify the certificate. The value is never in the audit record, a task, a log or an answer. `kingres_admin` only.
          */
@@ -6153,6 +6153,8 @@ export interface components {
              */
             defaultReplicaCount?: number;
             defaultDurability?: components["schemas"]["Durability"];
+            /** @description Added in 0.42.0 (release 0.3.1). Network access rules that are stored as part of revision 1, after the default rules (password logins from the local machine), so that the first clients can connect without a step in the console. Absent or empty: only the default rules. They are narrow because they are written before an administrator can look at them: `type` must be `hostssl` (a TLS connection), `method` `scram-sha-256` or `cert`, `address` a network in CIDR notation of at least /8 (IPv4) or /32 (IPv6), never `all`, and no `options`; any other rule is 400 `validation_failed` on `/networkRules/N/...`. Anything else is set with `replaceNetworkAccess` after the setup. A server that joins the cluster receives the rules from the cluster; `joinCluster` has no such member. */
+            networkRules?: components["schemas"]["NetworkAccessRule"][];
         };
         /**
          * @description Settings for joining this server to an existing cluster. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
@@ -8676,7 +8678,7 @@ export interface components {
         };
         /** @description Added in 0.17.0. */
         PartitionPolicyHealth: {
-            /** @description ISO 8601 duration from now to the end of the last partition. */
+            /** @description ISO 8601 duration from now to the end of the unbroken run of partitions that holds now; the count stops at the first range that no partition holds, and is PT0S when no partition holds now. Servers that answer with this text never send null (the type stays nullable for older servers). */
             partitionsAhead: string | null;
             ok: boolean;
             problems: ("aheadLow" | "lastRunFailed" | "defaultPartitionPresent" | "misaligned")[];
@@ -10727,7 +10729,7 @@ export interface components {
             /** @description Free text. */
             comment?: string | null;
         };
-        /** @description Added in 0.40.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. **Search and bind with a service account (0.40.0, the stored bind password):** `bindDn` and `bindPasswordRef` are accepted only together; the password itself is never in a rule, it is stored with `setLdapBindSecret` and the rule names it by reference. A rule that names a reference must carry exactly the tuple of the reference (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`), otherwise 422; the first rule that uses a reference needs `acknowledgeClearPassword: true`, because the password stands in clear text in `pg_hba.conf`. A `searchFilter` must contain `$username` at least once and at most eight times. A rule for `ldap` is refused with 422 while a role that it can match has a name outside letters, digits and `. _ - @`. */
+        /** @description Added in 0.40.0. The options of a rule whose method needs them; absent for the other methods. Which members are valid depends on the method (a member that does not belong to the method is 400 `validation_failed`): `gss` takes `includeRealm`, `krbRealm` and `map`; `ldap` takes `scheme`, `servers`, `port`, `startTls` and either the simple bind (`prefix`, `suffix`) or the search and bind (`baseDn` and one of `searchAttribute` or `searchFilter`) with an anonymous search; `pam` takes none (the service name is always `kingres`). A rule with `ldap` must use `ldaps` or `startTls`. Every value is validated and quoted by the server; characters that the access file cannot carry are refused. **Search and bind with a service account (0.40.0, the stored bind password):** `bindDn` and `bindPasswordRef` are accepted only together; the password itself is never in a rule, it is stored with `setLdapBindSecret` and the rule names it by reference. A rule that names a reference must carry exactly the tuple of the reference (`servers`, `scheme`, `port`, `startTls`, `bindDn`, `baseDn`), otherwise 422; the first rule that uses a reference needs `acknowledgeClearPassword: true`, because the administrator must have read what stays exposed (the password is sealed in the secret store of every server and `pg_hba.conf` carries only a reference; the name of the member is kept from 0.40.0). A `searchFilter` must contain `$username` at least once and at most eight times. A rule for `ldap` is refused with 422 while a role that it can match has a name outside letters, digits and `. _ - @`. */
         NetworkRuleOptions: {
             /** @description gss: keep the realm in the name that is passed to the user name map (PostgreSQL's default is true: the role name must then contain the realm). `false` needs `krbRealm`: without it a principal of any realm is accepted. */
             includeRealm?: boolean;
@@ -10760,7 +10762,7 @@ export interface components {
             bindDn?: string;
             /** @description ldap search and bind: the reference of the stored bind password (0.40.0, see `setLdapBindSecret`). The password is never part of a rule. */
             bindPasswordRef?: string;
-            /** @description ldap search and bind: must be true on the rule that first names a reference (0.40.0): the bind password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. Rules that were stored before need not repeat it. */
+            /** @description ldap search and bind: must be true on the rule that first names a reference (0.40.0; the wording was revised in 0.42.0, the name and the meaning are unchanged): the administrator has read that the bind password is sealed in the secret store of every server and referenced from `pg_hba.conf`, which never holds it, and that code that runs as the server user can still read the store. Rules that were stored before need not repeat it. */
             acknowledgeClearPassword?: boolean;
         };
         /** @description Added in 0.40.0. Where a stored bind password may be sent: the directory servers, the scheme, the port, startTls, the bind DN and the base DN. A rule that names the reference must carry exactly this tuple (host names compare lower-cased, the port default made explicit); every server checks it again at render, from the authenticated sealed file. */
@@ -10798,7 +10800,7 @@ export interface components {
             startTls?: boolean;
             bindDn: string;
             baseDn?: string;
-            /** @description Must be true: the administrator has read that the password stands in clear text in `pg_hba.conf` of every server, in base backups and standby copies, and in `pg_hba_file_rules` for a superuser. */
+            /** @description Must be true: the administrator has read that the password is sealed in the secret store of every server and referenced from `pg_hba.conf`, which never holds it, and that code that runs as the server user can still read the store (the name is kept from 0.40.0; the wording was revised in 0.42.0). */
             acknowledgeClearPassword: boolean;
         };
         /** @description Added in 0.40.0. The request of `activateLdapBindSecret`. */
@@ -11893,7 +11895,7 @@ export interface components {
             scope?: "full" | "sinceLastVerified";
             /**
              * Format: int64
-             * @description Digest to verify against; null uses the latest digest.
+             * @description A recorded digest (kingres.ledger_digest) to check the chain against, in addition to the chain check; null checks no digest.
              */
             digestId?: number | null;
             /** @description Added in 0.11.0, optional. What to check: `chain` (the chain itself, the default), `publication` (re-read the chains from block 0, compare with the published leaves and verify the stored checkpoints) and `anchors`. A server that does not implement a check answers 422 `unsupported_operation` for it. Since 0.36.0 the check `anchors` is implemented: it verifies on the server what `kingres-verify anchors` verifies offline for every anchor record of the database (WORM object read back from the store, RFC 3161 token against the roots of its target, OpenTimestamps proof as far as it can be checked without a Bitcoin header), stores a report with its evidence (`listLedgerCheckReports` with the `taskId` of the task) and fails the task only for a difference; an input that is missing makes the result `incomplete`, never `ok`. A server that does not anchor answers 422 `unsupported_operation` for it. */
@@ -11928,8 +11930,7 @@ export interface components {
          *     extension's record: `clean` is `passed`; `problems` is `failed` with `inconsistencies` filled
          *     (at most the first 100); the extension's `failed` (the run itself aborted) is `failed` with
          *     `inconsistencies` empty, the cause being in the error of the task `taskId`. `scope` is `full` when
-         *     the run started at height 0 and `sinceLastVerified` otherwise; `digestId` is null (a run against
-         *     a given digest is not supported yet).
+         *     the run started at height 0 and `sinceLastVerified` otherwise; `digestId` is the digest the run was checked against, or null.
          *
          *     **What it covered (0.6.0).** A run checks one chain, that of the shard group of the server that ran it.
          *     `state: passed` means that chain was checked and is clean. `complete` says whether that chain is the

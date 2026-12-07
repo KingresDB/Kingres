@@ -120,8 +120,11 @@ var Calls = map[string]Policy{
 	// generations of another and fetches a slot from a holder (a server that joins or comes back brings itself up to date by generation). The body of a call that
 	// carries a slot holds the password and is never logged.
 	// state and fetch need a member (memberRequired), not only a certificate.
-	"POST /secret/state":   AnyPeer,
-	"POST /secret/fetch":   AnyPeer,
+	"POST /secret/state": AnyPeer,
+	"POST /secret/fetch": AnyPeer,
+	// A server that does not lead asks the leader whether a caller is a member (the list of members is in the system database, which only the leader holds); the answer is
+	// {"member": true|false}. The asker is itself judged as a member by the leader (ToLeader).
+	"POST /member/check":   ToLeader,
 	"POST /secret/install": LeaderOnly,
 	"POST /secret/promote": LeaderOnly,
 	"POST /secret/delete":  LeaderOnly,
@@ -259,7 +262,7 @@ var handled = map[string]bool{
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
 	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
-	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	"POST /member/check": true, "POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,

@@ -26,10 +26,12 @@ async function openForm() {
 
 describe('the words', () => {
   it('tell the exposure plainly (decision R-P16-1)', () => {
-    expect(CLEAR_PASSWORD_TEXT).toMatch(/clear text/)
+    expect(CLEAR_PASSWORD_TEXT).toMatch(/sealed/)
     expect(CLEAR_PASSWORD_TEXT).toMatch(/pg_hba\.conf/)
-    expect(CLEAR_PASSWORD_TEXT).toMatch(/base backup/)
+    expect(CLEAR_PASSWORD_TEXT).toMatch(/base backups/)
     expect(CLEAR_PASSWORD_TEXT).toMatch(/pg_hba_file_rules/)
+    expect(CLEAR_PASSWORD_TEXT).toMatch(/never the password/)
+    expect(CLEAR_PASSWORD_TEXT).toMatch(/server user/)
     expect(CLEAR_PASSWORD_TEXT).toMatch(/change its password when a server is removed/)
   })
 
@@ -59,12 +61,12 @@ describe('the words', () => {
 })
 
 describe('the form of the password', () => {
-  // The feature is held out of 0.3.0: these tests run with the gate open, as 0.3.1 will have it.
+  // The gate is open from 0.3.1; the test of the closed gate sets it itself.
   beforeEach(() => {
     ldapSecretsGate.available = true
   })
   afterEach(() => {
-    ldapSecretsGate.available = false
+    ldapSecretsGate.available = true
   })
 
   it('has autocomplete new-password, shows the exposure, needs the confirmation, is cleared after the request and is never echoed', async () => {
@@ -72,7 +74,7 @@ describe('the form of the password', () => {
     const pw = form.getByLabelText('Password of the service account') as HTMLInputElement
     expect(pw).toHaveAttribute('autocomplete', 'new-password')
     expect(pw).toHaveAttribute('type', 'password')
-    expect(screen.getByTestId('clear-password-text').textContent).toContain('clear text')
+    expect(screen.getByTestId('clear-password-text').textContent).toContain('never the password')
 
     await user.type(form.getByLabelText(/^Reference/), 'dir')
     await user.type(form.getByLabelText(/Directory servers/), 'ldap.example.org')
@@ -115,14 +117,22 @@ describe('the form of the password', () => {
   })
 })
 
-describe('the hold-out of 0.3.0 (owner decision of 2026-12-04)', () => {
-  it('shows the sentence and no form, and asks the server for nothing', async () => {
-    const user = userEvent.setup()
-    await renderApp('/security')
-    await user.click(await screen.findByRole('tab', { name: 'Network access' }))
-    expect(await screen.findByTestId('ldap-secrets-held-out')).toHaveTextContent(HELD_OUT_TEXT)
-    expect(HELD_OUT_TEXT).toMatch(/planned for 0\.3\.1/)
-    expect(screen.queryByTestId('ldap-secret-form')).toBeNull()
-    expect(screen.queryByLabelText('Password of the service account')).toBeNull()
+describe('the gate of the stored password (held out of 0.3.0, open from 0.3.1)', () => {
+  it('is open by default', () => {
+    expect(ldapSecretsGate.available).toBe(true)
+  })
+
+  it('shows the sentence and no form while the gate is closed, and asks the server for nothing', async () => {
+    ldapSecretsGate.available = false
+    try {
+      const user = userEvent.setup()
+      await renderApp('/security')
+      await user.click(await screen.findByRole('tab', { name: 'Network access' }))
+      expect(await screen.findByTestId('ldap-secrets-held-out')).toHaveTextContent(HELD_OUT_TEXT)
+      expect(screen.queryByTestId('ldap-secret-form')).toBeNull()
+      expect(screen.queryByLabelText('Password of the service account')).toBeNull()
+    } finally {
+      ldapSecretsGate.available = true
+    }
   })
 })

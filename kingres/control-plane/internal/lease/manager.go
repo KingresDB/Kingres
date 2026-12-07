@@ -569,8 +569,9 @@ func (m *Manager) afterAcquired(ctx context.Context, group int32, wasLost bool) 
 		m.audit(ctx, AuditLeaseAcquired, group, "the lease was obtained again after it was lost")
 	}
 	if m.enforced(group) {
-		m.writeWatchdogFile(group)
-		m.ensureWatchdog(group)
+		if m.writeWatchdogFile(group) {
+			m.ensureWatchdog(group)
+		}
 	}
 }
 

@@ -39,6 +39,8 @@ type Spec struct {
 	BlockOutbound []string `json:"blockOutbound,omitempty"`
 	BlockInbound  []string `json:"blockInbound,omitempty"`
 	ClockOffsetMs int64    `json:"clockOffsetMs,omitempty"`
+	// MonitorDiskUsedPercent, when above 0, replaces the disk use the monitor measures (a test of the alerts of a server whose system database is a standby).
+	MonitorDiskUsedPercent float64 `json:"monitorDiskUsedPercent,omitempty"`
 	// ForceEnforce makes the lease manager treat every group as having a standby
 	// (self-fencing enforced), for tests that run before standbys exist.
 	ForceEnforce bool `json:"forceEnforce,omitempty"`
@@ -192,6 +194,15 @@ func (h *Hook) ClockOffset() time.Duration {
 		return 0
 	}
 	return time.Duration(h.load().ClockOffsetMs) * time.Millisecond
+}
+
+// MonitorDiskUsed is the disk use in percent that the fault file asks the monitor to report (false: none).
+func (h *Hook) MonitorDiskUsed() (float64, bool) {
+	if h == nil {
+		return 0, false
+	}
+	v := h.load().MonitorDiskUsedPercent
+	return v, v > 0
 }
 
 // ForceEnforce tells the lease manager to enforce self-fencing for every group

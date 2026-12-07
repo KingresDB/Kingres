@@ -292,10 +292,11 @@ SELECT name, setting, unit, context
  kingres_shard.repartition_max_bytes          | 65536   | kB   | user
  kingres_shard.scan_fetch_size                | 1000    |      | user
  kingres_shard.schema_placement_group         | -1      |      | superuser
+ kingres_shard.serializable_across_groups     | warn    |      | superuser
  kingres_shard.shippable_extensions           | all     |      | user
  kingres_shard.table_cleanup_delay            | 600     | s    | user
  kingres_shard.write_from_max_source_bytes    | 65536   | kB   | user
-(56 rows)
+(57 rows)
 
 SET kingres_shard.default_bucket_count = 0;
 ERROR:  0 is outside the valid range for parameter "kingres_shard.default_bucket_count" (1 .. 4096)

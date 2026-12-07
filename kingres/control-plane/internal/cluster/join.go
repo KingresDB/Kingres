@@ -60,6 +60,14 @@ func InternalAddressOf(restAddr string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(n+1)), nil
 }
 
+// UnreachableError is the answer of Join when the internal API of the existing server cannot be reached (the probe before the task). Message says
+// why and what to set; it holds no secret.
+type UnreachableError struct{ Address, Message string }
+
+func (e *UnreachableError) Error() string {
+	return "the existing server could not be reached: " + e.Message
+}
+
 // ValidateJoin checks a join request without touching anything.
 func ValidateJoin(req api.JoinClusterRequest, dataDir string) []FieldError {
 	var errs []FieldError
@@ -113,6 +121,10 @@ func (s *Service) Join(req api.JoinClusterRequest, pin string) (task.Task, error
 	internal, err := InternalAddressOf(req.ExistingNodeAddress)
 	if err != nil {
 		return task.Task{}, err
+	}
+	// Before a task exists: an existing server whose internal API cannot be reached is told now, with what to set, not as a failed step.
+	if perr := peerclient.Probe(context.Background(), internal); perr != nil {
+		return task.Task{}, &UnreachableError{Address: internal, Message: peerclient.ExplainUnreachable(internal, perr)}
 	}
 	p := joinParams{ExistingInternal: internal, AdminUser: req.Admin.Username, Pin: pin, MemoryMB: 1024, AdvertiseHost: s.cfg.ServerHost}
 	if req.MemoryQuota != nil {
@@ -191,7 +203,7 @@ func (s *Service) stepJoinIntroduce(ctx context.Context, env *task.Env) error {
 		if errors.As(err, &ae) {
 			return fmt.Errorf("the cluster refused the join: %s", ae.Message)
 		}
-		return fmt.Errorf("the existing server could not be reached: %w", err)
+		return fmt.Errorf("the existing server could not be reached: %s", peerclient.ExplainUnreachable(p.ExistingInternal, err))
 	}
 	return s.InstallMember([]byte(resp.CACert), []byte(resp.ServerCert))
 }

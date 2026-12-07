@@ -223,6 +223,8 @@ type InitClusterRequest struct {
 	DefaultReplicaCount *int `json:"defaultReplicaCount,omitempty"`
 	// DefaultDurability is async, sync or syncApply; sync when omitted.
 	DefaultDurability *string `json:"defaultDurability,omitempty"`
+	// NetworkRules are network access rules added after the default ones (0.3.1): hostssl rules with scram-sha-256 or cert for a network.
+	NetworkRules []NetworkAccessRule `json:"networkRules,omitempty"`
 }
 
 // JoinClusterRequest is the body of POST /setup/join-cluster.

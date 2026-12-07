@@ -120,3 +120,23 @@ func (r *Receiver) handleSecretCall(ctx context.Context, key string, body []byte
 	}
 	return nil, &internalapi.CallError{Status: http.StatusNotFound, Code: "not_found", Message: "No such call."}
 }
+
+// MemberCheck is the body of POST /member/check: the server whose membership is asked.
+type MemberCheck struct {
+	ID string `json:"id"`
+}
+
+// MemberCheckAnswer is its answer.
+type MemberCheckAnswer struct {
+	Member bool `json:"member"`
+}
+
+// AskMember asks the leader whether a server is a member (the internal call POST /member/check). It is for a server that does not lead: the list of members is in the
+// system database that only the leader holds. An error is never an admission.
+func (m *Manager) AskMember(ctx context.Context, leader, peer string) (bool, error) {
+	var out MemberCheckAnswer
+	if err := m.do(ctx, leader, "POST", "/member/check", MemberCheck{ID: peer}, &out); err != nil {
+		return false, err
+	}
+	return out.Member, nil
+}

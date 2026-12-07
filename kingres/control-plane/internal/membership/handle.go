@@ -185,6 +185,8 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
 		}
 		return m.Ops.HostFactsLocal(ctx), nil
+	case "POST /member/check":
+		return answerMemberCheck(ctx, body, m.IsMember)
 	case "POST /secret/state", "POST /secret/fetch", "POST /secret/install", "POST /secret/promote", "POST /secret/delete":
 		return r.handleSecretCall(ctx, key, body)
 	case "POST /preload/instances":
@@ -335,4 +337,17 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 		return nil, toCallError(err)
 	}
 	return res, nil
+}
+
+// answerMemberCheck answers POST /member/check on the leader from its list of members (isMember). A list that cannot be read is 503, never an answer.
+func answerMemberCheck(ctx context.Context, body []byte, isMember func(context.Context, string) (bool, error)) (any, error) {
+	req, err := decode[MemberCheck](body)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := isMember(ctx, req.ID)
+	if err != nil {
+		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Whether the server is a member cannot be checked now."}
+	}
+	return MemberCheckAnswer{Member: ok}, nil
 }

@@ -305,7 +305,7 @@ func TestOperatorDeployment(t *testing.T) {
 			img := str(c, "image")
 			switch name {
 			case "default.yaml":
-				if img != "kingres/operator:0.3.0" {
+				if img != "kingres/operator:0.3.1" {
 					t.Errorf("image %s", img)
 				}
 			case "multi-namespace.yaml":
@@ -376,7 +376,7 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 		"serviceaccounts":            {"create", "delete", "get", "list", "patch", "update", "watch"},
 		"poddisruptionbudgets":       {"create", "delete", "get", "list", "patch", "update", "watch"},
 		"networkpolicies":            {"create", "delete", "get", "list", "patch", "update", "watch"},
-		"secrets":                    {"create", "delete", "get", "update"},
+		"secrets":                    {"create", "get", "update"},
 		"events":                     {"create", "patch"},
 	}
 	for _, name := range opValueSets(t) {

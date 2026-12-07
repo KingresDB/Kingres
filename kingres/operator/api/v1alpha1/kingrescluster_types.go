@@ -162,18 +162,27 @@ type InitialSpec struct {
 	// +kubebuilder:default=true
 	// +optional
 	CAKeyEscrow bool `json:"caKeyEscrow"`
-	// NetworkRules are the rules of the network access page, applied once. Not supported yet: applying them
-	// needs the current revision of the page, which is not an operation of the closed table; a resource
-	// that sets them is refused.
-	// +kubebuilder:validation:XValidation:rule="size(self) == 0",message="initial.networkRules is not supported yet: set the network access in the console after the formation"
+	// NetworkRules admit clients to PostgreSQL when the cluster is made, in addition to the default rules (which
+	// admit the local machine only). Each rule is 'hostssl, all databases, all users, this network, password'
+	// (scram-sha-256): a TLS connection from the network Source. Applied once, when the cluster is created (the
+	// setup request of the first server); a cluster that is already formed keeps its rules, and the network access
+	// page of the console owns them afterwards. The network must be of at least /8 (IPv4) or /32 (IPv6). The
+	// NetworkPolicy (networkPolicy.clientSelectors) is a second gate that must admit the same clients.
+	// WARNING: a listed network can reach EVERY role over TLS with a password, the administrator accounts (root_admin,
+	// k8s_operator) and the service role included: list only narrow networks of trusted pods, with no host bits, and use
+	// strong passwords. Public ranges pass the limits and should be avoided.
+	// +kubebuilder:validation:MaxItems=16
 	// +optional
 	NetworkRules []NetworkRule `json:"networkRules,omitempty"`
 }
 
 // NetworkRule is one rule of the network access page (applied once).
 type NetworkRule struct {
-	// Source is a network in CIDR form.
+	// Source is a network in CIDR form (at least /8 for IPv4, /32 for IPv6).
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[0-9a-fA-F:.]+/[0-9]{1,3}$`
 	Source string `json:"source"`
+	// +kubebuilder:validation:MaxLength=200
 	// +optional
 	Description string `json:"description,omitempty"`
 }
@@ -182,7 +191,9 @@ type NetworkRule struct {
 type AuthSpec struct {
 	// SecretPrefix is the prefix of <prefix>-admin-bootstrap, -operator,
 	// -formation and -metrics; the default is the name of the resource. The
-	// operator makes the Secrets that are absent.
+	// operator makes the Secrets that are absent. The first-administrator Secret holds a kingres_admin password in
+	// clear text (base64) in etcd, and the operator keeps it: delete it once the first sign-in works and the
+	// password is changed.
 	// +optional
 	SecretPrefix string `json:"secretPrefix,omitempty"`
 	// RotateOperatorPassword is a counter: raising it rotates the password of
