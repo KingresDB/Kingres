@@ -57,21 +57,31 @@ func (s *SequenceSyncer) Pass(ctx context.Context, rows []TransferRow, f RunFact
 		if seen && now().Sub(at) < every {
 			continue
 		}
-		run, err := f.Open(ctx, t.ID)
-		if err != nil {
-			first = firstErr(first, err)
-			continue
-		}
-		_, err = run.SyncSequences(ctx)
-		CloseTarget(ctx, run)
-		if err != nil {
-			first = firstErr(first, err)
-			continue
-		}
+		// a failing transfer is tried again after Every, like a good one (review F12): it must not open every group and the target at every pass
 		s.mu.Lock()
 		s.last[t.ID] = now()
 		s.mu.Unlock()
+		err := s.one(ctx, t.ID, f)
+		if err != nil {
+			first = firstErr(first, err)
+			continue
+		}
 		done = append(done, t.ID)
 	}
 	return done, first
+}
+
+// SequenceDeadline is the time that one transfer's setting may take: a group or a target that hangs must not hold the pass of the keeper.
+const SequenceDeadline = time.Minute
+
+func (s *SequenceSyncer) one(ctx context.Context, id int64, f RunFactory) error {
+	ctx, cancel := context.WithTimeout(ctx, SequenceDeadline)
+	defer cancel()
+	run, err := f.Open(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer CloseTarget(ctx, run)
+	_, err = run.SyncSequences(ctx)
+	return err
 }

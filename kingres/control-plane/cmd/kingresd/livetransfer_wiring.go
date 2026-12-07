@@ -150,8 +150,9 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			resumeLiveTransfers(ctx, pauses, factory, log)
 			streamLiveCopies(ctx, store, factory, livetransfer.RecordsStateMove{Records: records}, log)
 			rotateLiveCopies(ctx, store, factory, livetransfer.RecordsRotation{Records: records}, log)
-			syncLiveSequences(ctx, store, factory, seqSync, log)
 			res, err := keeper.Pass(ctx)
+			// the retention check of the pass comes first: a slot that holds too much WAL ends its transfer before anything else is asked of its groups (review F12)
+			syncLiveSequences(ctx, store, factory, seqSync, log)
 			if err != nil {
 				log.Warn("a pass of the keeper of the live transfer failed", "error", err)
 				return err

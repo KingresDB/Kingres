@@ -61,11 +61,16 @@ func TestOneTransfersFailureDoesNotStopTheOthersOrTheClock(t *testing.T) {
 	if err == nil || !reflect.DeepEqual(done, []int64{2}) || len(setvals(*log2)) != 2 {
 		t.Fatalf("%v %v", done, err)
 	}
-	// the failed one is tried again at the next pass (its time was not taken)
+	// review F12: the failed one is not opened at every pass, it is tried again after the interval
 	f.opened = nil
 	now = now.Add(time.Minute)
 	_, _ = s.Pass(context.Background(), rows, f)
-	if !reflect.DeepEqual(f.opened, []int64{1}) {
+	if len(f.opened) != 0 {
+		t.Errorf("a failing transfer was opened again after a minute: %v", f.opened)
+	}
+	now = now.Add(5 * time.Minute)
+	_, _ = s.Pass(context.Background(), rows, f)
+	if !reflect.DeepEqual(f.opened, []int64{1, 2}) {
 		t.Errorf("opened %v", f.opened)
 	}
 }
