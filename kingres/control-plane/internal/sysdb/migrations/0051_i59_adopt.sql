@@ -20,12 +20,14 @@ CREATE TABLE kingres_cp.database_adoption (
 -- The database that a task works in, for the kinds that the adoption of that database excludes and is excluded by (D(db) of the design): the kinds of a
 -- database, a table, a schema, an extension, the ledger, the maintenance of a partition policy, the restore of a database or a table, and (later) the
 -- transfers. NULL for every other task.
-CREATE FUNCTION kingres_cp.task_adopt_database(kind text, subject_type text, subject_id text) RETURNS text
+CREATE FUNCTION kingres_cp.task_adopt_database(kind text, subject_type text, subject_id text, input jsonb DEFAULT NULL) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
         WHEN kind LIKE 'database.%' OR kind LIKE 'table.%' OR kind LIKE 'schema.%' OR kind LIKE 'extension.%' OR kind LIKE 'ledger.%'
           OR kind = 'partition.maintain' OR kind IN ('backup.restore.table', 'backup.restore.database') OR kind LIKE 'transfer.%'
         THEN CASE
+            -- a restore of a table or of a database has the subject of the cluster (the restore); the database it loads into is in the plan of its input
+            WHEN kind IN ('backup.restore.table', 'backup.restore.database') THEN NULLIF(input #>> '{plan,request,database}', '')
             WHEN subject_type IN ('database', 'ledgerVerification') THEN subject_id
             WHEN subject_type IN ('table', 'extension', 'schema') THEN split_part(subject_id, '/', 1)
         END
@@ -60,7 +62,7 @@ BEGIN
         PERFORM kingres_cp.lock_operations();
         SELECT t.kind INTO other FROM kingres_cp.task t
             WHERE t.id <> NEW.id AND t.state IN ('pending', 'running', 'paused')
-              AND kingres_cp.task_adopt_database(t.kind, t.subject_type, t.subject_id) = NEW.subject_id
+              AND kingres_cp.task_adopt_database(t.kind, t.subject_type, t.subject_id, t.input) = NEW.subject_id
             LIMIT 1;
         IF FOUND THEN
             RAISE EXCEPTION 'a database.adopt of % cannot start while a task of kind % of the same database is unfinished', NEW.subject_id, other
@@ -82,7 +84,7 @@ BEGIN
                 USING ERRCODE = 'KX023', DETAIL = tgt;
         END IF;
     ELSE
-        db := kingres_cp.task_adopt_database(NEW.kind, NEW.subject_type, NEW.subject_id);
+        db := kingres_cp.task_adopt_database(NEW.kind, NEW.subject_type, NEW.subject_id, NEW.input);
         IF db IS NOT NULL THEN
             PERFORM kingres_cp.lock_operations();
             SELECT t.kind INTO other FROM kingres_cp.task t

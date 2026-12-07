@@ -98,8 +98,29 @@ func inputString(input json.RawMessage, field string) string {
 	return string(raw)
 }
 
+// restoreRequest reads plan.request of the input of a restore of a table or of a database (jobs.RestoreInput): the restore has the subject of the cluster, so the database it
+// loads into is only in the plan. ok is false for every other kind and for an input that holds no plan.
+func restoreRequest(kind string, input json.RawMessage) (database, newName string, ok bool) {
+	if kind != "backup.restore.table" && kind != "backup.restore.database" {
+		return "", "", false
+	}
+	var in struct {
+		Plan struct {
+			Request struct {
+				Database string `json:"database"`
+				NewName  string `json:"newName"`
+			} `json:"request"`
+		} `json:"plan"`
+	}
+	if json.Unmarshal(input, &in) != nil {
+		return "", "", false
+	}
+	return in.Plan.Request.Database, in.Plan.Request.NewName, true
+}
+
 // TaskDatabases returns the databases a task acts in, sorted and without duplicates: the one of its subject (a database or a transfer: the id; a table or an extension:
-// the first part of the id, "<db>/...") and the fields database and source of its input. It is kingres_cp.task_databases(task).
+// the first part of the id, "<db>/..."), the fields database and source of its input, and for a restore of a table or of a database the database and the new name in the plan of
+// its input (the restore has the subject of the cluster). It is kingres_cp.task_databases(task).
 func TaskDatabases(t Task) []string {
 	set := map[string]bool{}
 	switch t.SubjectType {
@@ -110,6 +131,12 @@ func TaskDatabases(t Task) []string {
 	}
 	set[inputString(t.Input, "database")] = true
 	set[inputString(t.Input, "source")] = true
+	if db, newName, ok := restoreRequest(t.Kind, t.Input); ok {
+		set[db] = true
+		if t.Kind == "backup.restore.database" {
+			set[newName] = true
+		}
+	}
 	delete(set, "")
 	out := make([]string, 0, len(set))
 	for d := range set {

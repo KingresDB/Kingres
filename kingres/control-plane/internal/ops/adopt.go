@@ -110,7 +110,7 @@ func (o *Ops) gatherAdoption(ctx context.Context, name string, extraRoles ...str
 			 WHERE ((kind IN ('server.failover', 'replication.restorePreferredPrimaries', 'server.add', 'server.remove', 'server.leave', 'cluster.upgrade', 'wal.move',
 			                  'backup.restore.cluster', 'backup.restore.instance') AND state IN ('pending', 'running', 'paused'))
 			        OR (kind = 'rebalance' AND state IN ('pending', 'running'))
-			        OR (state IN ('pending', 'running', 'paused') AND kingres_cp.task_adopt_database(kind, subject_type, subject_id) = $1))
+			        OR (state IN ('pending', 'running', 'paused') AND kingres_cp.task_adopt_database(kind, subject_type, subject_id, input) = $1))
 			 LIMIT 1`, name).Scan(&f.Busy)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err

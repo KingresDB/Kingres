@@ -3,7 +3,10 @@
 
 package task
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // KindDatabaseAdopt is the task that adopts an existing database (issue 59, ADR 0070).
 const KindDatabaseAdopt = "database.adopt"
@@ -20,9 +23,9 @@ var adoptGivesWay = map[string]bool{"server.failover": true, "replication.restor
 	"cluster.upgrade": true, "wal.move": true, "backup.restore.cluster": true, "backup.restore.instance": true}
 
 // AdoptDatabaseOf is the database that a task of kind works in, for the kinds that the adoption of that database excludes and is excluded by (D(db): the kinds
-// of a database, a table, a schema, an extension, the ledger, the partition policy, the restore of a database or a table and the transfers); "" for every other
+// of a database, a table, a schema, an extension, the ledger, the partition policy, the restore of a database or a table and the transfers; a restore of a table or of a database reads its database from the plan of its input); "" for every other
 // task. It is the Go form of kingres_cp.task_adopt_database of migration 0051.
-func AdoptDatabaseOf(kind, subjectType, subjectID string) string {
+func AdoptDatabaseOf(kind, subjectType, subjectID string, input json.RawMessage) string {
 	in := false
 	for _, p := range []string{"database.", "table.", "schema.", "extension.", "ledger.", "transfer."} {
 		in = in || strings.HasPrefix(kind, p)
@@ -30,6 +33,10 @@ func AdoptDatabaseOf(kind, subjectType, subjectID string) string {
 	in = in || kind == "partition.maintain" || kind == "backup.restore.table" || kind == "backup.restore.database"
 	if !in {
 		return ""
+	}
+	// a restore of a table or of a database has the subject of the cluster: its database is in the plan of the input
+	if db, _, ok := restoreRequest(kind, input); ok && db != "" {
+		return db
 	}
 	switch subjectType {
 	case "database", "ledgerVerification":
@@ -45,7 +52,7 @@ func AdoptDatabaseOf(kind, subjectType, subjectID string) string {
 func (m *MemStore) adoptExcludedLocked(t Task) error {
 	if t.Kind == KindDatabaseAdopt {
 		for _, o := range m.tasks {
-			if o.State.Active() && AdoptDatabaseOf(o.Kind, o.SubjectType, o.SubjectID) == t.SubjectID {
+			if o.State.Active() && AdoptDatabaseOf(o.Kind, o.SubjectType, o.SubjectID, o.Input) == t.SubjectID {
 				return &ExcludedError{Kind: t.Kind, Other: o.Kind}
 			}
 		}
@@ -59,7 +66,7 @@ func (m *MemStore) adoptExcludedLocked(t Task) error {
 		}
 		return nil
 	}
-	if db := AdoptDatabaseOf(t.Kind, t.SubjectType, t.SubjectID); db != "" {
+	if db := AdoptDatabaseOf(t.Kind, t.SubjectType, t.SubjectID, t.Input); db != "" {
 		for _, o := range m.tasks {
 			if o.Kind == KindDatabaseAdopt && o.SubjectID == db && o.State.Active() {
 				return &ExcludedError{Kind: t.Kind, Other: o.Kind}
