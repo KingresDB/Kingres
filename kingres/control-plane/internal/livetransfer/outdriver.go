@@ -144,7 +144,7 @@ func (d *RunDriver) onRun(ctx context.Context, step StepID, in TaskInput) error 
 	case StepFinishTeardown:
 		return cleanupResult(run.Teardown(ctx, TeardownOptions{Finished: true}))
 	case StepAbandonTeardown:
-		return cleanupResult(run.Teardown(ctx, TeardownOptions{RemoveTargetTables: in.RemoveTargetTables}))
+		return cleanupResult(run.Teardown(ctx, TeardownOptions{RemoveTargetTables: in.RemoveTargetTables, DropUntracked: in.DropUntrackedSlots}))
 	}
 	return fmt.Errorf("livetransfer: no work for the step %s", step)
 }

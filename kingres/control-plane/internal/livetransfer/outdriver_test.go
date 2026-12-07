@@ -240,3 +240,22 @@ func TestTheJanitorSweepsWithoutChangingTheState(t *testing.T) {
 		t.Error("a slot that is left must be counted")
 	}
 }
+
+func TestTheAbandonStepPassesTheUntrackedSlotsThatWereNamed(t *testing.T) {
+	r, _, _, _, log := preparedRun(t)
+	d, _, _ := driverFor(r)
+	if err := d.Do(context.Background(), StepAbandonTeardown, TaskInput{TransferID: 7, DropUntrackedSlots: []string{"pg_99999_sync_1_2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(*log, "\n"), "[pg_99999_sync_1_2]") {
+		t.Error("the named slot was not dropped by the step")
+	}
+	r2, _, _, _, log2 := preparedRun(t)
+	d2, _, _ := driverFor(r2)
+	if err := d2.Do(context.Background(), StepAbandonTeardown, TaskInput{TransferID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(*log2, "\n"), "[pg_99999_sync_1_2]") {
+		t.Error("an untracked slot was dropped without being named")
+	}
+}

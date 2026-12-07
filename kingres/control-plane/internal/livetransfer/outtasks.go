@@ -38,6 +38,8 @@ type TaskInput struct {
 	TransferID int64 `json:"transferId"`
 	// RemoveTargetTables belongs to the abandon: drop the tables of the target that carry the marker of this transfer.
 	RemoveTargetTables bool `json:"removeTargetTables,omitempty"`
+	// DropUntrackedSlots names the slots of the form of a tablesync slot that no record claims and that the abandon was asked to drop (never guessed at).
+	DropUntrackedSlots []string `json:"dropUntrackedSlots,omitempty"`
 }
 
 // StepID names one step of a task for the driver.
