@@ -136,3 +136,48 @@ func TestAFailedPrepareReportsWhatItMadeOnTheTarget(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// F7: an abandon that is told the target is gone never touches it, ends abandoned, and says what stays there.
+func TestAbandonWithTheTargetGoneEndsAbandonedAndListsWhatStays(t *testing.T) {
+	r, j, _, tg, log := preparedRun(t)
+	tg.down = true
+	// without the flag a target that is down keeps the transfer abandoning
+	rem, err := r.Teardown(context.Background(), TeardownOptions{})
+	if err != nil || rem.Empty() {
+		t.Fatalf("a target that is down was ignored without the flag: %v %+v", err, rem)
+	}
+	*log = (*log)[:0]
+	j.states, j.details = nil, nil
+	rem, err = r.Teardown(context.Background(), TeardownOptions{TargetGone: true})
+	if err != nil || !rem.Empty() {
+		t.Fatalf("%v %+v", err, rem)
+	}
+	if index(*log, "tgt:") >= 0 {
+		t.Errorf("the target was touched:\n%s", strings.Join(*log, "\n"))
+	}
+	if len(j.states) != 2 || j.states[1] != StateAbandoned || !strings.HasPrefix(j.details[1], "target_gone: left on the target: table public.orders") {
+		t.Errorf("%v %v", j.states, j.details)
+	}
+	for _, o := range j.objs {
+		switch {
+		case o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjDropped:
+			t.Errorf("%s is %s", o.key(), o.State)
+		case o.Side == SideTarget && o.Kind == KindTable && o.State != ObjLeft:
+			t.Errorf("%s is %s, it must be recorded as left", o.key(), o.State)
+		case o.Side == SideSource && o.State != ObjDropped:
+			t.Errorf("%s is %s: the source is cleaned as always", o.key(), o.State)
+		}
+	}
+}
+
+func TestTheAbandonTaskCarriesTargetGone(t *testing.T) {
+	r, j, _, tg, _ := preparedRun(t)
+	tg.down = true
+	d, _, _ := driverFor(r)
+	if err := d.Do(context.Background(), StepAbandonTeardown, TaskInput{TransferID: 7, TargetGone: true}); err != nil {
+		t.Fatal(err)
+	}
+	if j.states[len(j.states)-1] != StateAbandoned {
+		t.Errorf("%v", j.states)
+	}
+}

@@ -40,6 +40,8 @@ type TaskInput struct {
 	RemoveTargetTables bool `json:"removeTargetTables,omitempty"`
 	// DropUntrackedSlots names the slots of the form of a tablesync slot that no record claims and that the abandon was asked to drop (never guessed at).
 	DropUntrackedSlots []string `json:"dropUntrackedSlots,omitempty"`
+	// TargetGone is the abandon's acknowledgement that the target will never answer again (review F7).
+	TargetGone bool `json:"targetGone,omitempty"`
 }
 
 // StepID names one step of a task for the driver.

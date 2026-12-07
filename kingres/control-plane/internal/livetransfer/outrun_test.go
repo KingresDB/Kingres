@@ -16,9 +16,10 @@ import (
 // The fakes record what was asked, in order, and fail where a test says so.
 
 type fakeJournal struct {
-	objs   []Object
-	states []string
-	log    *[]string
+	objs    []Object
+	states  []string
+	details []string
+	log     *[]string
 }
 
 func (j *fakeJournal) find(o Object) int {
@@ -52,7 +53,8 @@ func (j *fakeJournal) SetOID(_ context.Context, o Object, oid uint32) error {
 	}
 	return nil
 }
-func (j *fakeJournal) Transition(_ context.Context, state, _ string) error {
+func (j *fakeJournal) Transition(_ context.Context, state, detail string) error {
+	j.details = append(j.details, detail)
 	j.states = append(j.states, state)
 	return nil
 }

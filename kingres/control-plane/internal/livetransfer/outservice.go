@@ -47,6 +47,8 @@ type StartRequest struct {
 type AbandonRequest struct {
 	RemoveTargetTables bool
 	DropUntrackedSlots []string
+	// TargetGone: the administrator says the target will never answer again; the abandon does not touch it and ends with the objects left on it listed (review F7).
+	TargetGone bool
 }
 
 // The errors that the handlers map to answers. Anything else is an internal error.

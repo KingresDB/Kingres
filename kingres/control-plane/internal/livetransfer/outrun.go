@@ -461,6 +461,9 @@ type TeardownOptions struct {
 	RemoveTargetTables bool
 	DropUntracked      []string
 	Finished           bool
+	// TargetGone is the acknowledgement of an administrator that the target will never answer again (review F7): the target is not touched, its subscriptions are
+	// recorded as dropped (they are inert once the slots are gone), its tables and support objects as left, and the transfer ends abandoned with the names.
+	TargetGone bool
 	// Sweep is the janitor's pass over an ended transfer: the same removals, and no change of the state (an ended transfer stays finished, failed or
 	// abandoned, whatever it still had to remove).
 	Sweep bool
@@ -512,7 +515,7 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 			}
 		}
 	}
-	targetUp := true
+	targetUp := !opt.TargetGone
 	// 1. stop the target and the role
 	for _, s := range subs {
 		stop, err := StopSubscription(r.Identity, s.Group)
@@ -584,6 +587,10 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 	}
 	// 3. the target
 	for _, s := range subs {
+		if opt.TargetGone {
+			_ = r.Journal.Mark(ctx, s, ObjDropped)
+			continue
+		}
 		drop, err := DropSubscription(r.Identity, s.Group)
 		if err != nil || !targetUp {
 			rem.Target = append(rem.Target, s.Name)
@@ -692,7 +699,11 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 		}
 	}
 	if rem.Empty() && !opt.Sweep {
-		return rem, r.Journal.Transition(ctx, end, "")
+		detail := ""
+		if opt.TargetGone {
+			detail = r.targetGoneDetail(ctx)
+		}
+		return rem, r.Journal.Transition(ctx, end, detail)
 	}
 	return rem, nil
 }
@@ -907,4 +918,26 @@ func (r *OutRun) support() (Support, error) {
 		return Support{}, nil
 	}
 	return r.Support()
+}
+
+// targetGoneDetail is the state detail of a transfer that was abandoned with the target gone: what stays on the target, by name (at most ten).
+func (r *OutRun) targetGoneDetail(ctx context.Context) string {
+	objs, err := r.Journal.Objects(ctx)
+	if err != nil {
+		return "target_gone"
+	}
+	var names []string
+	for _, o := range objs {
+		if o.Side == SideTarget && isTargetObject(o.Kind) && o.State == ObjLeft {
+			names = append(names, o.Kind+" "+o.Name)
+		}
+	}
+	if len(names) == 0 {
+		return "target_gone: nothing was left on the target"
+	}
+	more := ""
+	if len(names) > 10 {
+		names, more = names[:10], fmt.Sprintf(" and %d more", len(names)-10)
+	}
+	return "target_gone: left on the target: " + strings.Join(names, ", ") + more
 }
