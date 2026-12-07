@@ -126,3 +126,29 @@ func readRunScript() ([]byte, error) {
 	}
 	return nil, err
 }
+
+// TestAStoppedInstanceGivesItsPortBack: one test binary has one slice of ports, so an instance that is stopped (by Stop or by the
+// cleanup of Start) must free its port, or a package that starts many instances runs out ("no free port").
+func TestAStoppedInstanceGivesItsPortBack(t *testing.T) {
+	if !Available() {
+		t.Skip("KINGRES_PG_BIN is not set")
+	}
+	held := func(p int) bool {
+		portMu.Lock()
+		defer portMu.Unlock()
+		return usedPorts[p]
+	}
+	in := StartNoCleanup(t, nil)
+	if !held(in.Port) {
+		t.Fatalf("port %d of a running instance is not reserved", in.Port)
+	}
+	in.Stop()
+	if held(in.Port) {
+		t.Fatalf("Stop kept port %d reserved", in.Port)
+	}
+	var cleaned int
+	t.Run("start", func(t *testing.T) { cleaned = Start(t, nil).Port })
+	if held(cleaned) {
+		t.Fatalf("the cleanup of Start kept port %d reserved", cleaned)
+	}
+}
