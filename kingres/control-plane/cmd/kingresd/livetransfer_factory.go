@@ -30,8 +30,10 @@ type liveRecord struct {
 	NameHex      string
 	ClusterID    string
 	ExpiresAt    time.Time
-	RootCert     string // options.sslRootCert: the path of the cluster root certificate on the target; empty means system
-	Adopt        map[string]bool
+	// Pin is the groups and tables that the start fixed (nil for a record that has none).
+	Pin      *livePin
+	RootCert string // options.sslRootCert: the path of the cluster root certificate on the target; empty means system
+	Adopt    map[string]bool
 }
 
 // readLiveRecord reads the record of an outgoing push from the system database.
@@ -42,9 +44,9 @@ func readLiveRecord(records livetransfer.Records) func(ctx context.Context, id i
 			var conn *int64
 			var exp *time.Time
 			var mode *string
-			var opts []byte
-			if err := tx.QueryRow(ctx, `SELECT direction, mode, database_name, connection_id, name_hex, cluster_id, expires_at, options FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).
-				Scan(&r.Direction, &mode, &r.Database, &conn, &r.NameHex, &r.ClusterID, &exp, &opts); err != nil {
+			var opts, plan []byte
+			if err := tx.QueryRow(ctx, `SELECT direction, mode, database_name, connection_id, name_hex, cluster_id, expires_at, options, progress -> 'plan' FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).
+				Scan(&r.Direction, &mode, &r.Database, &conn, &r.NameHex, &r.ClusterID, &exp, &opts, &plan); err != nil {
 				return err
 			}
 			if conn != nil {
@@ -62,6 +64,13 @@ func readLiveRecord(records livetransfer.Records) func(ctx context.Context, id i
 			}
 			_ = json.Unmarshal(opts, &o)
 			r.RootCert = o.SSLRootCert
+			if len(plan) > 0 && string(plan) != "null" {
+				var p livePin
+				if err := json.Unmarshal(plan, &p); err != nil {
+					return fmt.Errorf("the pinned plan of the transfer cannot be read")
+				}
+				r.Pin = &p
+			}
 			r.Adopt = map[string]bool{}
 			for _, t := range o.AdoptTables {
 				r.Adopt[t] = true

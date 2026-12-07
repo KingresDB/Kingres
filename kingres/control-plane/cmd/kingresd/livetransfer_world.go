@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
@@ -53,15 +54,32 @@ var _ liveWorld = clusterWorld{}
 
 func unsupported(msg string) error { return problem.New(problem.UnsupportedOp, msg) }
 
-// Cluster reads the tables and the groups of a database.
-func (w clusterWorld) Cluster(ctx context.Context, db string) (liveCluster, error) {
+// livePin is what a transfer fixes when it starts (review H2): the groups it spans, the group of the map and the tables with their placement. Every later step opens
+// from it, so a table made after the start, or a group added after it, is never taken into a run, and an abandon never depends on what the cluster looks like now.
+type livePin struct {
+	Groups   []int                `json:"groups"`
+	MapGroup int                  `json:"mapGroup"`
+	Tables   []livetransfer.Table `json:"tables"`
+}
+
+// groupsOf reads the groups of the cluster with the addresses of their instances. only, when not nil, keeps the groups of a pin (a group added later is not the
+// transfer's). The hosts of the binding of the role's secret are the labels of the groups ("g<id>"), which hold for as long as the transfer does: the instances of a
+// group come and go (a standby restarts, a server is added) and must not break the secret (review M5).
+func (w clusterWorld) groupsOf(ctx context.Context, db string, only []int) (liveCluster, error) {
 	var c liveCluster
 	topo, err := w.topology(ctx)
 	if err != nil {
 		return c, err
 	}
-	hosts := map[string]bool{}
+	keep := map[int]bool{}
+	for _, g := range only {
+		keep[g] = true
+	}
+	sawMap := false
 	for _, g := range topo.Groups {
+		if only != nil && !keep[int(g.ID)] {
+			continue
+		}
 		if g.Primary == nil {
 			return c, unsupported(fmt.Sprintf("Group %d has no primary now; a transfer is not started on a cluster that is missing one.", g.ID))
 		}
@@ -78,27 +96,80 @@ func (w clusterWorld) Cluster(ctx context.Context, db string) (liveCluster, erro
 		}
 		for _, m := range members {
 			gp.Endpoints = append(gp.Endpoints, livetransfer.Endpoint{Host: m.ServerID, Port: m.Port})
-			hosts[m.ServerID] = true
 		}
 		c.Groups = append(c.Groups, gp)
+		c.Hosts = append(c.Hosts, "g"+strconv.Itoa(int(g.ID)))
 		if g.IsMapGroup {
-			c.MapGroup = int(g.ID)
+			c.MapGroup, sawMap = int(g.ID), true
 		}
 	}
 	sort.Slice(c.Groups, func(i, j int) bool { return c.Groups[i].Group < c.Groups[j].Group })
+	sort.Strings(c.Hosts)
 	if len(c.Groups) == 0 {
 		return c, unsupported("The cluster reports no group.")
 	}
-	for h := range hosts {
-		c.Hosts = append(c.Hosts, h)
+	if len(only) > 0 && len(c.Groups) != len(only) {
+		return c, unsupported("A group of the transfer is not reported by the cluster any more.")
 	}
-	sort.Strings(c.Hosts)
+	if !sawMap {
+		return c, unsupported("The cluster reports no map group, so the group of the reference tables cannot be told.")
+	}
+	return c, nil
+}
+
+// publishing says which groups publish something.
+func (c *liveCluster) place() error {
+	gids := make([]int, len(c.Groups))
+	for i, g := range c.Groups {
+		gids[i] = g.Group
+	}
+	placed, err := livetransfer.PlacePublications(c.Tables, gids, c.MapGroup)
+	if err != nil {
+		return unsupported("The tables cannot be placed on the groups.")
+	}
+	c.Publishing = nil
+	for _, g := range gids {
+		if len(placed[g]) > 0 {
+			c.Publishing = append(c.Publishing, g)
+		}
+	}
+	return nil
+}
+
+// Pin is what the start of a transfer records of a cluster read.
+func (c liveCluster) Pin() livePin {
+	p := livePin{MapGroup: c.MapGroup, Tables: c.Tables}
+	for _, g := range c.Groups {
+		p.Groups = append(p.Groups, g.Group)
+	}
+	return p
+}
+
+// Pinned reads the groups of a pin and takes its tables as they were fixed: nothing of the tables is read from the catalog.
+func (w clusterWorld) Pinned(ctx context.Context, db string, p livePin) (liveCluster, error) {
+	c, err := w.groupsOf(ctx, db, p.Groups)
+	if err != nil {
+		return c, err
+	}
+	c.Tables = p.Tables
+	return c, c.place()
+}
+
+// Cluster reads the tables and the groups of a database as they are now.
+func (w clusterWorld) Cluster(ctx context.Context, db string) (liveCluster, error) {
+	c, err := w.groupsOf(ctx, db, nil)
+	if err != nil {
+		return c, err
+	}
 	all, err := w.tables(ctx, db)
 	if err != nil {
 		return c, err
 	}
 	for _, t := range all {
 		name := t.Schema + "." + t.Name
+		if strings.Contains(t.Schema, ".") || strings.Contains(t.Name, ".") {
+			return c, unsupported("The table " + name + " has a dot in its name or its schema; a push does not carry it (the structure is matched by the dotted name).")
+		}
 		lt := livetransfer.Table{Schema: t.Schema, Name: t.Name}
 		switch {
 		case t.Distribution != nil && t.Distribution.Method == "hash":
@@ -122,38 +193,24 @@ func (w clusterWorld) Cluster(ctx context.Context, db string) (liveCluster, erro
 			c.Columnar = append(c.Columnar, name)
 		}
 	}
-	gids := make([]int, len(c.Groups))
-	for i, g := range c.Groups {
-		gids[i] = g.Group
-	}
-	placed, err := livetransfer.PlacePublications(c.Tables, gids, c.MapGroup)
-	if err != nil {
-		return c, unsupported("The tables cannot be placed on the groups.")
-	}
-	for _, g := range gids {
-		if len(placed[g]) > 0 {
-			c.Publishing = append(c.Publishing, g)
-		}
-	}
-	return c, nil
+	return c, c.place()
 }
 
-// Plan implements liveWorld.
+// Plan implements liveWorld. A record that carries a pin is opened from it; the structure is read only when a step asks for it (only the making of the tables on
+// the target does), so a teardown or a rotation never runs the dump (review H2).
 func (w clusterWorld) Plan(ctx context.Context, r liveRecord) (livePlan, error) {
-	c, err := w.Cluster(ctx, r.Database)
+	var c liveCluster
+	var err error
+	if r.Pin != nil {
+		c, err = w.Pinned(ctx, r.Database, *r.Pin)
+	} else {
+		c, err = w.Cluster(ctx, r.Database)
+	}
 	if err != nil {
 		return livePlan{}, err
 	}
 	if len(c.Tables) == 0 {
 		return livePlan{}, unsupported("The database has no table to carry.")
-	}
-	pre, post, err := w.structure(ctx, r.Database)
-	if err != nil {
-		return livePlan{}, err
-	}
-	structure, err := livetransfer.StructureOf(pre, post, c.Tables)
-	if err != nil {
-		return livePlan{}, err
 	}
 	pemBytes, err := w.rootPEM()
 	if err != nil {
@@ -169,6 +226,24 @@ func (w clusterWorld) Plan(ctx context.Context, r liveRecord) (livePlan, error) 
 	}
 	src := &clusterSource{id: r.ID, database: r.Database, publishing: c.Publishing, mapGroup: c.MapGroup, dial: w.dial,
 		oids: func(ctx context.Context) ([]uint32, error) { return w.oids(ctx, r.ID) }}
+	tables := c.Tables
+	var once sync.Once
+	var stmts func(livetransfer.Table) ([]livetransfer.Stmt, error)
+	var serr error
+	structure := func(t livetransfer.Table) ([]livetransfer.Stmt, error) {
+		once.Do(func() {
+			pre, post, err := w.structure(context.WithoutCancel(ctx), r.Database)
+			if err != nil {
+				serr = err
+				return
+			}
+			stmts, serr = livetransfer.StructureOf(pre, post, tables)
+		})
+		if serr != nil {
+			return nil, serr
+		}
+		return stmts(t)
+	}
 	return livePlan{Tables: c.Tables, Groups: c.Groups, MapGroup: c.MapGroup, RoleHosts: c.Hosts, ClusterRoot: digest, RootCert: root, Structure: structure, Source: src}, nil
 }
 

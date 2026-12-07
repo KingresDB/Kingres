@@ -77,7 +77,7 @@ func TestWorldPlanPlacesTablesAndAddressesEveryRunningInstance(t *testing.T) {
 	if strings.Join(eps, ",") != "s1:5432,s2:6432" {
 		t.Fatalf("a stopped standby must not be addressed: %v", eps)
 	}
-	if strings.Join(plan.RoleHosts, ",") != "s1,s2" {
+	if strings.Join(plan.RoleHosts, ",") != "g0,g1" {
 		t.Fatalf("hosts %v", plan.RoleHosts)
 	}
 	if plan.RootCert != "system" || len(plan.ClusterRoot) != 64 || plan.Structure == nil || plan.Source == nil {
@@ -161,5 +161,75 @@ func TestAllTablesFollowsEveryPage(t *testing.T) {
 	got, err := allTables(func(_ context.Context, _, cursor string) (api.TablePage, error) { return pages[cursor], nil })(context.Background(), "d")
 	if err != nil || len(got) != 2 {
 		t.Fatalf("%v %v", err, got)
+	}
+}
+
+// The set of instances of a group changes (a standby restarts, a server is added); the hosts of the binding of the role's secret must not (review M5).
+func TestWorldRoleHostsDoNotFollowTheStandbys(t *testing.T) {
+	a := newTestWorld([]api.Table{tbl("public", "orders", "hash")}, twoGroups()...)
+	gs := twoGroups()
+	gs[0].Standbys = append(gs[0].Standbys, member("s9", 6440, "running"))
+	gs[1].Standbys = nil
+	b := newTestWorld([]api.Table{tbl("public", "orders", "hash")}, gs...)
+	pa, err := a.Plan(context.Background(), liveRecord{ID: 5, Database: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, err := b.Plan(context.Background(), liveRecord{ID: 5, Database: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(pa.RoleHosts, ",") != strings.Join(pb.RoleHosts, ",") {
+		t.Fatalf("the binding changed with the standbys: %v %v", pa.RoleHosts, pb.RoleHosts)
+	}
+	if len(pb.Groups[0].Endpoints) != 3 {
+		t.Fatalf("the subscription must still list every running instance: %+v", pb.Groups[0].Endpoints)
+	}
+}
+
+// A transfer opens from what it fixed at the start: a table that is made later, one that cannot be placed, and a group that is added are not part of it, and the
+// dump is not read until a step asks for the structure (review H2).
+func TestWorldOpensFromThePinAndReadsNoStructureUntilAsked(t *testing.T) {
+	w := newTestWorld([]api.Table{tbl("public", "orders", "hash")}, twoGroups()...)
+	c, err := w.Cluster(context.Background(), "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := c.Pin()
+	// later: a table that a push cannot place, and a third group
+	later := []api.Table{tbl("public", "orders", "hash"), tbl("public", "newer", "range")}
+	reads := 0
+	w2 := newTestWorld(later, append(twoGroups(), api.ShardGroup{ID: 2, Primary: func() *api.ReplicationMember { m := member("s4", 5432, "running"); return &m }()})...)
+	inner := w2.structure
+	w2.structure = func(ctx context.Context, db string) (string, string, error) { reads++; return inner(ctx, db) }
+	if _, err := w2.Plan(context.Background(), liveRecord{ID: 5, Database: "app"}); err == nil {
+		t.Fatal("without a pin the later table must be refused")
+	}
+	plan, err := w2.Plan(context.Background(), liveRecord{ID: 5, Database: "app", Pin: &pin})
+	if err != nil {
+		t.Fatalf("an abandon or a rotation was blocked by a table made later: %v", err)
+	}
+	if len(plan.Tables) != 1 || len(plan.Groups) != 2 {
+		t.Fatalf("the pin was not kept: %+v", plan)
+	}
+	if reads != 0 {
+		t.Fatalf("the dump was read %d times by a plan that no step asked the structure of", reads)
+	}
+	if _, err := plan.Structure(plan.Tables[0]); err != nil || reads != 1 {
+		t.Fatalf("%v reads %d", err, reads)
+	}
+	if _, err := plan.Structure(plan.Tables[0]); err != nil || reads != 1 {
+		t.Fatalf("the dump is read once per plan: %v reads %d", err, reads)
+	}
+}
+
+func TestWorldRefusesNoMapGroupAndDottedNames(t *testing.T) {
+	gs := twoGroups()
+	gs[0].IsMapGroup = false
+	if _, err := newTestWorld([]api.Table{tbl("public", "orders", "hash")}, gs...).Cluster(context.Background(), "app"); err == nil {
+		t.Error("a cluster with no map group was accepted (review L4)")
+	}
+	if _, err := newTestWorld([]api.Table{tbl("a.b", "c", "hash")}, twoGroups()...).Cluster(context.Background(), "app"); err == nil {
+		t.Error("a table whose schema has a dot was accepted (review L7)")
 	}
 }
