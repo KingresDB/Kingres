@@ -17,7 +17,7 @@ import (
 // transfer, or that would change who owns what, never reaches the target.
 
 // structureVerbs are the verbs that are kept, as dumpnorm.Statements words them. "alter table owner to" and every other action are dropped.
-var structureVerbs = []string{"create table", "create index", "create unique index", "alter table add", "alter table alter", "alter table replica"}
+var structureVerbs = []string{"create table", "create index", "create unique index", "alter table add", "alter table alter", "alter table replica", "alter sequence owned by"}
 
 func keptVerb(v string) bool {
 	for _, k := range structureVerbs {
@@ -35,29 +35,7 @@ func StructureOf(pre, post string, tables []Table) (func(Table) ([]Stmt, error),
 	if err != nil {
 		return nil, fmt.Errorf("%w: the structure cannot be read", ErrPlan)
 	}
-	roots := map[string]bool{}
-	for _, t := range tables {
-		roots[t.Schema+"."+t.Name] = true
-	}
-	parent := map[string]string{}
-	for _, s := range sts {
-		if s.Verb == "create table" && s.Parent != "" {
-			parent[s.Table] = s.Parent
-		}
-	}
-	rootOf := func(name string) (string, bool) {
-		for i := 0; i < 64; i++ {
-			if roots[name] {
-				return name, true
-			}
-			p, ok := parent[name]
-			if !ok {
-				return "", false
-			}
-			name = p
-		}
-		return "", false
-	}
+	rootOf := rootFinder(sts, tables)
 	by := map[string][]Stmt{}
 	made := map[string]bool{}
 	for _, s := range sts {
@@ -88,6 +66,33 @@ func StructureOf(pre, post string, tables []Table) (func(Table) ([]Stmt, error),
 		}
 		return append(out, by[key]...), nil
 	}, nil
+}
+
+// rootFinder returns the function that says which table of the transfer a table of the dump belongs to: itself, or the table that it is a partition of.
+func rootFinder(sts []dumpnorm.Statement, tables []Table) func(string) (string, bool) {
+	roots := map[string]bool{}
+	for _, t := range tables {
+		roots[t.Schema+"."+t.Name] = true
+	}
+	parent := map[string]string{}
+	for _, s := range sts {
+		if s.Verb == "create table" && s.Parent != "" {
+			parent[s.Table] = s.Parent
+		}
+	}
+	return func(name string) (string, bool) {
+		for i := 0; i < 64; i++ {
+			if roots[name] {
+				return name, true
+			}
+			p, ok := parent[name]
+			if !ok {
+				return "", false
+			}
+			name = p
+		}
+		return "", false
+	}
 }
 
 // carriedConstraint matches the only constraints that a push carries: a primary key and a unique constraint. They are what the apply worker of the target finds the row of

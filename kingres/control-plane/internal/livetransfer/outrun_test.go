@@ -66,6 +66,8 @@ type fakeSource struct {
 	cuts     map[int]LSN
 	counts   map[string]int64
 	gone     map[string]bool
+	seqs     map[int]map[string]SequenceState // the sequences of each group
+	seqErr   map[int]error                    // a group that does not answer
 }
 
 func (s *fakeSource) Exec(_ context.Context, g int, st Stmt) error {
@@ -75,6 +77,19 @@ func (s *fakeSource) Exec(_ context.Context, g int, st Stmt) error {
 		return errors.New("failed")
 	}
 	return nil
+}
+func (s *fakeSource) Sequences(_ context.Context, g int, names []string) ([]SequenceState, error) {
+	if err := s.seqErr[g]; err != nil {
+		return nil, err
+	}
+	var out []SequenceState
+	for _, n := range names {
+		st, ok := s.seqs[g][n]
+		st.Name = n
+		st.Found = ok
+		out = append(out, st)
+	}
+	return out, nil
 }
 func (s *fakeSource) ListSlots(_ context.Context, g int) ([]string, error) { return s.slots[g], nil }
 func (s *fakeSource) SlotStates(context.Context) ([]SlotState, map[int]int64, error) {
@@ -89,11 +104,13 @@ type fakeTarget struct {
 	states        []TableState
 	counts        map[string]int64
 	marker        string
-	secret        int     // the statements that carried the password, each on a session of its own
-	failOn        string  // a substring of the statement that fails
-	qerr          error   // the error of QueryText
-	existsComment *string // the comment that Exists reports for a table that was made (nil: the marker)
-	queryText     *string // the answer of QueryText (nil: the marker)
+	secret        int                      // the statements that carried the password, each on a session of its own
+	failOn        string                   // a substring of the statement that fails
+	qerr          error                    // the error of QueryText
+	existsComment *string                  // the comment that Exists reports for a table that was made (nil: the marker)
+	queryText     *string                  // the answer of QueryText (nil: the marker)
+	have          map[string]string        // objects that are on the target already, kind/name to comment
+	seqs          map[string]SequenceState // the sequences of the target
 }
 
 func (t *fakeTarget) Exec(_ context.Context, st Stmt) error {
@@ -124,6 +141,16 @@ func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error) {
 }
 func (t *fakeTarget) TableStates(context.Context, Identity) ([]TableState, error) {
 	return t.states, nil
+}
+func (t *fakeTarget) Sequences(_ context.Context, names []string) ([]SequenceState, error) {
+	var out []SequenceState
+	for _, n := range names {
+		st, ok := t.seqs[n]
+		st.Name = n
+		st.Found = ok
+		out = append(out, st)
+	}
+	return out, nil
 }
 func (t *fakeTarget) Count(_ context.Context, tb Table) (int64, error) { return t.counts[tb.Name], nil }
 
@@ -490,6 +517,9 @@ func (s *fakeSource) Exists(_ context.Context, g int, kind, name string) (bool, 
 }
 
 func (t *fakeTarget) Exists(_ context.Context, kind, name string) (bool, string, error) {
+	if c, ok := t.have[kind+"/"+name]; ok {
+		return true, c, nil
+	}
 	for _, l := range *t.log {
 		switch kind {
 		case KindSubscription:

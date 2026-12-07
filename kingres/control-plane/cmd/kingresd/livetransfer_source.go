@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -237,6 +238,27 @@ func (s *clusterSource) Count(ctx context.Context, t livetransfer.Table) (int64,
 		return err
 	})
 	return n, err
+}
+
+// Sequences implements livetransfer.Source: the named sequences on the primary of one group.
+func (s *clusterSource) Sequences(ctx context.Context, group int, names []string) ([]livetransfer.SequenceState, error) {
+	out := make([]livetransfer.SequenceState, 0, len(names))
+	err := s.with(ctx, group, func(q liveSQL) error {
+		for _, n := range names {
+			schema, name, _ := strings.Cut(n, ".")
+			rows, err := q.Rows(ctx, livetransfer.SequenceStateSQL, schema, name)
+			if err != nil {
+				return err
+			}
+			st, err := livetransfer.SequenceStateOf(n, rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, st)
+		}
+		return nil
+	})
+	return out, err
 }
 
 // Exists implements livetransfer.Source for a role, a publication or a slot.

@@ -95,7 +95,7 @@ func (d *RunDriver) Do(ctx context.Context, step StepID, in TaskInput) error {
 			return ErrNoHooks
 		}
 		return d.Hooks.Rules(ctx, in, step == StepPrepareRules)
-	case StepCutPoint, StepCutWaitSlots, StepCutVerify, StepFinishDigests, StepPrepareRoles, StepPrepareSource, StepPreparePush, StepFinishTeardown, StepAbandonTeardown:
+	case StepCutPoint, StepCutWaitSlots, StepCutVerify, StepCutSequences, StepFinishSequences, StepFinishDigests, StepPrepareRoles, StepPrepareSource, StepPreparePush, StepFinishTeardown, StepAbandonTeardown:
 		return d.onRun(ctx, step, in)
 	}
 	// preflight.*, prepare.recheck, cutover.confirm and failoverslots.apply
@@ -161,6 +161,9 @@ func (d *RunDriver) doStep(ctx context.Context, run *OutRun, step StepID, in Tas
 			return fmt.Errorf("%w: %s", ErrVerificationFailed, strings.Join(names, ", "))
 		}
 		return nil
+	case StepCutSequences, StepFinishSequences:
+		_, err := run.SyncSequences(ctx)
+		return err
 	case StepFinishTeardown:
 		return d.ended(ctx, in, cleanupResult(run.Teardown(ctx, TeardownOptions{Finished: true})))
 	case StepAbandonTeardown:
@@ -278,7 +281,7 @@ func (j RunJanitor) Pass(ctx context.Context, transferID int64) (int, error) {
 	}
 	left := len(rem.Slots) + len(rem.Target)
 	for _, o := range objs {
-		if o.State == ObjLeft && !(o.Side == SideTarget && o.Kind == KindTable) {
+		if o.State == ObjLeft && !(o.Side == SideTarget && isTargetObject(o.Kind)) {
 			left++
 		}
 	}

@@ -227,3 +227,70 @@ func AlterSubscriptionConnection(s SubscriptionSpec) (Stmt, error) {
 	}
 	return Stmt{SQL: fmt.Sprintf("ALTER SUBSCRIPTION %s CONNECTION %s", sqlx.MustIdent(name), strings.TrimSpace(lci))}, nil
 }
+
+// objectKeyword is the word of a statement for a kind of object that the transfer makes on the target, besides the tables (design section 27.16).
+func objectKeyword(kind string) (string, error) {
+	switch kind {
+	case KindTable:
+		return "TABLE", nil
+	case KindSequence:
+		return "SEQUENCE", nil
+	case KindType:
+		return "TYPE", nil
+	case KindDomain:
+		return "DOMAIN", nil
+	}
+	return "", fmt.Errorf("%w: %q is not an object that the transfer makes on the target", ErrPlan, kind)
+}
+
+// SetObjectMarker is SetMarker for a table, a sequence, an enum type or a domain.
+func SetObjectMarker(i Identity, kind, schema, name string) (Stmt, error) {
+	kw, err := objectKeyword(kind)
+	if err != nil {
+		return Stmt{}, err
+	}
+	m, err := Marker(i)
+	if err != nil {
+		return Stmt{}, err
+	}
+	q, err := sqlx.QualifiedIdent(schema, name)
+	if err != nil {
+		return Stmt{}, err
+	}
+	lm, err := sqlx.QuoteLiteral(m)
+	if err != nil {
+		return Stmt{}, err
+	}
+	return Stmt{SQL: "COMMENT ON " + kw + " " + q.String() + " IS " + lm}, nil
+}
+
+// ReadObjectMarker is ReadMarker for a table, a sequence, an enum type or a domain.
+func ReadObjectMarker(kind, schema, name string) (Stmt, error) {
+	if _, err := objectKeyword(kind); err != nil {
+		return Stmt{}, err
+	}
+	q, err := sqlx.QualifiedIdent(schema, name)
+	if err != nil {
+		return Stmt{}, err
+	}
+	if kind == KindType || kind == KindDomain {
+		return Stmt{SQL: "SELECT coalesce(obj_description(to_regtype($1), 'pg_type'), CASE WHEN to_regtype($1) IS NULL THEN '" + AbsentMarker + "' ELSE '' END)", Args: []any{q.String()}}, nil
+	}
+	return Stmt{SQL: "SELECT coalesce(obj_description(to_regclass($1), 'pg_class'), CASE WHEN to_regclass($1) IS NULL THEN '" + AbsentMarker + "' ELSE '' END)", Args: []any{q.String()}}, nil
+}
+
+// DropObject is DropTable for a table, a sequence, an enum type or a domain. Without CASCADE.
+func DropObject(kind, schema, name string) (Stmt, error) {
+	kw, err := objectKeyword(kind)
+	if err != nil {
+		return Stmt{}, err
+	}
+	q, err := sqlx.QualifiedIdent(schema, name)
+	if err != nil {
+		return Stmt{}, err
+	}
+	return Stmt{SQL: "DROP " + kw + " " + q.String()}, nil
+}
+
+// AbsentMarker is what ReadObjectMarker answers for an object that is not on the target (it is not a marker of any transfer).
+const AbsentMarker = "kingres-absent"

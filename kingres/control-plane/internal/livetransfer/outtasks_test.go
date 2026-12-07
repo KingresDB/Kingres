@@ -161,7 +161,7 @@ func TestCancelGuards(t *testing.T) {
 		t.Error("a prepare is cancellable until its last step starts")
 	}
 	f := byKind[livetransfer.KindOutFinish].Cancellable
-	if !f(at(0)) || !f(at(1)) || f(at(2)) {
+	if !f(at(0)) || !f(at(2)) || f(at(3)) {
 		t.Error("a finish is cancellable only before it has removed the access rules")
 	}
 	for _, k := range []string{livetransfer.KindAbandon, livetransfer.KindFailoverSlots} {
@@ -169,7 +169,7 @@ func TestCancelGuards(t *testing.T) {
 			t.Errorf("%s is never cancellable", k)
 		}
 	}
-	if !byKind[livetransfer.KindOutFinish].Steps[2].Irreversible || !byKind[livetransfer.KindAbandon].Steps[1].Irreversible {
+	if !byKind[livetransfer.KindOutFinish].Steps[3].Irreversible || !byKind[livetransfer.KindAbandon].Steps[1].Irreversible {
 		t.Error("the removal of the slots is irreversible")
 	}
 }

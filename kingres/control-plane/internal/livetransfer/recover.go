@@ -47,7 +47,7 @@ func (r *OutRun) Recover(ctx context.Context) (Recovery, error) {
 		case o.State == ObjCreated && !exists:
 			rec.Missing = append(rec.Missing, label)
 		case o.State == ObjPlanned && exists:
-			if o.Side == SideTarget && o.Kind == KindTable && !r.Identity.OwnsMarker(marker) {
+			if o.Side == SideTarget && isTargetObject(o.Kind) && !r.Identity.OwnsMarker(marker) {
 				rec.Foreign = append(rec.Foreign, label)
 				continue
 			}
@@ -85,4 +85,9 @@ func (r *OutRun) exists(ctx context.Context, o Object) (bool, string, error) {
 		return ok, "", err
 	}
 	return r.Target.Exists(ctx, o.Kind, o.Name)
+}
+
+// isTargetObject says whether a kind is something that the transfer makes on the target and that carries its marker: a table, or what a table needs.
+func isTargetObject(kind string) bool {
+	return kind == KindTable || kind == KindSequence || kind == KindType || kind == KindDomain
 }

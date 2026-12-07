@@ -32,4 +32,7 @@ func (goneTarget) TableStates(context.Context, livetransfer.Identity) ([]livetra
 func (goneTarget) Count(context.Context, livetransfer.Table) (int64, error) {
 	return 0, livetransfer.ErrTargetGone
 }
+func (goneTarget) Sequences(context.Context, []string) ([]livetransfer.SequenceState, error) {
+	return nil, livetransfer.ErrTargetGone
+}
 func (goneTarget) Close(context.Context) {}

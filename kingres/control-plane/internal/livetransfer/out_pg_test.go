@@ -526,3 +526,37 @@ func TestAbandonDuringTheCopyLeavesNoSlot(t *testing.T) {
 		t.Errorf("the table of the target: %d %v", n, err)
 	}
 }
+
+func pgSequences(ctx context.Context, c *pgx.Conn, names []string) ([]livetransfer.SequenceState, error) {
+	var out []livetransfer.SequenceState
+	for _, n := range names {
+		schema, name, _ := strings.Cut(n, ".")
+		rows, err := c.Query(ctx, livetransfer.SequenceStateSQL, schema, name)
+		if err != nil {
+			return nil, err
+		}
+		var all [][]string
+		for rows.Next() {
+			var a, b, cc, d string
+			if err := rows.Scan(&a, &b, &cc, &d); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			all = append(all, []string{a, b, cc, d})
+		}
+		rows.Close()
+		st, err := livetransfer.SequenceStateOf(n, all)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func (s pgSource) Sequences(ctx context.Context, _ int, names []string) ([]livetransfer.SequenceState, error) {
+	return pgSequences(ctx, s.c, names)
+}
+func (g pgTarget) Sequences(ctx context.Context, names []string) ([]livetransfer.SequenceState, error) {
+	return pgSequences(ctx, g.c, names)
+}

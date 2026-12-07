@@ -29,6 +29,9 @@ const (
 	KindSlot         = "slot"
 	KindSubscription = "subscription"
 	KindTable        = "table"
+	KindSequence     = "sequence"
+	KindType         = "type"   // an enum type
+	KindDomain       = "domain" // a domain
 
 	ObjPlanned = "planned"
 	ObjCreated = "created"
@@ -73,6 +76,8 @@ type Source interface {
 	Count(ctx context.Context, t Table) (int64, error)
 	// Exists says whether an object of the transfer is on the primary of the group (a role, a publication or a slot, by name).
 	Exists(ctx context.Context, group int, kind, name string) (bool, error)
+	// Sequences reads the named sequences (schema.name) on the primary of a group, in the order of the names; a sequence that is not there is reported with Found false.
+	Sequences(ctx context.Context, group int, names []string) ([]SequenceState, error)
 }
 
 // Target reaches the other server. Every method has a deadline of its own and returns codes, never the text of the server.
@@ -88,6 +93,8 @@ type Target interface {
 	// TableStates reads the state of the tables of the subscriptions of this transfer only (by the subscription names), each with the group of its subscription.
 	TableStates(ctx context.Context, id Identity) ([]TableState, error)
 	Count(ctx context.Context, t Table) (int64, error)
+	// Sequences reads the named sequences (schema.name) of the target, in the order of the names.
+	Sequences(ctx context.Context, names []string) ([]SequenceState, error)
 }
 
 // GroupPlan is what the prepare needs to know of one group.
@@ -118,6 +125,9 @@ type OutRun struct {
 	// Adopt names the tables, schema.name, that exist empty on the target and are filled as they are: nothing is made, marked or dropped.
 	Adopt       map[string]bool
 	MaxRetained int64
+	// Support are the types, domains and sequences that the tables need, made before the tables (design section 27.16); Sequences of it are the sequences whose values
+	// SyncSequences sets.
+	Support Support
 
 	// RoleGen is the generation of the replication password that the record holds now (0 or 1: the role of the first generation). Rotation makes the run rotate it.
 	RoleGen      int
@@ -268,6 +278,9 @@ func (r *OutRun) PreparePush(ctx context.Context) error {
 	}
 	placed, _, err := r.placedFor()
 	if err != nil {
+		return err
+	}
+	if err := r.makeTargetSupport(ctx, have); err != nil {
 		return err
 	}
 	if err := r.makeTargetTables(ctx, have); err != nil {
@@ -588,32 +601,39 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 			rem.Target = append(rem.Target, s.Name)
 		}
 	}
-	for _, o := range objs {
-		if o.Side != SideTarget || o.Kind != KindTable || o.State == ObjDropped {
-			continue
-		}
-		if !opt.RemoveTargetTables || opt.Finished || !targetUp {
-			if o.State != ObjLeft {
-				_ = r.Journal.Mark(ctx, o, ObjLeft)
+	// the tables first, then what they needed (the sequences, the domains, then the enum types), each only with this transfer's marker
+	for _, kind := range []string{KindTable, KindSequence, KindDomain, KindType} {
+		for _, o := range objs {
+			if o.Side != SideTarget || o.Kind != kind || o.State == ObjDropped {
+				continue
 			}
-			continue
+			if !opt.RemoveTargetTables || opt.Finished || !targetUp {
+				if o.State != ObjLeft {
+					_ = r.Journal.Mark(ctx, o, ObjLeft)
+				}
+				continue
+			}
+			schema, name := splitTable(o.Name)
+			rm, err := ReadObjectMarker(kind, schema, name)
+			if err != nil {
+				continue
+			}
+			c, err := r.Target.QueryText(ctx, rm)
+			if err == nil && c == AbsentMarker {
+				_ = r.Journal.Mark(ctx, o, ObjDropped) // gone already (a sequence goes with the table that owns it)
+				continue
+			}
+			if err != nil || !r.Identity.OwnsMarker(c) {
+				_ = r.Journal.Mark(ctx, o, ObjLeft) // an object without this transfer's marker is never dropped
+				continue
+			}
+			dt, _ := DropObject(kind, schema, name)
+			if err := r.Target.Exec(ctx, dt); err != nil {
+				_ = r.Journal.Mark(ctx, o, ObjLeft)
+				continue
+			}
+			_ = r.Journal.Mark(ctx, o, ObjDropped)
 		}
-		schema, name := splitTable(o.Name)
-		rm, err := ReadMarker(schema, name)
-		if err != nil {
-			continue
-		}
-		c, err := r.Target.QueryText(ctx, rm)
-		if err != nil || !r.Identity.OwnsMarker(c) {
-			_ = r.Journal.Mark(ctx, o, ObjLeft) // a table without this transfer's marker is never dropped
-			continue
-		}
-		dt, _ := DropTable(schema, name)
-		if err := r.Target.Exec(ctx, dt); err != nil {
-			_ = r.Journal.Mark(ctx, o, ObjLeft)
-			continue
-		}
-		_ = r.Journal.Mark(ctx, o, ObjDropped)
 	}
 	// 4. the publications and the role, only when the slots are gone
 	if len(rem.Slots) == 0 {
@@ -714,6 +734,10 @@ func (r *OutRun) makeTargetTables(ctx context.Context, have map[string]Object) e
 				if err := r.Target.Exec(ctx, dt); err != nil {
 					return err
 				}
+				// the sequences that the table owned went with it: they are made again before the table is
+				if err := r.remakeOwned(ctx, name); err != nil {
+					return err
+				}
 			}
 			stmts, err := r.Structure(t)
 			if err != nil {
@@ -799,4 +823,70 @@ func oneTransaction(sts []Stmt) []Stmt {
 		parts = append(parts, strings.TrimRight(strings.TrimSpace(s.SQL), "; \n\t"))
 	}
 	return []Stmt{{SQL: strings.Join(parts, ";\n")}}
+}
+
+// makeTargetSupport makes the types, the domains and the sequences that the tables need, each once, with the marker of the transfer, recorded before it is made (design
+// section 27.16). The statement and its marker are one command, so an object that carries this transfer's marker is complete. A retry that finds the name drops it only when
+// the marker is this transfer's (no table exists yet in this phase, so nothing depends on it); a name without the marker stops the step.
+func (r *OutRun) makeTargetSupport(ctx context.Context, have map[string]Object) error {
+	for _, so := range r.Support.Objects {
+		schema, name := splitTable(so.Name)
+		o := Object{Side: SideTarget, Kind: so.Kind, Name: so.Name, Group: -1}
+		so := so
+		if err := r.make(ctx, have, o, func() error {
+			if found, comment, err := r.Target.Exists(ctx, so.Kind, so.Name); err != nil {
+				return err
+			} else if found {
+				if !r.Identity.OwnsMarker(comment) {
+					return fmt.Errorf("%w: the %s %s exists on the target and is not this transfer's", ErrPlan, so.Kind, so.Name)
+				}
+				dr, err := DropObject(so.Kind, schema, name)
+				if err != nil {
+					return err
+				}
+				if err := r.Target.Exec(ctx, dr); err != nil {
+					return err
+				}
+			}
+			mk, err := SetObjectMarker(r.Identity, so.Kind, schema, name)
+			if err != nil {
+				return err
+			}
+			for _, st := range oneTransaction(append(append([]Stmt(nil), so.Stmts...), mk)) {
+				if err := r.Target.Exec(ctx, st); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// remakeOwned makes again the sequences that a table of the transfer owned and that were dropped with it (a sequence that is owned by a table is dropped with the table),
+// each with its marker, when they are gone.
+func (r *OutRun) remakeOwned(ctx context.Context, table string) error {
+	for _, so := range r.Support.Objects {
+		if so.Kind != KindSequence || so.Owner != table {
+			continue
+		}
+		if found, _, err := r.Target.Exists(ctx, KindSequence, so.Name); err != nil {
+			return err
+		} else if found {
+			continue
+		}
+		schema, name := splitTable(so.Name)
+		mk, err := SetObjectMarker(r.Identity, KindSequence, schema, name)
+		if err != nil {
+			return err
+		}
+		for _, st := range oneTransaction(append(append([]Stmt(nil), so.Stmts...), mk)) {
+			if err := r.Target.Exec(ctx, st); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

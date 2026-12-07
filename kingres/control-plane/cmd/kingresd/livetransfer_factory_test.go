@@ -92,6 +92,9 @@ func (t *fakeTarget) Exists(context.Context, string, string) (bool, string, erro
 func (t *fakeTarget) TableStates(context.Context, livetransfer.Identity) ([]livetransfer.TableState, error) {
 	return nil, nil
 }
+func (t *fakeTarget) Sequences(context.Context, []string) ([]livetransfer.SequenceState, error) {
+	return nil, nil
+}
 func (t *fakeTarget) Count(context.Context, livetransfer.Table) (int64, error) { return 0, nil }
 func (t *fakeTarget) Close(context.Context)                                    { t.closed++ }
 

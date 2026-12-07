@@ -61,10 +61,12 @@ const (
 	StepCutPoint     StepID = "cutover.point"
 	StepCutWaitSlots StepID = "cutover.waitslots"
 	StepCutVerify    StepID = "cutover.verify"
+	StepCutSequences StepID = "cutover.sequences"
 
-	StepFinishDigests  StepID = "finish.digests"
-	StepFinishRules    StepID = "finish.rules"
-	StepFinishTeardown StepID = "finish.teardown"
+	StepFinishSequences StepID = "finish.sequences"
+	StepFinishDigests   StepID = "finish.digests"
+	StepFinishRules     StepID = "finish.rules"
+	StepFinishTeardown  StepID = "finish.teardown"
 
 	StepAbandonAccess   StepID = "abandon.access"
 	StepAbandonTeardown StepID = "abandon.teardown"
@@ -115,8 +117,10 @@ var taskSteps = map[string][]stepSpec{
 		{id: StepCutPoint, name: "Take the cut point of every group"},
 		{id: StepCutWaitSlots, name: "Wait until every slot has confirmed its cut point", interruptible: true},
 		{id: StepCutVerify, name: "Verify the target"},
+		{id: StepCutSequences, name: "Set the sequences of the target ahead of the cluster's"},
 	},
 	KindOutFinish: {
+		{id: StepFinishSequences, name: "Set the sequences of the target ahead of the cluster's"},
 		{id: StepFinishDigests, name: "Check that the counts agree"},
 		{id: StepFinishRules, name: "Remove the access rules"},
 		{id: StepFinishTeardown, name: "Remove the subscriptions, the slots, the publications and the role", irreversible: true},
@@ -152,7 +156,7 @@ func cancellable(kind string) func(t task.Task) bool {
 	case KindOutPrepare:
 		return func(t task.Task) bool { return t.DoneSteps() < 4 }
 	case KindOutFinish:
-		return func(t task.Task) bool { return t.DoneSteps() < 2 }
+		return func(t task.Task) bool { return t.DoneSteps() < 3 } // before finish.rules is done (the sequences, the digests, the rules)
 	}
 	return func(task.Task) bool { return false }
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
 // Open makes one connection to the other server of a connection with its secrets: the address rule first, the TLS settings of the connection, the password only
@@ -233,6 +235,60 @@ func (t *Target) Exists(ctx context.Context, kind, name string) (bool, string, e
 			return found, "", nil
 		}
 		return found, *comment, nil
+	case livetransfer.KindSequence, livetransfer.KindType, livetransfer.KindDomain:
+		schema, n, _ := strings.Cut(name, ".")
+		q, err := sqlx.QualifiedIdent(schema, n)
+		if err != nil {
+			return false, "", err
+		}
+		sql := "SELECT to_regclass($1) IS NOT NULL, obj_description(to_regclass($1), 'pg_class')"
+		if kind != livetransfer.KindSequence {
+			sql = "SELECT to_regtype($1) IS NOT NULL, obj_description(to_regtype($1), 'pg_type')"
+		}
+		var found bool
+		var comment *string
+		if err := c.QueryRow(ctx, sql, q.String()).Scan(&found, &comment); err != nil {
+			return false, "", targetErr(err)
+		}
+		if comment == nil {
+			return found, "", nil
+		}
+		return found, *comment, nil
 	}
 	return false, "", nil
+}
+
+// Sequences implements livetransfer.Target.
+func (t *Target) Sequences(ctx context.Context, names []string) ([]livetransfer.SequenceState, error) {
+	c, err := t.session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]livetransfer.SequenceState, 0, len(names))
+	for _, n := range names {
+		schema, name, _ := strings.Cut(n, ".")
+		rows, err := c.Query(ctx, livetransfer.SequenceStateSQL, schema, name)
+		if err != nil {
+			return nil, targetErr(err)
+		}
+		var all [][]string
+		for rows.Next() {
+			var a, b, cc, d string
+			if err := rows.Scan(&a, &b, &cc, &d); err != nil {
+				rows.Close()
+				return nil, targetErr(err)
+			}
+			all = append(all, []string{a, b, cc, d})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, targetErr(err)
+		}
+		st, err := livetransfer.SequenceStateOf(n, all)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
 }
