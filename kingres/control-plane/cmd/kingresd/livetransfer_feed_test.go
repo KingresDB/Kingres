@@ -200,3 +200,29 @@ func TestFeedRefusesATableWhoseStructureHasNoIdentityOnTheTarget(t *testing.T) {
 		t.Fatalf("a table without an identity on the target was accepted: %v %+v", err, rep.Items)
 	}
 }
+
+// A table that needs a sequence, a type of the database or an extension's operator class is a blocker, by name and reason, because the structure of a push carries
+// none of them and the prepare would fail for ever (reviews N1, N13).
+func TestFeedATableThatNeedsWhatAPushDoesNotCarryIsABlocker(t *testing.T) {
+	g := goodGroups()
+	g.byQuery["kingres_depends"] = [][]string{{"column id takes its default from a sequence"}, {"column mood has the type public.mood"}, {"index t_idx uses the operator class gin_trgm_ops"}}
+	f := newTestFeed(g, goodTgt(), okProbe)
+	rep, err := f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
+	if err != nil || rep.CanStart {
+		t.Fatalf("%v %+v", err, rep)
+	}
+	n := 0
+	for _, it := range rep.Items {
+		if it.ID == livetransfer.ItemDependencyNotCarried && it.Severity == livetransfer.Blocker && it.Subject == "public.orders" {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Errorf("%d blockers: %+v", n, rep.Items)
+	}
+	// and a table that needs nothing is not blocked
+	f = newTestFeed(goodGroups(), goodTgt(), okProbe)
+	if rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}}); err != nil || !rep.CanStart {
+		t.Errorf("%v %+v", err, rep)
+	}
+}

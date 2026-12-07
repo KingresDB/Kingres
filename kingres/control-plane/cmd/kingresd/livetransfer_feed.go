@@ -81,13 +81,14 @@ func (f liveFeed) Input(ctx context.Context, req livetransfer.StartRequest) (liv
 		return in, err
 	}
 	for _, g := range c.Groups {
-		gf, leaves, lo, err := f.readGroup(ctx, req.Database, g, placed[g.Group])
+		gf, leaves, lo, deps, err := f.readGroup(ctx, req.Database, g, placed[g.Group])
 		if err != nil {
 			return in, err
 		}
 		in.Groups = append(in.Groups, gf)
 		in.Leaves = append(in.Leaves, leaves...)
 		in.LargeObjects += lo
+		in.Dependencies = append(in.Dependencies, deps...)
 	}
 	carried, err := f.world.Carried(ctx, req.Database, c.Tables)
 	if err != nil {
@@ -132,18 +133,19 @@ const leavesSQL = `SELECT n.nspname::text, c.relname::text, c.relreplident::text
 	FROM pg_catalog.pg_partition_tree($1::text::regclass) pt JOIN pg_catalog.pg_class c ON c.oid = pt.relid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 	WHERE pt.isleaf ORDER BY 1, 2`
 
-func (f liveFeed) readGroup(ctx context.Context, db string, g livetransfer.GroupPlan, tables []livetransfer.Table) (livetransfer.GroupFacts, []livetransfer.LeafFacts, int, error) {
+func (f liveFeed) readGroup(ctx context.Context, db string, g livetransfer.GroupPlan, tables []livetransfer.Table) (livetransfer.GroupFacts, []livetransfer.LeafFacts, int, []livetransfer.TableDependency, error) {
 	gf := livetransfer.GroupFacts{Group: g.Group, Major: g.Major}
 	var leaves []livetransfer.LeafFacts
 	var lo int
+	var deps []livetransfer.TableDependency
 	q, err := f.dial(ctx, g.Group, db)
 	if err != nil {
-		return gf, nil, 0, liveSourceError(g.Group, err)
+		return gf, nil, 0, nil, liveSourceError(g.Group, err)
 	}
 	defer q.Close(ctx)
 	rows, err := q.Rows(ctx, groupFactsSQL)
 	if err != nil || len(rows) != 1 || len(rows[0]) != 6 {
-		return gf, nil, 0, liveSourceError(g.Group, errors.Join(err, errors.New("no facts")))
+		return gf, nil, 0, nil, liveSourceError(g.Group, errors.Join(err, errors.New("no facts")))
 	}
 	r := rows[0]
 	gf.WALLevel = r[0]
@@ -151,7 +153,7 @@ func (f liveFeed) readGroup(ctx context.Context, db string, g livetransfer.Group
 	for i, idx := range []int{1, 2, 3, 4, 5} {
 		n, err := strconv.Atoi(r[idx])
 		if err != nil {
-			return gf, nil, 0, liveSourceError(g.Group, errors.New("a number is not a number"))
+			return gf, nil, 0, nil, liveSourceError(g.Group, errors.New("a number is not a number"))
 		}
 		nums[i] = n
 	}
@@ -159,21 +161,30 @@ func (f liveFeed) readGroup(ctx context.Context, db string, g livetransfer.Group
 	for _, t := range tables {
 		qn, err := sqlx.QualifiedIdent(t.Schema, t.Name)
 		if err != nil {
-			return gf, nil, 0, err
+			return gf, nil, 0, nil, err
+		}
+		drows, err := q.Rows(ctx, dependsSQL, qn.String())
+		if err != nil {
+			return gf, nil, 0, nil, liveSourceError(g.Group, err)
+		}
+		for _, dr := range drows {
+			if len(dr) == 1 {
+				deps = append(deps, livetransfer.TableDependency{Table: t.Schema + "." + t.Name, Reason: dr[0]})
+			}
 		}
 		lrows, err := q.Rows(ctx, leavesSQL, qn.String())
 		if err != nil {
-			return gf, nil, 0, liveSourceError(g.Group, err)
+			return gf, nil, 0, nil, liveSourceError(g.Group, err)
 		}
 		for _, lr := range lrows {
 			if len(lr) != 5 || len(lr[2]) != 1 {
-				return gf, nil, 0, liveSourceError(g.Group, errors.New("a leaf row is short"))
+				return gf, nil, 0, nil, liveSourceError(g.Group, errors.New("a leaf row is short"))
 			}
 			leaves = append(leaves, livetransfer.LeafFacts{Group: g.Group, Schema: lr[0], Name: lr[1], Root: t.Schema + "." + t.Name,
 				Identity: lr[2][0], HasPrimary: lr[3] == "true", IndexUsable: lr[4] == "true"})
 		}
 	}
-	return gf, leaves, lo, nil
+	return gf, leaves, lo, deps, nil
 }
 
 func (f liveFeed) readTarget(ctx context.Context, conn transferconn.Connection, secrets transferconn.Secrets, timeout time.Duration, c liveCluster, db string) (livetransfer.TargetFacts, error) {
@@ -258,3 +269,20 @@ func (f liveFeed) validate() error {
 	}
 	return nil
 }
+
+// dependsSQL lists, for one table, what its structure needs that a push does not carry: a column of a type that is not built in (an enum, a domain, a composite, an
+// extension's type), a default that takes its value from a sequence, and an index that uses an operator class that is not built in (review N1, N13).
+const dependsSQL = `/* kingres_depends */
+SELECT 'column ' || a.attname || ' has the type ' || format_type(a.atttypid, NULL)
+FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+UNION ALL
+SELECT 'column ' || a.attname || ' takes its default from a sequence'
+FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+WHERE d.adrelid = $1::text::regclass AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) LIKE '%nextval(%'
+UNION ALL
+SELECT 'index ' || ic.relname || ' uses the operator class ' || oc.opcname
+FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid JOIN pg_catalog.pg_opclass oc ON oc.oid = ANY (i.indclass::oid[])
+JOIN pg_catalog.pg_namespace n ON n.oid = oc.opcnamespace
+WHERE i.indrelid = $1::text::regclass AND n.nspname <> 'pg_catalog'
+ORDER BY 1`

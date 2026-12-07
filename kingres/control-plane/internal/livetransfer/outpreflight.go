@@ -47,7 +47,9 @@ const (
 	ItemTruncateNotCarried = "truncate_not_carried"
 	ItemLedgerAsData       = "ledger_as_data"
 	ItemNotCarried         = "not_carried"
-	ItemWALNotMeasured     = "wal_headroom_not_measured"
+	// ItemDependencyNotCarried: a published table needs a sequence, a type or an extension operator class that the structure of a push does not carry (review N1, N13).
+	ItemDependencyNotCarried = "dependency_not_carried"
+	ItemWALNotMeasured       = "wal_headroom_not_measured"
 )
 
 // Item is one line of the report.
@@ -129,6 +131,8 @@ type OutInput struct {
 	LedgerTables  []string
 	FailoverSlots bool // liveTransfer failover slots are on (T-g)
 	AdoptTables   []string
+	// Dependencies are what the tables need that the push does not carry: a default from a sequence, a column of a type of the database, an index of an extension.
+	Dependencies []TableDependency
 
 	MaxRetainedWALBytes int64 // liveTransfer.maxRetainedWalBytes
 	WALFreeMinPercent   int   // liveTransfer.walFreeMinPercent
@@ -250,6 +254,16 @@ func PreflightOut(in OutInput, acks []string) Report {
 		add(it)
 	}
 
+	seenDep := map[string]bool{}
+	for _, d := range in.Dependencies {
+		k := d.Table + "\x00" + d.Reason
+		if seenDep[k] {
+			continue
+		}
+		seenDep[k] = true
+		add(Item{ID: ItemDependencyNotCarried, Severity: Blocker, Subject: d.Table,
+			Detail: d.Reason + "; a push carries no sequence, no type and no extension, so the table could not be made on the target"})
+	}
 	if in.Rebalance {
 		add(Item{ID: ItemRebalance, Severity: Blocker, Detail: "a rebalance is running; an outgoing transfer cannot give way to a bucket move"})
 	}
@@ -307,4 +321,11 @@ func joinSorted(s []string) string {
 	c := append([]string(nil), s...)
 	sort.Strings(c)
 	return strings.Join(c, ", ")
+}
+
+// TableDependency is one thing that a table of the transfer needs and that the structure of a push does not make on the target (review N1, N13). Reason is a
+// sentence made of names of this cluster.
+type TableDependency struct {
+	Table  string `json:"table"`
+	Reason string `json:"reason"`
 }
