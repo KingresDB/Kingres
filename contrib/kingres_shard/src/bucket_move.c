@@ -493,10 +493,164 @@ ctl_xact_callback(XactEvent event, void *arg)
 	}
 }
 
+/* ---------------------------------------------------------------------------
+ * Held sessions (phase 23, the cut of a table snapshot)
+ *
+ * A control session is returned to the pool between two calls and one that is left inside a
+ * transaction is discarded (ctl_get).  The cut of a snapshot of a distributed table needs the
+ * opposite: on every node a REPEATABLE READ transaction that takes its snapshot while the barrier
+ * of create_restore_point() is up and that is used for the copy after the barrier is lowered.  A
+ * held session is such a session: opened by kingres.internal_session_open(node), used by
+ * kingres.internal_session_exec(handle, sql, timeout), closed by internal_session_close(handle),
+ * by internal_session_close_all() and, whatever the caller does, at the end of the transaction of
+ * the backend (commit, abort or prepare); closing a session with an open transaction rolls it back
+ * on the node.  At most KS_MAX_HELD at a time.
+ * ---------------------------------------------------------------------------
+ */
+
+#define KS_MAX_HELD 16
+
+static CtlConn held_sessions[KS_MAX_HELD];
+static bool held_used[KS_MAX_HELD];
+
+PG_FUNCTION_INFO_V1(kingres_internal_session_open);
+PG_FUNCTION_INFO_V1(kingres_internal_session_exec);
+PG_FUNCTION_INFO_V1(kingres_internal_session_close);
+PG_FUNCTION_INFO_V1(kingres_internal_session_close_all);
+
+static void
+held_close(int i)
+{
+	if (!held_used[i])
+		return;
+	ctl_discard(&held_sessions[i]);
+	held_used[i] = false;
+}
+
+static void
+held_close_all(void)
+{
+	int			i;
+
+	for (i = 0; i < KS_MAX_HELD; i++)
+		held_close(i);
+}
+
+static void
+held_xact_callback(XactEvent event, void *arg)
+{
+	switch (event)
+	{
+		case XACT_EVENT_COMMIT:
+		case XACT_EVENT_ABORT:
+		case XACT_EVENT_PREPARE:
+			held_close_all();
+			break;
+		default:
+			break;
+	}
+}
+
+/* kingres.internal_session_open(node_id int) returns int: the handle of a new session to the node. */
+Datum
+kingres_internal_session_open(PG_FUNCTION_ARGS)
+{
+	int			node_id = PG_GETARG_INT32(0);
+	const KsNode *n;
+	int			i;
+	char	   *err = NULL;
+	CtlConn    *cc;
+
+	require_superuser("kingres.internal_session_open()");
+	n = kingres_shard_node_by_id(node_id);
+	if (n == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("node %d does not exist", node_id)));
+	for (i = 0; i < KS_MAX_HELD; i++)
+		if (!held_used[i])
+			break;
+	if (i == KS_MAX_HELD)
+		ereport(ERROR,
+				(errcode(ERRCODE_CONFIGURATION_LIMIT_EXCEEDED),
+				 errmsg("too many held sessions (%d)", KS_MAX_HELD)));
+	cc = &held_sessions[i];
+	memset(cc, 0, sizeof(*cc));
+	strlcpy(cc->host, n->host, sizeof(cc->host));
+	cc->port = n->port;
+	strlcpy(cc->user, GetUserNameFromId(GetUserId(), false), sizeof(cc->user));
+	cc->conn = kingres_shard_connect_control(cc->host, cc->port, &err);
+	if (cc->conn == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION),
+				 errmsg("could not connect to node %s:%d", cc->host, cc->port),
+				 errdetail_internal("%s", err)));
+	held_used[i] = true;
+	PG_RETURN_INT32(i + 1);
+}
+
+/* kingres.internal_session_exec(handle int, sql text, timeout_ms int) returns jsonb: the rows, as internal_node_exec. */
+Datum
+kingres_internal_session_exec(PG_FUNCTION_ARGS)
+{
+	int			handle = PG_GETARG_INT32(0);
+	char	   *sql = text_to_cstring(PG_GETARG_TEXT_PP(1));
+	int			timeout_ms = PG_ARGISNULL(2) ? kingres_shard_node_timeout * 1000 : PG_GETARG_INT32(2);
+	CtlConn    *cc;
+	PGresult   *res;
+	Datum		result;
+
+	require_superuser("kingres.internal_session_exec()");
+	if (handle < 1 || handle > KS_MAX_HELD || !held_used[handle - 1])
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("there is no held session %d", handle)));
+	if (timeout_ms < 1)
+		timeout_ms = 1;
+	cc = &held_sessions[handle - 1];
+	if (cc->conn == NULL)
+	{
+		held_used[handle - 1] = false;
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("the held session to node %s:%d was lost", cc->host, cc->port)));
+	}
+	res = ctl_run(cc, sql, timeout_ms);
+	if (res == NULL ||
+		(PQresultStatus(res) != PGRES_COMMAND_OK &&
+		 PQresultStatus(res) != PGRES_TUPLES_OK &&
+		 PQresultStatus(res) != PGRES_EMPTY_QUERY))
+		ctl_raise(cc, res);
+	result = result_to_jsonb(res);
+	PQclear(res);
+	PG_RETURN_DATUM(result);
+}
+
+/* kingres.internal_session_close(handle int) returns void: closing a session that is not held is not an error. */
+Datum
+kingres_internal_session_close(PG_FUNCTION_ARGS)
+{
+	int			handle = PG_GETARG_INT32(0);
+
+	require_superuser("kingres.internal_session_close()");
+	if (handle >= 1 && handle <= KS_MAX_HELD)
+		held_close(handle - 1);
+	PG_RETURN_VOID();
+}
+
+Datum
+kingres_internal_session_close_all(PG_FUNCTION_ARGS)
+{
+	require_superuser("kingres.internal_session_close_all()");
+	held_close_all();
+	PG_RETURN_VOID();
+}
+
 void
 kingres_shard_ctl_init(void)
 {
 	RegisterXactCallback(ctl_xact_callback, NULL);
+	RegisterXactCallback(held_xact_callback, NULL);
 }
 
 /*

@@ -14,6 +14,7 @@ import SafeName from '@/components/SafeName.vue'
 import { isAddressableSegment } from '@/lib/path-segment'
 import CreateDatabaseDialog from '@/components/CreateDatabaseDialog.vue'
 import TransfersPanel from '@/components/transfers/TransfersPanel.vue'
+import OrphanSnapshots from '@/components/clone/OrphanSnapshots.vue'
 import ImportDatabaseDialog from '@/components/transfers/ImportDatabaseDialog.vue'
 import AdoptDatabaseDialog from '@/components/AdoptDatabaseDialog.vue'
 import { useSessionStore } from '@/stores/session'
@@ -195,6 +196,7 @@ const importBlocked = computed(() =>
   </QueryBoundary>
 
   <div style="margin-top: var(--s-5)"><TransfersPanel /></div>
+  <div style="margin-top: var(--s-5)"><OrphanSnapshots /></div>
 
   <CreateDatabaseDialog v-if="creating" @close="creating = false" />
   <ImportDatabaseDialog v-if="importing" @close="importing = false" />

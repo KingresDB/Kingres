@@ -6,6 +6,8 @@ import TableWrap from '@/components/TableWrap.vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TabBar from '@/components/TabBar.vue'
 import DatabaseExtensionsTab from '@/components/extensions/DatabaseExtensionsTab.vue'
+import CloneTab from '@/components/clone/CloneTab.vue'
+import SnapshotsTab from '@/components/clone/SnapshotsTab.vue'
 import { useFeatureLocks } from '@/composables/useFeatureLocks'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -43,9 +45,16 @@ const featureLocks = useFeatureLocks(() => props.name)
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'extensions', label: 'Extensions' },
+  { id: 'clone', label: 'Clone' },
+  { id: 'snapshots', label: 'Snapshots' },
 ]
 const tab = computed({
-  get: () => (route.query.tab === 'extensions' ? 'extensions' : 'overview'),
+  get: () =>
+    route.query.tab === 'extensions' ||
+    route.query.tab === 'clone' ||
+    route.query.tab === 'snapshots'
+      ? route.query.tab
+      : 'overview',
   set: (id: string) => {
     void router.replace({ query: id === 'overview' ? {} : { tab: id } })
   },
@@ -135,8 +144,19 @@ function storageBlocked(t: Table): string {
   >
     <div v-if="db" class="stack-lg">
       <TabBar v-model="tab" :tabs="TABS" label="Database" class="db-tabs" />
+      <div v-if="tab === 'clone'" id="panel-clone" role="tabpanel" aria-labelledby="tab-clone">
+        <CloneTab :name="name" />
+      </div>
       <div
-        v-if="tab === 'extensions'"
+        v-else-if="tab === 'snapshots'"
+        id="panel-snapshots"
+        role="tabpanel"
+        aria-labelledby="tab-snapshots"
+      >
+        <SnapshotsTab :name="name" />
+      </div>
+      <div
+        v-else-if="tab === 'extensions'"
         id="panel-extensions"
         role="tabpanel"
         aria-labelledby="tab-extensions"
@@ -154,6 +174,12 @@ function storageBlocked(t: Table): string {
         aria-labelledby="tab-overview"
         class="stack-lg"
       >
+        <p v-if="db.closure" class="notice tone-warn" role="status" data-testid="closure-banner">
+          Closed for a {{ db.closure.reason }} (task {{ db.closure.taskId }}) since
+          {{ formatDateTime(db.closure.closedAt) }}, until
+          {{ formatDateTime(db.closure.deadlineAt) }} at most. Every ordinary role is refused until
+          the task ends.
+        </p>
         <section class="grid-2" aria-label="Settings">
           <div class="card stack">
             <h2>General</h2>

@@ -25,6 +25,14 @@ Not landed. Placeholders unchanged.
 - Nothing owed from this change; no cluster test was run (release gate of 0.3.1 holds the heavy slots).
 
 
+## 2026-12-06 (branch p23-impl, second entry): the point closure:open:before is reached by a clone and a snapshot; p22-impl merged again; the two long tests are not diagnosed yet
+
+Not landed.
+
+- **`closure:open:before` of `TestClosureHeldAtEachPointRefusesClientsAndReleases`: cause found by reading, fix made, not yet run.** A clone and a snapshot do not use the closure's own "Open the source" step: they replace it with `cloneStepOpenSource` and `snapStepOpenSource`, and only the closure's own step called the fault point, so the hold never happened and the source opened while the test connected. Both steps now call `ClosurePoint(faultClosureOpenBefore)` just before they open the source. The same gap made the exit point of `TestClosureCutByTheLeaderEndingAtEachPoint` unreachable for `closure:open:before`: the test waits five minutes for a process that never ends there, and that is a likely part of the 31 minutes (the other points are still to be run).
+- **`TestCloneWithAServerKilledAtEachSecond` (20 minutes):** read, not run. The test waits for the task before it starts the killed server again; a task whose step must reach the dead server's kingresd cannot end by itself, so the wait runs out. Whether the task should end as failed (the closure's `OnFail` only logs a reopen it cannot make) or the test should start the server first needs the run and the kept logs; owed.
+- `p22-impl` was merged again (the engine step of a cluster restore, the hold that keeps the node certificates, the start of a running instance that a restore has). Windows: `go build`, `go vet`, `go test` of ops, fault, backup/jobs and instance pass (an unrelated Windows temp-directory flake of the standby package passes on the second run).
+- Owed: the three tests on both majors, one at a time, after the heavy slot is handed over again.
 
 ## 2026-12-06 (branch p22-impl, second entry): the engine step of a cluster restore is decided and built (a), and the cluster restore runs to the claim step; the five cluster tests are not yet green
 
@@ -203,6 +211,79 @@ See design 17.4: no process umask (the store sets its own modes), the setting is
 - Phases 22 and 24 must move onto the API (design 17.5); the hook of 0.3.1 must read the v2 file (17.2) and the v1 path must move onto the new push and lose `/secret/fetch`.
 - The chart and operator field for `secrets-key-file`.
 - The placeholder numbers (contract 0.45.0, migration 0097) are taken at the merge. `branch 031-ldap-hook` changes `internal/secretstore` too (the empty-key repair, the hook fixture): expect a merge in `store.go`, where `key()` and `open()` were changed here; the v1 fixture test and the phase 16 tests are the check.
+## 2026-12-06 (branch p23-impl): the branch is up to date with kingres-18 (release 0.3.0) and sits on p22-impl, and the cluster tests of clone and snapshot ran for the first time, on PostgreSQL 18 and 19
+
+Not landed. The numbers stay the placeholders of the integration plan: REST contract **0.43.0** (on top of the 0.42.0 of phase 22: 320 operations, 251 paths), migration **0095**, exclusion codes **KX017 to KX019**, `kingres_shard` **0.11**, ADR **0054**.
+
+### What was done
+
+- **The merges.** `kingres-18` at the release 0.3.0 was merged (conflicts in `CHANGELOG.md`, the guide index and this log; both sides kept), and then `p22-impl` (the order of the integration plan: phase 22 first). The second merge had 21 conflicting files: the contract (`openapi.yaml`, its changelog, `check-contract.mjs`, the generated operation table, the generated types of the console), the counts of the tests (`contract_test.go` 320, `ledger-0-11.test.ts`, `contract-0-4.test.ts`, the two label tests of the console: 92 alert kinds, 83 task kinds), the lists of task kinds of the warm-up give-way and of the task list, and the docs. Two things were not text: the problem code `topology_changed` exists in both phases (one code for both: "the servers are not the ones of the snapshot or the restore point"), and the nine kinds of phase 22 that the exclusion rules of this phase did not name are classified (`backup.restore.rollback` is in the layout set, the others act in no database; `TestP23EveryTaskKindOfTheContractIsClassified`). Eight scratch files that an earlier commit had left in the repository root (a coverage profile, drafts of the changelog and the work log, a list of problem codes) were removed. Checks after the merges on Windows: `go build ./...`, `go vet ./...`, `go test ./...` (all ok), the contract check (0.43.0, 320 operations, 251 paths), `npm run api:check`, `typecheck`, `lint`, and `vitest` (150 files; one test failed once in a full run and passed at once in the second run, 2450 tests). The step 4 of the design (the shared refactor of the import path for the restore of a table and of a database) was waiting for phase 22; it can be started now, and is not part of this entry.
+- **`kingres_shard` 0.11** was built and installed into private copies of the complete installs of both majors (`EXT_WERROR=1`, no warning), the install and the upgrade script are as the branch has them.
+- **The cluster tests of the closure, the cuts, the going back and the table snapshots (18 tests) were run for the first time**, one at a time, on those installs, with the test build of `kingresd`, ports 48200 to 48799. They found these faults, all fixed on the branch:
+  1. **The last step of a clone and of a going back ended with "server <leader> is not an active member any more"**: the input names every server, and the check of the servers of an import compares with the other active servers. `serversButThis`; `TestTheServersOfACloneAreCheckedWithoutThisServer`.
+  2. **The quiet step knew one form of the identifier of a distributed transaction** (`kingres_<node>_...`) and not the two that the extension makes (`kingres_h<group>_...`, `kingres_g<group>_...`), so a clone or a snapshot under a distributed write load failed with "a prepared transaction that is not one of the extension's". `TestTheThreeFormsOfADistributedTransactionNameAreTheExtensions`.
+  3. **The snapshot of a distributed table called `kingres.copy_table_cut(target, source)`**; the function takes `(source, target)`, so every such snapshot failed with "the target is not empty". The unit test has a fake of the function with the same signature, which is why it passed.
+  4. **The sample of the probe of the copy speed is up to 4 GiB** per instance and the plan did not measure within its budget on this machine, so every standby was refused ("no measured copy speed"). The test builds cap the sample (`KINGRES_TEST_PROBE_SAMPLE_BYTES`, set by `run-wsl-tests.sh` to 128 MiB; `TestTheTestCapOnlyLowersTheSample`).
+  5. to 10. **Faults of the tests**: the load was stopped twice (a double close), the parts-off test sent a body that the contract refuses before the setting is read and expected 202 for the reopen of a database that is not closed (404), the owner of a table was changed through the console's query operation (which cannot `SET ROLE`), the clone of a ledger database is refused by its task and not by the request, the tests needed more than the default three snapshots of a table, the copy of a table snapshot is in the schema `kingres_snapshot` under the name `t<id>_<nonce>` and only the service role reads it, and the rebalance of T22 is the global one (a balanced cluster answers 409 `nothing_to_rebalance`, so the move of a snapshot with its source was not exercised).
+
+- **The PostgreSQL tests of the changed packages** (`internal/instance`, `standby`, `task`, `backup/jobs`, `backup/service`, `backup/restoreinst`, `storageprobe`, and the clone, snapshot, closure and going-back tests of `ops`) were run in WSL on both majors on the merged source. They found two faults that the Windows run cannot see: the layout set of the exclusion trigger in migration 0095 (placeholder) did not name `backup.restore.rollback` while the memory store did (`TestP23ExclusionTriggerMatchesTheMemoryStore`; fixed in the migration, which is not released), and a regression of phase 22 in `Manager.Running` (see its entry). No failure remains in these packages.
+
+### Results (one test per run; the table of phase 22 is in the entry below)
+
+| Test | PostgreSQL 18 | PostgreSQL 19 |
+|---|---|---|
+| `TestCloneAtomicCutUnderLoad` | pass | pass |
+| `TestSnapshotAtomicCutUnderLoad` | pass | pass |
+| `TestCloneWithAFailoverDuringTheCopy` | pass | pass |
+| `TestClosureRecordDeletedByHandIsFoundByItsStamp` | pass | pass |
+| `TestGoBackBySwap`, `TestGoBackByCopy, TestGoBackByCopyOpen` | pass | pass |
+| `TestGoBackByCopyOpenKeepsTheWritesOfTheCopyInTheKeptState` | pass | pass |
+| `TestThePartsOffRefuseAndStillAllowDeleteAndReopen` | pass | pass |
+| `TestASnapshotIsHiddenAndHoldsItsRoles` | pass | pass |
+| `TestALedgerDatabaseCannotBeClonedButCanBeSnapshotted` | pass | pass |
+| `TestOnlyAnAdministratorGivesAnExpiry` | pass | pass |
+| `TestDistributedTableSnapshotCutAndGoBack` | pass | pass |
+| `TestTableSnapshotsAndTheOperationsOnTheTable` | pass | pass |
+| `TestColumnarAndPartitionedDistributedTablesAreRefusedUntilT18` | pass (refused as designed) | pass |
+| `TestClosureHeldAtEachPointRefusesClientsAndReleases` | 4 of 5 points pass, closure:open:before fails | 4 of 5 points pass, closure:open:before fails |
+| `TestClosureCutByTheLeaderEndingAtEachPoint` | did not end (31 minutes, killed) | not run |
+| `TestCloneWithAServerKilledAtEachSecond` | 20 minutes, timeout | not run |
+
+The tests of phase 22 are in the entry of the same date below (nine of fifteen pass on each major).
+
+### Not fixed (a decision is needed)
+
+- **`TestClosureHeldAtEachPointRefusesClientsAndReleases`, the point `closure:open:before`**: a role that is not the service role could connect to the database that the closure should still hold closed (four of the five points pass on both majors). Either the source is opened before the step `Open` (then the point is misplaced) or the closure does not hold up to it.
+- **`TestClosureCutByTheLeaderEndingAtEachPoint` did not end** (31 minutes, killed) and **`TestCloneWithAServerKilledAtEachSecond` hit its 20 minutes**: both end the process of the leader or of another server repeatedly; the logs show no progress after the restart of the leader's `kingresd` (the last line is "the scheduler leads"). Not diagnosed.
+- **The watchdog and the planned restart** (see the entry of phase 22): not specific to this phase.
+
+### Owed before the phase can land in 0.4.0
+
+The two tests above and their fix; the real S3 and file-copy-on-other-file-systems cases the design lists (clone on a file system with and without reflinks); the move of a snapshot with its source (a cluster that is out of balance); the shared refactor of step 4 now that phase 22 is under the branch; the three placeholders (migration, contract, extension version) are numbered by the coordinator.
+
+---
+
+## 2026-12-04 (branch p23-impl): the second merge of kingres-18, the exclusion rules and the warm-up lists for the other phases' kinds, the closure fault points, and the cluster tests of the closure
+
+Not landed. No final number is taken: REST contract **0.43.0**, migration **0095**, exclusion codes **KX017 to KX019**, `kingres_shard` **0.11**, ADR **0054** (the list with the reasons is in the landing note of the integration plan).
+
+### What was done
+
+- **Merge of `kingres-18`** (phases 19, 16 in its minimal form, 21 and 20; contract 0.41.0, migrations to 0049, ADR 0061 and 0062). About 75 conflicts in 34 files, all resolved by keeping both sides: the contract (`openapi.yaml`: the audit actions, the problem codes, the task kinds, the alert kinds, the subject types, the description of `AlertKind`, both lists of schemas), `check-contract.mjs`, the generated files (`operations_gen.go`, `operations.generated.ts` and `schema.d.ts` were regenerated, not merged), the problem table and the status table of the exclusion code (`IsExclusionCode` keeps the class rule and rejects `KX000`), the memory store (both exclusion rules run), `kingresd` (the two audit hooks, the three job groups), the internal API tables, the CLI argument kinds (`negbool`, `nstring`, `gobackmethod` beside `file` and `duration`), the console mocks, the changelog of the contract (the sections of 0.43.0 and 0.41.0 each whole), the CHANGELOG, the operator guide (the chapter of this phase is now **18**, after 16 for phase 16 and 17 for phase 20) and this log. Two name clashes were fixed (`orNone`, and two problem codes declared twice). The operation count is 279 and the paths 220 (257 and 205 of `kingres-18`, plus the 22 operations of this phase and 15 paths).
+- **The task kinds of the other phases are placed for the rules of this phase** (`TestP23EveryTaskKindOfTheContractIsClassified` failed after the merge, as intended): `ldapSecret.*`, `upgrade.fetch`, `memory.run`, `memory.apply` and `warmup.install` act in no database and are refused by none of the rules (`memory.apply` only stages; migration 0049 already refuses it during an upgrade); `cluster.upgrade` and `wal.move` were already in the layout set. **Decision for the coordinator to confirm:** `warmup.install` installs `pg_prewarm` into databases; it is listed as acting in none, because an install into a closed database is refused by the closure itself.
+- **The eight kinds of this phase are in `giveWayKinds` of phase 20** (design section 24 promised it for the merge of phase 20; `TestEveryTaskKindIsPlaced` fails until it is done, and did).
+- **The closure has fault points for the tests** (`fault.Hook.ClosurePoint`; design choice 100): a hold and an exit at `closure:record:after`, `closure:door:after`, `closure:quiet:after`, `closure:copy:before`, `closure:copy:after` and `closure:open:before`, by the fault-file members `closureHoldPoint`, `closureHoldMaxSeconds`, `closureHoldSkip`, `closureExitPoint` and `closureExitSkip`. A nil hook (production) does nothing. This is the hook that T3, T4, T8, T13 and T14 of the design were waiting for.
+- **Two cluster tests, written and not run** (`internal/clustertest/clonesnap_closure_linux_test.go`): `TestClosureHeldAtEachPointRefusesClientsAndReleases` (T3: a role that is not the service role cannot connect while the closure is held at a point, the clone finishes when the hold ends, the source takes clients again) and `TestClosureCutByTheLeaderEndingAtEachPoint` (T13 for the closure: the leader's process ends at each point, and after the restart the source is open, no closure record and no private database stay). They compile (`go vet`, `GOOS=linux`).
+- The test of the connection strings that `kingres-18` added (`TestNoConnectionStringsAssembledElsewhere`) found two literals in `clonesnap_closure_pg_test.go`; they use `internal/pgconninfo` now.
+- The shared refactor (build step 4) is **not** done: the integration plan (6.3, item 4) makes it wait for the steps of phase 22 for the restore of a table and a database; phase 22 is on `p22-impl` and does not have them yet. The parts of step 4 that were made with the clone (choice 30) stay as they are.
+
+### How it was verified
+
+Windows host: `go build ./...`, `go vet ./...` (also `GOOS=linux` for `internal/clustertest`), `gofmt`; `go test ./...` of the control plane (every package, run once after the merge; its only failure, the connection-string test, is fixed and that package was run again, with `ops`, `fault` and `warmup`: all ok; the three new tests of `fault` pass, the exit test in a child process); `check-contract.mjs` ("All contract rules hold": 220 paths, 279 operations), `gen-api.mjs --check`, `vue-tsc --noEmit`, the whole Vitest suite once after the merge (144 files, 2398 tests; the one failure, the operation count in `contract-0-4.test.ts`, is fixed and that file passes), `eslint` and `prettier` on the files that the merge touched. The PostgreSQL-backed tests skip on the host. No Docker, WSL, cluster or PostgreSQL run.
+
+### Still open: the tests that wait for a slot
+
+All the cluster tests of the earlier entries (the six files `clonesnap_*_linux_test.go` of 2026-12-03) and the new `clonesnap_closure_linux_test.go`; the PostgreSQL-backed tests of `internal/ops` (`clonesnap_closure`, `clone`, `snapshot`, `goback`, `tablesnap`, `tablerevert`) on PostgreSQL 18 and 19, the TAP and regress tests of `kingres_shard` 0.11, and the check that the migration 0095 applies after 0049 on a real system database (the merge put its trigger beside the triggers of 0048 and 0049; they are three triggers with three functions, so none replaces another, but it was not applied on PostgreSQL here).
 
 ### Core patches
 
@@ -509,6 +590,7 @@ none
 
 - **M1** the exit wipe is registered by the hook inside the login backend (the postmaster's callbacks are reset in every child); **M2** the hook rebuilds the canonical tuple from the matched rule (`MyProcPort->hba`) and compares it with the file's; **M3** the tests read only the log text of their own case, check `ClientAuthentication_hook`, the user id, a directory/FIFO/symlinked directory in place of a file, nested JSON, and an AEAD-only tuple change; **L1** to **L7** as listed in section 9 of [design/ldap-password-hook-0.3.1.md](design/ldap-password-hook-0.3.1.md) (stale texts, fail-closed `pg_config`, wiping on every path, `openat`, strict JSON, code 28P01, product build without test symbols and a `build.sh` check). L2's running-instance half and L8/L9 are written as known limits. The REST contract is untouched.
 - **Verified:** `t/001_hook.pl` 244 checks on PostgreSQL 18 and 19 from one source with `-Werror`; mutants (no registration in the backend, no rule check, another error code) fail it; the product build (no `-DKLP_TEST_FUNCS`) has no warning and no `klp_test` symbol. `t/002_ldap_login.pl` is updated (seals its secret at run time) and checked for syntax only.
+
 ## 2026-12-06 (branch p22-impl): the branch is up to date with kingres-18 (release 0.3.0) and the cluster tests of backup and restore ran for the first time, on PostgreSQL 18 and 19
 
 Not landed. The numbers stay the placeholders of the integration plan (contract 0.42.0, migrations 0090 and 0091, exclusion codes KX013 to KX016).
@@ -2309,6 +2391,63 @@ By the task numbers of [design/build-options-phase16.md](design/build-options-ph
 ### Core patches
 
 - None.
+## 2026-12-03 (branch p23-impl): the cluster tests of phase 23, written and not run
+
+Not landed. These tests were **never run**: they compile (`go vet`, `GOOS=linux` and `GOOS=windows`) and nothing more. The first heavy run will find wrong guesses; expect to edit the constants, the paths named below and some expectations.
+
+### What was done
+
+Six files in `internal/clustertest` (`//go:build linux`, the cluster of the failover tests: three servers, a standby for each group, the sharded database `fo`, the three parts of the phase turned on, a distributed table `acc` with 200 accounts of 100 each):
+
+- `clonesnap_helpers_linux_test.go`: the cluster and table set-up, a transfer load (two updates in one transaction, so the total of the accounts never changes), the invariant check, snapshot and clone helpers, a list of private databases, a count of closure records. `KINGRES_CS_ROUNDS` sets how many clones or snapshots a cut test takes (default 5; the design says a hundred).
+- `clonesnap_cut_linux_test.go`: T5 and T9 (`TestCloneAtomicCutUnderLoad`, `TestSnapshotAtomicCutUnderLoad`; the second also clones from each snapshot).
+- `clonesnap_goback_linux_test.go`: T12, T30, T32 (`TestGoBackBySwap`, `...ByCopy`, `...ByCopyOpen`, and copyOpen under load): the rows are those of the snapshot, a `beforeGoBack` snapshot with no expiry exists, swap consumes the snapshot and the others keep it, going back to the kept state brings the lost row back, no orphan.
+- `clonesnap_fault_linux_test.go`: T6, T7, T27, T28, T29 (`TestCloneWithAServerKilledAtEachSecond` at 0, 2, 5, 10 and 20 seconds, `TestCloneWithAFailoverDuringTheCopy`, `TestClosureRecordDeletedByHandIsFoundByItsStamp`): at the end the source is open and whole, no closure record and no private database stay after a failure.
+- `clonesnap_table_linux_test.go`: T16, T17, T22, T18 (the cut of a distributed table under load, going back of a table, `table_has_snapshots` and a rebalance, `DROP TABLE`, and the refusal of a partitioned distributed table until T18 decides).
+- `clonesnap_parts_linux_test.go`: T19, T11, T15, T25 (parts off; hidden snapshot and a role it holds; ledger database refused; expiry given only by an administrator).
+
+### Guesses the first run must settle
+
+The name of the snapshot relation read in `TestDistributedTableSnapshotCutAndGoBack` (`kingres_snapshot.t<id>`), the fields `methods` of the plan and `cut`, the status of `DELETE .../distribution` beside a snapshot, `/databases/{db}/rebalance` as the path of the rebalance, whether the closure record can be deleted while the task holds it, and the role used for the transfers (the service role). T24 (space on ext4 and XFS), T26 (upgrade from 0.2.x), T1, T2, T3, T4, T8, T10, T13, T14, T20, T21, T23 have no cluster test here: T10, T20, T21 and T23 are Go or console tests that exist; T1, T2, T24 need loop file systems and T26 an older release, T3, T4, T8, T13 and T14 need a closure-step hook that does not exist yet.
+
+### Verification
+
+`go vet` of `internal/clustertest` for linux and windows, `gofmt`. Nothing was run.
+
+### Landing note
+
+The ADR placeholder 0054 is taken on the main branch (0060 is the newest): the ADR of this phase takes the next free number (0061) at landing, with the other renumberings (contract 0.43.0, `kingres_shard` 0.11, migration 0095, exclusion codes). Listed in the integration plan.
+
+### Core patches
+
+None.
+
+---
+## 2026-12-03 (branch p23-impl): merge of kingres-18, the memory-store tests of the exclusion rules, and the heavy tests still owed
+
+Not landed. Placeholders kept: REST contract **0.43.0**, `kingres_shard` **0.11**, migration **0095**, ADR 0054, exclusion codes KX017 to KX019 (see the landing note at the end of the integration plan).
+
+### What was done
+
+- **Merge of `kingres-18`** (61 commits: 0.2.2, the extension descriptions at contract 0.38.0, the KS001 fix, the writer lock). Conflicts, all by meaning: `CHANGELOG.md` (both kept), `api/README.md` (the changelog of 0.43.0 stays above 0.38.0 and the first line names 0.43.0), `api/openapi.yaml` (version 0.43.0; the fields of 0.38.0 merged cleanly), `api/scripts/check-contract.mjs` (both rule blocks and both `MUST_MENTION` lines kept, the version check is 0.43.0), `control-plane/README.md` and `internal/ops/dbexport_build.go` (`ContractRevision` 0.43.0), `web/tests/contract-0-4.test.ts` (0.38.0 added to the accepted versions and the operation counts: 199; 0.43.0: 221), and this worklog (both sets of entries kept). `operations_gen.go` and the generated console API files were checked and are unchanged by the merge. No new task kind came from `kingres-18`, so the exclusion rules and the task-kind tables need no change.
+- **CHANGELOG**: the sixteen entries of phase 23 are the one entry that step 15 prescribed.
+- **Tests that need no PostgreSQL**: the scenarios of the exclusion rules run on the memory store alone, the snapshot delete against its users in both orders, the closing class of a table snapshot, a server that is down, and a paused closing task with and without its closure row (`internal/task/exclusion_p23_mem_test.go`; the coverage of `snapshotPair`, `Closing` and `excludedP23Locked` was 0, 40 and 52 percent without a database); `Load` and `Save` of the settings document on a fake store (`internal/clonesnap/settings_store_test.go`).
+
+### How it was verified
+
+Windows host: `go build`, `go vet` (also `GOOS=linux`), `gofmt`, `check-contract.mjs`, `npm run api:check`, `vue-tsc`, the Vitest files `contract-0-4`, `snapshots-0-43` and `table-snapshots-0-43` (40 tests), and the Go tests of `clonesnap`, `cli`, `contract`, `httpapi`, `cmd/kingresd`, `ops` and `task` (the PostgreSQL-backed ones skip on the host). No PostgreSQL, cluster or Docker run in this part.
+
+### Still open: the heavy tests (to run when the coordinator allows)
+
+Single node, PostgreSQL 18 and 19 (`run-integration.ps1`, about 12 minutes a major): the `*_pg_test.go` files of `internal/ops` for the phase (`clonesnap_closure`, `clone`, `clone_snapshot`, `empty`, `goback`, `overdeadline`, `plan`, `private`, `settings`, `snapshot`, `tablelayout`, `tablerevert`, `tablesnap`, `tablesnap2`) and `internal/task` `TestP23ExclusionTriggerMatchesTheMemoryStore`, `TestP23ResumeOfAPausedClosingTaskIsCheckedAgain`, `TestP23TaskDatabasesAgreeWithTheDatabaseFunction`, because the merge changed `pgtest` (the clash test and the instance start) under them.
+
+Extension, PostgreSQL 18 and 19, `kingres_shard` TAP and regress (about 25 minutes a major): `t/370_lock_table_everywhere.pl`, `t/371_copy_table_cut.pl`, `table_lock`, `security` and `upgrade` regress, and `t/250_install_script_current.pl` (the install script of 0.11 against 0.10 plus the update). The merge brought `node_admin.c` and `node_conn.c` of `kingres-18` into the build: one `EXT_WERROR=1` compile of both majors is owed before the TAP run.
+
+Cluster tests (a three-node cluster with standbys, each about 10 to 40 minutes a major; the file `internal/clustertest/clonesnap_*_linux_test.go` does not exist yet and is written by the coordinator's run): T5 and T9 (clone and clone from a snapshot under a multi-node write load with an invariant total; `TestCloneAtomicCutUnderLoad`), T3/T4/T6/T7/T27/T28/T29 (closure ladder, prepared transactions, a fault at every step, a failover at each second; the fault matrix is the longest, about 90 minutes), T11/T25 (hidden snapshot, expiry job), T12/T13/T30/T32 (the three methods of going back, a kill at every step), T14, T15, T16/T17/T31 (the cut, the statements of the reload and the lock on every node with a killed session), T18 (user-partitioned and columnar distributed tables; decides `clusterUnverified()`), T22 (table snapshots with a bucket move, a split, a rebalance and a user's `DROP TABLE`), T19, T24 (space, ENOSPC; on ext4 and on XFS with reflink in loop files), T26 (upgrade from 0.2.x with a snapshot present, mixed versions). Step 16 is the whole of this list on both majors, with the parts on and off, and the upgrade test.
+
+### Core patches
+
+None.
 
 ---
 ## 2026-12-03: adding a server after a failover failed with KS001 (ks001)
@@ -3314,6 +3453,517 @@ Unit tests without PostgreSQL: repo (the store suite on both stores, identity, p
 ### Still open
 
 The contract revision and the generated types, the CLI, the console, the sealed credential store (phase 16 builds it), the S3 client, encryption, the managed block and `backup.enable`, the archive monitor and the abandon, the restore point and the barrier gate, retention, the scratch restore and the verification, and every restore (build order steps 2, 5 (S3), 6 to 24). Of the trials of section 3.5, only what the PostgreSQL-backed test shows is run: T6 in part (an incremental is smaller than the full backup) and T8 in part (a chain is combined and recovered to its end); T7 (a backup from a standby) is not run.
+
+---
+## 2026-12-02 (branch p23-impl): phase 23, steps 13 and 14, fixes of the independent review
+
+Not landed. Choices 95 to 98 of the design. The review found the reload transaction sound and these points:
+
+- **Classic inheritance** (high): `readTableFacts` looked only at children that are partitions, so a table with an `INHERITS` child was snapshotted with the child's rows and a going back would have emptied the child. `tsFacts.Inherits` (a child that is not a partition, or the table is such a child) is now a refusal (`table_not_supported`) in the plan and the request of a snapshot and in those of a going back.
+- **The hook after a failure** (medium): an unreadable marker or snapshot row is an unknown outcome: the kept state is left as it is.
+- **The columns** (medium-low): read again inside the transaction after the lock; a difference is `table_changed`.
+- **The cause of a failure** (low): `safeCause` gives the server's message and SQLSTATE and never its detail.
+- **The path out of an unknown outcome** (choice 99): the row of the kept state gets a note that says so and the delete of the snapshot settles it (tested). T18 also confirms that the extension makes no inheritance links (`Inherits` false for its tables).
+- **Console** (panel): the notice of an earlier going back is cleared when another snapshot is chosen, the plan on the screen stays while the next is read (the button waits), and the test waits for both before it clicks (the one-off failure of the full suite).
+
+### How it was verified
+
+- New tests: unit (`TestTableInheritanceIsRefused`, `TestSafeCause`), PG18 and PG19 (`TestIntegrationTableInheritanceIsRefused`: a parent, a child and a table that got a child after its snapshot, by the plan, the request and the going back plan; `...GoBackSeesAColumnAddedBeforeTheLock`: an `ALTER` in the hook `beforeLock`; `...GoBackKeepsTheKeptStateWhenTheOutcomeIsUnknown`), web (the notice test). Results and mutants are in the report of the commit.
+
+### Still open
+
+The cluster tests owed are those of the entries of steps 13 and 14 (T17, T31, T22, T18); a table with inheritance on a cluster is refused the same way.
+
+### Core patches
+
+None.
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 14: snapshots and going back for a columnar table and a table that the user partitioned (one node)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 14 of design section 27 for what one node can decide; the classes that only a cluster test can decide stay refused with the reason (choices 92 to 94 of the design).
+
+### What was done
+
+- **Facts and classes** (`ops/clonesnap_tablesnap.go`): `tsFacts` has `ColumnarLeaves`, `PartDigest` and `PartCount`; `columnar()`, `partitionedOrdinary()`, `layout()` and `clusterUnverified()` replace `userPartitioned()` (the hook of step 12). An ordinary table that is columnar, and one that the user partitioned, are the class `ordinary` of the registry (no new value, so the migration is unchanged) and have the plan field `layout` (`heap`, `columnar`, `partitioned`; contract 0.43.0, the field is additive and was added with step 13's commit). Refused with 409 `table_not_supported` and the reason: a distributed table whose bucket partitions are partitioned again or whose buckets are columnar, and a columnar reference table.
+- **The copy and the reload**: the snapshot table of a columnar table is made `USING columnar` (`LIKE` does not carry the access method; the kept state of a going back too); the snapshot of a partitioned table is one plain table (`LIKE` does not carry the partitioning) that holds the rows of every partition, and its comment records the layout, the number of partitions and a digest of their names and bounds, which the later steps keep (`snapshotCommentOf`). The going back is the transaction of step 13: `LOCK TABLE` of the parent locks the partitions, `TRUNCATE` of the parent empties them, `INSERT` through the parent sends each row to the partition that takes it. **A change of the partitions since the snapshot is a warning of the plan**; a row with no partition stops the transaction (`restore_violates_constraints`, now with the server's message and never its detail) and the table is as it was.
+- **Console and mock**: the plan says what the copy is (columnar, or one plain table); the mock accepts an ordinary partitioned or columnar table and refuses a distributed or reference one that is either. **Documents**: the guide, the limitations, the CHANGELOG entry, the design table of 14.1 and choices 92 to 94, the CHANGELOG text of the whole phase of the step 15 entry (now with the going back and the classes), the help of `table snapshot create` and the contract text of `createTableSnapshot`.
+
+### How it was verified
+
+- **PostgreSQL-backed, PG18 and PG19**: `TestIntegrationTablePartitionedSnapshotAndGoBack` (the plan says `partitioned`; the snapshot is a plain table of 300 rows with the layout, the number of partitions and the digest in its comment; after changes the going back puts each row in the partition it was in, the partitions are not touched, the kept state keeps what the snapshot recorded; a detached partition is a warning and the same partition attached again is none; a table without a default partition whose partition was dropped stops with `restore_violates_constraints` naming "no partition" and is as it was) and `TestIntegrationTableColumnarSnapshotAndGoBack` (the extension `kingres_columnar` is installed in the test database; the plan says `columnar`; the snapshot and the kept state are columnar tables; the table is still columnar and holds the snapshot's rows after the going back); the table-snapshot and going-back tests of step 13 again on both majors.
+- **Go unit tests on the Windows host**: the refusals by class (columnar distributed, columnar reference, nested distributed), the layout, and `clusterUnverified`; `./internal/ops`, `./internal/httpapi`, `./internal/cli`, `go build ./...`, `gofmt` clean.
+- **Mutants, all 6 killed (PG18)**: the copy of a columnar table made heap, the partition change not warned, a nested distributed table accepted, a table that the user partitioned refused again, the layout not kept in the comment, a columnar reference table accepted.
+- **Web**: `vue-tsc`, eslint and prettier clean; the full suite passed (133 files, 2334 tests; one run of the suite showed a single failure that did not come back on the second run, after the generated types were refreshed), with the new tests of the layout in `table-snapshots-0-43.test.ts`.
+
+### Still open
+
+- **Cluster tests owed: T18** (they wait for the coordinator): the snapshot and the going back of **a distributed table that the user partitioned** (does `create_distributed_table(..., colocate_with => source)` accept a source whose bucket partitions are partitioned again; does `kingres.copy_table_cut` with routing off read the nested leaves; is the colocated `INSERT ... SELECT` shipped whole into it, and does a row find its nested partition), **of a distributed table whose buckets are columnar** (the snapshot's buckets must be columnar too, and the bucket moves of columnar relations need `kingres.columnar_compact` afterwards), and **of a columnar reference table**; each decides whether the class enters (`clusterUnverified()` is the one place to change) in this release or the next. Also owed from step 13 and kept current there: T17, T31, T22. The columnar and the partitioned going back on a cluster node of a sharded database (the map group primary) belong to T22.
+- Step 16 (the release gate) is not done.
+
+### Core patches
+
+None.
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 13: going back to a snapshot of a table (the reload under a lock)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 13 of design section 27, with section 15 (15.1 to 15.4) and choices 86 to 91. The ordinary, the reference and the hash-distributed class go back; the classes of step 14 follow in their own entry.
+
+### What was done
+
+- **Contract 0.43.0** (the placeholder reused): `getTableSnapshotGoBackPlan` (`GET .../snapshots/{snapshotId}/go-back-plan?keepBefore=`, `kingres_ops`) and `revertTableToSnapshot` (`POST .../go-back`, `kingres_admin`), the schemas `TableGoBackRequest`, `TableGoBackPlan`, `TableGoBackLock` and `TableGoBackKeep`, the task kind `table.snapshot.revert`, the audit action `revertTableToSnapshot`, and the field `layout` of `TableSnapshotPlan` (heap, columnar or partitioned: used by step 14). Hard counts moved together: **221 operations and 174 paths** (`httpapi/contract_test.go`, `control-plane/README.md`, `api/README.md` summary, task-kind row and bullet, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `kind-labels.test.ts` for 59 task kinds). `operations_gen.go`, `schema.d.ts` and `operations.generated.ts` regenerated with the repository generators; `check-contract.mjs` passes (174 paths, 221 operations).
+- **The transaction** (`ops/clonesnap_tablerevert.go`; no new SQL in `kingres_shard`, so no change to the upgrade script and no extension test was needed: the 0.11 function `kingres.lock_table_everywhere` is all it uses): the lock first (`LOCK TABLE` for an ordinary table, `kingres.lock_table_everywhere` for a reference or a distributed one), the marker check, the kept copy into the table that was made before, `TRUNCATE`, the reload, the count against the snapshot's recorded rows (`restore_count_mismatch`), the marker in the comment of the snapshot table, `COMMIT`, `ANALYZE`. A busy lock is tried again until `lockWaitSeconds` (`source_busy`), the whole hold is bounded by a context that starts at the lock (statement timeouts are per statement), a violated constraint is `restore_violates_constraints`, and every failure before the commit leaves the table as it was and drops the kept copy. The marker is read **inside** the transaction after the lock, so a leader that was lost cannot race the next run; the mark `reload-committed:<id>` is the point of no return (cancellable before it, paused as committed after it, `Resume` goes forward). The task: Check the request, Make the table for the state before, Reload the table (not interruptible), Check the table, Record the going back.
+- **The plan** (`getTableSnapshotGoBackPlan`) reads the catalog only: the refusals of 15.2 in order (see choice 89), the lock and its estimate (an assumption: 100 MiB/s on one node, 25 MiB/s for a cluster class), what keeping the state costs, the publications that would see a `TRUNCATE`, what is lost, and the version check of `kingres_shard` on every group, for which `shardVersionFinding` was generalised (`needCut`, `needLock`). `canGoBack` of a table snapshot is true for a ready snapshot whose table is as it was.
+- **kingres-cli**: `table snapshot go-back plan` and `table snapshot go-back` (`--no-keep-before`, a new flag kind `negbool`; `--ack`; the typed confirmation is `schema.table`, which the table argument now fills; the question is preceded by the lost list, the refusals and the notes of the plan). **Console and mock**: the "Go back" button and panel of the Snapshots panel of the table page (the plan is read again when the kept-state switch changes, the `tableReplaced` acknowledgement appears when a refusal asks for it, the typed name enables the button) and the mock handlers of the two operations.
+- **Documents**: guide chapter 16 (the new bullet), the limitations, the CHANGELOG entry, `api/README.md`, the design (choices 86 to 91).
+
+### How it was verified
+
+- **Go on the Windows host**: `./internal/ops` (unit: the refusals one at a time, the column difference, the statements, the error mapping, the estimate and the limit, the cancel guard and the committed note, the input checks), `./internal/httpapi` (the two operations: roles, closed body, query, path, `forwardsToLeader`, problem codes, the response against the schema), `./internal/cli` (the commands, `--no-keep-before`, the question with the plan), `./internal/api`, `./internal/contract`, `./internal/clonesnap`, `./internal/task`, `./internal/internalapi`, `./cmd/kingresd`; `go build ./...`, `gofmt` clean.
+- **PostgreSQL-backed, PG18 and PG19** (private installs, ports 58000 and 58100 ranges), ordinary class: `TestIntegrationTableGoBack` (the rows are the snapshot's, a generated column is computed again, the table object, its index, default and grants are the same, **a reader is kept out by the lock while the reload runs**, the kept state is a ready snapshot that never expires with the replaced rows, going back to it undoes the going back), `...KeepsTheSequenceForward` (an `ALWAYS` identity column takes the old values and the sequence is not rewound), `...Refusals` (the part off, a snapshot of another table, a database that is gone, confirmation and acknowledgement, a role that cannot change the table, the count limit with and without the kept state, a foreign key that points to the table, a trigger, a column added, a table dropped, a table made again with and without `tableReplaced`, a table over the hold limit, a closed database; no row and no table is made for a refusal), `...RollsBack` (a key that the old rows violate, a hold that runs out, a lock that is not got in time and one that is got on a later try, a snapshot whose count is not its rows: each leaves the table as it was and no kept copy), `...MarkerSettlesARepeatedReload` (a second run with the same id changes nothing, one with another id reloads, and the hook keeps the kept state after a commit and drops it before one), and `TestIntegrationShardVersionFinding` with the lock function; the table-snapshot tests of step 12 again (`canGoBack` is now true).
+- **Mutants, all 16 killed (PG18)**: no lock first, no marker check, no count check, no kept copy, no hold bound, no foreign-key refusal, no signature check, `tableReplaced` ignored, the kept copy not dropped on failure, no `OVERRIDING SYSTEM VALUE`, the lock-function version check pointed at another function, no privilege check, generated columns reloaded, a task that is cancellable after the commit, no trigger refusal, no hold-limit refusal (this one survived the first run and `reloadRateOverride` was added to test it).
+- **Web**: `vue-tsc`, eslint and prettier clean; the full suite passed (133 files, 2332 tests), with the new tests of the two operations and of the panel in `table-snapshots-0-43.test.ts`.
+
+### Still open
+
+- **Cluster tests owed** (they wait for the coordinator; this part wrote none): **T17** for the reference and distributed classes of the going back: that the colocated `INSERT ... SELECT`, `OVERRIDING SYSTEM VALUE` and a `TRUNCATE` and an `INSERT` of the same table are accepted in one distributed transaction and whether the statement is shipped whole for each column type; that **a `COMMENT ON TABLE` is accepted inside that transaction after the writes** (choice 87: if not, the marker moves to a row of an ordinary table of the map group); what happens when a node dies between the `TRUNCATE` and the commit (`recover_prepared_transactions()` finishes it); the oid of a distributed table across `TRUNCATE`. **T31** with the task driving it: the lock taken on every node before the first read, a writer that started before and one that starts after, a session lost or a group failed over between the lock and the first read aborting the transaction and leaving the table and the kept copy as they were, the lock against a concurrent propagated `ALTER TABLE`, a `TRUNCATE` and a bucket move in both orders, and the leader's session reaching the map group primary of a sharded database (T22). The check of an unfinished `kingres.table_operations` row of the table is not made (the lock function's `lock_busy` stops it): T17 to confirm.
+- **Phase 20's lists wait for the merge of phase 20**: `table.snapshot.revert` is a closing kind (the task kind is already in `exclusion_p23.go`, the migration and `Closing`).
+- Step 14 (user-partitioned and columnar tables), the update of the CHANGELOG text of the whole phase, and step 16 (the release gate) are not done in this entry.
+
+### Core patches
+
+None.
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 12 completed: reference and distributed tables, the cut across the groups (kingres_shard 0.11), the opt-in `deleteSnapshots`, `snapshotCount`, the space check
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 12 of design section 27 for the **reference** and the **hash-distributed** class of table, with the extension side in `kingres_shard` 0.11 (the version this phase introduced, unreleased: the upgrade script `kingres_shard--0.10--0.11.sql` is extended and `kingres_shard--0.11.sql` regenerated by `mk-install-script.sh`). Choices 78 to 85 of the design (and the notes in 70, 73 and 75 that they supersede).
+
+### What was done
+
+- **The extension** (`contrib/kingres_shard`, one source for PostgreSQL 18 and 19, no change to `pg_compat.h` needed): `kingres.copy_table_cut(source, target, attempts)` (PL/pgSQL; the cut of 14.3 as one call), four C functions for **held sessions** in `src/bucket_move.c` (`internal_session_open`, `internal_session_exec`, `internal_session_close`, `internal_session_close_all`: a node-to-node session that stays open with its transaction until it is closed or the transaction of the caller ends; the pool of control sessions cannot be used, it replaces a session that is left in a transaction), and `kingres.node_extension_versions()` (the version on every active primary, for the version check). README section "The cut of a snapshot of a distributed table", `t/371_copy_table_cut.pl` in `meson.build`.
+- **Why not sessions of the leader** (the way 14.3 first read): `kingresd` reaches the instance of its own server only, so it cannot hold a `REPEATABLE READ` transaction on every group across the steps of the cut; the extension can, from the node of the leader, with the same control connections it uses for `create_restore_point()`.
+- **The control plane** (`ops/clonesnap_tablesnap.go`, `ops/clonesnap_tablesnap_cluster.go`): the facts read a distributed table (`relkind p` with a row of `kingres.dist_table`) as the distributed class, its size as the sum of its leaves, its distribution column and colocation group; a distributed table whose bucket partitions are partitioned again is the user-partitioned class (step 14). The step `Make the snapshot table` makes the table with the columns and then a reference table (`create_reference_table`) or a distributed table colocated with the source (`create_distributed_table(snapshot, column, colocate_with => source)`); the step `Copy the rows` runs `copy_table_cut` for the distributed class (a repeated step empties the table first unless the rows of a finished copy are recorded), one statement for the reference class; the errors of the cut are `in_doubt_transactions` and `source_busy` (the design's `barrier_contended`). The plan has `cut: barrier` for the distributed class, the **version check** (`extension_version_required`, naming the group) and the **space check** (`insufficient_disk`, choice 83). `snapshotCount` is on `Table` (`getTable` and the list). `deleteSnapshots` is on the five structure operations and the partition operations (`StartTask` deletes the snapshots as the last thing before the task is submitted).
+- **Contract 0.43.0** (the placeholder reused; no operation added, so the hard counts stay 219 operations and 172 paths): `TableSnapshotPlan.cut` has `barrier`, `Table.snapshotCount`, the member `deleteSnapshots` of `DistributeTableRequest`, `AlterTableDistributionRequest`, `TableStorageRequest`, `CreateTablePartitionRequest`, `AttachTablePartitionRequest` and `DetachTablePartitionRequest`, and the parameter `DeleteSnapshots` of `undistributeTable` and `dropTablePartition`. `operations_gen.go`, `schema.d.ts` and `operations.generated.ts` regenerated with the repository generators; `check-contract.mjs` passes.
+- **kingres-cli**: `--delete-snapshots` on `table distribute`, `table reference`, `table alter` and `table undistribute`. **Console and mock**: the checkbox of `DeleteSnapshotsOption.vue` (not selected, shown only for a table that has snapshots) in the dialogs of distribute, alter, undistribute and storage; the mock plans the reference and distributed class (`cut: barrier`), refuses a ledger table, refuses the structure operations with 409 `table_has_snapshots` and deletes the snapshots on request, and counts them on the table.
+- **Documents**: the guide chapter 16 and the limitations, the CHANGELOG (one entry for this part), `api/README.md`, the design (choices 78 to 85).
+
+### How it was verified
+
+- **Extension, PG18 and PG19** (private builds, `~/kw-p23`): the pg_regress suite 27 of 27 on both majors (the `upgrade` test compares the install script with the upgrade script, so the two agree); the new TAP test `t/371_copy_table_cut.pl` **81 tests on each major** (the copy and its refusals; twelve cuts under a multi-node write load in which each transaction writes two rows that must be seen together, none half in; a transaction between its local commit and `COMMIT PREPARED`; a prepared transaction that nothing is in flight for; a second caller of the barrier, with one attempt and with three; a node that is down; the snapshot table in its own schema with `REVOKE`, a comment, colocation, a drop; a reference snapshot on every node; `node_extension_versions`); `t/370`, `t/004`, `t/250`, `t/253`, `t/279` and `t/309` still pass on both majors.
+- **Extension mutants, all killed (PG18)**: no look at the prepared transactions inside the barrier (tests 60 to 62), the barrier-held check ignored (68, 69, 74), a `READ COMMITTED` copy (the load invariant), no check that the target is empty (10 to 12).
+- **Control plane**: Go on the Windows host `./internal/ops` (unit: the facts and the class, the space check by class, the mapping of the errors of the cut), `./internal/httpapi`, `./internal/cli` (the flag in the body and the query), `./internal/api`, `./internal/contract`, `./internal/clonesnap`, `./internal/task`, `./internal/internalapi`, `./cmd/kingresd`; `go build ./...`, `gofmt` clean. PostgreSQL-backed, **PG18 and PG19** (private installs, ports 58000 and 58100 ranges): the table-snapshot tests of `./internal/ops` again, with the new ones: `TestIntegrationShardVersionFinding` (no extension, the cut missing, every group current, an older group named, a group that cannot be asked), `TestIntegrationTableFactsOfPartitionedTable` (the size of a partitioned table is its leaves, nested partitions are seen) and the opt-in inside `TestIntegrationTableSnapshotFailureAndTheStructureRefusal` (the snapshots of the table are deleted, the table is dropped, the rows are gone, another table and another kind are not touched).
+- **Web**: `vue-tsc`, eslint and prettier clean; the full suite passed (133 files, 2327 tests), with the new `delete-snapshots-option-0-43.test.ts` (3 tests) and the changed `table-snapshots-0-43.test.ts` (the cluster classes, the barrier cut in the plan, `snapshotCount`, the refusal and the opt-in).
+
+### Still open
+
+- **Cluster tests owed** (they wait for the coordinator; this part wrote none): **T16 on a real cluster** (the cut of a `kingresd`-driven snapshot under a real multi-node write load on a cluster of several servers, a hundred snapshots, two callers of the barrier at once as the control plane drives it, the long transaction's effect on vacuum, the service role calling `copy_table_cut` through `ServiceConn` on a server that is not the map primary), **T17** (the statements of the reference class: whether `INSERT ... SELECT` between two reference tables is shipped for every column type, the colocated statements of the going back), **T18** (user-partitioned and columnar), **T22** (the table snapshots of the ordinary and the cluster classes on a sharded database with a bucket move, a split, a rebalance, the console operations refused and the opt-in, a user's `DROP TABLE`, the failover of the map group between the steps), and the cut itself driven by the task on a real cluster. The single-node PostgreSQL tests of the Go code cannot make a distributed table; the extension's own three-node tests do.
+- **Phase 20's lists wait for the merge of phase 20** (`giveWayKinds`, `ActiveFor`, `preloadHazardKinds`): `table.snapshot.create` is a closing kind only for the classes `reference` and `distributed` (the input field `tableClass`, which the exclusion rules already read), `table.snapshot.delete` is not closing, and `table.snapshot.revert` (step 13) will be a closing kind.
+- The size of a distributed table in the plan is the buckets of the first server (an estimate said in the plan); an exact figure would need a call to every group.
+- Step 13 (the going back of a table), step 14 (user-partitioned and columnar tables) and step 16 (the release gate) are not built; the guide says so.
+
+### Core patches
+
+None.
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 15 (documentation) and the text for the CHANGELOG of 0.4.0
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 15 of design section 27 for what is built (steps 3 to 12 and the alert); the parts of the phase that are not built are said so in the documents (table going back, the other classes of table).
+
+### What was done
+
+- **Operator guide, chapter 16 "Clone and snapshots"** (`docs/guide/operator-guide.md`): the three switches and that all is off, **a snapshot is not a backup**, what each of clone, structure-only clone, snapshot of a database, clone from a snapshot, going back (the three methods, none preselected, the kept state that never expires) and snapshot of a table does with the commands and operations that start it, the closure and its limit, what they cost and stop (the ledger, the layout tasks, `pg_upgrade`, base backups, the role that a snapshot holds, the disk alerts), the alerts and the orphan snapshots, and what to check before turning it on.
+- **Limitations** (`docs/guide/limitations.md`): a section "Clone and snapshots": not a backup, the closed source, the ledger, the topology rule, `pg_upgrade` and base backups, what going back drops, and that only an ordinary table can be snapshotted and a table cannot be gone back to yet. The index of the guide names the chapter.
+- **kingres-cli reference**: the commands are in chapter 16 and in `kingres-cli --help` (they are specs of `internal/cli/commands.go` and have usage text): `database clone [plan]`, `database reopen`, `database snapshot list | show | create | update | delete | orphans | clone | go-back [plan]`, `table snapshot list | plan | show | create | update | delete`, `settings clone-snapshot show | set`. The tests of the CLI check the path, the body and the query of each against the contract.
+- **The wiki** is updated by the coordinator after the merge (the pages follow the guide).
+
+### Text for the CHANGELOG `[Unreleased]` of release 0.4.0 (one entry, to replace the entries of the steps)
+
+> **Clone and snapshot of a database and of a table** (phase 23; REST contract 0.43.0 as a placeholder of the integration plan). New operations: `getCloneSnapshotSettings` and `updateCloneSnapshotSettings` (the three parts, clone, snapshots of a database and snapshots of a table, are **off** until an administrator turns them on), `getDatabaseClonePlan`, `cloneDatabase` (a copy of a database by the files of every shard group; the source is closed to every client while they are copied, for a time that the plan shows and `clone.maxClosedSeconds` limits; `mode: structure` empties the copy), `reopenDatabase`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot`, `deleteDatabaseSnapshot`, `listOrphanDatabaseSnapshots`, `cloneDatabaseFromSnapshot` (nothing is closed), `getDatabaseSnapshotGoBackPlan` and `revertDatabaseToSnapshot` (the methods `swap`, `copy` and `copyOpen`, none preselected; the state before is kept as a snapshot that never expires by itself), and for a table `listTableSnapshots`, `getTableSnapshotPlan`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot`, `getTableSnapshotGoBackPlan` and `revertTableToSnapshot` (the table is emptied and filled again from the snapshot in one transaction under a lock that every reader and writer waits for; the state before is kept as a snapshot). **A snapshot is a copy on the same servers: it is not a backup.** A database with the ledger extension cannot be cloned or gone back to. New tasks `database.clone`, `database.reopen`, `database.snapshot.create`, `database.snapshot.delete`, `database.snapshot.revert`, `table.snapshot.create`, `table.snapshot.delete` and `table.snapshot.revert`; new alerts `databaseClosedStale`, `cloneOverDeadline`, `snapshotIncomplete`, `snapshotExpiring`, `snapshotSpaceHigh` and `snapshotKeptStateOld`; `diskSpaceLow` names the snapshots; new metrics `kingres_database_*`; new problem codes (`clone_snapshot_disabled`, `source_busy`, `database_closed`, `closure_deadline`, `plan_changed`, `topology_changed`, `snapshot_limit`, `table_has_snapshots` and others); `kingres_shard` 0.11 adds `kingres.lock_table_everywhere`; migration 0095 (placeholder number) adds the tables of the phase and the exclusion rules KX017 to KX019. `kingres-cli database clone | reopen | snapshot ...` and `table snapshot ...`, the Clone and Snapshots tabs of a database, the Snapshots panel of a table and the settings of the part. A snapshot of a table can be taken, and gone back to, for an ordinary table (also a columnar one, and one that the user partitioned), a reference table and a hash-distributed table (which needs `kingres_shard` 0.11 on every group); a distributed table that the user partitioned or that is columnar, and a columnar reference table, are refused until their cluster test passes.
+
+### How it was verified
+
+- The documents are plain prose; every command and operation named in them exists in `internal/cli/commands.go` and in the contract (checked by the tests of the CLI and by `check-contract.mjs`). Prettier checks the Markdown of the console only; the guide has no link checker beyond the rules of `dev/documentation.md`, and the one link added (to the design) resolves.
+
+### Still open
+
+- The chapter and the limitations must be brought up to date when step 13 (table going back) and the other classes of step 12 are built, and the wiki follows after the merge.
+- **The cluster tests owed for the whole phase** are collected in the report of the agent that wrote this part (every part of the worklog names its own).
+
+### Core patches
+
+None.
+
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 12 (snapshots of a table, the ordinary class), and the alert cloneOverDeadline
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 12 of design section 27 for the **ordinary class of table**, with the filter of the lists, the reconcile after a going back and the refusal of 14.5; and the alert `cloneOverDeadline` of section 22. Choices 70 to 77 of the design.
+
+### What was done
+
+- **Contract 0.43.0** (the placeholder reused): six operations of the Tables tag, `listTableSnapshots`, `getTableSnapshotPlan`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot` (`/databases/{db}/schemas/{schema}/tables/{table}/snapshots`, `.../snapshots/plan`, `.../snapshots/{id}`), six schemas, the task kinds `table.snapshot.create` and `table.snapshot.delete`, the audit actions `createTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot`, and the alert kind `cloneOverDeadline`. Hard counts moved together: 219 operations and 172 paths (`httpapi/contract_test.go`, `control-plane/README.md`, `api/README.md` (summary, two task-kind rows, the bullet), `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `kind-labels.test.ts` for 58 task kinds and 56 alert kinds). Generated Go and web types regenerated; `check-contract.mjs` passes.
+- **The snapshot of a table** (`ops/clonesnap_tablesnap.go`): the plan reads the catalog only (class, rows, size, the cut `statement`, the limits, the refusals); the task `table.snapshot.create` (Check the request, Make the snapshot table, Copy the rows, Check the copy, Record the snapshot) copies the rows into `kingres_snapshot.t<id>_<nonce>` by one `INSERT ... SELECT *` at `READ COMMITTED` (the writers do not wait), the table having the columns and nothing else; its comment is the document that the reconcile reads; the states `sourceMissing` and `sourceChanged` are read from the catalog (signature and oid) when the list or the read is made; `table.snapshot.delete`; the expiry (`ExpireTableSnapshots`, in the tick of the database expiry). Refused with the code of the problem list: a reference, distributed, user-partitioned or columnar table, a partition, a view, an unlogged table, a table of the system or of an extension (`table_not_supported`), a ledger table (`table_is_ledger`), a table that reaches code of a role that is not a superuser (`table_has_code`), `snapshot_limit` (count, size), a closed database, a role that cannot read the table; a schema `kingres_snapshot` that a role that is not a superuser owns stops the task.
+- **The lists**: `listTables`, `listSchemas` and the table count of `listDatabases` no longer show the schema `kingres_snapshot` (the fixture of the store has a table in it). **14.5**: `StartTask` refuses `table.distribute`, `table.undistribute`, `table.alter`, `table.partition` and `table.setStorage` with 409 `table_has_snapshots` while the table has a snapshot. `dropDatabase` deletes the rows of its table snapshots. **The reconcile** (`ReconcileTableSnapshots`) runs in the roll forward of a going back, after the commit mark: rows that no snapshot table backs are removed, tables with a finished comment and no row get their row (the id kept), unfinished tables are dropped.
+- **kingres-cli**: `table snapshot list | plan | show | create | update | delete`. **Console and mock**: the panel "Snapshots" on the page of the table, the mock handlers of the six operations.
+- **The alert `cloneOverDeadline`** (`warning`, subject `database:<name>`): the scan of the closures (`closure-scan`) raises it for a closure whose task is alive and that is past 80 percent of its limit (`clone.maxClosedSeconds`), whatever closed it, and clears it when the database is open.
+
+### How it was verified
+
+- Go on the Windows host: `./internal/ops` (unit: the refusals by class, the names, the schemas), `./internal/httpapi` (the six operations: roles, closed bodies, the plan route against an id, problem codes, `forwardsToLeader`), `./internal/cli`, `./internal/api`, `./internal/contract`, `./internal/clonesnap`, `./internal/task`, `./internal/internalapi`, `./cmd/kingresd`; `go build ./...`, `gofmt` clean.
+- PostgreSQL-backed, **PG18 and PG19**: `TestIntegrationTableSnapshot` (rows, the generated column holds its value, no default, constraint or index in the copy (a not null of PostgreSQL 18 is a column property), owner, closed to a role, the comment, the source takes a write, `sourceChanged`, `sourceMissing`, the update, the delete with the part off), `...Refusals` (the part off, a missing table, partitioned, partition, unlogged, view, system, domain code, a missing database, a long label, a role that cannot read, a closed database, the two limits, nothing is made for a refusal), `...FailureAndTheStructureRefusal`, `...RefusesAForeignSchema`, `TestIntegrationReconcileTableSnapshots`, `TestIntegrationExpireTableSnapshots`, `TestIntegrationGoBackRebuildsTheTableSnapshots` (a table snapshot taken after the database snapshot is gone after a swap, the one taken before is there), `TestIntegrationCloneOverDeadlineAlert` and `TestClosureOverDeadline`; the store tests `TestIntegration(Tables|Databases|SystemDatabase|KeysetPaging)` with the fixture table in `kingres_snapshot`; the clone, going-back, swap, snapshot, closure, reopen and role tests again after the changes.
+- Web: `vue-tsc`, eslint and prettier clean; the full suite passed (132 files, 2322 tests).
+- Mutants, all killed (PG18): the state `sourceChanged` not detected, the reconcile keeping stale rows, no refusal of 14.5, a distributed class accepted, the count limit ignored, no trust walk, a foreign schema accepted, the filter of `kingres_snapshot` taken out of the store, the share of the alert set to 1.5, no alert for a live task, the alert never cleared (a first try at the last one hit the other alert and was repeated on both).
+
+### Still open
+
+- **Not built (the next increment of step 12 and step 14)**: the reference, the distributed, the user-partitioned and the columnar class. The distributed class needs the cut of 14.3 (the barrier of `kingres.internal_restore_barrier` in one session per group, the `REPEATABLE READ` snapshots, the colocated snapshot table) and the extension version check; tests T16, T18 on a cluster. Until it is built C-e holds the release (choice 70). The opt-in `deleteSnapshots` of the structure operations (14.5), `snapshotCount` on `getTable`, and the space check of a table snapshot (choice 73) are not built either.
+- **Step 13 (the going back of a table, `kingres.lock_table_everywhere`, the reload) is not started.** The extension function exists (kingres_shard 0.11).
+- **Cluster tests owed** (they wait for the coordinator): T22 (the table snapshots of the ordinary class on a sharded database: the table on the map group primary, the leader's session reaching it, the failover of the map group between the steps), T16 and T17 for the other classes when they are built, the alert `cloneOverDeadline` on a real closure that runs past 80 percent, the reconcile after a going back on a cluster with standbys.
+- Phase 20's lists wait for the merge of phase 20 (they are in the part of step 11 and the earlier parts); the table snapshot kinds to add there: `table.snapshot.create` (a closing kind only for the classes `reference` and `distributed`, so none of the built ones) and `table.snapshot.delete` (not closing).
+- Steps 13 to 16 of the build order: table going back (13), partitioned and columnar tables (14), documentation (15), the release gate (16).
+
+### Core patches
+
+None.
+
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 11: clone from a snapshot (`cloneDatabaseFromSnapshot`)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 11 of design section 27 (12.5). Choices 65 to 69 of the design.
+
+### What was done
+
+- **Contract 0.43.0** (the placeholder reused): `cloneDatabaseFromSnapshot` (`POST /databases/{databaseName}/snapshots/{snapshotId}/clone`, `kingres_admin`), the closed schema `CloneFromSnapshotRequest` (the body of `cloneDatabase` without `acknowledgeClosure` and `expectedClosedSecondsMax`), the audit action of the same name. Hard counts moved together: 213 operations and 169 paths (`httpapi/contract_test.go`, `control-plane/README.md` twice, `api/README.md` summary and task-kind row, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`). The generated Go and web types were regenerated with the repository generators; `check-contract.mjs` passes.
+- **Plan with `from`** (`DatabaseClonePlan`): no longer 404 for a snapshot that exists. It reads the storage report of the snapshot's own database, closes nothing, does not look at a closure record of the live database, and has the checks of 13.2 that concern the snapshot as refusals (`snapshot_not_ready`, `topology_changed`, `ledger_in_use`). `goBackBase` now calls two shared functions for the first two (`snapshotReadyCheck`, `snapshotTopologyCheck`). `clone.templateMaxBytes` does not apply to a structure clone from a snapshot (`BuildPlan`: the way to make a structure of a database above the limit).
+- **The task** (`database.clone` with the input field `snapshot`, which the exclusion rules already read): the new step `Copy the snapshot` after `Plan the copy` makes the copy on every group from the snapshot (`StepCopy` with `FromSnapshot`, the snapshot kept), after the checks of the snapshot and the fingerprint of the topology; the five steps of the closure do nothing for such a clone (`skipForSnapshotClone`); the later steps (check the copies, make new, rename, open) are the ones of a clone of the live database. The registry row and the durability are the ones recorded with the snapshot (`jsonb_populate_record` on the recorded document); the grants, settings, comment and `config_value` rows are the live database's now. `StepParams.Connectable` keeps the copy connectable by the service role (the steps that make it new act in it); it is refused unless the template is a snapshot and the private name starts with `kingres_clone_`. `db_clone.source_snapshot` is written. The audit event of the end has the action `cloneDatabaseFromSnapshot`.
+- **kingres-cli**: `database snapshot clone DATABASE SNAPSHOT-ID NEW_NAME [--mode ...]`. **Console and mock**: "Clone from this" in the Snapshots tab (name, mode; no plan and no confirmation of a closure because nothing is closed), the mock handler `cloneDatabaseFromSnapshot`, the step list of the mock clone has 13 steps.
+
+### How it was verified
+
+- Go on the Windows host: `./internal/httpapi` (the roles, the closed body without the confirmation, the path ids, the problem codes, `forwardsToLeader`), `./internal/clonesnap` (a structure plan from a snapshot above the limit), `./internal/cli` (the command, the body), `./internal/internalapi`, `./internal/contract`, `./internal/api`, `./internal/task`, `./internal/importdb`; `go build ./...`, `gofmt` clean. (`TestStaleTokenForAnotherServerIsNotSent` of `./internal/cli` failed once in a temporary-directory cleanup on Windows and passed on the second run.)
+- PostgreSQL-backed, **PG18 and PG19** (private installs, ports 58000 and 58100 ranges): `TestIntegrationCloneFromSnapshot` (rows, tables and registry of the snapshot and not of the live database after changes; no `door`, `quiet`, `end`, `open` or `stamps` step reaches a server; the snapshot stays hidden and ready; the live database keeps its rows and is open; `db_clone.source_snapshot`, no closed time, no private copy), `...StructureAboveTheLimit`, `...Refusals` (clone off, unknown snapshot, name taken, private name, a change of the catalog term, the map version not compared, the ledger extension, not ready, missing on a group; nothing is left), `...FailureLeavesNothing` (the copy of group 2 fails: the copy of group 1 is removed, no registry row, the live database untouched), `...ConnectableIsFenced`; the clone, going-back, swap, snapshot, closure, reopen and role tests passed again after the refactor of `goBackBase`.
+- Web: `vue-tsc`, eslint and prettier clean; the full suite passed (131 files, 2316 tests).
+- Mutants, all killed (PG18): the closure steps not skipped, no topology check, the registry row taken from the live database, the template limit applied to a clone from a snapshot (the unit test and the PG test), no ledger refusal in the plan, the copy hidden (the clone cannot connect to it), the fence of `Connectable` removed.
+
+### Still open
+
+- **Cluster tests owed** (they wait for the coordinator): T5 and T9 on a real cluster (a clone from a snapshot on a multi-node cluster with standbys, the topology check after a real failover, the real peer `/clone/step` call with `connectable`), the `snapshot` input field against the exclusion trigger with a running clone (the trigger scenario is covered in `internal/task`), and the replay of the copy on a standby.
+- Phase 20's `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` additions wait for the merge of phase 20: `database.clone` is already a closing kind there; a clone from a snapshot closes nothing, so it is listed as `database.clone` and may be treated as non-closing for those lists by the phase 20 owner.
+- `cloneOverDeadline`, steps 12 to 16.
+
+### Core patches
+
+None.
+
+---
+## 2026-12-02 (branch p23-impl): phase 23, the leftovers of step 8 and step 10 (structure-only clone)
+
+Not landed (the branch waits for the release gate and for phase 22). Two commits: the leftovers of step 8, and build-order step 10 of design section 27 with the per-method loss text of the CLI. Choices 55 to 64 of the design.
+
+### What was done
+
+- **Leftovers of step 8**: the alerts `snapshotSpaceHigh` (per group, from one storage report, left as it is when a server cannot be asked) and `snapshotKeptStateOld` (a kept state older than 90 days, info); the sentence of `diskSpaceLow` that names the snapshots and kept states of the server, largest first (`monitor/diskkept.go`); the metrics of section 22 on the leader's `GET /metrics` (`ops/clonesnap_metrics.go`); `deleteRole` refuses a role that a snapshot still holds objects of and names the snapshot ids, and `role.drop` on a server says the same (`ops/clonesnap_roles.go`, `cluster.snapshotDependents`); "Orphan snapshots" (contract `listOrphanDatabaseSnapshots`, `GET /orphan-snapshots`, the reason `database_gone`, the console section on the Databases page, `kingres-cli database snapshot orphans`, the mock); the closing audit events of a clone, a snapshot and a going back and the `system` event of the expiry job (`ops/clonesnap_audit.go`, `Ops.AuditSystem` wired in `kingresd`). Contract counts moved together: 212 operations, 168 paths (`httpapi/contract_test.go`, `control-plane/README.md` twice, `api/README.md`, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `kind-labels.test.ts` for 55 alert kinds); generated Go and web types regenerated; `check-contract.mjs` passes.
+- **Step 10**: `cloneDatabase` and the task accept `mode: structure`. The new internal step `empty` (`ops/clonesnap_empty.go`, `clonesnap.StepEmpty`) reads the refusals on every group first, then in one transaction per group with routing off drops the leftover `kingres.orphan_*` and `kingres.kingres_old_*` tables, truncates every user table once with `RESTART IDENTITY`, restarts the sequences that no column owns and unlinks the large objects. It is the step N12 of "Make the copy new". The Clone tab and the mock offer the mode; `kingres-cli database clone --mode structure`.
+- **CLI**: `database snapshot go-back` prints the plan's text of the chosen method and what is lost before it asks (terminal, no `--yes`).
+
+### How it was verified
+
+- Go on the Windows host: `./internal/monitor`, `./internal/cluster`, `./internal/clonesnap`, `./internal/internalapi`, `./internal/cli`, `./internal/httpapi`, `./internal/contract`, `./internal/api`, `./internal/task`, `./internal/ops` (unit tests), `./cmd/kingresd`; `go build ./...`, `gofmt` clean.
+- PostgreSQL-backed, **PG18 and PG19** (private installs, ports 58000 and 58100 ranges): `TestIntegrationSnapshotSpaceAndKeptStateAlerts`, `TestIntegrationCloneSnapshotMetrics`, `TestIntegrationRoleHeldBySnapshot`, `TestIntegrationSnapshotAuditEnd`, `TestIntegrationCloneStructureOnly` (no row in any table or partition, no large object, identity, serial and loose sequence start again, the view, function, trigger, partition and foreign key are there, the leftover copy of a move is gone, the source keeps its rows), `TestIntegrationCloneStructureRefusals` (a TRUNCATE trigger and a foreign table refuse it, nothing is left, the source is open); the data clone test still passes; the `monitor` package on both majors.
+- Web: `vue-tsc`, eslint and prettier clean; the full suite passed after the first commit (131 files, 2311 tests) and after the second (131 files, 2313 tests).
+- Mutants, all killed (PG18): the kept-state alert for any kind, the space alert cleared when a server could not be asked (two ways), the prefix filter of the role hold, the failure outcome of the audit event, no `TRUNCATE`, no `RESTART IDENTITY`, no refusal of a `TRUNCATE` trigger, no emptying in a structure clone, no drop of the leftover copy, no restart of the loose sequences, the method text of the CLI taken for every method. One mutant (the sequence filter that also takes owned sequences) is equivalent: restarting an owned sequence twice changes nothing.
+
+### Still open
+
+- **Cluster tests owed** (they wait for the coordinator): T14 on a real cluster (one `TRUNCATE` with routing off leaves every group empty and the catalog intact, `RESTART IDENTITY` on distributed tables on each node, a reference table empty on every node, user partitions kept, `check_cluster()` clean); the alert `snapshotSpaceHigh` and the metrics on a cluster with standbys; the others listed in the part of step 9 (T3 to T32, the real peer `/clone/step` call over certificates, the `kingres_shard` 0.10 to 0.11 update on a multi-node cluster). The emptying was tested on plain databases without the sharding extension: the GUC `kingres_shard.enable_routing` is set with `set_config`, which works for a name of an extension that is not loaded.
+- Phase 20's `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` additions wait for the merge of phase 20: `database.snapshot.revert` (a closing kind), and the kinds of the earlier steps.
+- The alert `cloneOverDeadline` of design section 22 is not built (it is not in the step 8 list; it needs the closure watch to report past 80 percent of `maxClosedSeconds`).
+- Steps 11 to 16 of the build order: clone from a snapshot (11), table snapshots (12), table going back (13), partitioned and columnar tables (14), documentation (15), the release gate (16). Also the reconcile of the table snapshots of a database after a going back and the filtering of `kingres_snapshot` from the table lists (with 12).
+
+### Core patches
+
+None.
+
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 9: going back to a snapshot of a database (swap, copy, copyOpen)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 9 of design section 27 is built except what "Still open" lists; the cluster tests are owed.
+
+### What was done
+
+- **The task `database.snapshot.revert`** (`internal/ops/clonesnap_goback.go`, `clonesnap_goback_plan.go`, `clonesnap_goback_step.go`): Check the request; Copy the snapshot while the database is open and Check the open copy (`copyOpen`, with `copyStartedAt` in the facts, the watch of a failover and of `clone.maxClosedSeconds`); the four closure steps (the copy of method `copy` is made in phase C, from the snapshot, the copy created closed); Check the copy; Verify; Swap the names; Carry the properties; End the sessions on the standbys; Check the catalog; Open the database (the catalog again, the commit mark `goback-committed:<id>`, then the roll forward: the chosen snapshot consumed by `swap`, the kept state `ready` with no expiry, the closure's own opening); Finish. Before the mark a failure or a cancel reverts the swap on every group, reopens the database, removes the copy and the row of the kept state; after it the task only goes forward. Choices 45 to 54 of the design.
+- **Three new kinds of `/clone/step`**: `swap` (forward and back, one transaction, the incoming database takes the name with the closure stamp), `props` with `Carry` (owner, exact ACL, settings) and `endstandby` (sessions bound to the oid of the old database, by server and group). `copy` has `FromSnapshot` (any other template is refused, the copy is created closed). `inspect` reads the oid, whether the ACL is explicit and the logical slots and subscriptions; the storage report reads what gives `remote_apply`.
+- **The request and the plan** (`RevertDatabaseToSnapshot`, `DatabaseSnapshotGoBackPlan`): the checks of 13.2 in one function (`goBackBase`), the method refusals (count, share, plan of the copy, `syncApply` for `copyOpen`), the three methods side by side with the texts of 13.5. `method` has no default.
+- **Contract 0.43.0** (the placeholder reused): `getDatabaseSnapshotGoBackPlan`, `revertDatabaseToSnapshot`, five schemas, the task kind `database.snapshot.revert`, the audit action `revertDatabaseToSnapshot`; the reasons of `cannotGoBackBecause` grow. Hard counts moved together: 211 operations and 167 paths (`httpapi/contract_test.go`, the table of `control-plane/README.md`, `api/README.md`, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `kind-labels.test.ts`). Generated Go and web types regenerated; `check-contract.mjs` passes.
+- **kingres-cli**: `database snapshot go-back plan` and `go-back` (the flag kind `gobackmethod`, `AlsoBody`, four-word command names). **Console and mock**: "Go back to this" in the Snapshots tab with the three methods and none preselected, the plan, the typed name, the kept-state line; mock handlers.
+- **Export**: the schema `kingres_snapshot` is skipped by the facts and by the dump.
+
+### How it was verified
+
+- Go (Windows host): `./internal/clonesnap` (settings differences, the texts, the methods), `./internal/httpapi` (roles, closed body, the method required, problem codes), `./internal/cli` (bodies, usage errors, coverage), `./internal/internalapi` (the table of kinds), `./internal/contract`, `./internal/task`; `go vet` and `gofmt` clean.
+- PostgreSQL-backed, **PG18 and PG19**: `TestIntegrationGoBackSwap` (properties follow the name, the kept state, the undo), `TestIntegrationGoBackCopy` (the copy under the closure, the snapshot stays, the count limit refuses copy and copyOpen and not swap), `TestIntegrationGoBackCopyOpen` (open during the copy, the write made during it is in the kept state, `sync_apply_in_use` by the registry and by an instance report), `TestIntegrationGoBackCopyOpenCancel`, `TestIntegrationGoBackRefusals`, `TestIntegrationGoBackFaults` (swap and copy, a failure of swap, carry and endstandby on group 2), `TestIntegrationGoBackRollsForwardAfterTheMark`, `TestIntegrationSwapKind` (one transaction by a hook, stamps, names, template, endstandby on a primary), `TestFactsSkipTheSchemaOfTheTableSnapshots`.
+- Web: `vue-tsc`, eslint, prettier clean; the full suite (131 files, 2310 tests) passes.
+- Mutants (PG18), all killed: the swap committed after the first statement, no stamp check in the swap, any template for a copy, `endstandby` on a primary, no carry, no method check, the consumed snapshot kept, no `syncApply` refusal, no count limit for copy, no revert of the swap (step and `OnFail` both), `copyOpen` not made open. One mutant ("swap not in a transaction" by running on the connection) is equivalent, because the connection has the transaction open; the hook test is what kills a real split.
+
+### Still open
+
+- Cluster tests owed (they wait for the coordinator): T12 and T28 on a cluster (a failover racing the swap, standbys: `endstandby` needs a real standby, the rename replay and that all of step 6 replays together), T13 with a kill of `kingresd`, T30 and T32 on standbys (replay time, ENOSPC at a standby, the commit latency under load, the two checkpoints), the real peer `/clone/step` call over certificates, and the `kingres_shard` 0.10 to 0.11 update on a multi-node cluster.
+- Phase 20's `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` additions wait for the merge of phase 20; the kind to list there is `database.snapshot.revert` (a closing kind). The warm policies are not re-bound by a going back until then.
+- Reconcile of the table snapshots of the database (rows rebuilt from what the database holds) comes with step 12; the invalidations of the caches that name the database or its oid (T12) are not found yet; the lists of tables filtering `kingres_snapshot` come with step 12.
+- The CLI prints one question that names the loss; the method-specific text of 13.5 is in the plan (`go-back plan`), not repeated by `go-back`.
+- Step 8 items still open: `snapshotSpaceHigh`, `snapshotKeptStateOld`, the sentence of `diskSpaceLow` that names snapshots, the metrics of 22, `ApplyRoleDrop` naming the snapshots that hold a role, the console view "Orphan snapshots", the audit detail of snapshot operations.
+- Steps 10 to 16 of the build order.
+
+### Core patches
+
+None.
+
+---
+## 2026-12-02 (branch p23-impl): phase 23, step 8: snapshots of a database, and two open items of step 7
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 8 of design section 27 is built except what "Still open" lists; the cluster tests T11 and T25 and the others of the list below are owed.
+
+### What was done
+
+- **Snapshots of a database** (`internal/ops/clonesnap_snapshot.go`): `database.snapshot.create` (subject `database/<name>`) has the steps Check the request, Plan the copy, the five steps of `closureSteps` (record, door, quiet, copy, open) and Record the snapshot. The copy is `CREATE DATABASE kingres_snap_<id>_<nonce> TEMPLATE <db> ... ALLOW_CONNECTIONS false CONNECTION LIMIT 0` on every group, so the snapshot is hidden from the first instant (`stepCopy` decides it from the prefix, choice 37); the marker is that of `importdb.Marker`. The step Open the source stores the stored fingerprint (without the map version) and the closed time in the row; Record the snapshot checks every group (exists, marker, accepts no connection, size within 1 percent plus 1 MiB of the source at the closure), stores the registry row and the extensions with their versions, and sets `ready`. A failure drops the copies by marker on every group and leaves the row `failed`, or `incomplete` when a group could not be reached (`snapOnFail`). `database.snapshot.delete` (subject `snapshot/db:<id>`) has Check the snapshot, Drop the copies (the primary of every group of the topology now; a group that left the cluster is named in the detail and skipped) and Remove the record; it is not held up by any other task (choice 9) and works with the part off.
+- **The request** (`CreateDatabaseSnapshot`): the part must be on (403 `clone_snapshot_disabled`), the database exists, a closed body (label at most 80, note at most 500, `expireAfterDays` 0 to 3650, `acknowledgeClosure`), the role must be a superuser or able to act as the owner with CREATEDB (403), the count limit (`snapshot_limit`), the plan with `for=snapshot` and its first refusal, the share limit of the fullest instance, `plan_changed`, then the task. Nothing expires unless the request or the setting gives days. `UpdateDatabaseSnapshot` (label, note, expiry; null clears), `GetDatabaseSnapshot`, `ListDatabaseSnapshots` (newest first, at most 50, with the limits and `canGoBack`), `SnapshotCounts` for `snapshotCount` of `listDatabases` and `getDatabase`. Choices 36 to 44 of the design.
+- **The expiry job** `snapshot-expiry` (hourly, leader only): one dated snapshot per run, only with the part on, never while a layout task, a failover or a closure exists, never a snapshot with no date. The alerts `snapshotIncomplete` and `snapshotExpiring` (job `snapshot-alerts`).
+- **Contract** (0.43.0, the placeholder reused): `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot`, `deleteDatabaseSnapshot` (two new paths), seven schemas, the task kinds `database.snapshot.create` and `database.snapshot.delete`, the task subject type `snapshot`, three audit actions, two alert kinds, `Database.snapshotCount`, `ClonePlanInstance.dataDirTotalBytes`, the query `for` of `getDatabaseClonePlan`. The hard counts moved together: 209 operations and 165 paths (`httpapi/contract_test.go`, the table of the control plane README, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `kind-labels.test.ts`, the changelog of `api/README.md`, which also has the two task rows). `api/scripts/check-contract.mjs` holds no count of its own and passes. Generated Go (`internal/contract`) and web types (`api:generate`) were regenerated with the repository generators.
+- **kingres-cli**: `database snapshot list|show|create|update|delete`, `database clone plan --for snapshot`; a new flag kind `nstring` (the word `none` is JSON null) for `--expires-at`. The coverage test passes with the five new operations.
+- **Console and mock**: the tab Snapshots of the database page (the sentence "a snapshot is not a backup", the meter against the two limits, the list with age, expiry and size, the plan and the confirmation of the closure, change of label and date, delete with the typed label; the list is read again every three seconds); the mock handlers (`mocks/snapshots.ts`) follow the server.
+- **Step 7 open item 1**: `TestIntegrationCloneFailureAfterTheRenamePutsTheNamesBack` runs the clone to the end of the step Take the final name, then fails a step that stands for the lost lease, and checks that no final name, no private copy, no registry row and no configuration row is left, that `db_clone` says failed and that the source is open. The mutant "OnFail not putting names back" is killed.
+- **Step 7 open item 2**: `cloneCluster.run` gives a clone `cloneRunLimit` (two minutes) and fails the test with the state and the detail when it does not end; `TestIntegrationCloneNeverTakesAForeignDatabaseForItsOwnRename` has a database at the final name with another task's marker on one group. The mutant "`renameTakeOn` accepts any existing name" is now killed in 127 seconds with "the clone did not end within 2m0s: state running, detail ... the database does not carry the marker of this task" (it hung for 25 minutes before).
+
+### How it was verified
+
+- Go on the Windows host: `./internal/cli`, `./internal/httpapi` (`TestDatabaseSnapshotsMatchTheContractAndTheRoles`: roles, schemas, closed bodies, null and absent apart, the actor, the leader, the problem codes), `./internal/clonesnap` (the count and share limits, `SnapshotCanGoBack`), `./internal/api`, `./internal/internalapi`, `./internal/contract`, `./internal/importdb`, `./internal/membership`, `./cmd/...`, `./internal/task` (the classification of every task kind knows `database.snapshot.delete`); `go vet` and `gofmt` clean (the one vet remark of `clonesnap_clone_pg_test.go` is older).
+- PostgreSQL-backed, on **PG18 and PG19**, from one source (private installs, ports 58000 and 58100 ranges): `TestIntegrationSnapshotCreate` (hidden, no connection of any role, owned by the service role, marked, not in the walk of `importdb.List`, usable as a template, the source open as it was, the sizes, the topology, `canGoBack` and its loss after a change of the term, `snapshotCount`, a database that is gone), `TestIntegrationSnapshotFailures` (a copy that fails on the second group leaves nothing and a `failed` row; a drop that cannot reach a group leaves `incomplete` and the alert, and a delete finishes it), `TestIntegrationSnapshotDelete` (part off, a group that left, 404s), `TestIntegrationSnapshotRequestAndLimits` (every refusal of the request, the task through `StartTask`, the expiry the request gives, the count and share limits), `TestIntegrationSnapshotUpdate`, `TestIntegrationSnapshotExpiry`, and the two tests of step 7.
+- Web: `vue-tsc`, eslint and prettier clean; the full suite (131 files, 2305 tests) passes, with `tests/snapshots-0-43.test.ts` (10 tests).
+- Mutants, all killed (PG18): the snapshot created visible, the count limit off, the share limit off, the expiry without the date condition, the expiry that does not give way, `OnFail` that does not drop the copies, the delete that does not name a group that left, `canGoBack` that does not compare the topology (unit test), `OnFail` of the clone that does not put the names back, `renameTakeOn` that accepts any database at the final name.
+
+### Still open
+
+- Cluster tests owed (they wait for the coordinator): T11 and T25 (a failover and a rebalance with a snapshot and a clone under construction present do not touch them; the snapshot on a real cluster with standbys, where the standby replays the copy), T5, T8, T9, T6, T7, T15, T3 to T32 as listed for step 7, the real peer `/clone/step` call over certificates, and the update of `kingres_shard` 0.10 to 0.11 on a multi-node cluster.
+- Phase 20's `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` additions wait for the merge of phase 20; the kinds of this step to list there are `database.snapshot.create` and `database.snapshot.delete` (the delete is not a closing kind).
+- The alerts `snapshotSpaceHigh` and `snapshotKeptStateOld`, the sentence of `diskSpaceLow` that names the snapshots, the metrics of 22, and the audit event with the snapshot id and the closed milliseconds (the audit of a snapshot carries the task id and the label) come with the later steps; the list of the console does not show "Orphan snapshots" of a database that was dropped by SQL as a separate part.
+- `ApplyRoleDrop` does not yet name the snapshots that hold a role (12.2); the guide says to delete them first (step 15).
+- Steps 9 to 16 of the build order.
+
+### Core patches
+
+None.
+
+---
+## 2026-12-01 (branch p23-impl): phase 23, step 7: clone with data (`database.clone`, `cloneDatabase`)
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 7 of design section 27 is built except what "Still open" lists; the cluster tests T5, T8, T9, T6, T7, T15 and the real peer `/clone/step` call are owed.
+
+### What was done
+
+- **`/clone/step` kinds** `copy`, `cancelcopy`, `drop-private`, `rename`, `catalog` (read only) and `props`, each fenced by kind (`clonesnap.ReadOnlyStep`); the table of the fence test names every kind and its decision, so a kind that is made read only by mistake fails it. Server side in `internal/ops/clonesnap_step_private.go`; every name is validated, the protected databases are refused, and a database is acted on only when it carries the marker of its own name and the service role owns it. Choice 29.
+- **The refactor of choice 15** (choice 30): `renameTakeOn`, `renameBackOn`, `openOn`, `finishOn` and `rollbackPreparedVia` (the import's local layer, now taking the connection of any instance) and `rollForwardLoop` (the import's `importRollForward` is a wrapper). The import's own tests are unchanged.
+- **`database.clone`** (`internal/ops/clonesnap_clone.go`): the twelve steps of 10.2, `closureSteps` for 3 to 7; the strategy per primary instance in the input; the facts per group in `db_clone.strategy`; N1 and N2 (step 8); N4, N6, N7, N9, N10 and N11 (step 9); the registry row and the `config_value` rows (N5), the rename on every group and the catalog check again (step 10); the commit mark `clone-committed:<private>`, the opening on every group and the roll forward (step 11); `OnFail` reopens the source, puts the names back, drops the private copies by marker and removes the row. Choices 31 to 33.
+- **`cloneDatabase`** (contract 0.43.0 placeholder; the hard counts moved together to 204 operations and 163 paths): `POST /databases/{databaseName}/clone`, `CloneDatabaseRequest`, the task kind `database.clone`, the audit action `cloneDatabase`; handler, `ops.CloneDatabase` (10.1 in order), kingres-cli `database clone`, the mock and the form of the Clone tab. Choice 34.
+- **The closure in the database schema** (`Database.closure`, the status `closed`, the banner of the database page, the mock) and **the alert `databaseClosedStale`** with the scan at the start of a leader (the scheduler job `closure-scan`). Choice 35.
+
+### Still open
+
+- Structure-only clone (build step 10) and clone from a snapshot (build step 11): the request answers 400 for `mode: structure`.
+- Cluster tests owed: T5, T8, T9, T6, T7, T15, the real peer call of `/clone/step` over certificates, the update of `kingres_shard` 0.10 to 0.11 on a multi-node cluster, T31.
+- Phase 20's additions (`giveWayKinds`, `ActiveFor`, `preloadHazardKinds` list `database.clone` and the other kinds of the phase) wait for the merge of phase 20.
+- The audit event of a finished clone: the step "Finish" only sets the detail.
+- Steps 8 to 16 of the build order.
+
+### Core patches
+
+None.
+
+---
+## 2026-12-01 (branch p23-impl): phase 23, step 6: the closure engine, `POST /clone/step`, `database.reopen` and `reopenDatabase`
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 6 of design section 27 is complete except the alert `databaseClosedStale` (open, below); the cluster tests T3, T4, T6, T7, T27 and T29 are owed.
+
+### What was done
+
+- **The stamp and the closed set of operations** (`internal/clonesnap/closure.go`): the stamp `kingres-closure:<task>:<nonce>:<original limit>` (`FormatStamp`, `ParseStamp`: anything that is not exactly a stamp is none, so a database that an administrator closed by hand is never touched), the kinds of `POST /clone/step` (`inspect`, `stamps`, `door`, `quiet`, `end`, `open`), the request with a closed set of parameters, the result, the rule that decides whether a copy may start (`CopyMayStart`: one round, every group, no session of any role, no worker, no prepared transaction), and the fingerprint of the topology (`Fingerprint.Diff`, strict with the map version; `Stored` without it, 8.3).
+- **The internal call** `POST /clone/step` (`LeaderOnly`, handled by the backend): a kind that changes a database is refused with 400 without the fence header of a task run, a read (`inspect`, `stamps`) is not; the decision is per kind in `internalapi.handle`. `membership.Manager.CloneStep` is the client, the receiver maps `ErrNotPrimary` to 409 `not_primary`. `internal-api.md` has the row and a section.
+- **The server side** (`ops.CloneStepLocal`, `clonesnap_step.go`): the door (the stamp and the limit 0 in one transaction, then the sessions of every role but the service role ended in rounds until two rounds in a row find none, as `withdrawLocal`), the quiet (the prepared transactions of the extension, gid `kingres_<node>_...`, resolved with `kingres.recover_prepared_transactions()` through this instance after the schema trust check; a user's own is reported and never touched), the end (every session including the service role's, and the workers), the open (only for the stamp of the named task and nonce, read back). Every kind validates the database as an identifier and refuses the system databases.
+- **The record** (`clonesnap_record.go`): `db_closure` and `db_closure_group` written with `synchronous_commit = on` before the first change; the migration placeholder 0095 gets the columns `nonce` and `fingerprint` (choice 21).
+- **The engine** (`clonesnap_closure.go`): `Begin` (the topology, the original state of every group, refuses a closed database, a stamp without a record and a layout task, writes the record), `Door`, `Quiet`, `Copy` (the gate: `end` on every group until one round finds every group quiet, then `stage = copying`, the task's copy on every group at once, the watch every second for a failover and for the deadline of the record, which cancels the copy with the reason as the cause), `Reopen` (phase D from the record, the primary of each group found in the topology now), `closureSteps` (the five steps that every closing task starts with, to which the clone adds its copy), `closureOnFail`. The fingerprint is compared at the start of the door, the quiet and the copy; a difference ends the task with `layout_changed` and it never carries on.
+- **`database.reopen`** (`reopenDefinition`), `ReopenDatabase` (404 for a database that is not closed, 409 `closure_task_running` while the closing task is alive, otherwise the task), the reopening by stamp when the record is lost (the limit of the stamp goes back, the comment is cleared), and `ScanClosures`, the startup scan (a record whose task ended starts the reopen task; a stamp with no record is listed). The scan is a function; the leader's start-up code calls it when the alert below is wired.
+- **The plan** refuses a closed database (`database_closed`) and a server that answers 404 to the storage report (`servers_mixed_versions`, naming it).
+- **Contract** (0.43.0, the placeholder reused): `reopenDatabase` (`POST /databases/{databaseName}/reopen`, `kingres_admin`, 202 with the task), the task kind `database.reopen`, the audit action `reopenDatabase`. The hard counts moved together: 203 operations and 162 paths (`httpapi/contract_test.go`, `control-plane/README.md` with the row of the Databases tag, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, `api/README.md` with the revision entry and the task-kind row). Generated Go and web files regenerated with the repository generators.
+- **kingres-cli** `database reopen DATABASE`; **console and mock**: `reopenDatabase`, the kind `database.reopen` and the reopen box on the Clone tab (always there, also while clone is off).
+
+### How it was verified
+
+- Go on the Windows host: `./internal/clonesnap` (stamp round trip and refusals, the copy gate table, the fingerprint differences, the stored fingerprint without the map version, the plan's two new refusals), `./internal/internalapi` (the call is leader only and handled; per kind: every kind that changes something is 400 without the fence header and passes with one, a read passes without; an unknown kind and a body that is not JSON are 400; a superseded run is 409 `fenced`), `./internal/httpapi` (`reopenDatabase`: the roles, 202 with Location, the leader, 409 and 404 pass through), `./internal/cli`, `./internal/contract`, `./internal/membership`, `./internal/task`; `go vet` and `gofmt` clean.
+- PostgreSQL-backed, against the private installs (ports 58000 range for 18, 58100 for 19), on **PG18 and PG19**, from one source: `TestIntegrationCloneStepKinds` (the original state; the door ends an application session and a superuser session that shows up in round 1, an ordinary role is refused with 53300 and the service role still gets in and keeps its own session; the stamp of another closure and a wrong original limit are refused; `end` ends the service role's session; a prepared transaction of a user and one that has the extension's gid are reported and neither is rolled back; the open refuses another nonce, restores the limit and the comment, is idempotent and leaves an administrator's own limit of 0), `TestIntegrationClosureHappyPath` (two groups on two instances: during the copy both refuse an ordinary role, have no session, the service role gets in, the record says `copying` with the original limit and comment; afterwards both are open as they were, application sessions were ended and the record is gone), `TestIntegrationClosureFailuresReopen` (a failed copy; a term that changed after the door; a primary that moved to a server that cannot be reached leaves the record, and `reopenDatabase` finishes it), `TestIntegrationClosureInDoubtTransaction` (named by gid, owner and group, not rolled back, the source reopened), `TestIntegrationClosureWaitsForQuiet` (superuser sessions that keep coming for 0.9 seconds: the copy starts only when both groups are quiet), `TestIntegrationClosureWatch` (a failover that starts during the copy and the end of the time each cancel the copy statement on both groups, reopen the source and fail the task with `layout_changed` and `closure_deadline`), `TestIntegrationClosureRefusesAClosedDatabase` (a record, a stamp without a record, four closures that start together write one record), `TestIntegrationReopenAndScan` (404, 409 naming the task, the scan leaves a live task alone and reopens after it ends, a stamp with no record is listed and `reopenDatabase` opens it by the stamp). `TestIntegrationDatabaseClonePlan` still passes. Eight new tests, both majors, one binary per major at a time.
+- Web: `vue-tsc`, eslint and prettier clean; `tests/reopen-0-43.test.ts` (4 tests: the contract entry, 404, the task for a closed database, the button on the Clone tab with clone off); the clone and settings tests of 0.43.0 still pass.
+- Mutants, all killed: the copy gate ignoring the service role's sessions, the fence check removed from `clone/step`, the stored fingerprint keeping the map version (the table tests fail); the door with a limit of -1 instead of 0, the prepared-transaction check removed, a stamped database accepted by `Begin`, the watch that never sees a failover, the topology comparison that never differs, and the `OnFail` hook that does nothing (the PostgreSQL-backed tests fail on PG18). A first run of the limit mutant passed because the quoting of the mutant script was lost on the way through PowerShell; it was run again by hand and killed.
+
+### Needs-verification items and cluster tests owed
+
+T3 (the order of the closure's messages, a queued connection after the lock, that the failover's catalog follow-up and the standby registration open the source throughout phases A to C: it needs a real cluster with the monitor and the failover running), T4, T6, T7, T27 and T29 (the cluster behaviour of the closure: a leader that dies, a restart of an instance and of `kingresd` during the closure, a closure row left by an old leader), and the `/clone/step` call between two real servers with certificates (the unit test of the internal API proves the fence rule and the handler path, not the peer client). All of them wait for the end of the release gate. A database that has the sharding extension and an in-doubt distributed transaction is T4: here the `quiet` kind is exercised for a database without the extension.
+
+### Decisions and deviations
+
+Choices 21 to 28 of design section 30.
+
+### Still open
+
+- The alert `databaseClosedStale` (raised by the startup scan for a stale stamp or a record whose task ended and whose reopening failed) and the call of `ScanClosures` at the start of a leader; `closure` in `listDatabases` and `getDatabase` and the status `closed` (design 17.1), with the banner of the console. Both come with step 7, which is the first task that leaves a database closed for a while.
+- `database_closed` is checked by the plan and by `Begin`; the check of the request of `cloneDatabase` (step 7) repeats it.
+- Phase 20's additions (`giveWayKinds`, `ActiveFor`, `preloadHazardKinds` list the eight kinds of this phase) wait for the merge of phase 20.
+- Steps 7 to 16.
+
+### Core patches
+
+None.
+---
+## 2026-12-01 (branch p23-impl): phase 23, step 5 wired: the storage report, the plan of a clone (`getDatabaseClonePlan`), the problem codes of 17.3, the CLI, the mock and the console
+
+Not landed (the branch waits for the release gate and for phase 22). Build-order step 5 of design section 27 is complete; the cluster tests T1, T2 and T24 are owed.
+
+### What was done
+
+- **Contract first** (revision 0.43.0, the placeholder reused): `getDatabaseClonePlan` (`GET /databases/{databaseName}/clone-plan?mode=&from=&strategy=`, `kingres_ops`, a GET with a side effect, 429 `rate_limited`), the schemas `ClonePlan`, `ClonePlanServer`, `ClonePlanInstance` and `ClonePlanNote`, and the 31 problem codes of 17.3 in `ProblemCode` (with the paragraph of `ProblemCode` and the changelog of `api/README.md`; `check-contract.mjs` follows). The hard counts moved together: 202 operations and 161 paths (`httpapi/contract_test.go`, the table and the revision line of `control-plane/README.md`, `web/tests/contract-0-4.test.ts`, `ledger-0-11.test.ts`, the changelog of `api/README.md`). The generated Go and web files were regenerated with the repository generators.
+- **Internal call**: `POST /storage/report` in the closed table `internalapi.Calls` (`LeaderOnly`, dispatched by the backend, not fenced), the wire types `clonesnap.StorageReportRequest` and `StorageReport`, `membership.Manager.StorageReport` (the peer-client method) and its handler in `membership/handle.go`; `internal-api.md` has the row and a section. `InstanceStorage` gains `tablespaceInUse`.
+- **The report** (`ops.StorageReportLocal`): for each instance this server runs, `statfs` of the data directory and of `pg_wal` (`storageprobe.StatFS`), `pg_database_size`, `SHOW file_copy_method` and whether the build offers `clone`, a tablespace in use (`pg_tablespace_databases`), the replay lag of a standby, and the probe (`storageprobe.Cache`, ten minutes, a budget of 20 seconds that is not kept when it is cut short, `Cache.Forget`, `storageprobe.MemoryBytes`). The SQL is one function (`readDatabaseFacts`) so that it is tested on a real instance. `CleanProbeFiles` runs at the start of `kingresd`.
+- **The plan**: `clonesnap.BuildPlan` (pure: `ChooseStrategy`, `SpaceCheck`, `PlanClosure`, `ReplayCheck`, the shared blocks that the settings require, the tablespace, the size limit of a structure-only clone, every refusal at once and sorted) and `ops.DatabaseClonePlan` (the part off is 403 `clone_snapshot_disabled`, the database must exist, one plan per database per ten seconds with `Retry-After`, every server asked at once, a server that cannot be asked is a refusal). The HTTP handler is `getDatabaseClonePlan` (answered by the leader).
+- **kingres-cli**: `database clone plan DATABASE [--mode --from --strategy]`.
+- **Console**: the typed endpoint, the query hook, the texts of the 31 codes (`describeProblem`), the mock (`getDatabaseClonePlan` with the rules of the server, the statuses of the codes and `Retry-After` for `rate_limited`), the Clone tab of a database (off: where to switch it on and nothing is asked; on: the form, the button that makes the plan, the verdict, the refusals in red, the warnings, the table by server, what the clone carries and leaves out) and **the section "Clone and snapshots" of the Settings page** (design section 20: the three switches with the sentence that says what is off, every limit with its range, only the changed members are sent, "a snapshot is not a backup").
+
+### How it was verified
+
+- Go on the Windows host: `./internal/clonesnap` (the new table tests of `BuildPlan`), `./internal/internalapi` (the call is leader only, handled, not fenced, and a server that is not the leader is refused with 403), `./internal/membership`, `./internal/problem`, `./internal/contract`, `./internal/storageprobe`, `./internal/cli` (the new command in the table test and the coverage test), `./internal/httpapi` (the plan against the contract schema, the roles, the arguments, the leader, 403 and 429 with `Retry-After`), `./internal/ops`, `./internal/importdb`, `./internal/task`, `./cmd/kingresd`: all ok; `go vet ./...` clean.
+- PostgreSQL-backed, against the private installs (ports 58000 range for 18 and 58100 for 19), on **PG18 and PG19**: `TestIntegrationDatabaseClonePlan` (off is 403 and no server is asked; every server asked; a second plan within ten seconds is 429 with `Retry-After`; another database is not limited; a server that is down is a refusal that names it; a wrong mode or strategy, an unknown database and a snapshot that does not exist are refused before any server is asked) and `TestIntegrationStorageReportFacts` (the statements of the report on a real instance: size, `file_copy_method` and the offer of `clone`, no tablespace, no lag, a database that is not there is an error, a name that is not an identifier never reaches the instance), with `TestIntegrationCloneSnapshotSettings` unchanged.
+- Web: `vue-tsc`, eslint and prettier clean; the whole suite passes (128 files, 2286 tests) including the new `clone-plan-0-43.test.ts` (12 tests: the plan on the mock, the refusals, the limit of ten seconds, the Clone tab and the settings section); `gen-api.mjs --check` is up to date.
+- Mutants, all killed: `BuildPlan` without the shared-blocks refusal, without the tablespace refusal, with an unreachable server skipped, a clone from a snapshot that closes the source, a template limit a thousand times looser (the table tests fail); `DatabaseClonePlan` with the rate limit off, with an unreachable server skipped, with the part-off check removed (the PostgreSQL-backed test fails on PG18).
+
+### Needs-verification items and cluster tests owed
+
+T1 (the probe against the real behaviour of `CREATE DATABASE ... STRATEGY file_copy` on ext4, XFS with and without reflink, Btrfs, OpenZFS and NFS), T2 (the real report of a standby: the replay lag and its own file system) and T24 (the plan on a multi-node cluster, a server down, a mixed version) wait for the end of the release gate. The report of a real standby and the 20-second budget on a slow disk are the two things this part could not exercise.
+
+### Decisions and deviations
+
+Choices 17 to 20 of design section 30.
+
+### Still open
+
+- Steps 6 to 16 of the build order (the closure engine first), and the additions that phase 20 needs (`giveWayKinds`, `ActiveFor`, `preloadHazardKinds` list the eight kinds of this phase when phase 20 merges).
+- `servers_mixed_versions` and `database_closed` are checked by the task and by the closure record; the plan does not make them yet.
+
+### Core patches
+
+None.
+---
+## 2026-12-01 (branch p23-impl): phase 23, step 4 (the four private prefixes), `serverDown`, and the first half of step 5 (strategy, space and estimates, the probe)
+
+Not landed (see the parts below). Build-order steps of design section 27: 4, and the pure and the file-system halves of 5; the wiring of 5 (the internal call, the plan operation) is the next piece.
+
+### What was done
+
+- **Step 4, `importdb`**: `importdb.IsPrivate` knows the four prefixes `kingres_import_`, `kingres_clone_`, `kingres_snap_` and `kingres_transfer_`, each with its own marker (`kingres-import:`, `kingres-clone:`, `kingres-snap:`, `kingres-transfer:` and the part of the name after the prefix); a database is private only when its name, its marker and its owner (the service role) all agree, and a marker of another kind never matches. `HasPrefix` and `Prefixes` are new. Every walk that used `IsPrivate` (the failover, the rebalance, the drain check, the registration of the standbys) follows without a change. The name that a client gives (the final name of an import, `createDatabase`) is refused when it starts with any of the four prefixes (`usableImportName`, `PrepareCreateDatabase`). The rename, the commit of the name and the drop of the import (`importRenameLocal`, `importDropLocal`, the marker) now check the four prefixes, which is the shared helper that a clone, a snapshot and a transfer use; the import's own tests are unchanged. The larger refactor of `renameFinal`, `importForwardOnce` and `importRollForward` into functions that are parameterised by the task is **not** done: it is made with the first task that needs it (step 7, `database.clone`), so that it is shaped by a second user and not by a guess; this is the one deviation from the wording of step 4.
+- **Owed from the first increment, `serverDown`**: the code that makes `server.remove` and `server.leave` (`membership.RemoveServer`, `LeaveFromPeer`) sets `serverDown: true` in the input when the catalog says the server has no instance running (`removeInputFor`, `leaveInputFor`, from the same facts that decide the removal). Today `decideRemoval` refuses a dead server (422 `node_state_invalid`), so no task carries the field yet; it is set when phases 19 and 21 let the removal of a dead server through, and the exclusion rule reads exactly this field (`task.InLayoutSet`; the test drives both sides).
+- **Step 5, the decisions of 16.2, 16.1 and 8.5** as pure functions in `internal/clonesnap/storage.go`: `ChooseStrategy` (clone where blocks are shared, `WAL_LOG` below `walLogBelowBytes`, else a file copy; the request and the settings override; a forced clone that copies says so), `SpaceCheck` (the worst case summed per file system, the WAL of `walLog` on the device of `pg_wal`, the WAL that a lagging standby retains, twice the reserve for a standby, every refusal named by server and instance), `CopySeconds`, `ReplayCheck` (a standby with no measurement is refused) and `PlanClosure` (the slowest primary, the basis `shared`, `measured` or `assumed`, the deadline).
+- **Step 5, the probe**: `internal/storageprobe` reads `statfs` and the device of a data directory, runs the probe of 16.4 (two files below `base/pgsql_tmp`, `FICLONE`, the copy speed with a sample, removal in every case, `CleanStale` at the start), and keeps a result ten minutes (`Cache`). Non-Linux answers `unknown`.
+
+### How it was verified
+
+- `go test` of `./internal/clonesnap`, `./internal/membership`, `./internal/importdb`, `./internal/storageprobe` (the probe on WSL, with the verdicts driven by a replaced clone call) and the unit tests of `./internal/ops` pass. PostgreSQL-backed, against the private installs, ports 58000 range (18) and 58100 range (19): `./internal/importdb` (the list with every kind of private database, forged and unmarked ones left in) passes on PG18 and PG19; the whole group of import tests of `./internal/ops` (47 PostgreSQL tests of the import, unchanged, with the new prefix checks in the rename and the drop) is recorded in the report of the increment.
+- Mutants, all killed: the marker of every kind made the import's (`TestFourPrefixesEachWithItsOwnMarker`), the owner test dropped from `IsPrivate`, one prefix removed from the list; `serverDown` not set from the facts (the test fails: the removal of a down server would be in the layout set); the reserve of a standby of 2 changed to 1, the safety factor 2 changed to 1, a shared copy charged to the disk, the WAL retained by a lagging standby not counted, the refusal of a standby that was not measured removed; the probe: `EXDEV` not a "no", the `kingres_probe_` prefix dropped from `CleanStale`, the share forced to "yes".
+
+### Needs-verification items
+
+T1 (the probe against the real behaviour of `CREATE DATABASE ... STRATEGY file_copy` on the file systems of section 16.4) is not run here: the WSL file system is ext4, which answers "no", so only the "no" and the error paths are exercised on a real file system.
+
+### Decisions and deviations
+
+Choice 15 and 16 of design section 30, and the deviation of step 4 above.
+
+### Still open
+
+- Step 5 wiring: the internal call `POST /storage/report` (closed table, `LeaderOnly`), the report built by each server from `StatFS`, `pg_database_size` and `SHOW file_copy_method`, the plan built by the leader (`getDatabaseClonePlan`, the refusals of 17.3, the rate limit), the contract revision entry, the CLI `database clone plan`, the mock and the console.
+- Steps 6 to 16 of the build order. Cluster tests owed (below the table of the report).
+- The additions that phase 20 needs for the kinds of this phase (design section 24): `giveWayKinds`, `ActiveFor` and `preloadHazardKinds` list `database.clone`, `database.reopen`, `database.snapshot.create`, `.delete`, `.revert`, `table.snapshot.create`, `.delete`, `.revert` when phase 20 merges; they are not made here because the files are phase 20's.
+
+### Core patches
+
+None.
+---
+## 2026-12-01 (branch p23-impl): phase 23, the settings operations (`GET` and `PUT /settings/clone-snapshot`)
+
+Not landed; the branch waits for the release gate and for phase 22 (see the part below). This part is the first operation of the REST contract of phase 23 (design section 17.1, section 27 step 3 and the first line of the build order of the second increment).
+
+### What was done
+
+- **Contract first**: `kingres/api/openapi.yaml` is revision **0.43.0** (the placeholder of the integration plan for phase 23) with `getCloneSnapshotSettings` (`kingres_readonly`) and `updateCloneSnapshotSettings` (`kingres_admin`), the schemas `CloneSnapshotSettings` and `CloneSnapshotSettingsUpdate` (closed, every member optional, ranges as in design section 6) and the audit action `updateCloneSnapshotSettings`. `api/README.md` has the changelog section `0.43.0` (2 operations added, 201 operations, 160 paths) and `check-contract.mjs` follows. The generated files (`internal/contract/operations_gen.go`, `web/src/api/schema.d.ts`, `operations.generated.ts`) were regenerated with the repository generators.
+- **Control plane**: `ops.CloneSnapshotSettings` and `ops.UpdateCloneSnapshotSettings` (`internal/ops/clonesnap_settings.go`) read and write the document of package `clonesnap` in one transaction of the system database; the change takes an advisory lock of its own, lays the update over the stored document, checks the whole result and stores nothing when one field is refused. The HTTP handlers (`internal/httpapi/handlers_clonesnap.go`) use a service interface (`Deps.CloneSnapshot`), the read is answered by the leader (`leaderBoundReads`) and the audit event of a change carries `changed`: the old and the new value of each setting that differs (`clonesnap.Changes`). `ContractRevision` of the archives is 0.43.0.
+- **kingres-cli**: `settings clone-snapshot show` and `settings clone-snapshot set` with one flag for every setting (only the flags that are given are sent).
+- **Console**: the typed endpoints, the audit label, and the mock API (`web/src/mocks/clonesnap.ts`: defaults with the three parts off, partial update, every refused field at once, nothing stored on a refusal). The Settings page section "Clone and snapshots" (design section 20) is not built yet.
+- **Counts that follow the contract** were updated together: the operation count of `httpapi/contract_test.go` (201), the table of `control-plane/README.md` (201 of 201 real), `web/tests/contract-0-4.test.ts` and `ledger-0-11.test.ts`.
+
+### How it was verified
+
+- `go test` of `./internal/httpapi`, `./internal/cli`, `./internal/clonesnap`, `./internal/contract` and `./cmd/kingresd` on the Windows host: all ok. `internal/cli` has the new command in its table test and in the coverage test; `internal/httpapi` has `TestCloneSnapshotSettingsMatchTheContractAndTheRoles` (the answers validate against the contract, the roles, the leader, the closed body, the audit text) and `TestCloneSnapshotSettingsProblemsPassThroughAndAServerWithoutOpsAnswersUnsupported`.
+- PostgreSQL-backed: `TestIntegrationCloneSnapshotSettings` (defaults with every part off, a partial change, a refused change that stores nothing and names two fields, two changes at once that both stay) passes on PG18 and on PG19 against the private installs (ports 58000 and 58100 ranges).
+- Web: `vitest` file `clonesnap-settings-0-43.test.ts` (6 tests) and the contract guards pass; `vue-tsc`, eslint and prettier are clean on the touched files.
+- Mutants, all killed: the handler without the empty-update check (the HTTP test fails: 200 for `{}`); the audit event without the changed settings (the HTTP test fails); the validation skipped in `ops` (the PostgreSQL test fails on PG18: the refused change was stored).
+
+### Needs-verification items
+
+None new.
+
+### Decisions and deviations
+
+Choices 12 to 14 of design section 30.
+
+### Still open
+
+- The console section "Clone and snapshots" of the Settings page, and the CLI reference lines in the operator guide (with the documentation step).
+- Every other operation of 17.1 and the steps 4 onward of the build order.
+
+### Core patches
+
+None.
+---
+## 2026-12-01 (branch p23-impl): phase 23 code, first increments: the lock of a table on every node (kingres_shard 0.11), the exclusion rules of clone and snapshot, the settings document
+
+Not landed: the branch is made from `kingres-18` at the 0.2.1 candidate and waits for the release gate; it lands after 0.2.1 and after phase 22, in the order of the integration plan ([releases-0.3-0.4-integration.md](../design/releases-0.3-0.4-integration.md), section 2). The numbers in it are the placeholders of that plan and are renumbered at the landing: the migration file `0095_p23_clone_snapshot.sql`, the exclusion codes `KX017` to `KX019`, the contract revision 0.43.0 (not yet used: no operation is added in these increments). The design is [clone-snapshot-phase23.md](../design/clone-snapshot-phase23.md); the choices taken here are its section 30.
+
+### What was done
+
+Build order of the design (section 27), by its step numbers:
+
+- **Step 3, the extension increment (C-n, R-P23-2)**: `kingres_shard` **0.11** with `kingres.lock_table_everywhere(relation regclass, wait_ms int DEFAULT 200)` and its helper `kingres.internal_try_lock_table(regclass)`: `contrib/kingres_shard/src/table_lock.c`, the update script `kingres_shard--0.10--0.11.sql`, the install script `kingres_shard--0.11.sql` (generated by `mk-install-script.sh`, which has a 0.11 block now), the control file, `KINGRES_SHARD_EXT_VERSION`, the Makefile and `meson.build`, the section "The lock of a table on every node" of the README and a CHANGELOG entry. One source for 18 and 19; no change of `pg_compat.h` was needed. `kingres_ledger` is not touched (R-P23-2). Released scripts are not edited.
+- **The tests that name the current version** were moved from 0.10 to 0.11 (`t/036`, `047`, `058`, `059`, `105`, `140`, `148`, `253`, `309`, `314`, the regression tests `security` and `upgrade`, and `t/279` knows the update step 0.10 to 0.11).
+- **Step 3, the migration**: `kingres/control-plane/internal/sysdb/migrations/0095_p23_clone_snapshot.sql`: `db_snapshot`, `table_snapshot`, `db_closure`, `db_closure_group`, `db_clone`, the function `kingres_cp.task_databases(task)`, the three helpers of the kinds and the function and trigger `task_exclusion_p23` (`KX017`, `KX018`, `KX019`, under `kingres_cp.lock_operations()`). `task.IsExclusionCode` accepts the class `KX` and three digits; the memory store has the same rules (`internal/task/exclusion_p23.go`).
+- **Section 6, the settings**: the package `internal/clonesnap` holds the document `cloneSnapshot` of `kingres_cp.cluster_setting` with every default, range and enumeration of the design, the strict update, and the store; the three parts are off by default (rule 1). No REST operation is added yet.
+
+### How it was verified
+
+- `kingres_shard`, private installs under the WSL area of the line, built with the extension script `kingres/dev/ext.sh`: the pg_regress run is **27 of 27 on PG18 and 27 of 27 on PG19** (the new test `table_lock`, and `upgrade` compares the catalog of the update from 0.1 to 0.10 with a fresh 0.11). The TAP tests that were touched or are new: `t/370_lock_table_everywhere.pl` 41 tests on 18, and the set `250, 253, 279, 059, 047, 058, 036, 105, 140, 148, 309, 314, 370` (13 files, 1573 tests) on 18 and on 19 after the two tests that named the old version were corrected. The other TAP tests of the extension were not run (they do not name the version); that is a carry-over, not a result.
+- Mutant of the extension: the session of each node is registered as a user write; with the registration changed to a plain transaction begin the TAP test still passed, because a lost session is found by the next statement, which fails by itself. The silent reopening that the design fears needs the connection to be marked bad between two statements, which the test cannot make from SQL. **The case stays owed to a fault-injection test (T31)**; the code follows the design and the other callers of the same function.
+- Control plane, against the private installs, ports 58000 to 58099 (18) and 58100 to 58199 (19), one test binary per major at a time: `internal/task` tests of the exclusion rules (`TestP23ExclusionTriggerMatchesTheMemoryStore`: eight scenarios run against the trigger of the migration and against the memory store, which must decide the same; the resume of a paused closing task; the Go function `TaskDatabases` against `kingres_cp.task_databases`; the class rule of the codes; every task kind of the contract is classified) and `internal/clonesnap` (defaults, every range at both ends, enumerations, strict update, the store). Mutants killed: the paused clause of `KX018` removed (a scenario fails), and the snapshot of an ordinary table made a closing task (a scenario fails).
+- Counts of the full runs of `./internal/sysdb`, `./internal/task`, `./internal/failover` and the exclusion tests of `./internal/rebalance` are in the report of the increment (below).
+
+### Needs-verification items
+
+- T31 (the lock function): checked on one node (regress) and on three nodes with a standby (TAP): the lock on every node before the first read, a reader and a writer wait, one transaction, refused outside a block and on a standby, privileges checked on every node, a busy node and the release of the others, and a lost session that ends the transaction at the next distributed statement. **Not checked**: a concurrent propagated `ALTER TABLE`, `TRUNCATE` and bucket move in both start orders; a group that fails over between the lock and the first read; the 0.10 to 0.11 update on a cluster with a rolling restart. They need the cluster tests (below).
+- T10 (the kinds of `D(db)`): the contract lists every task kind of this tree and a test fails when a kind is added with no decision.
+
+### Decisions and deviations
+
+Section 30 of the design lists eleven choices. Two are worth repeating: the second argument `wait_ms` of the lock function (the design shows one argument; a call with one is the same call), and the field `serverDown` of the task input that puts the removal of a dead server outside the layout rows (the code that makes those tasks must set it).
+
+### Still open
+
+- Steps 1 and 3 (the contract revision, the three ADRs of step 1), 4 to 16 of the build order: the shared private-database code (`importdb.IsPrivate` with four prefixes), the storage report, the probe and the plan, the closure engine, clone with data, the database snapshots and the going back (three methods), the structure-only clone, the table snapshots and the table going back, the documents, the gate.
+- Cluster tests owed, to run when the release gate is over: `internal/clustertest` for the update of `kingres_shard` from 0.10 to 0.11 on a cluster of several nodes, and T31 on a real cluster (the concurrent propagated `ALTER TABLE`, `TRUNCATE` and bucket move in both start orders; a failover between the lock and the first read). Nothing of the closure engine has run on a cluster.
+- The contract, the handlers, `kingres-cli` and the console for the settings operations (`GET` and `PUT /settings/clone-snapshot`) and for every other operation of 17.1 are not built: each operation needs its contract entry, its handler, its CLI command and its console mock together, and that is the next increment.
+
+### Core patches
+
+None.
 
 ---
 ## 2026-12-01 (branch rel-021-18): the preparation of release 0.2.1

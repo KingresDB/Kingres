@@ -199,3 +199,89 @@ func TestMonitorDiskUsedFollowsTheFile(t *testing.T) {
 		t.Fatalf("got %v %v", v, ok)
 	}
 }
+
+// The closure hold point stands a closing task still while the fault file names it and lets it go on when the file changes; a point that is not named, and a nil hook,
+// pass at once, and the skip lets the first reaches pass.
+func TestTheClosureHoldPointHoldsUntilTheFileChanges(t *testing.T) {
+	var none *Hook
+	none.ClosurePoint("closure:door:after")
+	dir := t.TempDir()
+	h := New(dir)
+	write := func(s string) {
+		tmp := filepath.Join(dir, ".t")
+		if err := os.WriteFile(tmp, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(dir, FileName)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"closureHoldPoint":"closure:copy:before","closureHoldSkip":1,"closureHoldMaxSeconds":30}`)
+	start := time.Now()
+	h.ClosurePoint("closure:door:after")
+	h.ClosurePoint("closure:copy:before")
+	if time.Since(start) > time.Second {
+		t.Fatalf("another point, or the skipped reach, was held for %v", time.Since(start))
+	}
+	done := make(chan time.Duration, 1)
+	go func() {
+		s := time.Now()
+		h.ClosurePoint("closure:copy:before")
+		done <- time.Since(s)
+	}()
+	select {
+	case d := <-done:
+		t.Fatalf("the named point passed after %v while the file held it", d)
+	case <-time.After(700 * time.Millisecond):
+	}
+	write(`{}`)
+	select {
+	case d := <-done:
+		if d < 600*time.Millisecond {
+			t.Fatalf("held for only %v", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the closure was not let go when the file changed")
+	}
+}
+
+// The hold ends by itself at ClosureHoldMaxSeconds, so a test that forgets to clear the file does not leave a database closed for ever.
+func TestTheClosureHoldPointEndsAtItsLimit(t *testing.T) {
+	dir := t.TempDir()
+	h := New(dir)
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(`{"closureHoldPoint":"closure:open:before","closureHoldMaxSeconds":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	h.ClosurePoint("closure:open:before")
+	if d := time.Since(start); d < 900*time.Millisecond || d > 4*time.Second {
+		t.Fatalf("the hold lasted %v, want about one second", d)
+	}
+}
+
+// The exit point ends the process with status 137 only at its point, and only after the skipped reaches (run in a child process).
+func TestTheClosureExitPointEndsTheProcessOnlyAtItsPoint(t *testing.T) {
+	if os.Getenv("KINGRES_FAULT_CHILD") == "1" {
+		h := New(os.Getenv("KINGRES_FAULT_DIR"))
+		h.ClosurePoint("closure:door:after")
+		h.ClosurePoint("closure:copy:before") // the first reach is skipped
+		os.Stdout.WriteString("alive after the skipped reach\n")
+		h.ClosurePoint("closure:copy:before")
+		os.Stdout.WriteString("not reached\n")
+		return
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(`{"closureExitPoint":"closure:copy:before","closureExitSkip":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestTheClosureExitPointEndsTheProcessOnlyAtItsPoint$")
+	cmd.Env = append(os.Environ(), "KINGRES_FAULT_CHILD=1", "KINGRES_FAULT_DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 137 {
+		t.Fatalf("the child did not end with 137: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "alive after the skipped reach") || strings.Contains(string(out), "not reached") {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}

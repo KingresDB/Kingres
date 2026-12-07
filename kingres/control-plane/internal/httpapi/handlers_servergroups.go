@@ -344,6 +344,9 @@ func (s *Server) completeDatabases(c *call, r *http.Request, op string, params m
 		if dbs[i].Adoption == nil {
 			dbs[i].Adoption = l.Adoption
 		}
+		if l.Closure != nil && dbs[i].Closure == nil {
+			dbs[i].Closure, dbs[i].Status = l.Closure, l.Status
+		}
 	}
 }
 

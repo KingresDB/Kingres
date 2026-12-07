@@ -116,7 +116,7 @@ func (s *Server) setStorage(c *call, w http.ResponseWriter, r *http.Request, par
 	if partition {
 		subject = db + "/" + schema + "." + part
 	}
-	t, err := o.StartTask(r.Context(), ops.KindSetStorage, "table", subject, in, c.session.Username)
+	t, err := o.StartTask(ops.WithDeleteSnapshots(r.Context(), req.DeleteSnapshots), ops.KindSetStorage, "table", subject, in, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}

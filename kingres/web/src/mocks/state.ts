@@ -364,6 +364,17 @@ export interface MockState {
   analytics?: AnalyticsState
   /** Phase 15 (0.35.0): installed extensions, dependents and the preload list; see mocks/extensions.ts. */
   extensions?: ExtensionsState
+  /** Phase 23 (0.50.0): the settings of clone and snapshot, created with the defaults (all three parts off) at the first read; see mocks/clonesnap.ts. */
+  cloneSnapshot?: components['schemas']['CloneSnapshotSettings']
+  /** When each database was last planned for a clone, in milliseconds (the plan is limited to one in ten seconds per database). */
+  clonePlanAt?: Record<string, number>
+  /** Databases that a closure left closed (phase 23, reopenDatabase); the mock never closes one by itself, a test sets the name here. */
+  closedDatabases?: string[]
+  /** Phase 23 (0.50.0): the snapshots of each database, newest first, and the next id; see mocks/clonesnap.ts. */
+  databaseSnapshots?: Record<string, components['schemas']['DatabaseSnapshot'][]>
+  nextSnapshotId?: number
+  tableSnapshots?: Record<string, components['schemas']['TableSnapshot'][]>
+  nextTableSnapshotId?: number
   /** Phase 20 (0.41.0): the Warm-up settings, policies and runs; see mocks/warmup.ts. */
   warmup?: WarmupState
   tasks: TaskRec[]

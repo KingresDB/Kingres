@@ -16,6 +16,7 @@ import TaskActionDialog from './TaskActionDialog.vue'
 import FormField from './FormField.vue'
 import QueryBoundary from './QueryBoundary.vue'
 import TableChangeOptions from './tables/TableChangeOptions.vue'
+import DeleteSnapshotsOption from './tables/DeleteSnapshotsOption.vue'
 import TableChangePanel from './tables/TableChangePanel.vue'
 import TableChangeRefusal from './tables/TableChangeRefusal.vue'
 import { endpoints } from '@/api/endpoints'
@@ -159,8 +160,12 @@ const validate = (): boolean => {
   submitted.value = true
   return !columnError.value && !bucketError.value && !relatedError.value
 }
+const deleteSnapshots = ref(false)
 const start = () =>
-  endpoints.distributeTable(props.databaseName, props.table.schema, props.table.name, request())
+  endpoints.distributeTable(props.databaseName, props.table.schema, props.table.name, {
+    ...request(),
+    ...(deleteSnapshots.value ? { deleteSnapshots: true } : {}),
+  })
 </script>
 
 <template>
@@ -320,6 +325,7 @@ const start = () =>
             </li>
           </ul>
         </fieldset>
+        <DeleteSnapshotsOption v-model="deleteSnapshots" :count="table.snapshotCount" />
         <TableChangeOptions
           v-model:mode="form.mode"
           v-model:views="form.views"

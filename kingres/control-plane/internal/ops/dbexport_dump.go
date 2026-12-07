@@ -38,7 +38,7 @@ var DumpTimeout = 10 * time.Minute
 func dumpArgs(section, snapshot string) []string {
 	return []string{"--schema-only", "--no-owner", "--no-tablespaces", "--no-publications", "--no-subscriptions", "--no-security-labels", "--no-privileges",
 		"--section=" + section, "--snapshot=" + snapshot,
-		"--exclude-schema=kingres", "--exclude-schema=kingres_transfer", "--lock-wait-timeout=60s"}
+		"--exclude-schema=kingres", "--exclude-schema=kingres_transfer", "--exclude-schema=kingres_snapshot", "--lock-wait-timeout=60s"}
 }
 
 // dumpEnv is the environment of pg_dump: the connection of the service role and nothing else. The password is in a file (a process of the host can read the

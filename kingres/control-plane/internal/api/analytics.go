@@ -73,6 +73,8 @@ type TableStorageRequest struct {
 	StripeRowCount   *int     `json:"stripeRowCount,omitempty"`
 	ChunkRowCount    *int     `json:"chunkRowCount,omitempty"`
 	SortBy           []string `json:"sortBy,omitempty"`
+	// DeleteSnapshots (contract 0.50.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
 }
 
 // ---------------------------------------------------------------- time partitioning (contract 0.17.0)

@@ -21,6 +21,8 @@ type MemStore struct {
 	// clock stands for the database's clock: every engine that shares the
 	// store agrees on it, whatever its own clock says.
 	clock func() time.Time
+	// closures says which tasks have a database closure row (SetClosure): a paused closing task refuses a task of the layout set only while it has one.
+	closures map[int64]bool
 	// upgradeState and upgradeTarget stand for the row kingres_cp.cluster_upgrade_state (migration 0048): "none" or "mixed" with the target version.
 	upgradeState, upgradeTarget string
 }
@@ -87,6 +89,9 @@ func (m *MemStore) Create(_ context.Context, t Task) (Task, error) {
 		}
 	}
 	if x := m.excludedLocked(t.Kind); x != nil {
+		return Task{}, x
+	}
+	if x := m.excludedP23Locked(t); x != nil {
 		return Task{}, x
 	}
 	if x := m.backupExcludedLocked(t); x != nil {

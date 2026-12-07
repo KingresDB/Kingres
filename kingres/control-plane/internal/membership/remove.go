@@ -23,6 +23,14 @@ import (
 
 type removeInput struct {
 	ServerID string `json:"serverId"`
+	// ServerDown is true when the catalog says the server has no instance running when the task is made (every node of it is inactive). A task for a server that is
+	// down is in no row of the exclusion rules of phase 23 (a closure does not depend on a server that runs nothing), and the field is how the rule knows it.
+	ServerDown bool `json:"serverDown,omitempty"`
+}
+
+// removeInputFor is the input of the task server.remove for a server, from the facts read at the request.
+func removeInputFor(id string, f removalFacts) removeInput {
+	return removeInput{ServerID: id, ServerDown: f.Dead}
 }
 
 // ownsBuckets reports whether a server holds buckets (or a copy of them) in
@@ -53,7 +61,7 @@ func (m *Manager) RemoveServer(ctx context.Context, actor, id string) (task.Task
 	if p := decideRemoval(id, false, f); p != nil {
 		return task.Task{}, p
 	}
-	t, err := m.Ops.StartTask(ctx, KindRemove, "server", id, removeInput{ServerID: id}, actor)
+	t, err := m.Ops.StartTask(ctx, KindRemove, "server", id, removeInputFor(id, f), actor)
 	if errors.Is(err, task.ErrSubjectBusy) {
 		return t, problem.New(problem.OperationInProgress, "This server is already being added or removed.")
 	}

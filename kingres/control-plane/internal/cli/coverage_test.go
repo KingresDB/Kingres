@@ -277,6 +277,9 @@ func TestSpecsMatchTheContract(t *testing.T) {
 				if a.Body != "" {
 					members = append(members, a.Body)
 				}
+				if a.AlsoBody != "" {
+					members = append(members, a.AlsoBody)
+				}
 			}
 			for k := range s.Fixed {
 				members = append(members, k)

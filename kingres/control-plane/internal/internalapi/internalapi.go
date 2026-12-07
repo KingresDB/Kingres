@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
@@ -120,6 +121,10 @@ var Calls = map[string]Policy{
 	"POST /preload/instances": LeaderOnly,
 	// The read of one server for the adoption of a database (issue 59): the database, its extensions, the ledger, the roles; it changes nothing.
 	"POST /database/inspect": LeaderOnly,
+	// The storage report of the instances of a server for a clone or a snapshot (phase 23, design section 16.1).
+	"POST /storage/report": LeaderOnly,
+	// One operation of the quiet state of a database on one named instance (phase 23, design section 18); the kinds that change something need the fence header of a task run.
+	"POST /clone/step": LeaderOnly,
 	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
 	"POST /host/facts": LeaderOnly,
 	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
@@ -310,6 +315,7 @@ var handled = map[string]bool{
 	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
 	"POST /database/inspect": true, "POST /member/check": true, "POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true, "POST /secrets/wipe": true, "POST /secrets/report": true, "POST /secrets/rekey": true,
+	"POST /storage/report": true, "POST /clone/step": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,
@@ -825,10 +831,6 @@ func (s *Server) answerError(w http.ResponseWriter, key string, err error) {
 
 // handle runs one membership call through the backend.
 func (s *Server) handle(w http.ResponseWriter, r *http.Request, key, peer string) {
-	if s.be.Handle == nil {
-		fail(w, http.StatusNotImplemented, "not_available", "This server cannot do that.")
-		return
-	}
 	body, err := readBody(r)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "bad_request", "The body could not be read.")
@@ -836,6 +838,20 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, key, peer string
 	}
 	if r.Method == http.MethodGet && len(body) == 0 {
 		body = []byte(r.URL.RawQuery) // a GET carries its parameters in the query; the handler reads them from here
+	}
+	// POST /clone/step: a kind that changes something (the door, the quiet, the end of sessions, the opening, the copy) is made only for a live task run; a read does not need one.
+	if key == clonesnap.CallCloneStep && s.be.Fence != nil && r.Header.Get(fence.Header) == "" {
+		var peek struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(body, &peek) != nil || !clonesnap.ReadOnlyStep(peek.Kind) {
+			fail(w, http.StatusBadRequest, "bad_request", "A step that changes a database must carry the fence header of the task run it is made for.")
+			return
+		}
+	}
+	if s.be.Handle == nil {
+		fail(w, http.StatusNotImplemented, "not_available", "This server cannot do that.")
+		return
 	}
 	res, err := s.be.Handle(r.Context(), key, peer, body)
 	if err != nil {

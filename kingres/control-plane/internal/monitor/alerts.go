@@ -62,6 +62,8 @@ type Readings struct {
 	// LedgerMaxAge is the age that raises ledgerPendingTooOld (0: LedgerPendingMaxAge).
 	LedgerMaxAge time.Duration
 	// ExtensionsChecked says that ExtensionsUntrusted was measured (an empty list then means that every extension of every database is trusted).
+	// Kept are the snapshots and kept states that hold disk space on this server; diskSpaceLow names them (phase 23).
+	Kept                []KeptReading
 	ExtensionsChecked   bool
 	ExtensionsUntrusted []ExtensionReading
 }
@@ -83,9 +85,9 @@ func Evaluate(r Readings) (conds []Condition, evaluated map[string]bool) {
 		evaluated["diskSpaceLow"] = true
 		switch p := *r.DiskUsedPercent; {
 		case p >= DiskCritPercent:
-			conds = append(conds, Condition{"diskSpaceLow", "critical", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.", r.Host, p)})
+			conds = append(conds, Condition{"diskSpaceLow", "critical", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.%s", r.Host, p, keptSentence(r.Kept))})
 		case p >= DiskWarnPercent:
-			conds = append(conds, Condition{"diskSpaceLow", "warning", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.", r.Host, p)})
+			conds = append(conds, Condition{"diskSpaceLow", "warning", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.%s", r.Host, p, keptSentence(r.Kept))})
 		}
 	}
 	if r.MemAvailPercent != nil {

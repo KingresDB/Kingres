@@ -92,7 +92,7 @@ su(q{SELECT rolsuper FROM pg_roles WHERE rolname = 'tenant'}) eq 'f' or BAIL_OUT
 my $marker_functions = q{
 	CREATE TABLE public.marker (what text);
 	CREATE FUNCTION kingres.mark(w text) RETURNS void LANGUAGE sql AS $$ INSERT INTO public.marker VALUES (w) $$;
-	CREATE FUNCTION kingres.version() RETURNS text LANGUAGE sql AS $$ SELECT kingres.mark('version'); SELECT '0.10'::text $$;
+	CREATE FUNCTION kingres.version() RETURNS text LANGUAGE sql AS $$ SELECT kingres.mark('version'); SELECT '0.11'::text $$;
 	CREATE FUNCTION kingres.internal_try_lock(text) RETURNS bool LANGUAGE sql AS $$ SELECT kingres.mark('try_lock'); SELECT true $$;
 	CREATE FUNCTION kingres.internal_sync_probe(int) RETURNS bool LANGUAGE sql AS $$ SELECT kingres.mark('sync_probe'); SELECT true $$;
 	CREATE FUNCTION kingres.internal_dtx_applied(text) RETURNS void LANGUAGE sql AS $$ SELECT kingres.mark('dtx_applied') $$;

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -101,6 +103,14 @@ func (o *Ops) baseDefinitions() []task.Definition {
 		o.importDefinition(),
 		o.dbImportDefinition(),
 		o.adoptDefinition(),
+		o.reopenDefinition(),
+		o.cloneDefinition(),
+		o.snapshotCreateDefinition(),
+		o.snapshotDeleteDefinition(),
+		o.snapshotRevertDefinition(),
+		o.tableSnapshotCreateDefinition(),
+		o.tableSnapshotDeleteDefinition(),
+		o.tableSnapshotRevertDefinition(),
 		{Kind: KindDatabaseCreate, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[createParams](in)
 			if err != nil {
@@ -167,12 +177,24 @@ func (o *Ops) StartTask(ctx context.Context, kind, subjType, subjID string, inpu
 	if eng == nil {
 		return task.Task{}, problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
 	}
+	// A task that changes the structure or the distribution of a table is refused while the table has snapshots (phase 23, 14.5), unless the request asked for them to be deleted.
+	if !deleteSnapshotsAsked(ctx) {
+		if err := o.refuseWhileTableSnapshots(ctx, kind, subjType, subjID); err != nil {
+			return task.Task{}, err
+		}
+	}
 	// A table task waits while a database export runs in its database (the catalog, the schema and the data must not be taken at different structural states).
 	if tableTaskKind(kind) {
 		// The check and the start are one step: an export that starts between them would find no table task.
 		o.dbTaskMu.Lock()
 		defer o.dbTaskMu.Unlock()
 		if err := o.exportRunning(ctx, subjType, subjID); err != nil {
+			return task.Task{}, err
+		}
+	}
+	if deleteSnapshotsAsked(ctx) {
+		// The last thing before the task is submitted, so that a request that is refused for another reason deletes nothing.
+		if _, err := o.deleteTableSnapshotsFor(ctx, kind, subjType, subjID, actor); err != nil {
 			return task.Task{}, err
 		}
 	}
@@ -204,8 +226,8 @@ func dbExists(ctx context.Context, x execer, name string) (bool, error) {
 // input; nothing is created yet.
 func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.DatabaseCreateRequest) (any, error) {
 	var errs []problem.FieldError
-	if !dbNameRE.MatchString(req.Name) || protectedDB[req.Name] {
-		errs = append(errs, field("/name", "must match ^[a-z_][a-z0-9_]{0,62}$ and not be a system database", "pattern"))
+	if !dbNameRE.MatchString(req.Name) || protectedDB[req.Name] || importdb.HasPrefix(req.Name) {
+		errs = append(errs, field("/name", "must match ^[a-z_][a-z0-9_]{0,62}$, not be a system database and not start with "+strings.Join(importdb.Prefixes(), ", "), "pattern"))
 	}
 	servers := o.others(ctx)
 	p := createParams{Name: req.Name, Owner: actor, Servers: ids(servers), Encoding: "UTF8", ConnectionLimit: -1, BucketCount: 128,
@@ -581,7 +603,11 @@ func (o *Ops) stepDropSettings(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	return o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.database_setting WHERE database_name = $1", p.Name)
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.database_setting WHERE database_name = $1", p.Name); err != nil {
+			return err
+		}
+		// The snapshots of its tables were in the database that is gone (phase 23): a later database of the same name must not find their rows.
+		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name)
 		return err
 	})
 }

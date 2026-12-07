@@ -152,6 +152,11 @@ func (r *Runner) Once(ctx context.Context, now time.Time) {
 			r.Ring.Add(Series{Metric: name, ServerID: r.Host}, now, f(v))
 		}
 	}
+	if kept, err := ReadKept(ctx, c, r.Host); err != nil {
+		r.Log.Warn("reading the snapshots", "error", err)
+	} else {
+		rd.Kept = kept
+	}
 	r.certificates(now, &rd)
 	if r.round%3 == 0 {
 		r.ledger(ctx, c, now, &rd)

@@ -712,6 +712,183 @@ export const endpoints = {
 
   // --- settings
   getClusterSettings: () => j(api.GET('/settings/cluster')),
+  reopenDatabase: (databaseName: string) =>
+    j(api.POST('/databases/{databaseName}/reopen', { params: { path: { databaseName } } })),
+  cloneDatabase: (databaseName: string, body: S['CloneDatabaseRequest']) =>
+    j(api.POST('/databases/{databaseName}/clone', { params: { path: { databaseName } }, body })),
+  getDatabaseClonePlan: (
+    databaseName: string,
+    query: {
+      mode?: 'data' | 'structure'
+      from?: string
+      strategy?: 'auto' | 'fileCopy' | 'walLog'
+      for?: 'clone' | 'snapshot'
+    } = {},
+  ) =>
+    j(
+      api.GET('/databases/{databaseName}/clone-plan', {
+        params: { path: { databaseName }, query },
+      }),
+    ) as Promise<S['ClonePlan']>,
+  listDatabaseSnapshots: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots', { params: { path: { databaseName } } }),
+    ) as Promise<S['DatabaseSnapshotList']>,
+  listOrphanDatabaseSnapshots: () =>
+    j(api.GET('/orphan-snapshots')) as Promise<S['OrphanSnapshotList']>,
+  getDatabaseSnapshot: (databaseName: string, snapshotId: number) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId } },
+      }),
+    ) as Promise<S['DatabaseSnapshot']>,
+  createDatabaseSnapshot: (databaseName: string, body: S['DatabaseSnapshotRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots', { params: { path: { databaseName } }, body }),
+    ),
+  updateDatabaseSnapshot: (
+    databaseName: string,
+    snapshotId: number,
+    body: S['DatabaseSnapshotUpdate'],
+  ) =>
+    j(
+      api.PATCH('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ) as Promise<S['DatabaseSnapshot']>,
+  deleteDatabaseSnapshot: (databaseName: string, snapshotId: number, confirm: string) =>
+    j(
+      api.DELETE('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId }, query: { confirm } },
+      }),
+    ),
+  listTableSnapshots: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  getTableSnapshotPlan: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/plan', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  createTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['TableSnapshotRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots', {
+        params: { path: { databaseName, schemaName, tableName } },
+        body,
+      }),
+    ),
+  getTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+  ) =>
+    j(
+      api.GET(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } } },
+      ),
+    ),
+  updateTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    body: S['TableSnapshotUpdate'],
+  ) =>
+    j(
+      api.PATCH(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } }, body },
+      ),
+    ),
+  deleteTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    confirm: string,
+  ) =>
+    j(
+      api.DELETE(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        {
+          params: {
+            path: { databaseName, schemaName, tableName, snapshotId },
+            query: { confirm },
+          },
+        },
+      ),
+    ),
+  getTableSnapshotGoBackPlan: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    keepBefore = true,
+  ) =>
+    j(
+      api.GET(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back-plan',
+        {
+          params: {
+            path: { databaseName, schemaName, tableName, snapshotId },
+            query: { keepBefore },
+          },
+        },
+      ),
+    ),
+  revertTableToSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    body: S['TableGoBackRequest'],
+  ) =>
+    j(
+      api.POST(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } }, body },
+      ),
+    ),
+  cloneDatabaseFromSnapshot: (
+    databaseName: string,
+    snapshotId: number,
+    body: S['CloneFromSnapshotRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots/{snapshotId}/clone', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ),
+  getDatabaseSnapshotGoBackPlan: (databaseName: string, snapshotId: number) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots/{snapshotId}/go-back-plan', {
+        params: { path: { databaseName, snapshotId } },
+      }),
+    ) as Promise<S['GoBackPlan']>,
+  revertDatabaseToSnapshot: (databaseName: string, snapshotId: number, body: S['GoBackRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots/{snapshotId}/go-back', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ),
+  getCloneSnapshotSettings: () =>
+    j(api.GET('/settings/clone-snapshot')) as Promise<S['CloneSnapshotSettings']>,
+  updateCloneSnapshotSettings: (body: S['CloneSnapshotSettingsUpdate']) =>
+    j(api.PUT('/settings/clone-snapshot', { body })) as Promise<S['CloneSnapshotSettings']>,
   updateClusterSettings: (body: ClusterSettingsUpdateRequest) =>
     j(api.PATCH('/settings/cluster', { body })) as Promise<S['ClusterSettings']>,
   /**

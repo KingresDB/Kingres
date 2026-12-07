@@ -138,6 +138,11 @@ export const keys = {
   ledgerStatus: ['ledgerStatus'] as const,
   ledger: (name: string) => ['ledger', name] as const,
   ledgerSettings: ['ledgerSettings'] as const,
+  cloneSnapshotSettings: ['cloneSnapshotSettings'] as const,
+  databaseSnapshots: (name: string) => ['databaseSnapshots', name] as const,
+  tableSnapshots: (db: string, schema: string, table: string) =>
+    ['tableSnapshots', db, schema, table] as const,
+  orphanSnapshots: ['orphanSnapshots'] as const,
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
   ledgerAudit: ['ledgerAudit'] as const,
@@ -230,6 +235,44 @@ export const useServer = (id: MaybeRefOrGetter<string>) =>
 
 export const useServerGroups = () =>
   useQuery({ queryKey: keys.serverGroups, queryFn: endpoints.listServerGroups })
+
+/** 0.50.0: the settings of clone and snapshot (the three parts are off until an administrator turns them on). */
+export const useCloneSnapshotSettings = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.cloneSnapshotSettings,
+    queryFn: endpoints.getCloneSnapshotSettings,
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.50.0: the snapshots of a database, with the limits against what it holds. */
+export const useDatabaseSnapshots = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.databaseSnapshots(toValue(name))),
+    queryFn: () => endpoints.listDatabaseSnapshots(toValue(name)),
+    // A snapshot is made and deleted by a task that the tab does not follow: the list is read again every few seconds while the tab is open.
+    refetchInterval: 3000,
+  })
+
+/** 0.50.0: the snapshots of a table, with the limits against what it holds. */
+export const useTableSnapshots = (
+  db: MaybeRefOrGetter<string>,
+  schema: MaybeRefOrGetter<string>,
+  table: MaybeRefOrGetter<string>,
+) =>
+  useQuery({
+    queryKey: computed(() => keys.tableSnapshots(toValue(db), toValue(schema), toValue(table))),
+    queryFn: () => endpoints.listTableSnapshots(toValue(db), toValue(schema), toValue(table)),
+    // A snapshot is made and deleted by a task that the panel does not follow: the list is read again every few seconds while the panel is open.
+    refetchInterval: 3000,
+  })
+
+/** 0.50.0: the snapshots of databases that no longer exist (they can only be deleted). */
+export const useOrphanSnapshots = () =>
+  useQuery({
+    queryKey: keys.orphanSnapshots,
+    queryFn: endpoints.listOrphanDatabaseSnapshots,
+    refetchInterval: 10_000,
+  })
 
 export const useClusterSettings = () =>
   useQuery({ queryKey: keys.clusterSettings, queryFn: endpoints.getClusterSettings })

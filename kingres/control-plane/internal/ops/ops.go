@@ -34,6 +34,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
@@ -44,6 +45,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/storageprobe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
@@ -136,6 +138,8 @@ type Ops struct {
 	LedgerTerm    func() (scheduler.Term, bool)
 	LedgerReports ledgerreport.Store
 	BundleDir     string
+	// AuditSystem writes the closing audit event of a clone, a snapshot or a going back (phase 23, design 22); nil: none.
+	AuditSystem SystemAudit
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.
 	Transfer *TransferConfig
 	// DiskFree, when set, tells the free space of the disk of a server (the table lifecycle checks the destinations before it copies); nil skips the check.
@@ -286,6 +290,18 @@ type Ops struct {
 	vals     validations
 	// imps holds what the steps of the database imports that run share in this process (dbimport.go).
 	imps imports
+	// planLimit and probes serve the plan of a clone (clonesnap_plan.go); the two overrides replace the storage report of this server and the reporter of the other servers (tests).
+	planLimit             clonePlanLimiter
+	probes                storageprobe.Cache
+	storageReportOverride func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
+	// reloadHook, when set (tests), is called at the stages of the reload transaction of a going back of a table: "locked" after the lock is held, "beforeCommit" before COMMIT.
+	reloadHook func(stage string)
+	// reloadRateOverride, when set (tests), is the assumed bytes per second of the estimate of a going back of a table.
+	reloadRateOverride      int64
+	storageReporterOverride StorageReporter
+	// cloneConnOverride replaces the connection of a step of the closure to an instance (tests); closureNetOverride replaces the cluster that the engine reaches (tests).
+	cloneConnOverride  func(ctx context.Context, instanceID int, db string) (*pgx.Conn, error)
+	closureNetOverride closureNet
 }
 
 // SetEngine installs the task engine once the system database exists.

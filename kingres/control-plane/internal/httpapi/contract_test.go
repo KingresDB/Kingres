@@ -38,8 +38,8 @@ func TestRoutingMatchesContract(t *testing.T) {
 	for _, op := range doc.Operations {
 		want[op.Method+" /api/v1"+op.Path] = op.ID
 	}
-	if len(want) != 308 {
-		t.Errorf("contract has %d operations, this test was written for 308", len(want))
+	if len(want) != 330 {
+		t.Errorf("contract has %d operations, this test was written for 330", len(want))
 	}
 	got := map[string]string{}
 	for _, r := range e.srv.Routes() {
@@ -297,6 +297,9 @@ func TestResponsesValidateAgainstContract(t *testing.T) {
 	}
 	for id := range e.srv.failoverHandlers() {
 		mutating[id] = true // validated by the unit tests of internal/failover and the cluster tests of package clustertest
+	}
+	for id := range e.srv.cloneSnapshotHandlers() {
+		mutating[id] = true // validated in clonesnap_http_test.go with a fake service
 	}
 	for id := range e.srv.ledgerSigningHandlers() {
 		mutating[id] = true // validated in ledger_signing_http_test.go with a fake service

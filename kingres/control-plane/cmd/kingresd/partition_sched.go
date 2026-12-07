@@ -144,6 +144,40 @@ func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx c
 	}})
 }
 
+// addClosureScanJob adds the job that is the startup scan of the closures of a leader (phase 23, 9.1): a closure whose task ended is put back by a task database.reopen, and
+// the alert databaseClosedStale is raised and cleared. It starts at the start of a leader and costs one read of the closure table when no database is closed.
+func addClosureScanJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	return sched.Add(scheduler.Job{Name: "closure-scan", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckClosureAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}
+
+// addSnapshotJobs adds the two jobs of the snapshots of a database (phase 23, 12.4 and 22): the expiry, which deletes at most one snapshot that an administrator gave a date
+// and whose date has passed (and gives way while a layout task, a failover or a closure is unfinished), and the alerts snapshotIncomplete and snapshotExpiring. The expiry
+// is the one hourly job of the design; both do nothing when no snapshot has a date or is incomplete.
+func addSnapshotJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	if err := sched.Add(scheduler.Job{Name: "snapshot-expiry", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		// One snapshot per tick: a database snapshot first, a table snapshot when no database snapshot was due.
+		id, err := o.ExpireSnapshots(ctx, time.Now())
+		if err != nil || id != 0 {
+			return err
+		}
+		_, err = o.ExpireTableSnapshots(ctx, time.Now())
+		return err
+	}}); err != nil {
+		return err
+	}
+	return sched.Add(scheduler.Job{Name: "snapshot-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckSnapshotAlerts(ctx, sysAlerts{sys: sys}, time.Now())
+	}})
+}
+
 // addSecretAlertJobs adds the jobs of the manager leader for the stored LDAP bind password (phase 16): the alert ldapBindSecretStale from the state of every server
 // against the record, and the monitor of the names of the login roles that an ldap rule can match (ldapRoleNameUnsafe, every 60 seconds). The leader also keeps the
 // alert sink that the tasks of the stored password use for the reminder of a deleted reference or a removed server.

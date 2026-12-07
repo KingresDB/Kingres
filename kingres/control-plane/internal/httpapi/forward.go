@@ -49,6 +49,9 @@ type Forwarder interface {
 // are answered by the leader too.
 var leaderBoundReads = map[string]bool{
 	"listTasks": true, "getTask": true, "getClusterSettings": true, "getCaEscrow": true,
+	// The settings of clone and snapshot are a document of the leader's system database (phase 23).
+	"getCloneSnapshotSettings": true, "getDatabaseClonePlan": true, "listDatabaseSnapshots": true, "getDatabaseSnapshot": true, "getDatabaseSnapshotGoBackPlan": true,
+	"listTableSnapshots": true, "getTableSnapshot": true, "getTableSnapshotPlan": true, "getTableSnapshotGoBackPlan": true, "listOrphanDatabaseSnapshots": true,
 	// The extension versions of the other servers are read by the leader (the internal call exec is leader-only).
 	"getApproximateAggregates": true,
 	// The shared credential store (0.4.0): the records are rows of the leader's system database and the states are read by the leader from the servers.

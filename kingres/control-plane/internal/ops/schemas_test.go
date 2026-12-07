@@ -212,3 +212,12 @@ func TestCleanUpStepKeepsTheLateCancelNote(t *testing.T) {
 		}
 	}
 }
+
+// The schema of the table snapshots (phase 23) is not a schema of the user: listSchemas never shows it, as it never shows the schema of the extension.
+func TestListSchemasHidesTheSchemaOfTheTableSnapshots(t *testing.T) {
+	for _, s := range []string{"kingres", "kingres_ledger", "kingres_snapshot", "information_schema"} {
+		if !strings.Contains(systemSchemas, "'"+s+"'") {
+			t.Errorf("the schema %s is not hidden", s)
+		}
+	}
+}

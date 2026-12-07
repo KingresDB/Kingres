@@ -204,6 +204,9 @@ func (s *Server) listDatabases(c *call, w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return s.storeProblem(r, err, "")
 	}
+	if o, oerr := s.needOps(); oerr == nil {
+		o.AnnotateClosures(r.Context(), items)
+	}
 	s.completeDatabases(c, r, "listDatabases", nil, items)
 	s.writeJSON(w, r, http.StatusOK, api.DatabaseList{Items: nonNil(items)})
 	return nil
@@ -222,6 +225,10 @@ func (s *Server) getDatabase(c *call, w http.ResponseWriter, r *http.Request) er
 	one := []api.Database{db}
 	s.completeDatabases(c, r, "getDatabase", map[string]string{"databaseName": name}, one)
 	db = one[0]
+	if o, oerr := s.needOps(); oerr == nil {
+		o.AnnotateClosures(r.Context(), one)
+		db = one[0]
+	}
 	s.writeJSON(w, r, http.StatusOK, db)
 	return nil
 }
@@ -345,7 +352,7 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 			"certificate.renew", "certificate.revoke", "standby.reconcile", "config.apply", "config.restart",
 			"ledger.key.create", "ledger.key.rotate", "ledger.key.retire", "ledger.key.revoke", "ledger.key.distribute",
 			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import", "database.adopt",
-			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check", "memory.run", "memory.apply", "warmup.install", "wal.move", "ldapSecret.stage", "ldapSecret.activate", "ldapSecret.delete", "secret.rekey", "cluster.upgrade", "cluster.upgrade.image", "upgrade.fetch", "backup.run", "backup.expire", "backup.repository.probe", "backup.verify", "backup.restorepoint", "backup.catalog.rebuild", "backup.enable", "backup.disable", "backup.restore.table", "backup.restore.database", "backup.restore.instance", "backup.restore.cluster", "backup.restore.rollback", "backup.restore.cleanup", "backup.repository.credentials"),
+			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check", "memory.run", "memory.apply", "warmup.install", "wal.move", "ldapSecret.stage", "ldapSecret.activate", "ldapSecret.delete", "secret.rekey", "cluster.upgrade", "cluster.upgrade.image", "upgrade.fetch", "backup.run", "backup.expire", "backup.repository.probe", "backup.verify", "backup.restorepoint", "backup.catalog.rebuild", "backup.enable", "backup.disable", "backup.restore.table", "backup.restore.database", "backup.restore.instance", "backup.restore.cluster", "backup.restore.rollback", "backup.restore.cleanup", "backup.repository.credentials", "database.reopen", "database.clone", "database.snapshot.create", "database.snapshot.delete", "database.snapshot.revert", "table.snapshot.create", "table.snapshot.delete", "table.snapshot.revert"),
 	}
 	page := pp.page()
 	if p := pp.err(); p != nil {

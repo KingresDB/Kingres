@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
@@ -210,6 +211,37 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
 		}
 		res, err := m.Ops.InspectDatabaseLocal(ctx, req)
+		if err != nil {
+			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+		}
+		return res, nil
+	case "POST /clone/step":
+		req, err := decode[clonesnap.StepRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		res, err := m.Ops.CloneStepLocal(ctx, req)
+		switch {
+		case errors.Is(err, ops.ErrNotPrimary):
+			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "not_primary", Message: "this server does not run that instance as a primary"}
+		case errors.Is(err, ops.ErrCloneStep):
+			return nil, &internalapi.CallError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
+		case err != nil:
+			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+		}
+		return res, nil
+	case "POST /storage/report":
+		req, err := decode[clonesnap.StorageReportRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		res, err := m.Ops.StorageReportLocal(ctx, req.Database)
 		if err != nil {
 			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
 		}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -184,4 +185,32 @@ func (o *Ops) AnnotateTables(ctx context.Context, db string, items []api.Table) 
 			items[i].Operation = nil
 		}
 	}
+	// The snapshots that each table has (phase 23, contract 0.50.0): one read of the registry for the page.
+	if counts := o.tableSnapshotCounts(ctx, db); len(counts) > 0 {
+		for i := range items {
+			items[i].SnapshotCount = counts[items[i].Schema+"."+items[i].Name]
+		}
+	}
+}
+
+// tableSnapshotCounts is the number of snapshots (any state but failed) of each table of a database, by "schema.table". A registry that cannot be read is no count.
+func (o *Ops) tableSnapshotCounts(ctx context.Context, db string) map[string]int {
+	out := map[string]int{}
+	_ = o.asServiceRO(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT schema_name || '.' || table_name, count(*)::int FROM kingres_cp.table_snapshot WHERE database_name = $1 AND state <> 'failed' GROUP BY 1`, db)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			var n int
+			if err := rows.Scan(&name, &n); err != nil {
+				return err
+			}
+			out[name] = n
+		}
+		return rows.Err()
+	})
+	return out
 }

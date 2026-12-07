@@ -38,6 +38,8 @@ type ArgSpec struct {
 	Query string
 	// AlsoQuery repeats the value as this query parameter (the confirmation of a drop).
 	AlsoQuery string
+	// AlsoBody repeats the value as this body member (the typed confirmation of a going back).
+	AlsoBody string
 	// Kind is set for the compound references.
 	Kind ArgKind
 	// Optional arguments may be left out.
@@ -73,6 +75,9 @@ type Spec struct {
 	// Confirm, when set, is the phrase of the question before a destroying call
 	// ("drop the database %s", filled with the first argument).
 	Confirm string
+	// Explain, when set, returns what is said before the question (with a terminal and without --yes): it may call the server (the plan of a going back, whose per-method
+	// loss text is printed before the operator confirms).
+	Explain func(c *Ctx, args []string, req Request) (string, error)
 	// Cols are the columns of a list or the rows of a detail view.
 	Cols []Col
 	// Detail, when set, prints a detail answer (an object, not a list) instead of the generic view; --json is not affected.
@@ -119,7 +124,7 @@ type fval struct {
 
 func (f *fval) String() string { return strings.Join(f.raw, ",") }
 func (f *fval) IsBoolFlag() bool {
-	return f.kind == "bool"
+	return f.kind == "bool" || f.kind == "negbool"
 }
 func (f *fval) Set(s string) error {
 	switch f.kind {
@@ -135,6 +140,13 @@ func (f *fval) Set(s string) error {
 		if _, err := strconv.ParseBool(s); err != nil {
 			return fmt.Errorf("%q is not true or false", s)
 		}
+	case "negbool":
+		b, err := strconv.ParseBool(s)
+		if err != nil {
+			return fmt.Errorf("%q is not true or false", s)
+		}
+		// the flag turns a default of true off: --no-keep-before gives false, --no-keep-before=false gives true
+		s = strconv.FormatBool(!b)
 	case "duration":
 		if _, err := parseSeconds(s); err != nil {
 			return err
@@ -144,6 +156,10 @@ func (f *fval) Set(s string) error {
 			if _, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64); err != nil {
 				return fmt.Errorf("%q is not a list of integers", s)
 			}
+		}
+	case "gobackmethod":
+		if s != "swap" && s != "copy" && s != "copy-open" && s != "copyOpen" {
+			return fmt.Errorf("%q is not swap, copy or copy-open", s)
 		}
 	}
 	f.set = true
@@ -165,7 +181,7 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 	case "float":
 		n, _ := strconv.ParseFloat(s, 64)
 		return n, nil
-	case "bool":
+	case "bool", "negbool":
 		b, _ := strconv.ParseBool(s)
 		return b, nil
 	case "list":
@@ -185,6 +201,16 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			}
 		}
 		return out, nil
+	case "nstring":
+		if s == "none" {
+			return nil, nil
+		}
+		return s, nil
+	case "gobackmethod":
+		if s == "copy-open" {
+			return "copyOpen", nil
+		}
+		return s, nil
 	case "duration":
 		n, _ := parseSeconds(s)
 		return n, nil
@@ -318,6 +344,9 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 		if a.AlsoQuery != "" {
 			req.Query.Set(a.AlsoQuery, v)
 		}
+		if a.AlsoBody != "" && a.Kind != ArgTable {
+			setPath(body, a.AlsoBody, v)
+		}
 		switch {
 		case a.Kind == ArgDatabase:
 			req.Path["databaseName"] = v
@@ -334,6 +363,10 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 				return req, usagef("%q is not database/schema.table", v)
 			}
 			req.Path["databaseName"], req.Path["schemaName"], req.Path["tableName"] = db, sch, tbl
+			if a.AlsoBody != "" {
+				// the typed confirmation of a table is schema.table
+				setPath(body, a.AlsoBody, sch+"."+tbl)
+			}
 		case a.Path != "":
 			req.Path[a.Path] = v
 		case a.Body != "":

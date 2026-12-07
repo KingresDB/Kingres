@@ -108,6 +108,8 @@ type Deps struct {
 	MapFailover MapFailoverer
 	// LedgerPublication serves the aggregates and the state of the publication of the ledger (phase 7); nil makes them answer "not supported".
 	LedgerPublication LedgerPublisher
+	// CloneSnapshot serves the settings of clone and snapshot (phase 23); nil makes them answer "not supported".
+	CloneSnapshot CloneSnapshotSettings
 	// LedgerAudit serves the scheduled audit of the publication (phase 18); nil makes its operations answer "not supported".
 	LedgerAudit LedgerAuditor
 	// LedgerSigning serves the signing keys and the settings of the ledger (phase 7); nil makes them answer "not supported".

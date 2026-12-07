@@ -10,6 +10,9 @@ import { ledgerHandlers } from './ledger'
 import { decorateStatus, distributedSchemaCount, elasticityHandlers } from './elasticity'
 import { analyticsHandlers, describePartitions, describeTable, explainPlan } from './analytics'
 import { transferHandlers } from './transfer'
+import { cloneSnapshotHandlers } from './clonesnap'
+import { snapshotHandlers } from './snapshots'
+import { tableSnapshotHandlers, withTableSnapshotGuards } from './tablesnaps'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
@@ -961,6 +964,23 @@ function newDatabase(s: MockState, b: S['DatabaseCreateRequest']): Database {
 
 /** Database as the API returns it: health and ledger summary are derived from the live state. */
 function databaseView(s: MockState, name: string): Database {
+  const v = databaseViewBase(s, name)
+  if (!(s.closedDatabases ?? []).includes(name)) return v
+  const now = Date.now()
+  return {
+    ...v,
+    status: 'closed',
+    closure: {
+      taskId: 1,
+      reason: 'clone',
+      stage: 'copying',
+      closedAt: new Date(now - 60_000).toISOString(),
+      deadlineAt: new Date(now + 1_740_000).toISOString(),
+    },
+  }
+}
+
+function databaseViewBase(s: MockState, name: string): Database {
   const rec = db(s, name)
   const counts = [...rec.buckets.values()].flat()
   let under = 0
@@ -1427,6 +1447,9 @@ export function createHandlers(): HttpHandler[] {
     ...archiveHandlers(),
     ...importHandlers(),
     ...extensionHandlers(),
+    ...cloneSnapshotHandlers(),
+    ...snapshotHandlers(),
+    ...tableSnapshotHandlers(),
     ...backupHandlers(),
     ...warmupHandlers(),
     ...ldapSecretHandlers(),
@@ -3452,7 +3475,7 @@ paths: {}
 
   // A literal segment wins over a parameter, as in the router of kingresd: /servers/packages is not the server named "packages".
   const params = (id: OperationId) => (operations[id].path.match(/{/g) ?? []).length
-  return (Object.entries(withFeatureLocks(h)) as [OperationId, Handler][])
+  return (Object.entries(withTableSnapshotGuards(withFeatureLocks(h))) as [OperationId, Handler][])
     .sort(([a], [b]) => params(a) - params(b))
     .map(([id, fn]) => register(id, fn))
 }

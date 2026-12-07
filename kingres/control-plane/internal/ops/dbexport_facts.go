@@ -127,7 +127,7 @@ type dbSchema struct {
 	Coloc int
 }
 
-const userSchemaFilter = `n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema' AND n.nspname NOT IN ('kingres', 'kingres_transfer')`
+const userSchemaFilter = `n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema' AND n.nspname NOT IN ('kingres', 'kingres_transfer', 'kingres_snapshot')`
 
 func hasTable(ctx context.Context, tx pgx.Tx, rel string) bool {
 	var ok bool

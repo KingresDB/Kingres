@@ -446,7 +446,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		opsSvc.SystemAudit = func(ctx context.Context, action string, details map[string]any) {
 			auditFn(sink, log)(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "server", Outcome: audit.OutcomeSuccess, Details: details})
 		}
+		writeAudit := auditFn(sink, log)
+		opsSvc.AuditSystem = func(ctx context.Context, action, resourceType, resourceID, actor, outcome string, taskID int64, details map[string]any) {
+			ev := audit.Event{Actor: actor, Source: "system", Action: action, ResourceType: resourceType, ResourceID: resourceID, Outcome: outcome, Details: details}
+			if taskID > 0 {
+				ev.TaskID = &taskID
+			}
+			writeAudit(ctx, ev)
+		}
 		opsSvc.ExtRegistry, opsSvc.ExtTestHook = testRegistry(log)
+		opsSvc.CleanProbeFiles()
 	}
 	deps := httpapi.Deps{
 		Logger: log, Store: pg, Setup: node, Sessions: sessions, Authenticator: checkedAuthn, Audit: sink,
@@ -476,7 +485,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.Backup = bs
 	}
 	if opsSvc != nil {
-		deps.ExtraMetrics = partitionMetrics(opsSvc)
+		partition := partitionMetrics(opsSvc)
+		deps.ExtraMetrics = func(w io.Writer) { partition(w); opsSvc.WriteCloneSnapshotMetrics(w) }
 		if bkp != nil {
 			leaderLines := deps.ExtraMetrics
 			deps.ExtraMetrics = func(w io.Writer) {
@@ -630,6 +640,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if rbs != nil {
 			wireMapGroupHandOver(rbs, fos, faultHook)
 		}
+	}
+	if opsSvc != nil {
+		deps.CloneSnapshot = opsSvc
 	}
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts

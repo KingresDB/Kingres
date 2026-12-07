@@ -595,13 +595,6 @@ const entries: Record<ProblemCode, Entry> = {
       'A segment of the WAL that the restore needs is not in the repository. The text names it. A restore to this point is not possible; choose an earlier point or another backup.',
     withDetail: true,
   },
-  topology_changed: {
-    tone: 'warning',
-    heading: 'The cluster is not the one of the restore point',
-    message:
-      'A group of the restore point has no server now, so there is nowhere to restore it. The text names the group.',
-    withDetail: true,
-  },
   plan_stale: {
     tone: 'warning',
     heading: 'The plan is stale',
@@ -814,6 +807,202 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'The preload change was rolled back',
     message:
       'An instance did not come back with the new preload list and got the previous one again.',
+    withDetail: true,
+  },
+  clone_snapshot_disabled: {
+    tone: 'warning',
+    heading: 'Clone and snapshot are turned off',
+    message:
+      'An administrator has not turned this part on (Settings, Clone and snapshots). Nothing was changed.',
+  },
+  source_busy: {
+    tone: 'warning',
+    heading: 'The database has a layout task',
+    message:
+      'A task that changes where the database lives is unfinished. Wait for it to end, then try again.',
+    withDetail: true,
+  },
+  database_task_running: {
+    tone: 'warning',
+    heading: 'Another task is running on the database',
+    message: 'Wait for it to finish, or cancel it, and try again.',
+    withDetail: true,
+  },
+  database_closed: {
+    tone: 'warning',
+    heading: 'The database is closed',
+    message:
+      'It is closed for a clone or a snapshot. Reopen it, or wait for the task that closed it.',
+    withDetail: true,
+  },
+  closure_task_running: {
+    tone: 'warning',
+    heading: 'The task that closed the database is still running',
+    message: 'Wait for it, or cancel it and then reopen the database.',
+    withDetail: true,
+  },
+  closure_deadline: {
+    tone: 'danger',
+    heading: 'The closed time passed its limit',
+    message:
+      'The copy took longer than the setting allows, so it was cancelled and the database was opened again.',
+    withDetail: true,
+  },
+  plan_changed: {
+    tone: 'warning',
+    heading: 'The plan changed',
+    message:
+      'The estimated closed time is now more than twice what the request confirmed. Read the plan again.',
+    withDetail: true,
+  },
+  shared_blocks_required: {
+    tone: 'warning',
+    heading: 'Shared blocks are required',
+    message: 'The settings require a file system that shares blocks, and an instance would copy.',
+    withDetail: true,
+  },
+  servers_mixed_versions: {
+    tone: 'warning',
+    heading: 'The servers run different versions',
+    message: 'Finish the upgrade on every server before this.',
+    withDetail: true,
+  },
+  in_doubt_transactions: {
+    tone: 'warning',
+    heading: 'There are prepared transactions in doubt',
+    message: 'The detail names them. Commit or roll them back, then try again.',
+    withDetail: true,
+  },
+  layout_changed: {
+    tone: 'danger',
+    heading: 'The layout changed during the task',
+    message:
+      'A server joined, left or moved a group while the task ran. Nothing was kept; try again.',
+    withDetail: true,
+  },
+  server_unreachable: {
+    tone: 'warning',
+    heading: 'A server cannot be reached',
+    message: 'Every server must answer before a copy is made. The detail names it.',
+    withDetail: true,
+  },
+  sync_apply_in_use: {
+    tone: 'warning',
+    heading: 'A database uses synchronous apply',
+    message:
+      'Going back by copying while open cannot be used while it does. The detail names the databases.',
+    withDetail: true,
+  },
+  ledger_in_use: {
+    tone: 'warning',
+    heading: 'The database has the ledger',
+    message:
+      'A database with the ledger cannot be cloned or gone back, because a copy would break its chain.',
+    withDetail: true,
+  },
+  extension_version_required: {
+    tone: 'warning',
+    heading: 'A newer extension version is required',
+    message: 'Update the sharding extension of the database on every server first.',
+    withDetail: true,
+  },
+  standby_replay_too_long: {
+    tone: 'warning',
+    heading: 'A standby would replay the copy for too long',
+    message:
+      'The standby replays the copy after the primary, and a failover waits for it. The detail names the standby.',
+    withDetail: true,
+  },
+  tablespace_in_use: {
+    tone: 'warning',
+    heading: 'The database has objects in a tablespace',
+    message:
+      'A copy would also copy the tablespace files. Move the objects to the default tablespace first.',
+    withDetail: true,
+  },
+  truncate_trigger_present: {
+    tone: 'warning',
+    heading: 'A table has a truncate trigger',
+    message: 'A structure-only clone empties tables by truncating them, and the trigger would run.',
+    withDetail: true,
+  },
+  snapshot_limit: {
+    tone: 'warning',
+    heading: 'The snapshot limit is reached',
+    message: 'Delete a snapshot, or raise the limit in the settings.',
+    withDetail: true,
+  },
+  snapshot_not_ready: {
+    tone: 'warning',
+    heading: 'The snapshot is not ready',
+    message: 'It is still being made, or it did not finish.',
+    withDetail: true,
+  },
+  topology_changed: {
+    tone: 'warning',
+    heading: 'The servers are not the ones of the snapshot or the restore point',
+    message:
+      'The number of groups or their servers is not what it was, or a group of the restore point has no server now. The text names the group.',
+    withDetail: true,
+  },
+  settings_changed: {
+    tone: 'warning',
+    heading: 'The settings changed since the snapshot',
+    message: 'A setting that the database depends on is not what it was.',
+    withDetail: true,
+  },
+  logical_slots_present: {
+    tone: 'warning',
+    heading: 'Logical replication ties the database',
+    message: 'A slot or a subscription names it. Remove it first, or the going back cannot run.',
+    withDetail: true,
+  },
+  table_is_ledger: {
+    tone: 'warning',
+    heading: 'The table is a ledger table',
+    message: 'A ledger table cannot be snapshotted or gone back.',
+    withDetail: true,
+  },
+  table_not_supported: {
+    tone: 'warning',
+    heading: 'The table is not supported',
+    message: 'The detail says why this table cannot be snapshotted or gone back to.',
+    withDetail: true,
+  },
+  table_has_code: {
+    tone: 'warning',
+    heading: 'The table has code that would run',
+    message: 'Triggers or rules would run during the reload. The detail lists them.',
+    withDetail: true,
+  },
+  table_referenced: {
+    tone: 'warning',
+    heading: 'The table is referenced',
+    message: 'Another table has a foreign key to it.',
+    withDetail: true,
+  },
+  table_changed: {
+    tone: 'warning',
+    heading: 'The table changed since the snapshot',
+    message: 'Its columns or its distribution are not what they were.',
+    withDetail: true,
+  },
+  table_has_snapshots: {
+    tone: 'warning',
+    heading: 'The table has snapshots',
+    message: 'Delete them, or send the option that deletes them with the change.',
+    withDetail: true,
+  },
+  restore_violates_constraints: {
+    tone: 'danger',
+    heading: 'The snapshot violates the constraints',
+    message: 'The reload was stopped before it was kept.',
+    withDetail: true,
+  },
+  restore_count_mismatch: {
+    tone: 'danger',
+    heading: 'The restored count does not match',
+    message: 'The reload was stopped before it was kept.',
     withDetail: true,
   },
   secret_generation_mismatch: {

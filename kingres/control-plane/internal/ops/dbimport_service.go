@@ -21,6 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -812,7 +813,7 @@ func (o *Ops) stepIMVerify(ctx context.Context, env *task.Env) error {
 // importRenameLocal gives the private database of this server its final name (a database at that name that carries the marker of the task is its own earlier rename). The importing role becomes the owner only in the Open step.
 func (o *Ops) importRenameLocal(ctx context.Context, op importRenameOp) error {
 	if op.Finish || op.Open {
-		if !dbNameRE.MatchString(op.From) || protectedDB[op.From] || strings.HasPrefix(op.From, privatePrefix) || !strings.HasPrefix(op.To, privatePrefix) {
+		if !dbNameRE.MatchString(op.From) || protectedDB[op.From] || importdb.HasPrefix(op.From) || !importdb.HasPrefix(op.To) {
 			return errors.New("this rename is not allowed")
 		}
 		if op.Open {
@@ -825,67 +826,71 @@ func (o *Ops) importRenameLocal(ctx context.Context, op importRenameOp) error {
 	}
 	if op.Back {
 		// The marker of the task is the proof that the database at the final name is the one that this task renamed: without it nothing is touched.
-		if !strings.HasPrefix(op.To, privatePrefix) || !dbNameRE.MatchString(op.To) || !dbNameRE.MatchString(op.From) || protectedDB[op.From] || strings.HasPrefix(op.From, privatePrefix) ||
+		if !importdb.HasPrefix(op.To) || !dbNameRE.MatchString(op.To) || !dbNameRE.MatchString(op.From) || protectedDB[op.From] || importdb.HasPrefix(op.From) ||
 			op.Marker == "" || op.Marker != importMarker(op.To) {
 			return errors.New("this rename is not allowed")
 		}
 		_, err := o.renameBack(ctx, op.From, op.To, op.Marker)
 		return err
 	}
-	if !strings.HasPrefix(op.From, privatePrefix) || !dbNameRE.MatchString(op.From) || !dbNameRE.MatchString(op.To) || protectedDB[op.To] || strings.HasPrefix(op.To, privatePrefix) {
+	if !importdb.HasPrefix(op.From) || !dbNameRE.MatchString(op.From) || !dbNameRE.MatchString(op.To) || protectedDB[op.To] || importdb.HasPrefix(op.To) {
 		return errors.New("this rename is not allowed")
-	}
-	from, err := sqlx.NewIdent(op.From)
-	if err != nil {
-		return err
-	}
-	to, err := sqlx.NewIdent(op.To)
-	if err != nil {
-		return err
 	}
 	c, err := o.Service.ServiceConn(ctx, "postgres")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	// A database at the final name that carries the marker of this task is this task's own rename, made by an earlier run of the step that did not end (kingresd was
-	// restarted): the rename is done. Any other database at that name is not ours.
-	// The marker is readable by everybody, so it is not proof by itself: the database must also be owned by the service role (until the opening it is, and no role
-	// that may create a database can give a database of its own to the service role).
-	if st, err := databaseStateOf(ctx, c, op.To); err != nil {
-		return err
+	_, err = o.renameTakeOn(ctx, c, op.From, op.To, importMarker(op.From), func(ctx context.Context) error { return o.rollbackPreparedLocal(ctx, c, op.From) })
+	return err
+}
+
+// renameTakeOn gives the private database from the name to on the instance of c (a connection of the service role to the database postgres): the rename that the import
+// and the clone share. A database at the final name that carries the marker of this task and that the service role owns is this task's own rename, made by an earlier run
+// of the step that did not end (kingresd was restarted): the rename is done and false is returned. Any other database at that name is not ours (errDatabaseExists).
+// The marker is readable by everybody, so it is not proof by itself: the database must also be owned by the service role (until the opening it is, and no role that may
+// create a database can give a database of its own to the service role). prepared rolls back the prepared transactions of the private database (they keep it in use for
+// ever); the sessions that are there (the background workers of the extensions among them) are ended and the rename is tried again when one of them came back.
+// The rename is all that happens: the database keeps its marker, its owner (the service role) and the closed door (no CONNECT for PUBLIC).
+func (o *Ops) renameTakeOn(ctx context.Context, c *pgx.Conn, from, to, marker string, prepared func(ctx context.Context) error) (bool, error) {
+	fromID, err := sqlx.NewIdent(from)
+	if err != nil {
+		return false, err
+	}
+	toID, err := sqlx.NewIdent(to)
+	if err != nil {
+		return false, err
+	}
+	if st, err := databaseStateOf(ctx, c, to); err != nil {
+		return false, err
 	} else if st.Exists {
-		if st.Comment == importMarker(op.From) && st.ServiceOwned {
-			return nil
+		if st.Comment == marker && st.ServiceOwned {
+			return false, nil
 		}
-		return errDatabaseExists
+		return false, errDatabaseExists
 	}
-	// A prepared transaction keeps the database in use for ever: it is rolled back first.
-	if err := o.rollbackPreparedLocal(ctx, c, op.From); err != nil {
-		return err
+	if prepared != nil {
+		if err := prepared(ctx); err != nil {
+			return false, err
+		}
 	}
-	// A rename needs a database that nobody is connected to. The sessions that are there (the background workers of the extensions among them) are ended and the
-	// rename is tried again when one of them came back in between.
 	var last error
 	for attempt := 0; attempt < 40; attempt++ {
-		if _, err := c.Exec(ctx, `SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_catalog.pg_backend_pid()`, op.From); err != nil {
-			return err
+		if _, err := c.Exec(ctx, `SELECT pg_catalog.pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND pid <> pg_catalog.pg_backend_pid()`, from); err != nil {
+			return false, err
 		}
-		last = run(ctx, c, stmt().Text("ALTER DATABASE").ID(from).Text("RENAME TO").ID(to))
+		last = run(ctx, c, stmt().Text("ALTER DATABASE").ID(fromID).Text("RENAME TO").ID(toID))
 		var pe *pgconn.PgError
 		if last == nil || !errors.As(last, &pe) || pe.Code != "55006" {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	// The rename is all that happens here. The database keeps its marker, its owner (the service role) and the closed door (no CONNECT for PUBLIC): no client can
-	// connect to it or own it until every server has the final name and the catalogs were compared again (openRenamed). A rename that is undone on a peer, or after a
-	// restart, only ever touches a database that carries the marker.
-	return last
+	return last == nil, last
 }
 
 // dbState is what the catalog says about a database name on one server.
@@ -921,6 +926,16 @@ func databaseStateOf(ctx context.Context, x execer, name string) (dbState, error
 // by the importing role when the opening ran before) is opened, doing it twice is harmless; a database without the marker that the importing role owns and that has
 // no comment is a database whose import is finished here (the marker is removed last): nothing is left to do. Any other database is not touched.
 func (o *Ops) openRenamed(ctx context.Context, name, owner, marker string) error {
+	c, err := o.Service.ServiceConn(ctx, "postgres")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return openOn(ctx, c, name, owner, marker)
+}
+
+// openOn is openRenamed on the instance of c (the connection of the service role to the database postgres), which the clone uses on every group.
+func openOn(ctx context.Context, c *pgx.Conn, name, owner, marker string) error {
 	db, err := sqlx.NewIdent(name)
 	if err != nil {
 		return err
@@ -929,11 +944,6 @@ func (o *Ops) openRenamed(ctx context.Context, name, owner, marker string) error
 	if err != nil {
 		return err
 	}
-	c, err := o.Service.ServiceConn(ctx, "postgres")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	st, err := databaseStateOf(ctx, c, name)
 	if err != nil {
 		return err
@@ -1258,6 +1268,46 @@ var importCancelPoll = time.Second
 // finished) and goes on from the mark when it is resumed.
 func (o *Ops) importRollForward(ctx context.Context, env *task.Env, w renameFinal) error {
 	p := w.p
+	return o.rollForwardLoop(ctx, env, rollForward{
+		label:      "import",
+		database:   p.Database,
+		once:       func(ctx context.Context) ([]string, error) { return o.importForwardOnce(ctx, env, w) },
+		pausedText: "A cancel was requested; the import is committed and was not undone. Repeat the import request to finish it, or cancel the task to give it up without undoing anything.",
+		finished: func(left []string) string {
+			detail := "imported " + p.Database
+			if st := o.importState(env.Task.ID); st != nil && len(st.notes) > 0 {
+				detail += "\n" + strings.Join(st.notes, "\n")
+			}
+			if len(left) > 0 {
+				detail += "\n" + shortList("Servers that are no longer members of the cluster were skipped, the database was not opened on them: ", left, 330)
+			}
+			o.setImportState(env.Task.ID, nil)
+			return detail
+		},
+		done: w.done,
+	})
+}
+
+// rollForward describes the part of a task that goes forward after its commit point (the import's and the clone's): what it does once, what it says when it is paused by a
+// cancel request and when it is over.
+type rollForward struct {
+	// label names the task in the messages ("import", "clone"); database is the database it is about.
+	label, database string
+	// once does every part of the roll forward once; every part is idempotent. It returns the servers that left the cluster and were skipped.
+	once func(ctx context.Context) (left []string, err error)
+	// pausedText is the detail of the task that a cancel request stops.
+	pausedText string
+	// finished makes the detail of the finished task (it runs once, after the last try).
+	finished func(left []string) string
+	// done is called once, after the task is finished (the audit record and the like); nil in a test.
+	done func(ctx context.Context)
+}
+
+// rollForwardLoop is the part of the last step after the commit point: it does not give up on an error: the error is logged and shown, and the work is tried again after a
+// pause that grows to fifteen times importForwardPause, until it is done or this run is stopped (shutdown, lost lease; the next run goes on from the mark). A cancel
+// request stops the run too, without undoing anything: the task is paused (committed, not finished) and goes on from the mark when it is resumed. The import and the
+// clone share it.
+func (o *Ops) rollForwardLoop(ctx context.Context, env *task.Env, rf rollForward) error {
 	fctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var cancelled atomic.Bool
@@ -1277,16 +1327,14 @@ func (o *Ops) importRollForward(ctx context.Context, env *task.Env, w renameFina
 			}
 		}
 	}()
-	paused := func() error {
-		return task.Pause("A cancel was requested; the import is committed and was not undone. Repeat the import request to finish it, or cancel the task to give it up without undoing anything.")
-	}
+	paused := func() error { return task.Pause(rf.pausedText) }
 	pause := importForwardPause
 	var left []string
 	for {
 		if cancelled.Load() {
 			return paused()
 		}
-		l, err := o.importForwardOnce(fctx, env, w)
+		l, err := rf.once(fctx)
 		left = l
 		if err == nil {
 			break
@@ -1301,9 +1349,9 @@ func (o *Ops) importRollForward(ctx context.Context, env *task.Env, w renameFina
 			return err
 		}
 		if o.Log != nil {
-			o.Log.Error("the import is committed and goes on after an error", "database", p.Database, "error", err)
+			o.Log.Error("the "+rf.label+" is committed and goes on after an error", "database", rf.database, "error", err)
 		}
-		_ = env.SetDetail(ctx, "The import is committed and finishes again after an error: "+safeSentence(err.Error()))
+		_ = env.SetDetail(ctx, "The "+rf.label+" is committed and finishes again after an error: "+safeSentence(err.Error()))
 		select {
 		case <-fctx.Done():
 			if cancelled.Load() {
@@ -1317,24 +1365,17 @@ func (o *Ops) importRollForward(ctx context.Context, env *task.Env, w renameFina
 		}
 	}
 	stop()
-	detail := "imported " + p.Database
-	if st := o.importState(env.Task.ID); st != nil && len(st.notes) > 0 {
-		detail += "\n" + strings.Join(st.notes, "\n")
+	detail := rf.finished(left)
+	if rf.done != nil {
+		rf.done(ctx)
 	}
-	if len(left) > 0 {
-		detail += "\n" + shortList("Servers that are no longer members of the cluster were skipped, the database was not opened on them: ", left, 330)
-	}
-	o.setImportState(env.Task.ID, nil)
-	if w.done != nil {
-		w.done(ctx)
-	}
-	// The import is over: a record of it that cannot be written does not undo it.
+	// The task is over: a record of it that cannot be written does not undo it.
 	if err := env.SetDetail(ctx, detail); err != nil {
 		if leaseOrStop(ctx, err) {
 			return err
 		}
 		if o.Log != nil {
-			o.Log.Warn("the detail of a finished import could not be recorded", "database", p.Database, "error", err)
+			o.Log.Warn("the detail of a finished "+rf.label+" could not be recorded", "database", rf.database, "error", err)
 		}
 	}
 	return nil
@@ -1420,14 +1461,20 @@ func (o *Ops) unrecordImportedSettings(ctx context.Context, database, owner stri
 // PUBLIC may not connect. It acts only on a database that carries the marker of the task AND that the service role owns: an opened database (the importing role owns
 // it) is never put back, whatever its marker says. It reports whether the database was renamed. Every part is tried and the errors are joined.
 func (o *Ops) renameBack(ctx context.Context, from, to, marker string) (bool, error) {
-	if marker == "" {
-		return false, errors.New("the marker of the task is needed to put a name back")
-	}
 	c, err := o.Service.ServiceConn(ctx, "postgres")
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return o.renameBackOn(ctx, c, from, to, marker, func(ctx context.Context) error { return o.rollbackPreparedLocal(ctx, c, from) })
+}
+
+// renameBackOn is renameBack on the instance of c (a connection of the service role to the database postgres); prepared rolls back the prepared transactions of the
+// database at the final name.
+func (o *Ops) renameBackOn(ctx context.Context, c *pgx.Conn, from, to, marker string, prepared func(ctx context.Context) error) (bool, error) {
+	if marker == "" {
+		return false, errors.New("the marker of the task is needed to put a name back")
+	}
 	// Only the database that this task renamed is put back: it carries the marker and the service role owns it. Another database at that name (a peer that did not
 	// rename because the name was taken, a database that a role made in the meantime, a database that was opened to its owner) is left as it is.
 	st, err := databaseStateOf(ctx, c, from)
@@ -1444,8 +1491,10 @@ func (o *Ops) renameBack(ctx context.Context, from, to, marker string) (bool, er
 		return false, nil
 	}
 	var errs []error
-	if err := o.rollbackPreparedLocal(ctx, c, from); err != nil {
-		errs = append(errs, err)
+	if prepared != nil {
+		if err := prepared(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	var rerr error
 	for attempt := 0; attempt < 40; attempt++ {
@@ -1477,6 +1526,11 @@ func (o *Ops) finishRename(ctx context.Context, name, marker string) error {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return finishOn(ctx, c, name, marker)
+}
+
+// finishOn is finishRename on the instance of c.
+func finishOn(ctx context.Context, c *pgx.Conn, name, marker string) error {
 	var comment *string
 	if err := c.QueryRow(ctx, `SELECT pg_catalog.shobj_description(d.oid, 'pg_database') FROM pg_catalog.pg_database d WHERE d.datname = $1::pg_catalog.text::pg_catalog.name`, name).Scan(&comment); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1604,7 +1658,7 @@ func (o *Ops) withdrawEverywhere(ctx context.Context, p dbImportParams, priv str
 // database is owned by the service role (a database that a role made with a guessed name is not) and it carries the marker of the task. A database that is not
 // there is not an error.
 func (o *Ops) importDropLocal(ctx context.Context, name string) error {
-	if !strings.HasPrefix(name, privatePrefix) || !dbNameRE.MatchString(name) || protectedDB[name] {
+	if !importdb.HasPrefix(name) || !dbNameRE.MatchString(name) || protectedDB[name] {
 		return errors.New("this database cannot be dropped")
 	}
 	c, err := o.Service.ServiceConn(ctx, "postgres")

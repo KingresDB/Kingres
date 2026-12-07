@@ -22,6 +22,7 @@ import CreatePartitionDialog from '@/components/tables/CreatePartitionDialog.vue
 import AttachPartitionDialog from '@/components/tables/AttachPartitionDialog.vue'
 import PartitionActionDialog from '@/components/tables/PartitionActionDialog.vue'
 import TableTasksPanel from '@/components/tables/TableTasksPanel.vue'
+import TableSnapshotsPanel from '@/components/tables/TableSnapshotsPanel.vue'
 import StorageBadge from '@/components/tables/StorageBadge.vue'
 import TableOperationBadge from '@/components/tables/TableOperationBadge.vue'
 import SetStorageDialog from '@/components/tables/SetStorageDialog.vue'
@@ -319,6 +320,8 @@ const title = computed(() => `Table ${props.schema}.${props.table}`)
       </section>
 
       <TableTasksPanel :database="name" :schema="schema" :table="table" />
+
+      <TableSnapshotsPanel :database="name" :schema="schema" :table="table" />
 
       <section class="stack" aria-labelledby="table-columns-h">
         <h2 id="table-columns-h">Columns</h2>

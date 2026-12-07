@@ -36,6 +36,10 @@ var giveWayKinds = map[string]bool{
 	// Phase 19: a mixed cluster is never warmed (the kind is in the contract since 0.39.0).
 	"cluster.upgrade":       true,
 	"cluster.upgrade.image": true,
+	// Phase 23: a closure stops the clients of a database and a copy reads all of it; a snapshot delete and a table snapshot are heavy file and row work on the same disks
+	// (design section 24: every kind of the phase is listed). A clone from a snapshot is the kind database.clone.
+	"database.clone": true, "database.reopen": true, "database.snapshot.create": true, "database.snapshot.delete": true, "database.snapshot.revert": true,
+	"table.snapshot.create": true, "table.snapshot.delete": true, "table.snapshot.revert": true,
 	// Phase 22: a restore that puts data into the cluster, replaces an instance or the whole cluster, or rolls one back, changes what the buffers should hold
 	// and competes for the same I/O; warming waits for it (the restore of an instance or a cluster also stops instances).
 	"backup.restore.table": true, "backup.restore.database": true, "backup.restore.instance": true, "backup.restore.cluster": true,

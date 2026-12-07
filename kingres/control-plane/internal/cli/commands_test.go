@@ -58,6 +58,8 @@ func requiredFlags(s Spec) []string {
 			v = "-"
 		case "json":
 			v = `{"a":1}`
+		case "gobackmethod":
+			v = "swap"
 		}
 		out = append(out, "--"+f.Name+"="+v)
 	}
@@ -125,6 +127,12 @@ func TestBodiesAndQueries(t *testing.T) {
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"customer_id","bucketCount":64,"mode":"online"}`, ""},
 		{"table reference", []string{"table", "reference", "sales/public.countries"},
 			"/api/v1/databases/sales/schemas/public/tables/countries/distribution", `{"method":"reference"}`, ""},
+		{"table distribute delete snapshots", []string{"table", "distribute", "sales/public.orders", "--column", "id", "--delete-snapshots"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"id","deleteSnapshots":true}`, ""},
+		{"table alter delete snapshots", []string{"table", "alter", "sales/public.orders", "--buckets", "128", "--delete-snapshots"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"bucketCount":128,"deleteSnapshots":true}`, ""},
+		{"table undistribute delete snapshots", []string{"table", "undistribute", "sales/public.orders", "--yes", "--delete-snapshots", "true"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?deleteSnapshots=true", "", ""},
 		{"table undistribute", []string{"table", "undistribute", "sales/public.orders", "--yes", "--mode", "blocking"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?mode=blocking", "", ""},
 		{"schema move", []string{"schema", "move", "sales/audit", "--to-group", "3"}, "/api/v1/databases/sales/schemas/audit/moves", `{"targetShardGroupId":3}`, ""},
@@ -149,6 +157,32 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"ledger audit-ack", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored"}`, ""},
 		{"ledger audit-ack one group", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--shard-group", "1", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored","shardGroupId":1}`, ""},
 		{"ledger audit-ack needs a reason", []string{"ledger", "audit-ack", "sales", "--yes"}, "", "", ""},
+		{"clone-snapshot settings set", []string{"settings", "clone-snapshot", "set", "--clone", "--clone-quiet-seconds", "90", "--table-snapshots=false"}, "/api/v1/settings/clone-snapshot", `{"clone":{"enabled":true,"quietSeconds":90},"tableSnapshots":{"enabled":false}}`, ""},
+		{"database clone plan", []string{"database", "clone", "plan", "sales", "--mode", "structure", "--strategy", "walLog"}, "/api/v1/databases/sales/clone-plan?mode=structure&strategy=walLog", "", ""},
+		{"database reopen", []string{"database", "reopen", "sales"}, "/api/v1/databases/sales/reopen", "", ""},
+		{"database clone plan for snapshot", []string{"database", "clone", "plan", "sales", "--for", "snapshot"}, "/api/v1/databases/sales/clone-plan?for=snapshot", "", ""},
+		{"database snapshot list", []string{"database", "snapshot", "list", "sales"}, "/api/v1/databases/sales/snapshots", "", ""},
+		{"database snapshot orphans", []string{"database", "snapshot", "orphans"}, "/api/v1/orphan-snapshots", "", ""},
+		{"database snapshot show", []string{"database", "snapshot", "show", "sales", "7"}, "/api/v1/databases/sales/snapshots/7", "", ""},
+		{"database snapshot create", []string{"database", "snapshot", "create", "sales", "--label", "before-release", "--expires-in-days", "30", "--acknowledge-closure", "--expected-closed-seconds", "40"}, "/api/v1/databases/sales/snapshots", `{"acknowledgeClosure":true,"expectedClosedSecondsMax":40,"expireAfterDays":30,"label":"before-release"}`, ""},
+		{"database snapshot update", []string{"database", "snapshot", "update", "sales", "7", "--label", "x", "--expires-at", "2027-03-01T00:00:00Z"}, "/api/v1/databases/sales/snapshots/7", `{"expiresAt":"2027-03-01T00:00:00Z","label":"x"}`, ""},
+		{"database snapshot update clears the expiry", []string{"database", "snapshot", "update", "sales", "7", "--expires-at", "none"}, "/api/v1/databases/sales/snapshots/7", `{"expiresAt":null}`, ""},
+		{"database snapshot delete", []string{"database", "snapshot", "delete", "sales", "7", "--yes"}, "/api/v1/databases/sales/snapshots/7?confirm=7", "", ""},
+		{"table snapshot list", []string{"table", "snapshot", "list", "shop/public.orders"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots", "", ""},
+		{"table snapshot plan", []string{"table", "snapshot", "plan", "shop/public.orders"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/plan", "", ""},
+		{"table snapshot create", []string{"table", "snapshot", "create", "shop/public.orders", "--label", "x", "--expires-in-days", "30"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots", `{"label":"x","expireAfterDays":30}`, ""},
+		{"table snapshot update", []string{"table", "snapshot", "update", "shop/public.orders", "7", "--expires-at", "none"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7", `{"expiresAt":null}`, ""},
+		{"table snapshot delete", []string{"table", "snapshot", "delete", "shop/public.orders", "7", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7?confirm=7", "", ""},
+		{"table snapshot go-back plan", []string{"table", "snapshot", "go-back", "plan", "shop/public.orders", "7"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back-plan", "", ""},
+		{"table snapshot go-back plan without the kept state", []string{"table", "snapshot", "go-back", "plan", "shop/public.orders", "7", "--no-keep-before"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back-plan?keepBefore=false", "", ""},
+		{"table snapshot go-back", []string{"table", "snapshot", "go-back", "shop/public.orders", "7", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back", `{"confirm":"public.orders"}`, ""},
+		{"table snapshot go-back without the kept state", []string{"table", "snapshot", "go-back", "shop/public.orders", "7", "--no-keep-before", "--ack", "tableReplaced", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back", `{"acknowledge":["tableReplaced"],"confirm":"public.orders","keepBefore":false}`, ""},
+		{"database snapshot clone", []string{"database", "snapshot", "clone", "sales", "7", "sales_then", "--mode", "structure", "--copy-grants=false"}, "/api/v1/databases/sales/snapshots/7/clone", `{"name":"sales_then","mode":"structure","copyGrants":false}`, ""},
+		{"database snapshot go-back plan", []string{"database", "snapshot", "go-back", "plan", "sales", "7"}, "/api/v1/databases/sales/snapshots/7/go-back-plan", "", ""},
+		{"database snapshot go-back swap", []string{"database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"}, "/api/v1/databases/sales/snapshots/7/go-back", `{"confirm":"sales","method":"swap"}`, ""},
+		{"database snapshot go-back copy-open", []string{"database", "snapshot", "go-back", "sales", "7", "--method", "copy-open", "--ack", "logicalSlotsLeft", "--yes"}, "/api/v1/databases/sales/snapshots/7/go-back", `{"acknowledge":["logicalSlotsLeft"],"confirm":"sales","method":"copyOpen"}`, ""},
+		{"database clone", []string{"database", "clone", "sales", "sales_test", "--acknowledge-closure", "--expected-closed-seconds", "40", "--copy-grants=false"}, "/api/v1/databases/sales/clone", `{"name":"sales_test","acknowledgeClosure":true,"expectedClosedSecondsMax":40,"copyGrants":false}`, ""},
+		{"clone-snapshot settings show", []string{"settings", "clone-snapshot", "show"}, "/api/v1/settings/clone-snapshot", "", ""},
 		{"ledger audit-set", []string{"ledger", "audit-set", "--enabled=false", "--interval-seconds", "600"}, "/api/v1/ledger/publication/audit", `{"enabled":false,"intervalSeconds":600}`, ""},
 		{"ledger check-reports", []string{"ledger", "check-reports", "sales", "--kind", "anchors", "--task", "41"}, "/api/v1/databases/sales/ledger/check-reports?kind=anchors&taskId=41", "", ""},
 		{"role create no secret", []string{"role", "create", "app", "--cluster-roles", "kingres_readonly", "--no-such"}, "", "", ""},
@@ -344,6 +378,8 @@ func TestUsageErrors(t *testing.T) {
 		{"server", "failover", "s1"},
 		{"login", "--password", "hunter2"},
 		{"database", "list", "--no-such-flag"},
+		{"database", "snapshot", "go-back", "sales", "7", "--yes"},
+		{"database", "snapshot", "go-back", "sales", "7", "--method", "sideways", "--yes"},
 		{"config", "apply"},
 		{"config", "apply", "--set", "bogus"},
 		{"config", "apply", "--set", "cluster:a"},
@@ -543,6 +579,73 @@ func TestGoldenOutputs(t *testing.T) {
 			}
 			golden(t, c.name+".json", out)
 		})
+	}
+}
+
+// The question of a going back is preceded by the text of the chosen method and by what is lost, from the plan (design 13.5), and only when the operator is asked: with
+// --yes no plan is asked for (the plan makes every server write a few files).
+func TestGoBackSaysTheLossOfTheChosenMethodBeforeItAsks(t *testing.T) {
+	plan := `{"methods":[{"method":"swap","text":"snapshot 7 becomes the live database"},{"method":"copy","text":"a full copy of snapshot 7 becomes the live database"},{"method":"copyOpen","text":"the copy is made while the database stays in use"}],"lost":["Every write since the snapshot disappears."]}`
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.HasSuffix(r.URL.Path, "/go-back-plan") {
+			writeJSONBody(w, 200, plan)
+			return
+		}
+		writeJSONBody(w, 202, `{"id":5,"kind":"database.snapshot.revert","state":"queued"}`)
+	})
+	e := newEnv(t, f)
+	e.tty = true
+	e.stdin = "n\n"
+	code, _, errs := e.run("database", "snapshot", "go-back", "sales", "7", "--method", "copy-open")
+	if code != ExitCanceled {
+		t.Fatalf("declined: exit %d %q", code, errs)
+	}
+	for _, want := range []string{"Method copyOpen: the copy is made while the database stays in use", "Every write since the snapshot disappears", "Continue?"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("the output lacks %q:\n%s", want, errs)
+		}
+	}
+	if strings.Contains(errs, "snapshot 7 becomes the live database") {
+		t.Errorf("the text of another method is shown:\n%s", errs)
+	}
+	if f.count() != 1 || !strings.HasSuffix(f.last().Path, "/go-back-plan") {
+		t.Fatalf("only the plan may be asked for before the answer: %d requests, last %s", f.count(), f.last().Path)
+	}
+	// With --yes nothing but the going back is sent.
+	e.tty = false
+	e.stdin = ""
+	f2 := newFake(t, nil)
+	e2 := newEnv(t, f2)
+	if code, _, errs := e2.run("database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"); code != ExitOK || f2.count() != 1 {
+		t.Fatalf("--yes: exit %d requests %d %q", code, f2.count(), errs)
+	}
+}
+
+// The question of the going back of a table is preceded by what the plan says is lost, its refusals and its notes, and only when the operator is asked: with --yes no plan is
+// asked for.
+func TestTableGoBackSaysWhatIsLostBeforeItAsks(t *testing.T) {
+	plan := `{"lost":["Every change made to public.orders since the snapshot is gone."],"warnings":["the estimate uses the slower speed"],"refusals":[{"code":"table_referenced","detail":"public.orders is referenced by a foreign key of public.items"}]}`
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.HasSuffix(r.URL.Path, "/go-back-plan") {
+			writeJSONBody(w, 200, plan)
+			return
+		}
+		writeJSONBody(w, 202, `{"id":5,"kind":"table.snapshot.revert","state":"queued"}`)
+	})
+	e := newEnv(t, f)
+	e.tty = true
+	e.stdin = "n\n"
+	code, _, errs := e.run("table", "snapshot", "go-back", "shop/public.orders", "7", "--no-keep-before")
+	if code != ExitCanceled {
+		t.Fatalf("declined: exit %d %q", code, errs)
+	}
+	for _, want := range []string{"Every change made to public.orders since the snapshot is gone", "table_referenced", "the estimate uses the slower speed", "Continue?"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("the output lacks %q:\n%s", want, errs)
+		}
+	}
+	if f.count() != 1 || !strings.Contains(f.last().Path, "/go-back-plan") || !strings.Contains(f.last().Path, "keepBefore=false") {
+		t.Fatalf("only the plan, for the going back that was asked, may be requested before the answer: %d requests, last %+v", f.count(), f.last())
 	}
 }
 

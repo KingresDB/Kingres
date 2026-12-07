@@ -182,6 +182,8 @@ export KINGRES_TEST_ROOT="$ROOT"
 # The one directory below which the test builds of kingresd and kingres-backup also accept a repository (every server of a test cluster has a data directory of its own).
 export KINGRES_TEST_BACKUP_BASE="$ROOT/backup-repos"
 mkdir -p "$KINGRES_TEST_BACKUP_BASE"
+# The sample of the copy-speed probe of a clone or snapshot plan (up to 4 GiB in the product) is capped for the tests (test builds of kingresd only).
+export KINGRES_TEST_PROBE_SAMPLE_BYTES="${KINGRES_TEST_PROBE_SAMPLE_BYTES:-134217728}"
 export KINGRES_TEST_PORT_BASE=$((PORT_LO + SLICE_N * SLICE_SIZE))
 export KINGRES_TEST_PORT_END=$((PORT_LO + SLICE_N * SLICE_SIZE + SLICE_SIZE - 1))
 export KINGRES_TEST_STANDBY_PORT_BASE=$((STANDBY_LO + SLICE_N * STANDBY_SIZE))
