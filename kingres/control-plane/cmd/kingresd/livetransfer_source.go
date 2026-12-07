@@ -132,8 +132,10 @@ func (s *clusterSource) ListSlots(ctx context.Context, group int) ([]string, err
 	return out, err
 }
 
+// A slot whose WAL is lost holds nothing back and is of no use any more: it counts as the most there can be, so the cap stops the transfer instead of reading it as healthy.
 const slotStateSQL = `SELECT slot_name::text, coalesce(confirmed_flush_lsn::text, ''),
-	CASE WHEN restart_lsn IS NULL OR wal_status = 'lost' THEN 0
+	CASE WHEN wal_status = 'lost' THEN 4611686018427387904
+	     WHEN restart_lsn IS NULL THEN 0
 	     ELSE greatest(0, pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), restart_lsn))::bigint END::text
 	FROM pg_catalog.pg_replication_slots WHERE slot_name = $1 OR slot_name ~ '^pg_[0-9]+_sync_'`
 

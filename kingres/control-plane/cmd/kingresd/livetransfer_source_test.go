@@ -135,3 +135,19 @@ func TestSourceExistsRefusesAnUnknownKind(t *testing.T) {
 		t.Fatal("an unknown kind was queried")
 	}
 }
+
+// A slot whose WAL is lost is not healthy (review L1): the statement counts it as the most there can be, so the cap of the keeper stops the transfer; the number that the
+// statement returns for it goes through as it is and is a stop.
+func TestSourceALostSlotCountsAsOverTheCap(t *testing.T) {
+	if !strings.Contains(slotStateSQL, "wal_status = 'lost' THEN 4611686018427387904") {
+		t.Fatalf("the statement does not count a lost slot as the most: %s", slotStateSQL)
+	}
+	if strings.Index(slotStateSQL, "wal_status = 'lost'") > strings.Index(slotStateSQL, "restart_lsn IS NULL") {
+		t.Fatal("a lost slot is read as an empty one before it is read as lost")
+	}
+	g := &fakeGroups{rows: map[int][][]string{0: {{"kingres_xfer_7_g0", "0/5000", "4611686018427387904"}}, 1: {}}}
+	_, ret, err := newTestSource(g).SlotStates(context.Background())
+	if err != nil || livetransfer.CheckRetention(ret[0], 20<<30) != livetransfer.CapStop {
+		t.Fatalf("%v %v", ret, err)
+	}
+}
