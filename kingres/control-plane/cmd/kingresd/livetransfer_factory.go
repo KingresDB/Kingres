@@ -130,6 +130,18 @@ type liveFactory struct {
 	settings func(ctx context.Context) (api.LiveTransferSettings, error)
 	// target makes the adapter of the other server; nil makes transferconn.Target.
 	target func(c transferconn.Connection, s transferconn.Secrets, timeout time.Duration) liveTargetCloser
+	// rotState reads the generation of the role that the record holds (nil: the first); rotation makes the secret side of a rotation (nil: the run cannot rotate).
+	rotState func(ctx context.Context, id int64) (livetransfer.RotationState, error)
+	rotation func(id int64, params func(gen int) livetransfer.RoleParams) livetransfer.Rotator
+}
+
+// roleGen reads the generation of the role of a transfer.
+func (f liveFactory) roleGen(ctx context.Context, id int64) (int, error) {
+	if f.rotState == nil {
+		return 1, nil
+	}
+	st, err := f.rotState(ctx, id)
+	return st.RoleGen, err
 }
 
 func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, error) {
@@ -155,11 +167,15 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 	if err != nil {
 		return nil, err
 	}
-	role, err := livetransfer.RoleName(id)
+	gen, err := f.roleGen(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	password, err := f.vault.Ensure(ctx, livetransfer.RoleParams{TransferID: id, Role: role, Hosts: plan.RoleHosts, SSLMode: transferconn.SSLVerifyFull, ClusterRoot: plan.ClusterRoot})
+	params := func(g int) livetransfer.RoleParams {
+		role, _ := livetransfer.RoleNameGen(id, g)
+		return livetransfer.RoleParams{TransferID: id, Role: role, Hosts: plan.RoleHosts, SSLMode: transferconn.SSLVerifyFull, ClusterRoot: plan.ClusterRoot}
+	}
+	password, err := f.vault.Ensure(ctx, params(gen))
 	if err != nil {
 		return nil, err
 	}
@@ -185,12 +201,17 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 		tgt.Close(ctx)
 		return nil, err
 	}
-	return &livetransfer.OutRun{
+	run := &livetransfer.OutRun{
 		Identity: livetransfer.Identity{ID: id, NameHex: rec.NameHex, ClusterID: rec.ClusterID}, Database: rec.Database, Tables: plan.Tables, Groups: plan.Groups, MapGroup: plan.MapGroup,
 		Verifier: verifier, Password: password, ValidUntil: rec.ExpiresAt, SyncWorkers: workers, RootCert: plan.RootCert, TargetMajor: major, TargetSuper: super,
 		Structure: plan.Structure, Adopt: rec.Adopt, MaxRetained: set.MaxRetainedWalBytes,
 		Journal: livetransfer.RecordsJournal{Records: f.records, TransferID: id}, Source: plan.Source, Target: tgt,
-	}, nil
+		RoleGen: gen, MakeVerifier: scram.Verifier,
+	}
+	if f.rotation != nil {
+		run.Rotation = f.rotation(id, params)
+	}
+	return run, nil
 }
 
 // Credentials says whether the secrets of a transfer open now, and does nothing else: the binding of the login is checked and the login and the role's password are
@@ -215,7 +236,11 @@ func (f liveFactory) Credentials(ctx context.Context, id int64) error {
 	if _, _, err := f.conns.Peek(ctx, rec.ConnectionID); err != nil {
 		return err
 	}
-	role, err := livetransfer.RoleName(id)
+	gen, err := f.roleGen(ctx, id)
+	if err != nil {
+		return err
+	}
+	role, err := livetransfer.RoleNameGen(id, gen)
 	if err != nil {
 		return err
 	}

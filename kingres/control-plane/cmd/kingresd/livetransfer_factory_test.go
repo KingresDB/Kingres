@@ -221,3 +221,34 @@ func TestTheSweepWaitsLongerThanAnyWriteCanTake(t *testing.T) {
 		t.Errorf("the sweep age %v is not above three times the limit of a write %v", liveSecretSweepAge, transferconn.WriteLimit)
 	}
 }
+
+// After a rotation the record holds generation 2: the role that the secret is opened for, and that the run builds its statements with, is the role of that
+// generation, and the run can rotate again.
+func TestTheFactoryBuildsTheRunWithTheRoleOfTheRecordsGeneration(t *testing.T) {
+	use, vault, tgt := &fakeUse{}, &fakeVault{}, goodTarget()
+	f := newFactory(use, vault, fakeWorld{}, tgt)
+	f.rotState = func(context.Context, int64) (livetransfer.RotationState, error) {
+		return livetransfer.RotationState{RoleGen: 3}, nil
+	}
+	var asked []string
+	f.rotation = func(id int64, params func(int) livetransfer.RoleParams) livetransfer.Rotator {
+		asked = append(asked, params(4).Role)
+		return livetransfer.Rotation{ID: id, Params: params}
+	}
+	run, err := f.Open(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vault.params.Role != "kingres_xfer_7_r3" || run.RoleGen != 3 || run.Rotation == nil || run.MakeVerifier == nil || len(asked) != 1 || asked[0] != "kingres_xfer_7_r4" {
+		t.Fatalf("role %q gen %d asked %v", vault.params.Role, run.RoleGen, asked)
+	}
+	if err := f.Credentials(context.Background(), 7); err != nil || vault.params.Role != "kingres_xfer_7_r3" {
+		t.Fatalf("the look opens the secret of another generation: %q %v", vault.params.Role, err)
+	}
+	f.rotState = func(context.Context, int64) (livetransfer.RotationState, error) {
+		return livetransfer.RotationState{}, errors.New("record down")
+	}
+	if _, err := f.Open(context.Background(), 7); err == nil {
+		t.Fatal("a run was built without knowing the generation")
+	}
+}

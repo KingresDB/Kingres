@@ -73,7 +73,13 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	}
 	factory := liveFactory{records: records, read: readLiveRecord(records), conns: conns, vault: vaultOrNil(vault), world: newClusterWorld(o, pg, readers, pkiDir, records),
 		guard:    &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }},
-		settings: livetransfer.KeeperRecords{Records: records}.Settings}
+		settings: livetransfer.KeeperRecords{Records: records}.Settings,
+		rotState: livetransfer.RecordsRotation{Records: records}.State}
+	if vault != nil {
+		factory.rotation = func(id int64, params func(gen int) livetransfer.RoleParams) livetransfer.Rotator {
+			return livetransfer.Rotation{Vault: vault, ID: id, Params: params}
+		}
+	}
 	pauses := livetransfer.RecordsCredentialPauses{Records: records}
 	driver := &livetransfer.RunDriver{Factory: factory, Hooks: liveHooks{records: records}, OnCredential: func(ctx context.Context, id int64, detail string) {
 		if _, err := pauses.Pause(ctx, id, detail); err != nil {
@@ -110,6 +116,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
 		Run: func(ctx context.Context, _ scheduler.Term) error {
 			resumeLiveTransfers(ctx, pauses, factory, log)
+			rotateLiveCopies(ctx, store, factory, livetransfer.RecordsRotation{Records: records}, log)
 			res, err := keeper.Pass(ctx)
 			if err != nil {
 				log.Warn("a pass of the keeper of the live transfer failed", "error", err)
@@ -270,6 +277,7 @@ func wireLiveSweepers(o *ops.Ops, secrets transferconn.SecretStore, records live
 		return conns, nil
 	}
 	vault := &livetransfer.RoleVault{Link: livetransfer.RecordsRoleLink{Records: records}, Store: o.Creds, Local: o.Creds.Local,
+		Rot: livetransfer.RecordsRotationLink{Records: records}, Pending: pending,
 		Leak: func(ctx context.Context, id string) {
 			if err := pending.Mark(ctx, id, secretstore.KindTransferRole); err != nil {
 				log.Warn("a role secret that could not be removed could not be put on the list", "secret", id)
@@ -346,5 +354,21 @@ func newClusterWorld(o *ops.Ops, pg *pgstore.Store, readers *liveReaders, pkiDir
 			}
 			return out, err
 		},
+	}
+}
+
+// rotateLiveCopies rotates the replication password of the transfers whose initial copy is over (design section 27.6): once per transfer, after the copy phase.
+func rotateLiveCopies(ctx context.Context, s livetransfer.KeeperStore, f liveFactory, recs livetransfer.RotationRecords, log *slog.Logger) {
+	rows, err := s.Transfers(ctx)
+	if err != nil {
+		log.Warn("the transfers could not be listed for the rotation after the copy", "error", err)
+		return
+	}
+	done, err := livetransfer.RotateFinishedCopies(ctx, rows, recs, f)
+	if err != nil {
+		log.Warn("a rotation after the copy phase failed and is tried again at the next pass", "error", err.Error())
+	}
+	if len(done) > 0 {
+		log.Info("the replication password was rotated after the copy phase", "transfers", done)
 	}
 }
