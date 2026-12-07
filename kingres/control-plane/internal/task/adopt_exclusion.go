@@ -20,7 +20,7 @@ const KindDatabaseAdopt = "database.adopt"
 
 // adoptGivesWay are the kinds that a database.adopt is refused beside, in any unfinished state (a rebalance only pending or running, as in the database).
 var adoptGivesWay = map[string]bool{"server.failover": true, "replication.restorePreferredPrimaries": true, "server.add": true, "server.remove": true, "server.leave": true,
-	"cluster.upgrade": true, "wal.move": true, "backup.restore.cluster": true, "backup.restore.instance": true}
+	"cluster.upgrade": true, "cluster.upgrade.image": true, "wal.move": true, "backup.restore.cluster": true, "backup.restore.instance": true}
 
 // AdoptDatabaseOf is the database that a task of kind works in, for the kinds that the adoption of that database excludes and is excluded by (D(db): the kinds
 // of a database, a table, a schema, an extension, the ledger, the partition policy, the restore of a database or a table and the transfers; a restore of a table or of a database reads its database from the plan of its input); "" for every other

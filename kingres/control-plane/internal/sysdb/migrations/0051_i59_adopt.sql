@@ -40,7 +40,7 @@ $$;
 --   while a database.adopt of the same database is unfinished. The adoption installs an extension and writes the row that those tasks read.
 --
 --   KX023 (KX-I59-B, one way: the adoption gives way): a database.adopt is refused while a failover, the restore of the preferred primaries, the addition, the
---   removal or the leaving of a server, a rebalance, a move of the WAL, the restore of a cluster or of an instance, or an upgrade of the cluster is unfinished,
+--   removal or the leaving of a server, a rebalance, a move of the WAL, the restore of a cluster or of an instance, or an upgrade of the cluster (either run) is unfinished,
 --   or the state of the cluster is mixed. NONE of these is ever refused for an adoption, and database.adopt is not one of the kinds that a failover excludes:
 --   the adoption creates and drops no database on any server, so the set of databases that a failover walks does not change under it.
 CREATE FUNCTION kingres_cp.task_exclusion_adopt() RETURNS trigger
@@ -70,7 +70,7 @@ BEGIN
         END IF;
         SELECT t.kind INTO other FROM kingres_cp.task t
             WHERE t.id <> NEW.id
-              AND ((t.kind IN ('server.failover', 'replication.restorePreferredPrimaries', 'server.add', 'server.remove', 'server.leave', 'cluster.upgrade', 'wal.move',
+              AND ((t.kind IN ('server.failover', 'replication.restorePreferredPrimaries', 'server.add', 'server.remove', 'server.leave', 'cluster.upgrade', 'cluster.upgrade.image', 'wal.move',
                                'backup.restore.cluster', 'backup.restore.instance') AND t.state IN ('pending', 'running', 'paused'))
                    OR (t.kind = 'rebalance' AND t.state IN ('pending', 'running')))
             LIMIT 1;

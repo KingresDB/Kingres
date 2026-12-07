@@ -107,7 +107,7 @@ func (o *Ops) gatherAdoption(ctx context.Context, name string, extraRoles ...str
 		}
 		// A task that the adoption gives way to, or another task of the same database (kingres_cp.task_adopt_database, migration 0051).
 		err := tx.QueryRow(ctx, `SELECT kind FROM kingres_cp.task
-			 WHERE ((kind IN ('server.failover', 'replication.restorePreferredPrimaries', 'server.add', 'server.remove', 'server.leave', 'cluster.upgrade', 'wal.move',
+			 WHERE ((kind IN ('server.failover', 'replication.restorePreferredPrimaries', 'server.add', 'server.remove', 'server.leave', 'cluster.upgrade', 'cluster.upgrade.image', 'wal.move',
 			                  'backup.restore.cluster', 'backup.restore.instance') AND state IN ('pending', 'running', 'paused'))
 			        OR (kind = 'rebalance' AND state IN ('pending', 'running'))
 			        OR (state IN ('pending', 'running', 'paused') AND kingres_cp.task_adopt_database(kind, subject_type, subject_id, input) = $1))

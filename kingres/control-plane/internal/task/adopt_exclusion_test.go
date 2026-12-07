@@ -108,7 +108,7 @@ func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, tar
 	}
 
 	// KX-I59-B, one way: the adoption gives way, and nothing is refused for it
-	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "server.add", "server.remove", "server.leave", "cluster.upgrade", "wal.move",
+	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "server.add", "server.remove", "server.leave", "cluster.upgrade", "cluster.upgrade.image", "wal.move",
 		"backup.restore.cluster", "backup.restore.instance", "rebalance"} {
 		o, err := create(k, "cluster", "g"+k)
 		if err != nil {
@@ -123,7 +123,7 @@ func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, tar
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "rebalance", "server.add", "server.remove", "server.leave", "wal.move", "cluster.upgrade"} {
+	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "rebalance", "server.add", "server.remove", "server.leave", "wal.move", "cluster.upgrade", "cluster.upgrade.image"} {
 		o, err := create(k, "cluster", "h"+k)
 		if err != nil {
 			t.Errorf("%s was refused beside an adoption: %v", k, err)
