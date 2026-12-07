@@ -276,3 +276,18 @@ func TestFeedChecksTheSupportObjectsAgainstTheTarget(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+// F13: nextval of a text name has no dependency in the catalogue, so its sequence cannot be found; the query marks it not carried and the report blocks.
+func TestTheDependencyQueryDoesNotCarryANextvalOfText(t *testing.T) {
+	for _, want := range []string{"pg_catalog.pg_depend dd", "nextval of text", "pg_attrdef"} {
+		if !strings.Contains(dependsSQL, want) {
+			t.Errorf("dependsSQL lacks %q", want)
+		}
+	}
+	g := goodGroups()
+	g.byQuery["kingres_depends"] = [][]string{{"column id calls nextval on a name that the catalogue does not follow (nextval of text)", "false"}}
+	rep, err := newTestFeed(g, goodTgt(), okProbe).Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
+	if err != nil || rep.CanStart {
+		t.Fatalf("%v %+v", err, rep.Items)
+	}
+}
