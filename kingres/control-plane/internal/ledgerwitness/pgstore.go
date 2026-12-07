@@ -16,7 +16,7 @@ import (
 // SysFunc runs f with a service connection to the system database (the leader's).
 type SysFunc func(ctx context.Context, f func(c *pgx.Conn) error) error
 
-// PGStore is the Store in kingres_cp (migration 0980).
+// PGStore is the Store in kingres_cp (migration 0056).
 type PGStore struct {
 	Sys SysFunc
 	// OnWrite, when set, is called after the guard of every write transaction and before its statements (a test ends the process there).

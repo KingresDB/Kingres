@@ -11,7 +11,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 )
 
-// The alert kinds of atomic visibility (design 8; contract 0.81.0). All of them are about the cluster (subject "cluster|database:<name>|..."), raised by the keeper
+// The alert kinds of atomic visibility (design 8; contract 0.51.0). All of them are about the cluster (subject "cluster|database:<name>|..."), raised by the keeper
 // and cleared by it when the condition is gone. clockSkew of the design is not raised here: the wall clocks are not used for correctness, and the existing alert
 // clockDifference already says when they differ.
 const (

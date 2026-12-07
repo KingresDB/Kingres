@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The settings of the witness policy (contract 0.80.0, design 3.3): the threshold k (0 for no policy), the maximum age of a
+// The settings of the witness policy (contract 0.51.0, design 3.3): the threshold k (0 for no policy), the maximum age of a
 // cosignature, the skew that is warned about, and the number of colluding witnesses the policy assumes. The server refuses a
 // policy that kingres-verify would refuse (`ledger_witness_policy_invalid`); the form says the same before it asks.
 import { computed, reactive, ref } from 'vue'

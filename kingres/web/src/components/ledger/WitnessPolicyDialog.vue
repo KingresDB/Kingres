@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The witness policy as the member `witness_policy` of the trust file of kingres-verify (contract 0.80.0): shown as text with
+// The witness policy as the member `witness_policy` of the trust file of kingres-verify (contract 0.51.0): shown as text with
 // a copy button and a download, with the note of the server and its warnings. It changes no trust file.
 import { computed, ref } from 'vue'
 import { useMutation, useQuery } from '@tanstack/vue-query'
@@ -29,7 +29,7 @@ async function copy(): Promise<void> {
     copied.value = 'failed'
   }
 }
-// The whole trust file of the signing keys with this policy added by the server (contract 0.80.0: `witnessPolicy`), saved as sent.
+// The whole trust file of the signing keys with this policy added by the server (contract 0.51.0: `witnessPolicy`), saved as sent.
 const wholeFile = useMutation({
   mutationFn: () => endpoints.getLedgerTrustFile({ witnessPolicy: true }),
   onSuccess: (text) => saveTextFile('trust.json', text),

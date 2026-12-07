@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Atomic visibility in the mock (contract 0.81.0, phase 8, not released). The mock is the contract in executable form: the stages go up one at a time,
+// Atomic visibility in the mock (contract 0.51.0, phase 8, not released). The mock is the contract in executable form: the stages go up one at a time,
 // a refused request carries the problem code and every reason and changes nothing, the change is a 202 with a task of kind `atomicVisibility.setMode`
 // (subject: the database), a second request for a database that a task holds is 409 `operation_in_progress`, and the kill switch answers 200, is
 // idempotent and lists the servers that have not applied it. The URL switch `?atomic=` (see `applyAtomicSwitch`) reaches the states that are hard to

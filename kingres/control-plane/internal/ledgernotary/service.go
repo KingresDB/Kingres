@@ -40,7 +40,7 @@ const (
 	BackoffMax = 10 * time.Minute
 )
 
-// Alert kinds of this package (contract 0.80.0).
+// Alert kinds of this package (contract 0.51.0).
 const (
 	AlertStalled      = "ledgerNotaryStalled"
 	AlertEquivocation = "ledgerNotaryEquivocation"

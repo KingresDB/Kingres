@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The Notary tab of the Ledger page (contract 0.80.0, design phase8-multinode-ledger.md 5.2, 23 and 26): the switch, the states of a log at
+// The Notary tab of the Ledger page (contract 0.51.0, design phase8-multinode-ledger.md 5.2, 23 and 26): the switch, the states of a log at
 // the notary, the node and the process, what the notary does not prove, what each role sees, the alert links, hostile text and axe.
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'

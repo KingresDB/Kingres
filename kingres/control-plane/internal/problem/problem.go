@@ -110,10 +110,10 @@ const (
 	SigningKeyMissing  Code = "signing_key_missing"
 	LastSigningKey     Code = "last_signing_key"
 	ChainNotDiverged   Code = "chain_not_diverged"
-	// Added in contract 0.80.0 (witnesses of the ledger): the threshold, the maximum age or the assumed collusion do not make a policy that the
+	// Added in contract 0.51.0 (witnesses of the ledger): the threshold, the maximum age or the assumed collusion do not make a policy that the
 	// verifier accepts for the enabled witnesses (the threshold is not more than half of them, or 2k - n is not above f).
 	LedgerWitnessPolicyInvalid Code = "ledger_witness_policy_invalid"
-	// Added in contract 0.80.0: a new epoch of the aggregate log cannot be started (no witness, no witness holds a checkpoint, the head is not held by
+	// Added in contract 0.51.0: a new epoch of the aggregate log cannot be started (no witness, no witness holds a checkpoint, the head is not held by
 	// enough of them, or no witness accepted the closing statement); the detail says which and nothing was changed.
 	LedgerEpochRefused Code = "ledger_epoch_refused"
 	// Added in contract 0.14.0 (the table lifecycle): the table cannot take the requested change; Blockers says why.
@@ -192,7 +192,7 @@ const (
 	// Contract 0.30.0 (database import).
 	ArchiveStatementRefused      Code = "archive_statement_refused"
 	LedgerRestartNotAcknowledged Code = "ledger_restart_not_acknowledged"
-	// Added in contract 0.36.0 (phase 8, atomic visibility; the number is a placeholder): the refusals of a change of the mode of a database. The reasons are in Reasons.
+	// Added in contract 0.51.0 (phase 8, atomic visibility): the refusals of a change of the mode of a database. The reasons are in Reasons.
 	AVObjectsMissing    Code = "av_objects_missing"
 	AVNodeUnreachable   Code = "av_node_unreachable"
 	AVClusterNotReady   Code = "av_cluster_not_ready"

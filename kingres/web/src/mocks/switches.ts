@@ -43,7 +43,7 @@
 //                                 auto:<server>    an automatic failover of that server is under way (trigger automatic)
 //                                 limit            the counter of automatic failovers is at its maximum
 //                                 switchover:behind  the verification of a switchover fails: rolled back, standby_behind
-//   ?atomic=<a>,<b>,...           0.36.0 (phase 8, not released; atomic visibility; combinable with a comma): observing | enforcing | recording (shop is in that stage)
+//   ?atomic=<a>,<b>,...           0.51.0 (phase 8, not released; atomic visibility; combinable with a comma): observing | enforcing | recording (shop is in that stage)
 //                                 | old (a node lacks kingres_shard 0.11) | notready (group 1) | overrun | away (the last node) | kill | killpending
 //   ?phase7=today                 0.11.0: the 21 ledger operations that kingresd does not build yet answer 422 unsupported_operation, as it
 //                                 does today (only settings, signing and the trust file work). Without it the mock answers all 28.

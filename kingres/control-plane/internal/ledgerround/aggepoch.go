@@ -237,7 +237,7 @@ func (c *Collector) hook(point string) error {
 	return c.cfg.Hook(point)
 }
 
-// ---- the REST view (contract 0.80.0: getLedgerAggregateEpoch, startLedgerAggregateEpoch) ----
+// ---- the REST view (contract 0.51.0: getLedgerAggregateEpoch, startLedgerAggregateEpoch) ----
 
 func epochView(p AggregateEpochPlan) api.LedgerAggregateEpoch {
 	v := api.LedgerAggregateEpoch{Database: p.Database, Epoch: p.Epoch, Origin: p.Origin, NextEpoch: p.NextEpoch, NextOrigin: p.NextOrigin, Witnessed: p.Witnessed, Waiting: p.Waiting}

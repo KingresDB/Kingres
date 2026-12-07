@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Database -> Atomic visibility (contract 0.81.0; phase 8, part 1, NOT RELEASED). The stage of the database (off, record, observe, enforce), the
+// Database -> Atomic visibility (contract 0.51.0; phase 8, part 1, NOT RELEASED). The stage of the database (off, record, observe, enforce), the
 // readiness of the cluster per node, the group and node that block, the metrics, and the kill switch with its confirmation. What the feature
 // gives and does not give is in the help panel; the page never says "global snapshot".
 import { computed, ref, watch } from 'vue'

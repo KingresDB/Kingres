@@ -120,9 +120,9 @@ type Deps struct {
 	LedgerAnchoring LedgerAnchoring
 	// Backup serves the operations of backup and restore that read the catalogue and change the settings and the repositories (phase 22); nil makes them answer "not supported".
 	Backup BackupService
-	// LedgerWitnesses serves the witnesses of the ledger and the settings of their policy (contract 0.80.0); nil makes them answer "not supported".
+	// LedgerWitnesses serves the witnesses of the ledger and the settings of their policy (contract 0.51.0); nil makes them answer "not supported".
 	LedgerWitnesses LedgerWitnesses
-	// LedgerNotary serves the notary of the ledger: its status and the switch of the submitter (contract 0.80.0); nil makes them answer "not supported".
+	// LedgerNotary serves the notary of the ledger: its status and the switch of the submitter (contract 0.51.0); nil makes them answer "not supported".
 	LedgerNotary LedgerNotary
 	// Config serves the Configuration operations (phase 13); nil makes them answer "not supported".
 	Config *pgconfig.Leader

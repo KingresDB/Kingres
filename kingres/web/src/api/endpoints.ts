@@ -362,7 +362,7 @@ export const endpoints = {
         body,
       }),
     ),
-  // --- atomic visibility of distributed transactions (contract 0.36.0, phase 8, not released)
+  // --- atomic visibility of distributed transactions (contract 0.51.0, phase 8, not released)
   getAtomicVisibility: (databaseName: string) =>
     j(
       api.GET('/databases/{databaseName}/atomic-visibility', {
@@ -1081,7 +1081,7 @@ export const endpoints = {
         body: {},
       }),
     ),
-  /** 0.80.0: the witnesses, the settings of their policy and the summary. */
+  /** 0.51.0: the witnesses, the settings of their policy and the summary. */
   listLedgerWitnesses: () => j(api.GET('/ledger/witnesses')),
   addLedgerWitness: (body: S['LedgerWitnessCreate']) => j(api.POST('/ledger/witnesses', { body })),
   updateLedgerWitness: (witnessId: number, body: S['LedgerWitnessUpdate']) =>
@@ -1094,7 +1094,7 @@ export const endpoints = {
   getLedgerNotary: () => j(api.GET('/ledger/notary')),
   updateLedgerNotarySettings: (body: S['LedgerNotarySettingsUpdate']) =>
     j(api.PUT('/ledger/notary-settings', { body })),
-  /** 0.80.0: the origins of the next epoch of the aggregate log of a database, and whether a start froze it. */
+  /** 0.51.0: the origins of the next epoch of the aggregate log of a database, and whether a start froze it. */
   getLedgerAggregateEpoch: (databaseName: string) =>
     j(
       api.GET('/databases/{databaseName}/ledger/aggregate-epoch', {

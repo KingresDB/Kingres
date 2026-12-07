@@ -5,7 +5,7 @@ package problem
 
 import "testing"
 
-// The codes of contract 0.81.0 (phase 8, atomic visibility; not released) are in the ProblemCode enum with their status.
+// The codes of contract 0.51.0 (phase 8, atomic visibility; not released) are in the ProblemCode enum with their status.
 func TestAtomicVisibilityCodes(t *testing.T) {
 	for _, tc := range []struct {
 		c      Code

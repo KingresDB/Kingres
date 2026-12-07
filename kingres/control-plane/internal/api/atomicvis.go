@@ -3,7 +3,7 @@
 
 package api
 
-// Atomic visibility of distributed transactions (phase 8, part 1; contract 0.81.0, a placeholder number). Phase 8 is not released.
+// Atomic visibility of distributed transactions (phase 8, part 1; contract 0.51.0). Phase 8 is not released.
 
 // AtomicVisibilityReason is one reason a stage change is refused, or one thing that blocks. It has the shape of TableBlocker.
 type AtomicVisibilityReason struct {

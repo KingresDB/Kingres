@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The Notary tab of the Ledger page (contract 0.80.0, design phase8-multinode-ledger.md 5.2, 23 and 26): the switch of the submitter,
+// The Notary tab of the Ledger page (contract 0.51.0, design phase8-multinode-ledger.md 5.2, 23 and 26): the switch of the submitter,
 // the notary node this server asked, the process kingresd keeps running, and every aggregate log with its phase at the notary. A
 // reader sees everything; the switch needs the admin role (GateButton). What the notary proves and does not is said first.
 import { computed, ref } from 'vue'
@@ -41,7 +41,7 @@ const toggle = useMutation({
   },
 })
 
-// The trust file with the member notary_policy added by the server (contract 0.80.0: `notaryPolicy`), saved as sent. The member is the operator's
+// The trust file with the member notary_policy added by the server (contract 0.51.0: `notaryPolicy`), saved as sent. The member is the operator's
 // statement: the validator set is the one this cluster's notary names, so an auditor who needs protection from the operator takes the set elsewhere.
 const trustWithPolicy = useMutation({
   mutationFn: () => endpoints.getLedgerTrustFile({ notaryPolicy: true }),

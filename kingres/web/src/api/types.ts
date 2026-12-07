@@ -219,7 +219,7 @@ export type ImportDatabaseRequest = S['ImportDatabaseRequest']
 export type CaEscrowStatus = S['CaEscrowStatus']
 export type CaEscrowRecipient = S['CaEscrowRecipient']
 
-// 0.80.0 (placeholder revision of the ledger line): the witnesses of the ledger.
+// 0.51.0 (the ledger line of phase 8): the witnesses of the ledger.
 export type LedgerWitness = S['LedgerWitness']
 export type LedgerWitnessCreate = S['LedgerWitnessCreate']
 export type LedgerWitnessUpdate = S['LedgerWitnessUpdate']

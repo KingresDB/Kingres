@@ -11,7 +11,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
-// LedgerNotary is what the HTTP layer needs of the notary of the ledger (internal/ledgernotary, contract 0.80.0). Both operations run on the manager
+// LedgerNotary is what the HTTP layer needs of the notary of the ledger (internal/ledgernotary, contract 0.51.0). Both operations run on the manager
 // leader (the guard forwards them): the switch is in its system database and the status is what its submitter saw.
 type LedgerNotary interface {
 	Get(ctx context.Context) (api.LedgerNotary, error)

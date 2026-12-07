@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The two operations that contract 0.80.0 added for the notary of the ledger, for the mock API: the state and the switch of the submitter.
+// The two operations that contract 0.51.0 added for the notary of the ledger, for the mock API: the state and the switch of the submitter.
 // With the switch on the mock shows a notary node that is fine and one aggregate log that is recorded; a test that needs another phase
 // overrides the answer. Nothing secret is part of any answer.
 import type { components } from '@/api/schema'

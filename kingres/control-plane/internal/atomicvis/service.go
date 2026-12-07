@@ -415,7 +415,7 @@ func (s *Service) audit(ctx context.Context, actor, action, db, outcome string, 
 	s.cfg.Audit(ctx, audit.Event{Actor: actor, Source: "system", Action: action, ResourceType: rt, ResourceID: rid, Outcome: outcome, Details: details})
 }
 
-// Audit actions of the events that are not operations (contract 0.81.0).
+// Audit actions of the events that are not operations (contract 0.51.0).
 const (
 	AuditNotReady    = "atomicVisibilityNotReady"
 	AuditReady       = "atomicVisibilityReady"

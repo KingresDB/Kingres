@@ -142,7 +142,7 @@ describe('words of 0.11.0', () => {
     }
   })
 
-  it('the 28 operations are in the contract: 346 in all (0.81.0, the placeholder of phase 8: the 330 of 0.50.0, the 12 of the ledger line and the 4 of atomic visibility)', () => {
+  it('the 28 operations are in the contract: 346 in all (0.51.0, phase 8: the 330 of 0.50.0, the 12 of the ledger line and the 4 of atomic visibility)', () => {
     expect(Object.keys(operations)).toHaveLength(346)
     for (const a of NEW_ACTIONS) expect(a in operations, a).toBe(true)
   })

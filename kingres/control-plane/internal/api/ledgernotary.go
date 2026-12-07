@@ -5,7 +5,7 @@ package api
 
 import "time"
 
-// The schemas of the notary of the ledger (contract 0.80.0; design phase8-multinode-ledger.md 5.2, 23 and 26). Nothing here is secret: the validator
+// The schemas of the notary of the ledger (contract 0.51.0; design phase8-multinode-ledger.md 5.2, 23 and 26). Nothing here is secret: the validator
 // address is public and the keys of the notary node stay in its home directory.
 
 // LedgerNotarySettings is the switch of the submitter.

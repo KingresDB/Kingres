@@ -109,7 +109,7 @@ const (
 	KindSetMode = "atomicVisibility.setMode"
 )
 
-// Problem codes: the strings of the contract (0.81.0), kept here so that the code of a task failure and of a refusal is one.
+// Problem codes: the strings of the contract (0.51.0), kept here so that the code of a task failure and of a refusal is one.
 const (
 	CodeObjectsMissing    = "av_objects_missing"
 	CodeNodeUnreachable   = "av_node_unreachable"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The Notary tab of the Ledger page (contract 0.80.0, design phase8-multinode-ledger.md 5.2, 18, 23 and 26): the words and the states
+// The Notary tab of the Ledger page (contract 0.51.0, design phase8-multinode-ledger.md 5.2, 18, 23 and 26): the words and the states
 // of a log at the notary. Nothing here claims more than the design does: validators that the operator of the cluster or the project
 // runs are one trust domain with the operator; the notary shows that the mechanism works under faulty and conflicting participants.
 

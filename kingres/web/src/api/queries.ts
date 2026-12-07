@@ -445,7 +445,7 @@ export const useApproximateAggregates = (
     refetchInterval: every(POLL.normal),
   })
 
-/** The atomic visibility state of a database: mode, readiness per node, what blocks, metrics, the kill switch (contract 0.36.0, phase 8, not released). */
+/** The atomic visibility state of a database: mode, readiness per node, what blocks, metrics, the kill switch (contract 0.51.0, phase 8, not released). */
 export const useAtomicVisibility = (name: MaybeRefOrGetter<string>) =>
   useQuery({
     queryKey: computed(() => keys.atomicVisibility(toValue(name))),
@@ -803,7 +803,7 @@ export const useLedgerAnchorTargets = (enabled: MaybeRefOrGetter<boolean> = true
     enabled: computed(() => toValue(enabled)),
   })
 
-/** 0.80.0: the witnesses of the ledger with the settings of their policy. */
+/** 0.51.0: the witnesses of the ledger with the settings of their policy. */
 export const useLedgerWitnesses = (enabled: MaybeRefOrGetter<boolean> = true) =>
   useQuery({
     queryKey: keys.ledgerWitnesses,
@@ -812,7 +812,7 @@ export const useLedgerWitnesses = (enabled: MaybeRefOrGetter<boolean> = true) =>
     enabled: computed(() => toValue(enabled)),
   })
 
-/** 0.80.0: the notary of the ledger (the switch, the node, every aggregate log with its phase). */
+/** 0.51.0: the notary of the ledger (the switch, the node, every aggregate log with its phase). */
 export const useLedgerNotary = (enabled: MaybeRefOrGetter<boolean> = true) =>
   useQuery({
     queryKey: keys.ledgerNotary,
@@ -821,7 +821,7 @@ export const useLedgerNotary = (enabled: MaybeRefOrGetter<boolean> = true) =>
     enabled: computed(() => toValue(enabled)),
   })
 
-/** 0.80.0: the epoch of the aggregate log of a database (frozen or not). */
+/** 0.51.0: the epoch of the aggregate log of a database (frozen or not). */
 export const useLedgerAggregateEpoch = (name: MaybeRefOrGetter<string>) =>
   useQuery({
     queryKey: computed(() => keys.ledgerEpoch(toValue(name))),

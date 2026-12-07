@@ -728,7 +728,7 @@ Phase 23 (contract 0.50.0). A database can be copied under a new name (a **clone
 
 > **Not released.** This section describes the control plane that is built for phase 8, part 1, against an interface. The extension side is not built yet, so nothing here can be switched on in a cluster today (the primary of every group must have the functions and tables of the extension that atomic visibility calls, and no version number is compared):
 > the page says "unsupported" and every stage above off is refused. The text is the draft of the chapter that ships with the feature. The design is [phase8-atomic-visibility.md](../design/phase8-atomic-visibility.md); the interface to the extension is
-> [phase8-av-seams.md](../design/phase8-av-seams.md). The REST contract is 0.81.0, a placeholder number.
+> [phase8-av-seams.md](../design/phase8-av-seams.md). The REST contract is 0.51.0.
 
 **What it gives.** With atomic visibility switched on for a database, a **read-only statement that reads more than one shard group** is designed so that it never sees a distributed (two-phase commit) transaction on one group and not on another, and sees each group in one state for the whole
 statement. Where the protocol cannot be sure, the statement **fails with a clear error** instead of reading. It is **off by default**, set **per database**, and has a **kill switch**. Until the model, the test harness and an independent review have closed the conditions of the design, "designed to" is

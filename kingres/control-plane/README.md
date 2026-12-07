@@ -473,7 +473,7 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.81.0** of the contract (346 operations, 272
+The server implements revision **0.51.0** of the contract (346 operations, 272
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
 **HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **346 of 346 operations are real; 0 answer "not yet".**
@@ -3687,7 +3687,7 @@ The review ([report](../docs/reviews/2026-11-20-kingresd-anchoring-wiring-and-pu
 * **Decisions (P7A-15).** Written in correction 244 of the design: paths of `credentialsPath` and `caBundlePath`, addresses as IPs, what `kingres_readonly` reads, the probe objects of the Test in a bucket with a compliance retention, and `anchor_minimum`. They are decisions that stand, not defects.
 * **Not done:** a recovery of the lost rows of the aggregate log and the events from a mirror (it would keep the history unbroken; ADR 0025 names it); a console action for the acceptance; a cluster test of a restore of `kingres_cp` from a backup.
 
-## Witnesses of the aggregate log (multi-node ledger, increment L-3; contract 0.80.0)
+## Witnesses of the aggregate log (multi-node ledger, increment L-3; contract 0.51.0)
 
 Design: `docs/design/phase8-multinode-ledger.md` (3.3, 5.1, 7, 18) and ADR 0033. Package `internal/ledgerwitness`; the library that reads and writes the
 formats is the public package `kingres/verifier/witness` (C2SP tlog-cosignature, Ed25519, signed-note signature type 0x04; C2SP tlog-witness), which
@@ -3708,7 +3708,7 @@ formats is the public package `kingres/verifier/witness` (C2SP tlog-cosignature,
 - **What is stored.** What a witness answers is data until it verifies: the line must verify under the key of the witness over the text of the checkpoint
   that was sent, and its time must not be more than ten minutes in the future. Only then the cosignature (`kingres_cp.ledger_cosignature`, one for each
   witness, log and size) and the state (`ledger_witness_state`) are written, in one transaction under the term of the leader and the revision of the
-  witness row (an answer to a request made for an old configuration, or for a witness that was removed, is dropped). Migration 0980.
+  witness row (an answer to a request made for an old configuration, or for a witness that was removed, is dropped). Migration 0056.
 - **What is served.** The checkpoint of the publication (`<origin>/checkpoint`, the HTTP listener and `ledger.bundle.create`) carries the cosignature
   lines after the lines of the log. The note in `ledger_checkpoint` is not changed (anchors, the state files and a re-signing at a key rotation work on
   those bytes); the lines are added when the file is served. A note has room for 32 signature lines: the cosignatures with the oldest times are left out
@@ -3719,7 +3719,7 @@ formats is the public package `kingres/verifier/witness` (C2SP tlog-cosignature,
   when the witness accepts. A refusal is what a restored backup of the system database looks like to a witness (ADR 0025): the way out for the
   operator is a new epoch of the aggregate log with the closing statement of `kingres/verifier/witness` (epoch.go); the publisher does not start one
   yet.
-- **Alerts** (contract 0.80.0): `ledgerWitnessRefused`; `ledgerWitnessBelowThreshold` (warning: the newest checkpoint is older than ten minutes or three
+- **Alerts** (contract 0.51.0): `ledgerWitnessRefused`; `ledgerWitnessBelowThreshold` (warning: the newest checkpoint is older than ten minutes or three
   passes and has fewer counted cosignatures than the threshold); `ledgerWitnessStale` (warning: the newest cosignature is at 80 percent of the maximum
   age). The last two are judged only with a threshold above 0 and a valid policy.
 - **Settings** (`updateLedgerWitnessSettings`): `threshold` (k, 0 = no policy; the witnesses are still asked), `maxCosignatureAgeSeconds` (default 86400),
@@ -4147,7 +4147,7 @@ The sharding extension's `kingres.switch_extension_on`/`off`, `update_extension`
 ## Atomic visibility of distributed transactions (phase 8, part 1; not released)
 
 The control-plane side of `kingres/docs/design/phase8-atomic-visibility.md`, built against an interface before the extension exists (increment P8-4, branch `p8-cp`). The seam is `internal/atomicvis` (`Ext`, the SQL contract in `kingres/docs/design/phase8-av-seams.md`); the extension
-side is not built, so nothing here runs in a real cluster yet. The contract is 0.81.0, a placeholder; the migration is 0982, a placeholder. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
+side is not built, so nothing here runs in a real cluster yet. The contract is 0.51.0 and the migration is 0058. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
 
 | File | What it holds |
 |---|---|

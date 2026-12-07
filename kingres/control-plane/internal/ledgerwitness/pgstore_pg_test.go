@@ -18,7 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
-// pgEnv is a system database with every embedded migration applied (so the placeholder migration 0980 too), a PGStore on one service
+// pgEnv is a system database with every embedded migration applied (so the migration 0056 too), a PGStore on one service
 // connection and the term of the first leader. It needs a real PostgreSQL; the tests skip without KINGRES_PG_BIN.
 func pgEnv(t *testing.T) (PGStore, scheduler.Term, *pgx.Conn) {
 	t.Helper()
@@ -235,7 +235,7 @@ func TestWitnessMigrationObjects(t *testing.T) {
 		t.Errorf("a second run: %d %d %v", before, again, err)
 	}
 	var recorded bool
-	if err := c.QueryRow(bg, `SELECT EXISTS (SELECT 1 FROM kingres_cp.schema_migration WHERE version = 980)`).Scan(&recorded); err != nil || !recorded {
-		t.Errorf("migration 980 is not recorded: %v %v", recorded, err)
+	if err := c.QueryRow(bg, `SELECT EXISTS (SELECT 1 FROM kingres_cp.schema_migration WHERE version = 56)`).Scan(&recorded); err != nil || !recorded {
+		t.Errorf("migration 56 is not recorded: %v %v", recorded, err)
 	}
 }

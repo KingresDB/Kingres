@@ -3972,6 +3972,9 @@ same thing for each.
 | `KS020` | the schema holds a ledger table and is pinned to its shard group: `move_schema`, `move_bucket` of its bucket and `undistribute_schema` refuse it (0.9) | not a retry; the control plane answers `schema_pinned` | "schema_pinned: schema \"S\" holds the ledger table(s) T on shard group G; ...", "the schema cannot move any more: ..." | `t/242` |
 | `KS021` | the verification of a table operation failed (`table_operation_advance(op, 'cleaning')`); the old copy is kept (0.9; 0.8 answered `XX001`) | not a retry; the control plane fails the task with `verification_failed` | "verification of table operation N failed: ..." | `t/149` |
 | `KS022` | a function that changes the catalog (`add_node`, `promote_node`, `sync_catalog`, `set_node_property`, ...) was called on a node that is not the map group primary (0.9; the library of 0.8 answered `KS010`) | call it on the map group primary; the control plane fails the run with `not_map_primary` or answers `node_state_invalid` | "this function can only run on the map group primary" | `t/082`, `t/091`, `t/093` |
+| `KS023` | atomic visibility (0.12, phase 8): a transaction was rolled back before its decision because the prepare phase passed `dtx_window` (`dtx_window_action = rollback`), or an `enforce` statement passed `av_wait_timeout` or `av_max_rounds`; retryable | repeat the statement or the transaction; look at `av_errors_total` and the alerts of atomic visibility | "atomic visibility: ..." | `t/373` |
+| `KS024` | atomic visibility (0.12, phase 8): the evidence is missing: the settings hash of the origin is not the one `av_cluster` expects, or a group cannot give the evidence | let the control plane push the cluster state, or wait until the group is ready | "the settings for atomic visibility ..." / "shard group N cannot give the evidence" | `t/371`, `t/373` |
+| `KS025` | atomic visibility (0.12, phase 8): a statement is not covered under `atomic_visibility_strict` | run it where it is covered or switch strict off for the session | "atomic visibility: the statement is not covered ..." | `t/373` |
 | `KS0C1` | a bucket split was cancelled (`cancel_bucket_split`); not `57014`, so that the undo of the split runs (0.8) | none: the control plane ends the split as cancelled | "split N was cancelled" | `t/204` |
 | `25001` | `recover_prepared_transactions()` and `promote_node()` (which runs a recovery pass first) in a `REPEATABLE READ` or `SERIALIZABLE` transaction: the call reads what other sessions committed meanwhile, which that snapshot does not show. A role whose `default_transaction_isolation` is one of them gets this for every call | run it in a `READ COMMITTED` transaction: `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT kingres.promote_node(N); COMMIT;`, or give the role of the control plane `default_transaction_isolation = 'read committed'`. Nothing was changed | "recover_prepared_transactions() must run in a READ COMMITTED transaction" | `t/104` (recovery), `t/101` (`promote_node`) |
 | `40P01` | distributed deadlock victim | retry the transaction | "distributed deadlock detected" | `t/052`, `t/065` |
@@ -4587,10 +4590,10 @@ standby back or take it out of the list (sequence 8). A node that does not answe
 shows as `node_unreachable`, with the text of what it was asked (`KS007`); the other nodes are still
 checked.
 
-## Atomic visibility of distributed transactions (phase 8, placeholder version 0.90)
+## Atomic visibility of distributed transactions (phase 8, version 0.12)
 
-Design: [phase8-atomic-visibility.md](../../kingres/docs/design/phase8-atomic-visibility.md) and its seams document.  Off by default.  The version number 0.90, the
-codes KS023 to KS025 and the contract and migration numbers around them are placeholders that the coordinator renumbers when phase 8 lands.
+Design: [phase8-atomic-visibility.md](../../kingres/docs/design/phase8-atomic-visibility.md) and its seams document.  Off by default.  The version is 0.12 (the upgrade script is `kingres_shard--0.11--0.12.sql`; it was the placeholder 0.90 until the merge, after phase 23 which holds 0.11), and the
+codes KS023 to KS025 are free in this release (KS022 is the last of the others); the contract is 0.51.0 and the system-database migrations are 0056 to 0058.
 
 What the extension has, in the order of the increments:
 

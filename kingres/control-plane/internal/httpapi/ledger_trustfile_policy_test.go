@@ -12,7 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
-// The trust file download with the witness policy (contract 0.80.0, choice I-1 of the design, section 26).
+// The trust file download with the witness policy (contract 0.51.0, choice I-1 of the design, section 26).
 func TestTrustFileDownloadWithTheWitnessPolicy(t *testing.T) {
 	signer, wit := &fakeSigner{}, &fakeWitnesses{}
 	e := newEnv(t, func(d *Deps) { d.LedgerSigning, d.LedgerWitnesses = signer, wit })

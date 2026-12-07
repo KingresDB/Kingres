@@ -18,7 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// fakeAV answers like internal/atomicvis does, with fixed data (the contract 0.81.0 operations, phase 8, not released).
+// fakeAV answers like internal/atomicvis does, with fixed data (the contract 0.51.0 operations, phase 8, not released).
 type fakeAV struct {
 	db      string
 	req     api.SetAtomicVisibilityRequest

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Atomic visibility of distributed transactions in the console (contract 0.81.0, phase 8; not released): the words for the stages, what each stage
+// Atomic visibility of distributed transactions in the console (contract 0.51.0, phase 8; not released): the words for the stages, what each stage
 // changes, the state of a node, what blocks, and the reasons of a refusal. Pure functions, no Vue.
 import { ApiError } from '@/api/problem'
 import type {

@@ -98,7 +98,7 @@ func (m *MemStore) Proof(_ context.Context, logID int64) (Proof, error) {
 // SysFunc runs f with a service connection to the system database (the leader's).
 type SysFunc func(ctx context.Context, f func(c *pgx.Conn) error) error
 
-// PGStore is the Store in kingres_cp (migration 0981).
+// PGStore is the Store in kingres_cp (migration 0057).
 type PGStore struct{ Sys SysFunc }
 
 func (s PGStore) write(ctx context.Context, term scheduler.Term, f func(tx pgx.Tx) error) error {

@@ -41,7 +41,7 @@ for my $n (@nodes)
 	{
 		is($n->safe_psql('postgres', qq{SELECT to_regclass('kingres.$t') IS NOT NULL}), 't', $n->name . ": kingres.$t exists");
 	}
-	is($n->safe_psql('postgres', q{SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard'}), '0.90', $n->name . ': the placeholder version of this increment');
+	is($n->safe_psql('postgres', q{SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard'}), '0.12', $n->name . ': the version of this increment');
 }
 
 # --- the clock and the boot id

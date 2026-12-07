@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The kill switch of atomic visibility (contract 0.81.0, `killAtomicVisibility` and `unkillAtomicVisibility`, kingres_admin; phase 8, not
+// The kill switch of atomic visibility (contract 0.51.0, `killAtomicVisibility` and `unkillAtomicVisibility`, kingres_admin; phase 8, not
 // released). It is cluster-wide, not per database, and it is not a task: it answers at once with the servers that have not applied it yet.
 // The dialog says what the switch does and what it does not: recording goes on, so switching back is safe.
 import { ref } from 'vue'
