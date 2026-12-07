@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -38,7 +37,7 @@ import (
 //
 // Where a secret is: the access keys come in the body of setBackupRepositoryCredentials and go straight into the sealed file of this server; the key of a shared-key
 // repository is made here and goes into the same file, and into the recovery sheet that the answer of createBackupRepository carries once. None of them is written to the
-// system database (only the generation, a salt and a short salted fingerprint), to a task input (the repository and the generation), to an audit entry, to a log or to
+// system database (only the number of changes and the ids of the two secrets), to a task input (the repository and the generation), to an audit entry, to a log or to
 // the text of an error: an error that the store gives is cleaned of the secrets of the call before it is returned.
 
 var (
@@ -54,14 +53,13 @@ var (
 
 // CreateRepositoryRequest is the body of createBackupRepository.
 type CreateRepositoryRequest struct {
-	Name                         string              `json:"name"`
-	Kind                         string              `json:"kind"`
-	Directory                    string              `json:"directory"`
-	AcknowledgePlainDirectory    bool                `json:"acknowledgePlainDirectory"`
-	S3                           *storeopen.S3Config `json:"s3"`
-	AcknowledgeInsecureTransport bool                `json:"acknowledgeInsecureTransport"`
-	Encryption                   string              `json:"encryption"`
-	PublicKey                    string              `json:"publicKey"`
+	Name                      string              `json:"name"`
+	Kind                      string              `json:"kind"`
+	Directory                 string              `json:"directory"`
+	AcknowledgePlainDirectory bool                `json:"acknowledgePlainDirectory"`
+	S3                        *storeopen.S3Config `json:"s3"`
+	Encryption                string              `json:"encryption"`
+	PublicKey                 string              `json:"publicKey"`
 }
 
 // CredentialsRequest is the body of setBackupRepositoryCredentials. It prints as a placeholder in every format.
@@ -88,22 +86,21 @@ type Secrets interface {
 	Rotate(ctx context.Context, req credsvc.StageRequest, check credsvc.CheckFunc) (credsvc.Record, error)
 }
 
-// checkS3 validates what says where the bucket is and returns the configuration as it is kept. The endpoint must be https unless it is a loopback address or the
-// administrator acknowledged a plain one (design 8.6).
-func checkS3(c *storeopen.S3Config, acknowledgeInsecure bool) (storeopen.S3Config, error) {
+// checkS3 validates what says where the bucket is and returns the configuration as it is kept. The endpoint must be https: the keys of a bucket are kept only for an https
+// endpoint (the binding of backup.s3, ADR 0067), so a repository on a plain endpoint could never receive them (review of 2026-12-08, M1).
+func checkS3(c *storeopen.S3Config) (storeopen.S3Config, error) {
 	if c == nil {
 		return storeopen.S3Config{}, &ValidationError{"s3", "a repository of the kind s3 needs its endpoint, region and bucket"}
 	}
 	out := *c
 	u, err := url.Parse(strings.TrimSpace(c.Endpoint))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return out, &ValidationError{"s3/endpoint", "the endpoint is an http or https URL with a host and no path, user or query"}
+		return out, &ValidationError{"s3/endpoint", "the endpoint is a URL with a host and no path, user or query"}
 	}
 	out.Endpoint = strings.TrimSuffix(u.String(), "/")
-	if u.Scheme == "http" && !isLoopback(u.Hostname()) && !acknowledgeInsecure {
-		return out, &ValidationError{"s3/endpoint", "the endpoint is not https: use https, or acknowledge the insecure transport (acknowledgeInsecureTransport) for a store on a network that you trust"}
+	if u.Scheme != "https" {
+		return out, &ValidationError{"s3/endpoint", "the endpoint is not https: the access keys of a bucket are kept only for an https endpoint, so a bucket on a plain endpoint cannot be used"}
 	}
-	out.AcknowledgeInsecureTransport = u.Scheme == "http" && !isLoopback(u.Hostname())
 	if strings.TrimSpace(c.Region) == "" || strings.ContainsFunc(c.Region, unicode.IsSpace) {
 		return out, &ValidationError{"s3/region", "the region is a name without spaces"}
 	}
@@ -120,14 +117,6 @@ func checkS3(c *storeopen.S3Config, acknowledgeInsecure bool) (storeopen.S3Confi
 		}
 	}
 	return out, nil
-}
-
-func isLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // encryptionMode validates the mode and the public key that goes with it and returns the key material that the servers hold: the shared key made here, or the public key.
@@ -297,7 +286,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 		if req.Directory != "" {
 			return nil, &ValidationError{"directory", "a directory belongs to the kind directory"}
 		}
-		s3c, cerr := checkS3(req.S3, req.AcknowledgeInsecureTransport)
+		s3c, cerr := checkS3(req.S3)
 		if cerr != nil {
 			return nil, cerr
 		}

@@ -213,11 +213,13 @@ func TestTheKeysAreCheckedAndNoRefusalRepeatsThem(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	// a plain http endpoint of a store on a network the administrator trusts is taken when acknowledged, and the acknowledgement stays on the repository
-	ok, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "lab", Kind: "s3", AcknowledgeInsecureTransport: true,
-		S3: &storeopen.S3Config{Endpoint: "http://10.20.30.40:9000/", Region: "r", Bucket: "bucket-one"}}, "t")
-	if err != nil || !ok["s3"].(*storeopen.S3Config).AcknowledgeInsecureTransport || ok["s3"].(*storeopen.S3Config).Endpoint != "http://10.20.30.40:9000" {
-		t.Fatalf("%v %v", ok, err)
+	// a plain http endpoint is refused at the creation, loopback or not, and the acknowledgement of the old contract is no member of the request (review M1 of 2026-12-08)
+	for _, ep := range []string{"http://10.20.30.40:9000/", "http://127.0.0.1:9000", "http://localhost:9000"} {
+		_, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "lab", Kind: "s3", S3: &storeopen.S3Config{Endpoint: ep, Region: "r", Bucket: "bucket-one"}}, "t")
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) || ve.Field != "s3/endpoint" {
+			t.Errorf("%s: %v", ep, err)
+		}
 	}
 }
 
