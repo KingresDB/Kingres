@@ -254,3 +254,42 @@ func TestTheFactoryBuildsTheRunWithTheRoleOfTheRecordsGeneration(t *testing.T) {
 		t.Fatal("a run was built without knowing the generation")
 	}
 }
+
+// A run that is opened to remove what a transfer made opens with the target gone, a connection that was deleted, or a password that cannot be read (review N2).
+func TestARunForARemovalOpensWithoutTheTarget(t *testing.T) {
+	ctx := livetransfer.WithOptionalTarget(context.Background())
+	tgt := goodTarget()
+	tgt.err = &livetransfer.TargetError{Code: "unreachable"}
+	run, err := newFactory(&fakeUse{}, &fakeVault{}, fakeWorld{}, tgt).Open(ctx, 7)
+	if err != nil || run == nil {
+		t.Fatalf("target down: %v", err)
+	}
+	if _, ok := run.Target.(goneTarget); !ok || tgt.closed != 1 {
+		t.Errorf("target %T closed %d", run.Target, tgt.closed)
+	}
+	if err := run.Target.Exec(ctx, livetransfer.Stmt{SQL: "SELECT 1"}); !errors.Is(err, livetransfer.ErrTargetGone) {
+		t.Errorf("%v", err)
+	}
+	// the connection is gone
+	f := newFactory(&fakeUse{err: errors.New("no such connection")}, &fakeVault{err: errors.New("no secret")}, fakeWorld{}, goodTarget())
+	if run, err = f.Open(ctx, 7); err != nil {
+		t.Fatalf("connection gone: %v", err)
+	} else if _, ok := run.Target.(goneTarget); !ok {
+		t.Errorf("target %T", run.Target)
+	}
+	f.read = func(_ context.Context, id int64) (liveRecord, error) {
+		return liveRecord{ID: id, Direction: "out", Mode: "push", Database: "app", NameHex: "0123abcd", ClusterID: "c1"}, nil
+	}
+	if _, err = f.Open(ctx, 7); err != nil {
+		t.Errorf("no connection row: %v", err)
+	}
+	// the same failures still refuse a run that is not a removal
+	if _, err = f.Open(context.Background(), 7); err == nil {
+		t.Error("a step that is not a removal opened without a connection")
+	}
+	tgt2 := goodTarget()
+	tgt2.err = &livetransfer.TargetError{Code: "unreachable"}
+	if _, err = newFactory(&fakeUse{}, &fakeVault{}, fakeWorld{}, tgt2).Open(context.Background(), 7); err == nil {
+		t.Error("a step opened with the target down")
+	}
+}

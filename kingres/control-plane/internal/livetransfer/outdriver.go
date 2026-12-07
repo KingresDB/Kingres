@@ -54,6 +54,9 @@ type RunDriver struct {
 	// OnEnded is called once a finish or an abandon teardown left nothing behind: the secrets of the transfer (the role password, a reserved rotation) are no
 	// longer needed (review L5b). A failure is returned, so the step runs again; the removal is idempotent.
 	OnEnded func(ctx context.Context, transferID int64) error
+	// OnPrepareFailed is told when a step of the prepare ended with an error that is not about a secret (review N1): the transfer has roles, publications and slots on
+	// the groups by then, and nothing would move it on. The hook ends it as failed so that the janitor removes what was made; the step still fails with the error.
+	OnPrepareFailed func(ctx context.Context, transferID int64, step StepID, err error)
 }
 
 var _ Driver = (*RunDriver)(nil)
@@ -106,13 +109,27 @@ func (d *RunDriver) onRun(ctx context.Context, step StepID, in TaskInput) error 
 	if d.Factory == nil {
 		return Unavailable{}.Do(ctx, step, in)
 	}
-	run, err := d.Factory.Open(ctx, in.TransferID)
+	openCtx := ctx
+	if step == StepAbandonTeardown || step == StepFinishTeardown {
+		openCtx = WithOptionalTarget(ctx)
+	}
+	run, err := d.Factory.Open(openCtx, in.TransferID)
 	if err != nil {
 		if detail := CredentialDetail(err); detail != "" && d.OnCredential != nil {
 			d.OnCredential(ctx, in.TransferID, detail)
 		}
 		return err
 	}
+	defer CloseTarget(ctx, run)
+	err = d.doStep(ctx, run, step, in)
+	if err != nil && d.OnPrepareFailed != nil && (step == StepPrepareRoles || step == StepPrepareSource || step == StepPreparePush) && CredentialDetail(err) == "" {
+		d.OnPrepareFailed(ctx, in.TransferID, step, err)
+	}
+	return err
+}
+
+// doStep is the work of one step on an open run.
+func (d *RunDriver) doStep(ctx context.Context, run *OutRun, step StepID, in TaskInput) error {
 	switch step {
 	case StepPrepareRoles:
 		return run.PrepareRoles(ctx)
@@ -217,6 +234,7 @@ func RunRecover(f RunFactory) RecoverFor {
 		if err != nil {
 			return false, err
 		}
+		defer CloseTarget(ctx, run)
 		rec, err := run.Recover(ctx)
 		if err != nil {
 			return false, err
@@ -239,10 +257,11 @@ type RunJanitor struct {
 
 // Pass implements Janitor.
 func (j RunJanitor) Pass(ctx context.Context, transferID int64) (int, error) {
-	run, err := j.Factory.Open(ctx, transferID)
+	run, err := j.Factory.Open(WithOptionalTarget(ctx), transferID)
 	if err != nil {
 		return 0, err
 	}
+	defer CloseTarget(ctx, run)
 	fin := false
 	if j.Finished != nil {
 		if fin, err = j.Finished(ctx, transferID); err != nil {
@@ -265,3 +284,30 @@ func (j RunJanitor) Pass(ctx context.Context, transferID int64) (int, error) {
 	}
 	return left, nil
 }
+
+type targetOptionalKey struct{}
+
+// WithOptionalTarget marks a context for the opening of a run whose work is the removal of what the transfer made: the target may be gone, and the groups are made
+// safe whether or not it answers (review N2). The factory then builds a run whose target fails every call instead of failing to open.
+func WithOptionalTarget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, targetOptionalKey{}, true)
+}
+
+// TargetOptional says whether the run is opened for a removal.
+func TargetOptional(ctx context.Context) bool {
+	v, _ := ctx.Value(targetOptionalKey{}).(bool)
+	return v
+}
+
+// CloseTarget ends the session of the run's target, when it has one to end (review N6).
+func CloseTarget(ctx context.Context, run *OutRun) {
+	if run == nil {
+		return
+	}
+	if c, ok := run.Target.(interface{ Close(context.Context) }); ok {
+		c.Close(context.WithoutCancel(ctx))
+	}
+}
+
+// ErrTargetGone is what a target that cannot be reached returns to every call.
+var ErrTargetGone = errors.New("target_unreachable")

@@ -284,3 +284,88 @@ func TestOnEndedRunsAfterACompleteTeardownOnly(t *testing.T) {
 		t.Errorf("the secrets were removed while a slot is left: %v", ended)
 	}
 }
+
+type closingTarget struct {
+	Target
+	closed *int
+}
+
+func (c closingTarget) Close(context.Context) { *c.closed++ }
+
+type optionalFactory struct {
+	run  *OutRun
+	seen []bool
+}
+
+func (f *optionalFactory) Open(ctx context.Context, _ int64) (*OutRun, error) {
+	f.seen = append(f.seen, TargetOptional(ctx))
+	return f.run, nil
+}
+
+// The session of the target is closed after every step, every recovery and every janitor pass, and a removal is opened with the target optional (reviews N2, N6).
+func TestEveryStepAndPassClosesTheTargetAndARemovalOpensItOptional(t *testing.T) {
+	r, _, _, _, _ := preparedRun(t)
+	n := 0
+	r.Target = closingTarget{Target: r.Target, closed: &n}
+	f := &optionalFactory{run: r}
+	d := &RunDriver{Factory: f, Hooks: &recHooks{}, Poll: time.Second, Wait: 3 * time.Second, Sleep: func(context.Context, time.Duration) error { return nil }}
+	ctx := context.Background()
+	if err := d.Do(ctx, StepCutVerify, TaskInput{TransferID: 7}); err != nil && !errors.Is(err, ErrVerificationFailed) {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Errorf("a step left the target open: closed %d", n)
+	}
+	_ = d.Do(ctx, StepAbandonTeardown, TaskInput{TransferID: 7})
+	if n != 2 {
+		t.Errorf("the teardown left the target open: closed %d", n)
+	}
+	if _, err := (RunJanitor{Factory: f}).Pass(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Errorf("the janitor left the target open: closed %d", n)
+	}
+	want := []bool{false, true, true}
+	for i, w := range want {
+		if i >= len(f.seen) || f.seen[i] != w {
+			t.Errorf("optional flags %v want %v", f.seen, want)
+			break
+		}
+	}
+}
+
+// A prepare step that fails for a reason that is not a secret ends the transfer through the hook, so that nothing stays preparing with slots on the groups (review N1).
+func TestAFailedPrepareStepTellsTheHook(t *testing.T) {
+	r, _, _, tg, _ := newRun()
+	tg.failOn = "CREATE TABLE"
+	d, _, _ := driverFor(r)
+	var got []StepID
+	d.OnPrepareFailed = func(_ context.Context, id int64, st StepID, err error) { got = append(got, st) }
+	ctx := context.Background()
+	for _, s := range []StepID{StepPrepareRoles, StepPrepareSource, StepPreparePush} {
+		if err := d.Do(ctx, s, TaskInput{TransferID: 7}); err != nil {
+			break
+		}
+	}
+	if len(got) != 1 || got[0] != StepPreparePush {
+		t.Errorf("hook calls %v", got)
+	}
+	got = nil
+	_ = d.Do(ctx, StepCutVerify, TaskInput{TransferID: 7})
+	if len(got) != 0 {
+		t.Errorf("the hook is for the prepare only: %v", got)
+	}
+}
+
+func TestTheRecoveryClosesTheTarget(t *testing.T) {
+	r, j, _, _, log := newRun()
+	pub, _ := PublicationName(7)
+	j.objs = []Object{{Side: SideSource, Kind: KindPublication, Name: pub, Group: 0, State: ObjPlanned}}
+	*log = append(*log, `src g0: CREATE PUBLICATION "`+pub+`" []`)
+	n := 0
+	r.Target = closingTarget{Target: r.Target, closed: &n}
+	if _, err := RunRecover(oneRun{r})(context.Background(), StepPrepareSource, TaskInput{TransferID: 7}); err != nil || n != 1 {
+		t.Errorf("%v closed %d", err, n)
+	}
+}

@@ -73,6 +73,8 @@ func liveOutErr(err error) error {
 		return problem.New(problem.PreflightStale, "The facts changed since the report was read.")
 	case errors.Is(err, livetransfer.ErrNoConnection):
 		return problem.Validation("The connection is not valid.", problem.FieldError{Field: "/connectionId", Message: "there is no such connection of purpose target", Code: "not_found"})
+	case errors.Is(err, livetransfer.ErrBusy):
+		return problem.New(problem.Conflict, "A task of this transfer is running; ask again when it has ended (a prepare that cannot go on ends by itself).")
 	case errors.Is(err, livetransfer.ErrNotRotatable):
 		return problem.New(problem.Conflict, "The transfer is not copying or streaming, so its password is not rotated now.")
 	case errors.Is(err, livetransfer.ErrRotationStale):

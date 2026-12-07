@@ -187,7 +187,14 @@ func (s *liveOutService) Abandon(ctx context.Context, id int64, req livetransfer
 		if err != nil {
 			return cur, err
 		}
-		for _, e := range append([]string{livetransfer.StateAbandoning}, livetransfer.EndStates...) {
+		if cur.State == livetransfer.StateAbandoning {
+			// A repeated abandon goes on where the last one stopped (review N2): the teardown is idempotent. While a task of the transfer still runs, the answer is ErrBusy.
+			if err := s.submit(ctx, livetransfer.KindAbandon, id, livetransfer.TaskInput{TransferID: id, RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots}, "system"); err != nil {
+				return cur, err
+			}
+			return s.store.Get(ctx, id)
+		}
+		for _, e := range livetransfer.EndStates {
 			if cur.State == e {
 				return cur, livetransfer.ErrEnded
 			}
@@ -276,4 +283,14 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 		return stale()
 	}
 	return nil
+}
+
+// PrepareFailed ends a transfer whose prepare failed for a reason that is not about a secret (review N1): the roles, publications and slots that were made are
+// removed by the janitor, which looks after every ended transfer, and the person starts again after fixing what the detail says.
+func (s *liveOutService) PrepareFailed(ctx context.Context, id int64, step livetransfer.StepID, _ error) {
+	cur, err := s.store.Get(ctx, id)
+	if err != nil || (cur.State != livetransfer.StateReady && cur.State != livetransfer.StatePreparing) {
+		return
+	}
+	_, _ = s.store.Move(context.WithoutCancel(ctx), id, cur.State, livetransfer.StateFailed, "prepare_failed: "+string(step))
 }

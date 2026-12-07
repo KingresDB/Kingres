@@ -5,6 +5,7 @@ package livetransfer
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -89,14 +90,28 @@ func (j RecordsJournal) SetOID(ctx context.Context, o Object, oid uint32) error 
 	})
 }
 
-// Transition implements Journal: the state of the transfer and the code or sentence that goes with it (never a text of another server).
+// ErrTransitionRefused is the error of a forward move (preparing, copying) of a transfer that was ended, abandoned or broken meanwhile: the run that asked must stop.
+var ErrTransitionRefused = errors.New("livetransfer: the transfer was ended or abandoned meanwhile")
+
+// forwardStates are the states that a run moves a transfer to as it goes on; they never replace an abandon, an end or a break (review N4).
+var forwardStates = map[string]bool{StatePreparing: true, StateCopying: true, StateStreaming: true}
+
+// Transition implements Journal: the state of the transfer and the code or sentence that goes with it (never a text of another server). A forward move is
+// conditional on the transfer not being abandoning, ended or broken; the moves to abandoning and to an end are not.
 func (j RecordsJournal) Transition(ctx context.Context, state, detail string) error {
 	return j.Records.Run(ctx, func(tx pgx.Tx) error {
 		var d any
 		if detail != "" {
 			d = detail
 		}
-		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET state = $2, state_detail = $3, updated_at = now() WHERE transfer_id = $1`, j.TransferID, state, d)
+		q := `UPDATE kingres_cp.live_transfer SET state = $2, state_detail = $3, updated_at = now() WHERE transfer_id = $1`
+		if forwardStates[state] {
+			q += ` AND state NOT IN ('abandoning', 'abandoned', 'failed', 'finished', 'expired', 'broken')`
+		}
+		tag, err := tx.Exec(ctx, q, j.TransferID, state, d)
+		if err == nil && forwardStates[state] && tag.RowsAffected() == 0 {
+			return ErrTransitionRefused
+		}
 		return err
 	})
 }

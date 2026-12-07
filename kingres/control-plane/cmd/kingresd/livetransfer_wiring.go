@@ -27,6 +27,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
@@ -91,6 +92,9 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	svc := &liveOutService{store: liveOutRecords{records: records, now: time.Now}, world: world, feed: feed, settings: factory.settings, open: factory.Open,
 		submit: func(ctx context.Context, kind string, id int64, in livetransfer.TaskInput, actor string) error {
 			_, err := o.StartTask(ctx, kind, "transfer", strconv.FormatInt(id, 10), in, actor)
+			if errors.Is(err, task.ErrSubjectBusy) {
+				return livetransfer.ErrBusy
+			}
 			return err
 		},
 		changed: func() {
@@ -105,6 +109,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			log.Warn("a transfer could not be paused for its secret", "transfer", id, "error", err)
 		}
 	},
+		OnPrepareFailed: svc.PrepareFailed,
 		OnEnded: func(ctx context.Context, id int64) error {
 			if vault == nil {
 				return nil

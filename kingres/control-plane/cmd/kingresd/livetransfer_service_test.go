@@ -230,7 +230,7 @@ func TestAbandonMovesFromAnyActiveStateAndSubmitsTheTaskWithItsOptions(t *testin
 }
 
 func TestAbandonRefusesAnEndedOrAbandoningTransferAndAMissingOne(t *testing.T) {
-	for _, st := range []string{livetransfer.StateFinished, livetransfer.StateAbandoned, livetransfer.StateFailed, livetransfer.StateExpired, livetransfer.StateAbandoning} {
+	for _, st := range []string{livetransfer.StateFinished, livetransfer.StateAbandoned, livetransfer.StateFailed, livetransfer.StateExpired} {
 		e := newSvcEnv()
 		e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: st}}
 		if _, err := e.svc.Abandon(context.Background(), 5, livetransfer.AbandonRequest{}); !errors.Is(err, livetransfer.ErrEnded) || len(e.tasks) != 0 {
@@ -377,5 +377,51 @@ func TestTheFeedRefusesToBeBuiltWithoutItsParts(t *testing.T) {
 	}
 	if err := f.validate(); err != nil {
 		t.Errorf("a probe without a guard: %v", err)
+	}
+}
+
+// A repeated abandon of a transfer that is abandoning goes on (the teardown is idempotent); while a task runs it is busy and nothing changes (reviews N2, N4).
+func TestARepeatedAbandonResubmitsTheTaskAndABusyOneChangesNothing(t *testing.T) {
+	e := newSvcEnv()
+	e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: livetransfer.StateAbandoning}}
+	if _, err := e.svc.Abandon(context.Background(), 5, livetransfer.AbandonRequest{RemoveTargetTables: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(e.tasks, []string{livetransfer.KindAbandon}) || !e.taskIn[0].RemoveTargetTables || len(e.st.moves) != 0 {
+		t.Errorf("tasks %v moves %v", e.tasks, e.st.moves)
+	}
+	e = newSvcEnv()
+	e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: livetransfer.StatePreparing}}
+	e.taskEr = livetransfer.ErrBusy
+	if _, err := e.svc.Abandon(context.Background(), 5, livetransfer.AbandonRequest{}); !errors.Is(err, livetransfer.ErrBusy) {
+		t.Errorf("%v", err)
+	}
+	if e.st.rows[5].State != livetransfer.StatePreparing {
+		t.Errorf("the state is %s after a busy abandon", e.st.rows[5].State)
+	}
+	e = newSvcEnv()
+	e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: livetransfer.StateAbandoning}}
+	e.taskEr = livetransfer.ErrBusy
+	if _, err := e.svc.Abandon(context.Background(), 5, livetransfer.AbandonRequest{}); !errors.Is(err, livetransfer.ErrBusy) {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestAPrepareThatFailsEndsTheTransferAsFailedAndOnlyWhilePreparing(t *testing.T) {
+	for _, from := range []string{livetransfer.StateReady, livetransfer.StatePreparing} {
+		e := newSvcEnv()
+		e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: from}}
+		e.svc.PrepareFailed(context.Background(), 5, livetransfer.StepPreparePush, errors.New("42P01"))
+		if e.st.rows[5].State != livetransfer.StateFailed || !reflect.DeepEqual(e.st.moves, []string{from + ">failed:prepare_failed: prepare.push"}) {
+			t.Errorf("%s: %v %v", from, e.st.rows[5].State, e.st.moves)
+		}
+	}
+	for _, from := range []string{livetransfer.StateAbandoning, livetransfer.StateCopying, livetransfer.StateStreaming} {
+		e := newSvcEnv()
+		e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: from}}
+		e.svc.PrepareFailed(context.Background(), 5, livetransfer.StepPreparePush, errors.New("x"))
+		if e.st.rows[5].State != from || len(e.st.moves) != 0 {
+			t.Errorf("%s: moved %v", from, e.st.moves)
+		}
 	}
 }

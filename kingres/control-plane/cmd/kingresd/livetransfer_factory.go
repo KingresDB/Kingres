@@ -161,7 +161,7 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 	if err != nil {
 		return nil, err
 	}
-	if rec.Direction != "out" || rec.Mode != "push" || rec.ConnectionID == 0 {
+	if rec.Direction != "out" || rec.Mode != "push" || (rec.ConnectionID == 0 && !livetransfer.TargetOptional(ctx)) {
 		return nil, problem.New(problem.UnsupportedOp, "Only the outgoing push has steps that are built.")
 	}
 	world := f.world
@@ -172,9 +172,15 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 	if err != nil {
 		return nil, err
 	}
-	conn, secrets, err := f.conns.Use(ctx, rec.ConnectionID)
-	if err != nil {
-		return nil, err
+	optional := livetransfer.TargetOptional(ctx)
+	var conn transferconn.Connection
+	var secrets transferconn.Secrets
+	connErr := fmt.Errorf("the transfer has no connection")
+	if rec.ConnectionID != 0 {
+		conn, secrets, connErr = f.conns.Use(ctx, rec.ConnectionID)
+	}
+	if connErr != nil && !optional {
+		return nil, connErr
 	}
 	gen, err := f.roleGen(ctx, id)
 	if err != nil {
@@ -185,12 +191,15 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 		return livetransfer.RoleParams{TransferID: id, Role: role, Hosts: plan.RoleHosts, SSLMode: transferconn.SSLVerifyFull, ClusterRoot: plan.ClusterRoot}
 	}
 	password, err := f.vault.Ensure(ctx, params(gen))
-	if err != nil {
-		return nil, err
+	var verifier string
+	if err == nil {
+		verifier, err = scram.Verifier(password)
 	}
-	verifier, err := scram.Verifier(password)
 	if err != nil {
-		return nil, err
+		if !optional {
+			return nil, err
+		}
+		password, verifier = "", "" // a removal does not need the password
 	}
 	set := api.LiveTransferSettings{}
 	if f.settings != nil {
@@ -200,15 +209,21 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 	}
 	timeout := time.Duration(set.ConnectTimeoutSeconds) * time.Second
 	var tgt liveTargetCloser
-	if f.target != nil {
+	switch {
+	case connErr != nil:
+		tgt = goneTarget{}
+	case f.target != nil:
 		tgt = f.target(conn, secrets, timeout)
-	} else {
+	default:
 		tgt = &transferconn.Target{Guard: f.guard, Conn: conn, Secrets: secrets, Timeout: timeout}
 	}
 	major, super, workers, err := readTargetFacts(ctx, tgt)
 	if err != nil {
 		tgt.Close(ctx)
-		return nil, err
+		if !optional {
+			return nil, err
+		}
+		tgt, major, super, workers = goneTarget{}, 0, false, 2
 	}
 	run := &livetransfer.OutRun{
 		Identity: livetransfer.Identity{ID: id, NameHex: rec.NameHex, ClusterID: rec.ClusterID}, Database: rec.Database, Tables: plan.Tables, Groups: plan.Groups, MapGroup: plan.MapGroup,

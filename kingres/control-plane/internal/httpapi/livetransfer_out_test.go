@@ -215,3 +215,14 @@ func TestRotateWithoutAServiceIsNotFound(t *testing.T) {
 		t.Errorf("%d", w.Code)
 	}
 }
+
+func TestABusyAbandonIsAConflictWithAReason(t *testing.T) {
+	f := &fakeOut{list: []livetransfer.Summary{sample()}, abandon: livetransfer.ErrBusy}
+	e := newEnv(t, func(d *Deps) { d.LiveOut = f })
+	e.initialize()
+	setTransfer(e, true)
+	w := e.do(req{method: "POST", path: "/api/v1/live-transfers/9/abandon", bearer: e.token(auth.RoleAdmin), tls: true})
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "task of this transfer is running") {
+		t.Errorf("%d %s", w.Code, w.Body.String())
+	}
+}

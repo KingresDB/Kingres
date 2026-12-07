@@ -75,3 +75,6 @@ type OutService interface {
 	// RotateSecret moves the transfer to the next generation of its replication role and password (ErrNotRotatable, ErrTargetUnreachable).
 	RotateSecret(ctx context.Context, id int64) (Summary, error)
 }
+
+// ErrBusy is the error of an operation that needs the one task of a transfer while another task of it runs (an abandon during a prepare, for instance).
+var ErrBusy = errors.New("livetransfer: a task of the transfer is running")
