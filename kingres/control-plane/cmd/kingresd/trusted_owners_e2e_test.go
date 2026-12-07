@@ -26,6 +26,7 @@ func TestTrustedOwnersEndToEnd(t *testing.T) {
 	q("grant tr57_owner to root_admin")
 	q("create table public.t57 (id int primary key, v text)")
 	q("alter table public.t57 owner to tr57_owner")
+	q("revoke tr57_owner from root_admin") // the caller must not be able to SET ROLE to the owner, or the preview says "switch" and the owner is trusted without being listed
 	preview := func() map[string]any {
 		return e.expect(t, 200, "PUT", "/databases/db_trusted/schemas/public/tables/t57/storage?dryRun=true", map[string]any{"accessMethod": "columnar"})
 	}
@@ -60,6 +61,7 @@ func TestTrustedOwnersEndToEnd(t *testing.T) {
 	}
 	// dropping the role through the API removes it from the list first, and says so in its audit event
 	e.expect(t, 200, "PATCH", "/settings/cluster", map[string]any{"analytics": map[string]any{"trustedOwners": map[string]any{"add": []string{"tr57_owner"}}}})
+	q("grant tr57_owner to root_admin") // to give the table back the caller can SET ROLE to the owner again
 	q("alter table public.t57 owner to current_user")
 	q("revoke create on schema public from tr57_owner")
 	e.expect(t, 204, "DELETE", "/roles/tr57_owner", nil)
