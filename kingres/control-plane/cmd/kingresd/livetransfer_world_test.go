@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"strings"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+)
+
+func member(server string, port int, state string) api.ReplicationMember {
+	return api.ReplicationMember{ServerID: server, Port: port, State: state}
+}
+
+func testTopology(groups ...api.ShardGroup) func(context.Context) (api.ReplicationTopology, error) {
+	return func(context.Context) (api.ReplicationTopology, error) { return api.ReplicationTopology{Groups: groups}, nil }
+}
+
+func tbl(schema, name, method string) api.Table {
+	t := api.Table{Schema: schema, Name: name, Classes: []string{"plain"}}
+	if method != "" {
+		t.Distribution = &api.TableDistribution{Method: method}
+	}
+	return t
+}
+
+func testPEM() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a real certificate but bytes")})
+}
+
+var _ = x509.ParseCertificate
+
+func newTestWorld(tables []api.Table, groups ...api.ShardGroup) clusterWorld {
+	g := &fakeGroups{}
+	return clusterWorld{
+		tables:    func(context.Context, string) ([]api.Table, error) { return tables, nil },
+		topology:  testTopology(groups...),
+		major:     func(context.Context, int, string) (int, error) { return 180007, nil },
+		structure: func(context.Context, string) (string, error) { return "CREATE TABLE public.orders (id int);\nCREATE TABLE public.countries (c int);", nil },
+		rootPEM:   func() ([]byte, error) { return testPEM(), nil },
+		dial:      g.dial,
+		oids:      func(context.Context, int64) ([]uint32, error) { return nil, nil },
+	}
+}
+
+func twoGroups() []api.ShardGroup {
+	p0, p1 := member("s1", 5432, "running"), member("s2", 5432, "running")
+	return []api.ShardGroup{
+		{ID: 0, IsMapGroup: true, Primary: &p0, Standbys: []api.ReplicationMember{member("s2", 6432, "running"), member("s3", 6433, "stopped")}},
+		{ID: 1, Primary: &p1, Standbys: []api.ReplicationMember{member("s1", 6432, "running")}},
+	}
+}
+
+func TestWorldPlanPlacesTablesAndAddressesEveryRunningInstance(t *testing.T) {
+	w := newTestWorld([]api.Table{tbl("public", "orders", "hash"), tbl("public", "countries", "reference")}, twoGroups()...)
+	plan, err := w.Plan(context.Background(), liveRecord{ID: 5, Database: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.MapGroup != 0 || len(plan.Groups) != 2 || plan.Groups[0].Major != 18 {
+		t.Fatalf("plan: %+v", plan)
+	}
+	var eps []string
+	for _, e := range plan.Groups[0].Endpoints {
+		eps = append(eps, e.Host+":"+itoa(e.Port))
+	}
+	if strings.Join(eps, ",") != "s1:5432,s2:6432" {
+		t.Fatalf("a stopped standby must not be addressed: %v", eps)
+	}
+	if strings.Join(plan.RoleHosts, ",") != "s1,s2" {
+		t.Fatalf("hosts %v", plan.RoleHosts)
+	}
+	if plan.RootCert != "system" || len(plan.ClusterRoot) != 64 || plan.Structure == nil || plan.Source == nil {
+		t.Fatalf("plan: %+v", plan)
+	}
+	if kinds := []livetransfer.TableKind{plan.Tables[0].Kind, plan.Tables[1].Kind}; kinds[0] != livetransfer.KindHash || kinds[1] != livetransfer.KindReference {
+		t.Fatalf("kinds %v", kinds)
+	}
+	src := plan.Source.(*clusterSource)
+	if len(src.publishing) != 2 || src.mapGroup != 0 {
+		t.Fatalf("source: %+v", src)
+	}
+}
+
+func TestWorldRootCertificateOptionIsCarried(t *testing.T) {
+	w := newTestWorld([]api.Table{tbl("public", "orders", "hash"), tbl("public", "countries", "reference")}, twoGroups()...)
+	plan, err := w.Plan(context.Background(), liveRecord{ID: 5, Database: "app", RootCert: "/etc/ssl/kingres-root.crt"})
+	if err != nil || plan.RootCert != "/etc/ssl/kingres-root.crt" {
+		t.Fatalf("%v %+v", err, plan.RootCert)
+	}
+}
+
+func TestWorldRefusesWhatItCannotPlaceWithoutGuessing(t *testing.T) {
+	cases := map[string][]api.Table{
+		"plain table on several groups": {tbl("public", "t", "")},
+		"schema distribution":           {tbl("public", "t", "schema")},
+	}
+	for name, ts := range cases {
+		w := newTestWorld(ts, twoGroups()...)
+		if _, err := w.Plan(context.Background(), liveRecord{ID: 5, Database: "app"}); err == nil {
+			t.Errorf("%s: a plan was made", name)
+		}
+	}
+	// a group without a primary
+	gs := twoGroups()
+	gs[1].Primary = nil
+	w := newTestWorld([]api.Table{tbl("public", "orders", "hash")}, gs...)
+	if _, err := w.Plan(context.Background(), liveRecord{ID: 5, Database: "app"}); err == nil {
+		t.Error("a cluster with a group without a primary was planned")
+	}
+	// no table at all
+	w = newTestWorld(nil, twoGroups()...)
+	if _, err := w.Plan(context.Background(), liveRecord{ID: 5, Database: "app"}); err == nil {
+		t.Error("an empty database was planned")
+	}
+	// a table whose structure is not in the dump
+	w = newTestWorld([]api.Table{tbl("public", "orders", "hash"), tbl("public", "missing", "reference")}, twoGroups()...)
+	plan, err := w.Plan(context.Background(), liveRecord{ID: 5, Database: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Structure(livetransfer.Table{Schema: "public", Name: "missing"}); err == nil {
+		t.Error("an empty structure was given")
+	}
+}
+
+func TestWorldSinglePlainTableOnOneGroup(t *testing.T) {
+	p := member("s1", 5432, "running")
+	w := newTestWorld([]api.Table{tbl("public", "orders", "")}, api.ShardGroup{ID: 0, IsMapGroup: true, Primary: &p})
+	c, err := w.Cluster(context.Background(), "app")
+	if err != nil || c.Tables[0].Kind != livetransfer.KindLocal || c.Tables[0].Group != 0 || len(c.Publishing) != 1 {
+		t.Fatalf("%v %+v", err, c)
+	}
+}
+
+func TestWorldReportsLedgerAndColumnar(t *testing.T) {
+	am := "columnar"
+	a, b := tbl("public", "orders", "hash"), tbl("public", "countries", "reference")
+	a.Classes = []string{"distributed", "ledger"}
+	b.Storage = &api.TableStorage{AccessMethod: &am}
+	w := newTestWorld([]api.Table{a, b}, twoGroups()...)
+	c, err := w.Cluster(context.Background(), "app")
+	if err != nil || len(c.Ledger) != 1 || c.Ledger[0] != "public.orders" || len(c.Columnar) != 1 || c.Columnar[0] != "public.countries" {
+		t.Fatalf("%v %+v", err, c)
+	}
+}
+
+func TestAllTablesFollowsEveryPage(t *testing.T) {
+	next := "c1"
+	pages := map[string]api.TablePage{"": {Items: []api.Table{tbl("a", "x", "")}, NextCursor: &next}, "c1": {Items: []api.Table{tbl("a", "y", "")}}}
+	got, err := allTables(func(_ context.Context, _, cursor string) (api.TablePage, error) { return pages[cursor], nil })(context.Background(), "d")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%v %v", err, got)
+	}
+}

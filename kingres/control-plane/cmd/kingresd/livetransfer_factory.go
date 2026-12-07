@@ -30,6 +30,7 @@ type liveRecord struct {
 	NameHex      string
 	ClusterID    string
 	ExpiresAt    time.Time
+	RootCert     string // options.sslRootCert: the path of the cluster root certificate on the target; empty means system
 	Adopt        map[string]bool
 }
 
@@ -57,8 +58,10 @@ func readLiveRecord(records livetransfer.Records) func(ctx context.Context, id i
 			}
 			var o struct {
 				AdoptTables []string `json:"adoptTables"`
+				SSLRootCert string   `json:"sslRootCert"`
 			}
 			_ = json.Unmarshal(opts, &o)
+			r.RootCert = o.SSLRootCert
 			r.Adopt = map[string]bool{}
 			for _, t := range o.AdoptTables {
 				r.Adopt[t] = true
