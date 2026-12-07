@@ -217,6 +217,18 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 		Journal: livetransfer.RecordsJournal{Records: f.records, TransferID: id}, Source: plan.Source, Target: tgt,
 		RoleGen: gen, MakeVerifier: scram.Verifier,
 	}
+	if f.rotState != nil {
+		run.MayRotate = func(ctx context.Context) error {
+			st, err := f.rotState(ctx, id)
+			if err != nil {
+				return err
+			}
+			if st.State != livetransfer.StateCopying && st.State != livetransfer.StateStreaming {
+				return livetransfer.ErrNotRotatable
+			}
+			return nil
+		}
+	}
 	if f.rotation != nil {
 		run.Rotation = f.rotation(id, params)
 	}

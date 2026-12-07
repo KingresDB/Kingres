@@ -19,6 +19,7 @@ type memLink struct {
 	m    map[int64]string
 	next map[int64]string // the reservation of a rotation
 	gen  map[int64]int
+	rgen map[int64]int // the generation of the role that the record holds (absent: 1)
 }
 
 func (l *memLink) Get(_ context.Context, id int64) (string, error) {

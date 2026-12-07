@@ -84,7 +84,7 @@ func TestCreateRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		`CREATE ROLE "kingres_xfer_7" LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT 9 VALID UNTIL '2026-12-20 07:30:00+00' PASSWORD '` + verifier + `'`,
+		`DO $kr$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'kingres_xfer_7') THEN CREATE ROLE "kingres_xfer_7" LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT 9 VALID UNTIL '2026-12-20 07:30:00+00' PASSWORD '` + verifier + `'; ELSE ALTER ROLE "kingres_xfer_7" LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT 9 VALID UNTIL '2026-12-20 07:30:00+00' PASSWORD '` + verifier + `'; END IF; END $kr$`,
 		`ALTER ROLE "kingres_xfer_7" SET kingres_shard.enable_routing = off`,
 		`GRANT CONNECT ON DATABASE "app" TO "kingres_xfer_7"`,
 		`GRANT USAGE ON SCHEMA "public" TO "kingres_xfer_7"`,
@@ -201,5 +201,39 @@ func TestAbandonStatementsOnTheGroups(t *testing.T) {
 	}
 	if _, err := DisableRole(0); err == nil {
 		t.Error("id 0 accepted")
+	}
+}
+
+// A role of another transfer whose name starts with this transfer's is not this transfer's (review L3).
+func TestRoleOfTransferIsExactNotAPrefix(t *testing.T) {
+	for name, want := range map[string]bool{
+		"kingres_xfer_1": true, "kingres_xfer_1_r2": true, "kingres_xfer_1_r12": true,
+		"kingres_xfer_12": false, "kingres_xfer_100_r2": false, "kingres_xfer_1_r": false, "kingres_xfer_1_rx": false, "kingres_xfer_2": false, "x": false,
+	} {
+		if got := RoleOfTransfer(1, name); got != want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if _, err := DropRoleSafe(1, "kingres_xfer_12", "app"); err == nil {
+		t.Error("DropRoleSafe took the role of transfer 12 for transfer 1's")
+	}
+	if _, err := DisableRoleNamed(1, "kingres_xfer_100_r2"); err == nil {
+		t.Error("DisableRoleNamed took the role of transfer 100 for transfer 1's")
+	}
+	if _, err := CreateRole(RoleSpec{ID: 1, Role: "kingres_xfer_12", Database: "d", SCRAMVerifier: verifier, ConnLimit: 1, ValidUntil: time.Now()}); err == nil {
+		t.Error("CreateRole took the role of transfer 12 for transfer 1's")
+	}
+}
+
+// The statement that makes a role also sets the password when the role exists, so a step that is run again never stops at 42710 (review M4) and the role has the
+// password of the run that holds the secret (review M1).
+func TestCreateRoleStatementSetsThePasswordOfARoleThatExists(t *testing.T) {
+	st, err := CreateRole(RoleSpec{ID: 7, Database: "app", SCRAMVerifier: verifier, ConnLimit: 9, ValidUntil: time.Now(), Tables: []Table{{Schema: "public", Name: "o"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := st[0].SQL
+	if !strings.Contains(s, "IF NOT EXISTS") || strings.Count(s, "PASSWORD '"+verifier+"'") != 2 || !strings.Contains(s, "ELSE ALTER ROLE") {
+		t.Errorf("%s", s)
 	}
 }

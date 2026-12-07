@@ -131,7 +131,7 @@ func CreateRole(s RoleSpec) ([]Stmt, error) {
 		return nil, err
 	}
 	if s.Role != "" {
-		if !ValidRoleName(s.Role) || !strings.HasPrefix(s.Role, role) {
+		if !RoleOfTransfer(s.ID, s.Role) {
 			return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
 		}
 		role = s.Role
@@ -156,7 +156,9 @@ func CreateRole(s RoleSpec) ([]Stmt, error) {
 		return nil, err
 	}
 	out := []Stmt{
-		{SQL: fmt.Sprintf("CREATE ROLE %s LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT %d VALID UNTIL %s PASSWORD %s", r, s.ConnLimit, until, pw)},
+		// One statement that makes the role or, when it is there already (a step that is run again, or a role that another run made with another password), sets the same
+		// attributes and the password: a retry never stops at 42710 and the password of the role is always the one this run holds (review M1, M4).
+		{SQL: fmt.Sprintf("DO $kr$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN CREATE ROLE %s LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT %d VALID UNTIL %s PASSWORD %s; ELSE ALTER ROLE %s LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT %d VALID UNTIL %s PASSWORD %s; END IF; END $kr$", mustLit(role), r, s.ConnLimit, until, pw, r, s.ConnLimit, until, pw)},
 		{SQL: fmt.Sprintf("ALTER ROLE %s SET kingres_shard.enable_routing = off", r)},
 		{SQL: fmt.Sprintf("GRANT CONNECT ON DATABASE %s TO %s", db, r)},
 	}
@@ -276,11 +278,7 @@ func DropObjects(id int64, database string) ([]Stmt, error) {
 
 // DisableRoleNamed is DisableRole for one named role of the transfer (any generation).
 func DisableRoleNamed(id int64, role string) ([]Stmt, error) {
-	base, err := RoleName(id)
-	if err != nil {
-		return nil, err
-	}
-	if !ValidRoleName(role) || !strings.HasPrefix(role, base) {
+	if !RoleOfTransfer(id, role) {
 		return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
 	}
 	return []Stmt{
@@ -292,11 +290,7 @@ func DisableRoleNamed(id int64, role string) ([]Stmt, error) {
 // DropRoleSafe removes one named role of the transfer and what it holds, and does nothing when the role is not there (a rotation that dropped it already, or a
 // role that was never made): the revoke and the drop of a role that does not exist are errors, and an abandon must not stop at one.
 func DropRoleSafe(id int64, role, database string) ([]Stmt, error) {
-	base, err := RoleName(id)
-	if err != nil {
-		return nil, err
-	}
-	if !ValidRoleName(role) || !strings.HasPrefix(role, base) {
+	if !RoleOfTransfer(id, role) {
 		return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
 	}
 	db, err := sqlx.NewIdent(database)

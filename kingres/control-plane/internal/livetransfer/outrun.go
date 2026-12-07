@@ -121,6 +121,9 @@ type OutRun struct {
 	RoleGen      int
 	Rotation     Rotator
 	MakeVerifier func(password string) (string, error)
+	// MayRotate says whether the transfer is still in a state in which a rotation may touch the groups (copying or streaming); it is asked before each phase, so an
+	// abandon that began meanwhile is never raced (nil: always).
+	MayRotate func(ctx context.Context) error
 
 	Journal Journal
 	Source  Source
@@ -612,6 +615,29 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 	}
 	// 4. the publications and the role, only when the slots are gone
 	if len(rem.Slots) == 0 {
+		// A rotation that was running when the abandon began may have recorded and made a role after the list above was taken: read the records again, disable what is
+		// new and drop it with the rest (review M7).
+		if fresh, err := r.Journal.Objects(ctx); err == nil {
+			known := map[string]bool{}
+			for _, n := range roles {
+				known[n] = true
+			}
+			for _, n := range r.liveRoles(fresh) {
+				if known[n] {
+					continue
+				}
+				roles = append(roles, n)
+				if st, err := DisableRoleNamed(r.Identity.ID, n); err == nil {
+					for _, g := range r.Groups {
+						for _, s := range st {
+							_ = r.Source.Exec(ctx, g.Group, s)
+						}
+					}
+				}
+			}
+			sort.Strings(roles)
+			objs = fresh
+		}
 		objs2 := []Object{}
 		for _, o := range objs {
 			if o.Side == SideSource && o.Kind == KindPublication {

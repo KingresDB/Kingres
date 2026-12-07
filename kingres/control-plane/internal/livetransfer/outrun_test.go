@@ -527,3 +527,30 @@ func TestTheSubscriptionStatementTravelsOnASessionOfItsOwn(t *testing.T) {
 		t.Errorf("a login that cannot set them:\n%s", strings.Join(*log2, "\n"))
 	}
 }
+
+type lateJournal struct {
+	*fakeJournal
+	calls int
+	late  Object
+}
+
+func (l *lateJournal) Objects(ctx context.Context) ([]Object, error) {
+	l.calls++
+	if l.calls == 2 {
+		l.fakeJournal.objs = append(l.fakeJournal.objs, l.late)
+	}
+	return l.fakeJournal.Objects(ctx)
+}
+
+// A role that a rotation recorded after the teardown listed the objects is disabled and dropped with the others (review M7).
+func TestTeardownDropsARoleThatARotationRecordedAfterTheListing(t *testing.T) {
+	r, j, _, _, log := preparedRun(t)
+	r.Journal = &lateJournal{fakeJournal: j, late: Object{Side: SideSource, Kind: KindRole, Name: "kingres_xfer_7_r2", Group: 0, State: ObjPlanned}}
+	if _, err := r.Teardown(context.Background(), TeardownOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(*log, "\n")
+	if index(*log, `ALTER ROLE "kingres_xfer_7_r2" NOLOGIN`) < 0 || index(*log, `DROP ROLE "kingres_xfer_7_r2"`) < 0 {
+		t.Fatalf("the late role was left:\n%s", all)
+	}
+}

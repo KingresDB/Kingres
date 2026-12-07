@@ -19,6 +19,12 @@ import (
 // ErrTargetUnreachable is the error of a rotation that cannot reach the target: it is refused, nothing was changed (REST 409 target_unreachable).
 var ErrTargetUnreachable = errors.New("target_unreachable")
 
+// ErrRotationStale is the error of a run that was opened before another run rotated the transfer: it must not make a second role of the same generation.
+var ErrRotationStale = errors.New("livetransfer: the transfer was rotated by another run")
+
+// ErrNotRotatable is the error of a rotation of a transfer that is not copying or streaming any more (an abandon, a pause or a break began).
+var ErrNotRotatable = errors.New("livetransfer: the transfer is not in a state that can be rotated")
+
 // Rotator is the secret side of a rotation.
 type Rotator interface {
 	// Begin returns the password of the role of generation gen: made once and returned again by every later call until Commit (a rotation that resumes on another
@@ -48,6 +54,9 @@ func (r *OutRun) Rotate(ctx context.Context) error {
 	// An older role that is still there after the switch is what a crash between the switch and the drop leaves: finish that and nothing else.
 	if stale := r.staleRoles(objs, cur); len(stale) > 0 {
 		return r.dropRoles(ctx, stale)
+	}
+	if err := r.mayRotate(ctx); err != nil {
+		return err
 	}
 	if _, err := r.Target.QueryText(ctx, Stmt{SQL: "SELECT 1"}); err != nil {
 		return fmt.Errorf("%w", ErrTargetUnreachable)
@@ -82,9 +91,12 @@ func (r *OutRun) Rotate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := r.makeOnSource(ctx, have, Object{Side: SideSource, Kind: KindRole, Name: role, Group: g.Group}, g.Group, stmts); err != nil {
+		if err := r.ensureOnSource(ctx, have, Object{Side: SideSource, Kind: KindRole, Name: role, Group: g.Group}, g.Group, stmts); err != nil {
 			return err
 		}
+	}
+	if err := r.mayRotate(ctx); err != nil {
+		return err
 	}
 	for _, g := range r.Groups {
 		if len(placed[g.Group]) == 0 {
@@ -98,6 +110,9 @@ func (r *OutRun) Rotate(ctx context.Context) error {
 		if err := r.Target.ExecSecret(ctx, SessionHardening(r.TargetSuper), alter); err != nil {
 			return err // the first role still works for every subscription that was not moved, and for the ones that were it is still valid until it is dropped
 		}
+	}
+	if err := r.mayRotate(ctx); err != nil {
+		return err
 	}
 	if err := r.Rotation.Commit(ctx, next); err != nil {
 		return err
@@ -210,6 +225,13 @@ func RotateFinishedCopies(ctx context.Context, rows []TransferRow, recs Rotation
 		if st.RotatedAfterCopy {
 			continue
 		}
+		// The password was rotated already (by hand, or by a pass whose mark was lost): it is never rotated a second time "after the copy", only marked.
+		if st.RoleGen > 1 {
+			if err := recs.MarkRotated(ctx, t.ID); err != nil {
+				first = firstErr(first, err)
+			}
+			continue
+		}
 		run, err := f.Open(ctx, t.ID)
 		if err != nil {
 			first = firstErr(first, err)
@@ -219,7 +241,11 @@ func RotateFinishedCopies(ctx context.Context, rows []TransferRow, recs Rotation
 		if err == nil && ok {
 			err = run.Rotate(ctx)
 			if err == nil {
-				err = recs.MarkRotated(ctx, t.ID)
+				for try := 0; try < 3; try++ {
+					if err = recs.MarkRotated(ctx, t.ID); err == nil {
+						break
+					}
+				}
 			}
 			if err == nil {
 				done = append(done, t.ID)
@@ -238,4 +264,29 @@ func firstErr(a, b error) error {
 		return a
 	}
 	return b
+}
+
+func (r *OutRun) mayRotate(ctx context.Context) error {
+	if r.MayRotate == nil {
+		return nil
+	}
+	return r.MayRotate(ctx)
+}
+
+// ensureOnSource runs the statements of an object on the primary of a group every time, whether or not the journal calls the object created: the statement that makes a
+// role is one that also sets its password, and a role made by another run holds that run's password, not this one's (review M1). The object is planned first when the
+// journal has no entry.
+func (r *OutRun) ensureOnSource(ctx context.Context, have map[string]Object, o Object, group int, stmts []Stmt) error {
+	if _, ok := have[o.key()]; !ok {
+		o.State = ObjPlanned
+		if err := r.Journal.Plan(ctx, o); err != nil {
+			return err
+		}
+	}
+	for _, st := range stmts {
+		if err := r.Source.Exec(ctx, group, st); err != nil {
+			return err
+		}
+	}
+	return r.Journal.Mark(ctx, o, ObjCreated)
 }

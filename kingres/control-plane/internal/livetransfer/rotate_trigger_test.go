@@ -91,3 +91,16 @@ func TestTheRotationAfterTheCopyLeavesOtherStatesAndFailuresAlone(t *testing.T) 
 		t.Fatal("a run that cannot be built was not reported")
 	}
 }
+
+// A pass that finds the password rotated already (a hand rotation, or a pass whose mark was lost) only marks it; it never rotates a second time (review L5).
+func TestTheRotationAfterTheCopyNeverRotatesATransferThatIsAtAHigherGeneration(t *testing.T) {
+	ctx := context.Background()
+	r, _, _, tg, rot, _ := rotatableRun(t)
+	tg.states = readyStates()
+	f := &countingRun{run: r}
+	recs := &fakeRotRecords{state: map[int64]RotationState{7: {RoleGen: 2}}}
+	got, err := RotateFinishedCopies(ctx, []TransferRow{{ID: 7, State: StateStreaming}}, recs, f)
+	if err != nil || len(got) != 0 || rot.begins != 0 || f.opened != 0 || len(recs.marked) != 1 {
+		t.Fatalf("%v %v begins %d opened %d marked %v", got, err, rot.begins, f.opened, recs.marked)
+	}
+}

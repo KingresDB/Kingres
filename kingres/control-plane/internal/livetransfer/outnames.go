@@ -185,3 +185,21 @@ func RoleNameGen(id int64, gen int) (string, error) {
 
 // ValidRoleName says whether a name is the name of a role of a transfer (any generation); nothing else is ever put into a statement as a role of a transfer.
 func ValidRoleName(name string) bool { return roleNameRe.MatchString(name) }
+
+// RoleOfTransfer says whether name is a role of the transfer with this id: the base name, or the base name and "_r" and a generation. A name that only starts
+// with the base name (transfer 1 and "kingres_xfer_12") is another transfer's.
+func RoleOfTransfer(id int64, name string) bool {
+	base, err := RoleName(id)
+	if err != nil || !ValidRoleName(name) {
+		return false
+	}
+	if name == base {
+		return true
+	}
+	rest, ok := strings.CutPrefix(name, base+"_r")
+	if !ok || rest == "" {
+		return false
+	}
+	_, err = strconv.Atoi(rest)
+	return err == nil
+}

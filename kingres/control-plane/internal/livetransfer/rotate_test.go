@@ -19,6 +19,9 @@ type fakeRotator struct {
 }
 
 func (f *fakeRotator) Begin(_ context.Context, gen int) (string, error) {
+	if f.failOn == "stale" {
+		return "", ErrRotationStale
+	}
 	f.begins++
 	*f.log = append(*f.log, "begin")
 	if f.failOn == "begin" {
@@ -114,8 +117,8 @@ func TestRotateThatFailsToMoveASubscriptionNeverSwitchesOrDrops(t *testing.T) {
 	if err := r.Rotate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if rot.begins != 2 || strings.Contains(strings.Join(*log, "\n"), `CREATE ROLE "kingres_xfer_7_r2"`) {
-		t.Errorf("the new role was made twice: %v", *log)
+	if rot.begins != 2 || !strings.Contains(strings.Join(*log, ""), `ELSE ALTER ROLE "kingres_xfer_7_r2"`) {
+		t.Errorf("the resume did not set the role again: %v", *log)
 	}
 	if rot.commits != 1 {
 		t.Errorf("commits %d", rot.commits)
@@ -195,5 +198,51 @@ func TestRoleNamesOfTheGenerations(t *testing.T) {
 	}
 	if _, err := CreateRole(RoleSpec{ID: 7, Role: "postgres", Database: "app", SCRAMVerifier: verifier, ConnLimit: 1, ValidUntil: time.Now()}); err == nil {
 		t.Error("a role that is not the transfer's was made")
+	}
+}
+
+// A run that was opened before another run rotated the transfer is refused at Begin, before it touches a role or a subscription (review M1).
+func TestRotateOfAStaleRunTouchesNothing(t *testing.T) {
+	r, _, _, _, rot, log := rotatableRun(t)
+	rot.failOn = "stale"
+	if err := r.Rotate(context.Background()); !errors.Is(err, ErrRotationStale) {
+		t.Fatalf("%v", err)
+	}
+	all := strings.Join(*log, "\n")
+	if strings.Contains(all, "ROLE") || strings.Contains(all, "ALTER SUBSCRIPTION") || rot.commits != 0 {
+		t.Fatalf("a stale run changed something:\n%s", all)
+	}
+}
+
+// A rotation checks the state of the transfer before each phase; an abandon that has begun stops it before it makes a role or moves a subscription (review M7).
+func TestRotateStopsWhenTheTransferIsNoLongerRotatable(t *testing.T) {
+	for _, stopAt := range []int{1, 2, 3} {
+		r, _, _, _, rot, log := rotatableRun(t)
+		calls := 0
+		r.MayRotate = func(context.Context) error {
+			calls++
+			if calls >= stopAt {
+				return ErrNotRotatable
+			}
+			return nil
+		}
+		if err := r.Rotate(context.Background()); !errors.Is(err, ErrNotRotatable) {
+			t.Fatalf("stop at %d: %v", stopAt, err)
+		}
+		all := strings.Join(*log, "\n")
+		switch stopAt {
+		case 1:
+			if all != "" {
+				t.Errorf("work was done before the first check: %s", all)
+			}
+		case 2:
+			if strings.Contains(all, "ALTER SUBSCRIPTION") {
+				t.Errorf("a subscription was moved after the stop")
+			}
+		case 3:
+			if rot.commits != 0 || strings.Contains(all, "NOLOGIN") {
+				t.Errorf("the switch or the drop happened after the stop")
+			}
+		}
 	}
 }

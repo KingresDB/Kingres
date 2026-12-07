@@ -25,8 +25,11 @@ type RotationLink interface {
 	ReserveNext(ctx context.Context, transferID int64, id string, gen int) (bool, error)
 	// ClearNext takes a reservation back.
 	ClearNext(ctx context.Context, transferID int64, id string) error
+	// Generation is the generation of the role that the record holds now (1 until the first rotation).
+	Generation(ctx context.Context, transferID int64) (int, error)
 	// Promote makes the secret the transfer's (role_secret_id) and gen the current generation, and removes the reservation, in one write; false when the
-	// reservation is not the one that was asked for.
+	// reservation is not the one that was asked for, or when the record is not at generation gen-1 any more (a rotation that was begun by a run that another run
+	// has overtaken must not make a second secret of the same generation).
 	Promote(ctx context.Context, transferID int64, id string, gen int) (bool, error)
 }
 
@@ -62,6 +65,12 @@ func (v *RoleVault) BeginRotation(ctx context.Context, p RoleParams, gen int) (s
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	// A run that was opened before another run rotated the transfer holds a generation that is not the next one any more: it makes no second password.
+	if cur, err := v.Rot.Generation(ctx, p.TransferID); err != nil {
+		return "", err
+	} else if gen != cur+1 {
+		return "", ErrRotationStale
+	}
 	id, g, err := v.Rot.Next(ctx, p.TransferID)
 	if err != nil {
 		return "", err
@@ -204,7 +213,8 @@ func (l RecordsRotationLink) Promote(ctx context.Context, id int64, sid string, 
 	err := l.Records.Run(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET role_secret_id = $2,
 				progress = (progress - 'rotationSecretId' - 'rotationGen') || jsonb_build_object('roleGen', $3::int), updated_at = now()
-			WHERE transfer_id = $1 AND progress ->> 'rotationSecretId' = $2 AND (progress ->> 'rotationGen')::int = $3`, id, sid, gen)
+			WHERE transfer_id = $1 AND progress ->> 'rotationSecretId' = $2 AND (progress ->> 'rotationGen')::int = $3
+			  AND coalesce((progress ->> 'roleGen')::int, 1) = $3 - 1`, id, sid, gen)
 		done = err == nil && tag.RowsAffected() == 1
 		return err
 	})
@@ -259,4 +269,10 @@ func (r RecordsRotation) State(ctx context.Context, id int64) (RotationState, er
 // MarkRotated implements RotationRecords.
 func (r RecordsRotation) MarkRotated(ctx context.Context, id int64) error {
 	return MarkRotatedAfterCopy(ctx, r.Records, id)
+}
+
+// Generation implements RotationLink.
+func (l RecordsRotationLink) Generation(ctx context.Context, id int64) (int, error) {
+	st, err := ReadRotationState(ctx, l.Records, id)
+	return st.RoleGen, err
 }

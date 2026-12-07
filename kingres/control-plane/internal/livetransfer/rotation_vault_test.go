@@ -45,10 +45,18 @@ func (l *memLink) ClearNext(_ context.Context, id int64, s string) error {
 func (l *memLink) Promote(_ context.Context, id int64, s string, gen int) (bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.next[id] != s || l.gen[id] != gen {
+	cur := l.rgen[id]
+	if cur < 1 {
+		cur = 1
+	}
+	if l.next[id] != s || l.gen[id] != gen || cur != gen-1 {
 		return false, nil
 	}
 	l.m[id] = s
+	if l.rgen == nil {
+		l.rgen = map[int64]int{}
+	}
+	l.rgen[id] = gen
 	delete(l.next, id)
 	delete(l.gen, id)
 	return true, nil
@@ -173,5 +181,37 @@ func TestRotationCommitWithoutABeginIsRefused(t *testing.T) {
 	v.Rot = nil
 	if _, err := v.BeginRotation(context.Background(), rotParams(2), 2); err == nil || !strings.Contains(err.Error(), "cannot rotate") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func (l *memLink) Generation(_ context.Context, id int64) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if g := l.rgen[id]; g > 1 {
+		return g, nil
+	}
+	return 1, nil
+}
+
+// A run that was opened at generation 1 and finds the record at generation 2 must not begin a rotation to generation 2 again (review M1); a begin for any generation
+// but the next one is refused.
+func TestBeginRotationRefusesAGenerationThatIsNotTheNext(t *testing.T) {
+	ctx := context.Background()
+	v, _, _ := rotatingVault(t)
+	if _, err := v.Ensure(ctx, rotParams(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.BeginRotation(ctx, rotParams(3), 3); !errors.Is(err, ErrRotationStale) {
+		t.Fatalf("a skipped generation: %v", err)
+	}
+	if _, err := v.BeginRotation(ctx, rotParams(2), 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CommitRotation(ctx, rotParams(2), 2); err != nil {
+		t.Fatal(err)
+	}
+	// the record is at generation 2 now: a run that still holds generation 1 asks for 2 again and is refused
+	if _, err := v.BeginRotation(ctx, rotParams(2), 2); !errors.Is(err, ErrRotationStale) {
+		t.Fatalf("a run that was overtaken made a second password for generation 2: %v", err)
 	}
 }
