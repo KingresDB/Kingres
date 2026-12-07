@@ -19,8 +19,9 @@ What is built so far, and what is not:
 | The Go client driver (register workload), H-mono | `control-plane/internal/chaos/driver.go` | built |
 | The other chaos workloads, their final reads, the simulated store with one mutant each | `control-plane/internal/chaos/workloads.go`, `simstore.go` | built and tested without a cluster (G2) |
 | One chaos run on a `World`: the three workloads at once, the schedule, the budget watcher, the class pass / fail / inconclusive; a simulated world | `control-plane/internal/chaos/execute.go`, `simworld.go` | built and tested without a cluster (G3, G4) |
-| The real forms of `chaos-run`, `selftest` and `selftest -trial`, the order of the trial, `rig/systems.sh` | `cmd/kingres-bench/real.go`, `internal/bench/trial.go`, `rig/systems.sh` | built; exit 3 until `worldFor` and `trialFor` are set |
-| The real `World` and `Live` on a cluster (monitor, selectors, signals, nemeses, the real store) and the real trial machine (G1) | | not built; after phase 8 merges |
+| The real forms of `chaos-run`, `selftest` and `selftest -trial`, the order of the trial, `rig/systems.sh` | `cmd/kingres-bench/real.go`, `internal/bench/trial.go`, `rig/systems.sh` | built; `worldFor` and `trialFor` are set by `wire.go` from `main` (the tests of the commands keep them unset) |
+| The real `World` and `Live` on the cluster of the phase 8 harness: the monitor and selectors, the mechanism signals, `Settle`, the real store, the register dialer, the nemesis adapter (N1, N2, N4, N9 over the faults of the harness; N7 and N8 on the chaos side), `FromAvEvents`, the real trial machine, `SmokeSystems` | `control-plane/internal/chaos/avworld` | built; unit-tested on a fake feed, a fake connection and fake faults, and on golden histories; the cluster test `TestChaosOnAvWorld` has not been run yet (G1) |
+| W4 (the joins in each path) | | not built: no workload script; `rig/systems.sh` says so and writes `not-built.txt` |
 | The scripts of the systems S1 to S5 and of the workloads other than W1, W2a and W6 | | not built |
 
 ## Building the tool
