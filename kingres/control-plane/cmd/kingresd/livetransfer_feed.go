@@ -168,8 +168,8 @@ func (f liveFeed) readGroup(ctx context.Context, db string, g livetransfer.Group
 			return gf, nil, 0, nil, liveSourceError(g.Group, err)
 		}
 		for _, dr := range drows {
-			if len(dr) == 1 {
-				deps = append(deps, livetransfer.TableDependency{Table: t.Schema + "." + t.Name, Reason: dr[0]})
+			if len(dr) == 2 {
+				deps = append(deps, livetransfer.TableDependency{Table: t.Schema + "." + t.Name, Reason: dr[0], Carried: dr[1] == "true"})
 			}
 		}
 		lrows, err := q.Rows(ctx, leavesSQL, qn.String())
@@ -270,18 +270,30 @@ func (f liveFeed) validate() error {
 	return nil
 }
 
-// dependsSQL lists, for one table, what its structure needs that a push does not carry: a column of a type that is not built in (an enum, a domain, a composite, an
-// extension's type), a default that takes its value from a sequence, and an index that uses an operator class that is not built in (review N1, N13).
+// dependsSQL lists, for one table, what its structure needs besides itself, each with whether a push carries it (design section 27.16). Not carried (a blocker): a column of
+// a type that is not built in and is not an enum or a domain over a built-in type or a carried enum (a composite, a range, an extension's type, an enum or a domain that
+// an extension owns), and an index that uses an operator class that is not built in. Carried (the sequence note of the report, not a blocker): a default that takes its
+// value from a sequence and an identity column. Second column: "true" when carried.
 const dependsSQL = `/* kingres_depends */
-SELECT 'column ' || a.attname || ' has the type ' || format_type(a.atttypid, NULL)
-FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+SELECT 'column ' || a.attname || ' has the type ' || format_type(a.atttypid, NULL), 'false'
+FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+JOIN pg_catalog.pg_type bt ON bt.oid = CASE WHEN t.typcategory = 'A' THEN t.typelem ELSE t.oid END
+JOIN pg_catalog.pg_namespace n ON n.oid = bt.typnamespace
 WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND NOT (bt.typtype IN ('e', 'd')
+	AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = bt.oid AND d.deptype = 'e')
+	AND (bt.typtype = 'e' OR EXISTS (SELECT 1 FROM pg_catalog.pg_type bb JOIN pg_catalog.pg_namespace bn ON bn.oid = bb.typnamespace
+		WHERE bb.oid = bt.typbasetype AND (bn.nspname = 'pg_catalog' OR (bb.typtype = 'e'
+			AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d2 WHERE d2.classid = 'pg_catalog.pg_type'::regclass AND d2.objid = bb.oid AND d2.deptype = 'e'))))))
 UNION ALL
-SELECT 'column ' || a.attname || ' takes its default from a sequence'
+SELECT 'column ' || a.attname || ' takes its default from a sequence', 'true'
 FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
 WHERE d.adrelid = $1::text::regclass AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) LIKE '%nextval(%'
 UNION ALL
-SELECT 'index ' || ic.relname || ' uses the operator class ' || oc.opcname
+SELECT 'column ' || a.attname || ' is an identity column', 'true'
+FROM pg_catalog.pg_attribute a WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped AND a.attidentity <> ''
+UNION ALL
+SELECT 'index ' || ic.relname || ' uses the operator class ' || oc.opcname, 'false'
 FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid JOIN pg_catalog.pg_opclass oc ON oc.oid = ANY (i.indclass::oid[])
 JOIN pg_catalog.pg_namespace n ON n.oid = oc.opcnamespace
 WHERE i.indrelid = $1::text::regclass AND n.nspname <> 'pg_catalog'

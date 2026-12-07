@@ -229,22 +229,33 @@ func (w clusterWorld) Plan(ctx context.Context, r liveRecord) (livePlan, error) 
 	tables := c.Tables
 	var once sync.Once
 	var stmts func(livetransfer.Table) ([]livetransfer.Stmt, error)
+	var sup livetransfer.Support
 	var serr error
-	structure := func(t livetransfer.Table) ([]livetransfer.Stmt, error) {
+	// load reads the dump of the schema once for the structure and for the support (what the tables need besides themselves)
+	load := func() {
 		once.Do(func() {
 			pre, post, err := w.structure(context.WithoutCancel(ctx), r.Database)
 			if err != nil {
 				serr = err
 				return
 			}
-			stmts, serr = livetransfer.StructureOf(pre, post, tables)
+			if stmts, serr = livetransfer.StructureOf(pre, post, tables); serr == nil {
+				sup, serr = livetransfer.SupportOf(pre, post, tables)
+			}
 		})
+	}
+	structure := func(t livetransfer.Table) ([]livetransfer.Stmt, error) {
+		load()
 		if serr != nil {
 			return nil, serr
 		}
 		return stmts(t)
 	}
-	return livePlan{Tables: c.Tables, Groups: c.Groups, MapGroup: c.MapGroup, RoleHosts: c.Hosts, ClusterRoot: digest, RootCert: root, Structure: structure, Source: src}, nil
+	support := func() (livetransfer.Support, error) {
+		load()
+		return sup, serr
+	}
+	return livePlan{Tables: c.Tables, Support: support, Groups: c.Groups, MapGroup: c.MapGroup, RoleHosts: c.Hosts, ClusterRoot: digest, RootCert: root, Structure: structure, Source: src}, nil
 }
 
 // readGroupMajor is the major reader of the world over the dial of the adapter.

@@ -205,7 +205,7 @@ func TestAPinnedTableThatIsGoneIsAChangeWhenObservedAndAnErrorAtTheStart(t *test
 	if err != nil || now.Structure["public.gone"] != unreadableStructure {
 		t.Fatalf("%v %v", now, err)
 	}
-	stored := liveBaseline{Structure: map[string]string{"public.gone": "abc"}}
+	stored := liveBaseline{Structure: map[string]string{"public.gone": "abc", supportStructureKey: now.Structure[supportStructureKey]}}
 	if got := stored.changedTables(now); !reflect.DeepEqual(got, []string{"public.gone"}) {
 		t.Errorf("%v", got)
 	}

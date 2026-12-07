@@ -95,6 +95,8 @@ type Target interface {
 	Count(ctx context.Context, t Table) (int64, error)
 	// Sequences reads the named sequences (schema.name) of the target, in the order of the names.
 	Sequences(ctx context.Context, names []string) ([]SequenceState, error)
+	// TableSequences names the sequences (schema.name) that the given tables of the target use: the ones they own (serial, identity) and the ones that a default calls nextval on.
+	TableSequences(ctx context.Context, tables []string) ([]string, error)
 }
 
 // GroupPlan is what the prepare needs to know of one group.
@@ -125,9 +127,9 @@ type OutRun struct {
 	// Adopt names the tables, schema.name, that exist empty on the target and are filled as they are: nothing is made, marked or dropped.
 	Adopt       map[string]bool
 	MaxRetained int64
-	// Support are the types, domains and sequences that the tables need, made before the tables (design section 27.16); Sequences of it are the sequences whose values
-	// SyncSequences sets.
-	Support Support
+	// Support are the types, domains and sequences that the tables need, made before the tables (design section 27.16).
+	// It is a function because reading it runs the dump of the schema, which only the step that makes the tables needs (nil: nothing is needed).
+	Support func() (Support, error)
 
 	// RoleGen is the generation of the replication password that the record holds now (0 or 1: the role of the first generation). Rotation makes the run rotate it.
 	RoleGen      int
@@ -829,7 +831,11 @@ func oneTransaction(sts []Stmt) []Stmt {
 // section 27.16). The statement and its marker are one command, so an object that carries this transfer's marker is complete. A retry that finds the name drops it only when
 // the marker is this transfer's (no table exists yet in this phase, so nothing depends on it); a name without the marker stops the step.
 func (r *OutRun) makeTargetSupport(ctx context.Context, have map[string]Object) error {
-	for _, so := range r.Support.Objects {
+	sup, err := r.support()
+	if err != nil {
+		return err
+	}
+	for _, so := range sup.Objects {
 		schema, name := splitTable(so.Name)
 		o := Object{Side: SideTarget, Kind: so.Kind, Name: so.Name, Group: -1}
 		so := so
@@ -868,7 +874,11 @@ func (r *OutRun) makeTargetSupport(ctx context.Context, have map[string]Object) 
 // remakeOwned makes again the sequences that a table of the transfer owned and that were dropped with it (a sequence that is owned by a table is dropped with the table),
 // each with its marker, when they are gone.
 func (r *OutRun) remakeOwned(ctx context.Context, table string) error {
-	for _, so := range r.Support.Objects {
+	sup, err := r.support()
+	if err != nil {
+		return err
+	}
+	for _, so := range sup.Objects {
 		if so.Kind != KindSequence || so.Owner != table {
 			continue
 		}
@@ -889,4 +899,12 @@ func (r *OutRun) remakeOwned(ctx context.Context, table string) error {
 		}
 	}
 	return nil
+}
+
+// support reads what the tables need (empty when the run was given no reader).
+func (r *OutRun) support() (Support, error) {
+	if r.Support == nil {
+		return Support{}, nil
+	}
+	return r.Support()
 }

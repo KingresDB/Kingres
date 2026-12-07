@@ -5,7 +5,6 @@ package livetransfer
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/dumpnorm"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -25,12 +24,11 @@ type SupportObject struct {
 	Owner string
 }
 
-// Support is what the tables of a transfer need.
+// Support is what the tables of a transfer need. The sequences whose values are set are not listed here: they are found on the target (Target.TableSequences), so
+// an identity column's sequence and a sequence of an adopted table are set too.
 type Support struct {
 	// Objects are the types and the domains in the order of the dump (a domain over an enum is after the enum), then the sequences.
 	Objects []SupportObject
-	// Sequences are the sequences whose values are set on the target: the carried ones and the ones that an identity column makes (schema.name, in order, once each).
-	Sequences []string
 }
 
 // SupportOf reads what the tables need from the normalised dump. A candidate is used when a statement of the structure of a table of the transfer names it (a
@@ -45,7 +43,6 @@ func SupportOf(pre, post string, tables []Table) (Support, error) {
 	var text []string
 	used := map[string]bool{}
 	owner := map[string]string{}
-	var identity []string
 	for _, s := range sts {
 		if !keptStatement(s) || s.Table == "" {
 			continue
@@ -58,9 +55,6 @@ func SupportOf(pre, post string, tables []Table) (Support, error) {
 		} else {
 			used[s.Name] = true
 			owner[s.Name], _ = rootOf(s.Table)
-		}
-		if seq := dumpnorm.IdentitySequence(s.Text); seq != "" && strings.HasPrefix(s.Verb, "alter table") {
-			identity = append(identity, seq)
 		}
 	}
 	cand := map[string]dumpnorm.Statement{}
@@ -140,13 +134,6 @@ func SupportOf(pre, post string, tables []Table) (Support, error) {
 		}
 		o.Owner = owner[s.Name]
 		sup.Objects = append(sup.Objects, o)
-		sup.Sequences = append(sup.Sequences, s.Name)
-	}
-	for _, n := range identity {
-		if !seen[n] {
-			seen[n] = true
-			sup.Sequences = append(sup.Sequences, n)
-		}
 	}
 	return sup, nil
 }

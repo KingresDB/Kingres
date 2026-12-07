@@ -109,6 +109,7 @@ type fakeTarget struct {
 	qerr          error                    // the error of QueryText
 	existsComment *string                  // the comment that Exists reports for a table that was made (nil: the marker)
 	queryText     *string                  // the answer of QueryText (nil: the marker)
+	tableSeqs     []string                 // what TableSequences answers
 	have          map[string]string        // objects that are on the target already, kind/name to comment
 	seqs          map[string]SequenceState // the sequences of the target
 }
@@ -151,6 +152,9 @@ func (t *fakeTarget) Sequences(_ context.Context, names []string) ([]SequenceSta
 		out = append(out, st)
 	}
 	return out, nil
+}
+func (t *fakeTarget) TableSequences(context.Context, []string) ([]string, error) {
+	return t.tableSeqs, nil
 }
 func (t *fakeTarget) Count(_ context.Context, tb Table) (int64, error) { return t.counts[tb.Name], nil }
 

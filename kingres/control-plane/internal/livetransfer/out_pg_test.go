@@ -557,6 +557,22 @@ func pgSequences(ctx context.Context, c *pgx.Conn, names []string) ([]livetransf
 func (s pgSource) Sequences(ctx context.Context, _ int, names []string) ([]livetransfer.SequenceState, error) {
 	return pgSequences(ctx, s.c, names)
 }
+func (g pgTarget) TableSequences(ctx context.Context, tables []string) ([]string, error) {
+	rows, err := g.c.Query(ctx, livetransfer.TableSequencesSQL, tables)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
 func (g pgTarget) Sequences(ctx context.Context, names []string) ([]livetransfer.SequenceState, error) {
 	return pgSequences(ctx, g.c, names)
 }

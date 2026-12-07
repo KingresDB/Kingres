@@ -108,13 +108,3 @@ func TestReferences(t *testing.T) {
 		t.Error("an invented pair")
 	}
 }
-
-func TestIdentitySequence(t *testing.T) {
-	got := IdentitySequence("ALTER TABLE app.items ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (\n SEQUENCE NAME app.items_id_seq\n START WITH 1\n CACHE 1\n)")
-	if got != "app.items_id_seq" {
-		t.Errorf("got %q", got)
-	}
-	if IdentitySequence("ALTER TABLE app.items ALTER COLUMN id SET DEFAULT 1") != "" {
-		t.Error("a name from nowhere")
-	}
-}

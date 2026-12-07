@@ -67,9 +67,29 @@ func (w clusterWorld) baselineOf(ctx context.Context, db string, c liveCluster, 
 		}
 		b.Structure[t.Schema+"."+t.Name] = digestStmts(ss)
 	}
+	// the types, domains and sequences that the tables need (design section 27.16) are one more entry: a changed sequence option or a new enum label is a changed structure
+	sup, err := livetransfer.SupportOf(pre, post, c.Tables)
+	switch {
+	case err == nil:
+		var ss []livetransfer.Stmt
+		for _, o := range sup.Objects {
+			ss = append(ss, livetransfer.Stmt{SQL: o.Kind + " " + o.Name})
+			ss = append(ss, o.Stmts...)
+		}
+		b.Structure[supportStructureKey] = digestStmts(ss)
+	case lenient:
+		b.Structure[supportStructureKey] = unreadableStructure
+	default:
+		return b, err
+	}
 	b.Endpoints = endpointsOf(c.Groups)
 	return b, nil
 }
+
+// supportStructureKey is the name, in the baseline, of the entry that digests the types, the domains and the sequences of the transfer (it is not a table name: a table
+// name is schema.name).
+const supportStructureKey = "(types, domains and sequences)"
+
 func digestStmts(ss []livetransfer.Stmt) string {
 	h := sha256.New()
 	for _, s := range ss {

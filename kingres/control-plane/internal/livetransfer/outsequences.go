@@ -19,6 +19,9 @@ import (
 // SequenceMargin is how many increments the target is set ahead of the largest value that a group gave.
 const SequenceMargin = 1000
 
+// SequenceSyncMinutes is how often the keeper sets the values of a streaming transfer.
+const SequenceSyncMinutes = 5
+
 // SequenceStateSQL reads one sequence from pg_sequences: the last value as text (empty when the sequence was never used), the increment, the minimum and the maximum.
 // Arguments: the schema and the name, unquoted. It is the same on a group and on the target.
 const SequenceStateSQL = `SELECT coalesce(last_value::text, ''), increment_by::text, min_value::text, max_value::text FROM pg_catalog.pg_sequences WHERE schemaname = $1 AND sequencename = $2`
@@ -129,6 +132,31 @@ func addMargin(last, inc, min, max int64) int64 {
 	return v
 }
 
+// TableSequencesSQL finds, on the target, the sequences that the given tables (quoted schema-qualified names, as text[]) use: the ones that a column owns (a serial column,
+// an identity column) and the ones that a default calls nextval on. The values are set for exactly these, whatever the structure said, so an identity column and a table that
+// was adopted are covered.
+const TableSequencesSQL = `SELECT DISTINCT n.nspname || '.' || c.relname
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'S' AND c.oid IN (
+	SELECT d.objid FROM pg_catalog.pg_depend d
+	WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype IN ('a', 'i')
+	  AND d.refobjid IN (SELECT pg_catalog.to_regclass(t) FROM pg_catalog.unnest($1::text[]) t)
+	UNION
+	SELECT d.refobjid FROM pg_catalog.pg_attrdef ad
+	JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = ad.oid AND d.refclassid = 'pg_catalog.pg_class'::regclass
+	WHERE ad.adrelid IN (SELECT pg_catalog.to_regclass(t) FROM pg_catalog.unnest($1::text[]) t))
+ORDER BY 1`
+
+// none says whether no group has the sequence.
+func none(groups []SequenceState) bool {
+	for _, g := range groups {
+		if g.Found {
+			return false
+		}
+	}
+	return true
+}
+
 // SetSequence is the statement that sets a sequence of the target: the next value after the given one is the one after it (is_called true).
 func SetSequence(name string, value int64) (Stmt, error) {
 	schema, n := splitTable(name)
@@ -142,7 +170,18 @@ func SetSequence(name string, value int64) (Stmt, error) {
 // SyncSequences sets the carried sequences of the target ahead of what every group gave. It reads every group first and sets nothing when any group does not answer (a
 // value from part of the groups could be behind). A sequence that the target already has further along is left alone. It returns how many sequences it set.
 func (r *OutRun) SyncSequences(ctx context.Context) (int, error) {
-	names := r.Support.Sequences
+	quoted := make([]string, 0, len(r.Tables))
+	for _, t := range r.Tables {
+		q, err := sqlx.QualifiedIdent(t.Schema, t.Name)
+		if err != nil {
+			return 0, err
+		}
+		quoted = append(quoted, q.String())
+	}
+	names, err := r.Target.TableSequences(ctx, quoted)
+	if err != nil {
+		return 0, err
+	}
 	if len(names) == 0 {
 		return 0, nil
 	}
@@ -161,6 +200,9 @@ func (r *OutRun) SyncSequences(ctx context.Context) (int, error) {
 	}
 	want := map[string]int64{}
 	for _, n := range names {
+		if none(perGroup[n]) {
+			continue // a sequence of the target that the cluster does not have is not ours to set
+		}
 		v, ok, err := WantedSequenceValue(perGroup[n])
 		if err != nil {
 			return 0, err

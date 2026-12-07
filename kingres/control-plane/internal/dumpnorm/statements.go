@@ -194,23 +194,3 @@ func splitDotted(s string) []string {
 	}
 	return append(parts, cur.String())
 }
-
-// IdentitySequence returns the "schema.name" of the sequence that an "ADD GENERATED ... AS IDENTITY (SEQUENCE NAME x ...)" statement makes, or "" when the
-// statement has none. pg_dump always writes the name, so a caller finds the sequence of an identity column without asking the database.
-func IdentitySequence(text string) string {
-	ss, err := split(text + ";")
-	if err != nil {
-		return ""
-	}
-	for _, s := range ss {
-		w := s.words
-		for i := 0; i+2 < len(w); i++ {
-			if w[i].lower() == "sequence" && w[i+1].lower() == "name" {
-				if p := qnameParts(w[i+2:]); len(p) >= 2 {
-					return p[0] + "." + p[1]
-				}
-			}
-		}
-	}
-	return ""
-}

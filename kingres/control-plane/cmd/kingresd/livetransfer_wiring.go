@@ -142,6 +142,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		}}); err != nil {
 		return secrets, nil, err
 	}
+	seqSync := &livetransfer.SequenceSyncer{Every: livetransfer.SequenceSyncMinutes * time.Minute}
 	err := sched.Add(scheduler.Job{
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
@@ -149,6 +150,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			resumeLiveTransfers(ctx, pauses, factory, log)
 			streamLiveCopies(ctx, store, factory, livetransfer.RecordsStateMove{Records: records}, log)
 			rotateLiveCopies(ctx, store, factory, livetransfer.RecordsRotation{Records: records}, log)
+			syncLiveSequences(ctx, store, factory, seqSync, log)
 			res, err := keeper.Pass(ctx)
 			if err != nil {
 				log.Warn("a pass of the keeper of the live transfer failed", "error", err)
@@ -415,6 +417,23 @@ func rotateLiveCopies(ctx context.Context, s livetransfer.KeeperStore, f liveFac
 	}
 	if len(done) > 0 {
 		log.Info("the replication password was rotated after the copy phase", "transfers", done)
+	}
+}
+
+// syncLiveSequences sets the sequences of the transfers that stream (design section 27.16): at most every few minutes for each, so the target is ahead of the cluster
+// whenever the application is switched over. A failure is logged and tried again at the next pass.
+func syncLiveSequences(ctx context.Context, s livetransfer.KeeperStore, f liveFactory, sy *livetransfer.SequenceSyncer, log *slog.Logger) {
+	rows, err := s.Transfers(ctx)
+	if err != nil {
+		log.Warn("the transfers could not be listed for the sequence values", "error", err)
+		return
+	}
+	done, err := sy.Pass(ctx, rows, f)
+	if err != nil {
+		log.Warn("the sequences of a transfer could not be set and are tried again at the next pass", "error", err.Error())
+	}
+	if len(done) > 0 {
+		log.Info("sequence values set", "transfers", done)
 	}
 }
 

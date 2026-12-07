@@ -114,7 +114,7 @@ CREATE TABLE kingres_cp.live_transfer_object (
     object_id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     transfer_id bigint NOT NULL REFERENCES kingres_cp.live_transfer ON DELETE CASCADE,
     side        text   NOT NULL CHECK (side IN ('source', 'cluster', 'target')),
-    kind        text   NOT NULL CHECK (kind IN ('publication', 'slot', 'subscription', 'database', 'schema', 'table', 'role', 'access_rule', 'setting')),
+    kind        text   NOT NULL CHECK (kind IN ('publication', 'slot', 'subscription', 'database', 'schema', 'table', 'sequence', 'type', 'domain', 'role', 'access_rule', 'setting')),
     name        text   NOT NULL,
     -- The shard group, for an object on a group (a role, a publication, a slot, a subscription): the same role and publication names are made on every group,
     -- so the group is part of the identity of the object.

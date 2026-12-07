@@ -258,6 +258,28 @@ func (t *Target) Exists(ctx context.Context, kind, name string) (bool, string, e
 	return false, "", nil
 }
 
+// TableSequences implements livetransfer.Target.
+func (t *Target) TableSequences(ctx context.Context, tables []string) ([]string, error) {
+	c, err := t.session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.Query(ctx, livetransfer.TableSequencesSQL, tables)
+	if err != nil {
+		return nil, targetErr(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, targetErr(err)
+		}
+		out = append(out, n)
+	}
+	return out, targetErr(rows.Err())
+}
+
 // Sequences implements livetransfer.Target.
 func (t *Target) Sequences(ctx context.Context, names []string) ([]livetransfer.SequenceState, error) {
 	c, err := t.session(ctx)

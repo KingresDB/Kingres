@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,7 +206,7 @@ func TestFeedRefusesATableWhoseStructureHasNoIdentityOnTheTarget(t *testing.T) {
 // none of them and the prepare would fail for ever (reviews N1, N13).
 func TestFeedATableThatNeedsWhatAPushDoesNotCarryIsABlocker(t *testing.T) {
 	g := goodGroups()
-	g.byQuery["kingres_depends"] = [][]string{{"column id takes its default from a sequence"}, {"column mood has the type public.mood"}, {"index t_idx uses the operator class gin_trgm_ops"}}
+	g.byQuery["kingres_depends"] = [][]string{{"column mood has the type public.mood", "false"}, {"index t_idx uses the operator class gin_trgm_ops", "false"}}
 	f := newTestFeed(g, goodTgt(), okProbe)
 	rep, err := f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
 	if err != nil || rep.CanStart {
@@ -217,8 +218,28 @@ func TestFeedATableThatNeedsWhatAPushDoesNotCarryIsABlocker(t *testing.T) {
 			n++
 		}
 	}
-	if n != 3 {
+	if n != 2 {
 		t.Errorf("%d blockers: %+v", n, rep.Items)
+	}
+	// a sequence and an identity column are carried: not a blocker, a note that says where the values are set (design section 27.16)
+	g = goodGroups()
+	g.byQuery["kingres_depends"] = [][]string{{"column id takes its default from a sequence", "true"}, {"column n is an identity column", "true"}}
+	f = newTestFeed(g, goodTgt(), okProbe)
+	rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
+	if err != nil || !rep.CanStart {
+		t.Fatalf("a sequence blocked the start: %v %+v", err, rep.Items)
+	}
+	found := false
+	for _, it := range rep.Items {
+		if it.ID == livetransfer.ItemSequenceValues && it.Severity == livetransfer.Note && strings.Contains(it.Subject, "public.orders") && strings.Contains(it.Detail, "stop the application") {
+			found = true
+		}
+		if it.ID == livetransfer.ItemDependencyNotCarried {
+			t.Errorf("a carried sequence is reported as a blocker: %+v", it)
+		}
+	}
+	if !found {
+		t.Errorf("no note says where the values of the sequences are set: %+v", rep.Items)
 	}
 	// and a table that needs nothing is not blocked
 	f = newTestFeed(goodGroups(), goodTgt(), okProbe)

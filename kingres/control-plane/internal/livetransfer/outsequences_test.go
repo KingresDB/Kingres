@@ -47,11 +47,11 @@ func TestWantedSequenceValue(t *testing.T) {
 
 func syncRun(t *testing.T) (*OutRun, *fakeSource, *fakeTarget, *[]string) {
 	r, _, s, tg, log := newRun()
-	r.Support = Support{Sequences: []string{"public.a_seq", "app.b_seq"}}
 	s.seqs = map[int]map[string]SequenceState{
 		0: {"public.a_seq": seq("", true, 120, 1), "app.b_seq": seq("", false, 0, 1)},
 		1: {"public.a_seq": seq("", true, 300, 1), "app.b_seq": seq("", true, 8, 1)},
 	}
+	tg.tableSeqs = []string{"public.a_seq", "app.b_seq"}
 	tg.seqs = map[string]SequenceState{"public.a_seq": seq("", false, 0, 1), "app.b_seq": seq("", false, 0, 1)}
 	return r, s, tg, log
 }
@@ -192,6 +192,28 @@ func TestTheDriverSetsTheSequencesAtTheCutoverAndTheFinish(t *testing.T) {
 		}
 		if len(vt.set) != 2 || len(setvals(*log)) != 2 {
 			t.Errorf("%s: %v", step, vt.set)
+		}
+	}
+}
+
+func TestASequenceOfTheTargetThatTheClusterDoesNotHaveIsNotSet(t *testing.T) {
+	r, _, tg, _ := syncRun(t)
+	vt := &valueTarget{fakeTarget: tg, set: map[string]int64{}}
+	r.Target = vt
+	tg.tableSeqs = append(tg.tableSeqs, "public.only_here_seq")
+	tg.seqs["public.only_here_seq"] = seq("", false, 0, 1)
+	if n, err := r.SyncSequences(context.Background()); err != nil || n != 2 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if _, set := vt.set["public.only_here_seq"]; set {
+		t.Error("a sequence that only the target has was set")
+	}
+}
+
+func TestTableSequencesSQLFindsOwnedAndDefaultSequences(t *testing.T) {
+	for _, want := range []string{"d.deptype IN ('a', 'i')", "pg_catalog.pg_attrdef", "relkind = 'S'", "$1::text[]"} {
+		if !strings.Contains(TableSequencesSQL, want) {
+			t.Errorf("the query lacks %q", want)
 		}
 	}
 }

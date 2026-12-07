@@ -92,7 +92,9 @@ type livePlan struct {
 	ClusterRoot string
 	RootCert    string
 	Structure   func(livetransfer.Table) ([]livetransfer.Stmt, error)
-	Source      livetransfer.Source
+	// Support reads the types, domains and sequences that the tables need (the dump is read at the first call).
+	Support func() (livetransfer.Support, error)
+	Source  livetransfer.Source
 }
 
 // liveWorld reads the plan of a transfer from the cluster.
@@ -228,7 +230,7 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 	run := &livetransfer.OutRun{
 		Identity: livetransfer.Identity{ID: id, NameHex: rec.NameHex, ClusterID: rec.ClusterID}, Database: rec.Database, Tables: plan.Tables, Groups: plan.Groups, MapGroup: plan.MapGroup,
 		Verifier: verifier, Password: password, ValidUntil: rec.ExpiresAt, SyncWorkers: workers, RootCert: plan.RootCert, TargetMajor: major, TargetSuper: super,
-		Structure: plan.Structure, Adopt: rec.Adopt, MaxRetained: set.MaxRetainedWalBytes,
+		Structure: plan.Structure, Support: plan.Support, Adopt: rec.Adopt, MaxRetained: set.MaxRetainedWalBytes,
 		Journal: livetransfer.RecordsJournal{Records: f.records, TransferID: id}, Source: plan.Source, Target: tgt,
 		RoleGen: gen, MakeVerifier: scram.Verifier,
 	}

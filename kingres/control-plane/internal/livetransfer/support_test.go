@@ -5,6 +5,7 @@ package livetransfer
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -49,9 +50,6 @@ func TestSupportOfFindsWhatTheTablesUse(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("objects\n got %q\nwant %q", got, want)
-	}
-	if want := []string{"public.t_plain_id_seq", "public.shared_seq", "app.items_id_seq"}; !reflect.DeepEqual(sup.Sequences, want) {
-		t.Errorf("sequences %q, want %q", sup.Sequences, want)
 	}
 	// a schema that is not public is made first, the statement is the dump's own
 	if first := sup.Objects[0].Stmts; len(first) != 2 || first[0].SQL != `CREATE SCHEMA IF NOT EXISTS "app"` || !strings.HasPrefix(first[1].SQL, "CREATE TYPE app.mood AS ENUM") {
@@ -99,7 +97,7 @@ func supportRun(t *testing.T) (*OutRun, *fakeJournal, *fakeTarget, *[]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Support = sup
+	r.Support = func() (Support, error) { return sup, nil }
 	r.Tables = supportTables
 	return r, j, tg, log
 }
@@ -249,4 +247,25 @@ func mustMarker(t *testing.T, r *OutRun) string {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// The dump of a real pg_dump (the fixture of dumpnorm) gives the serial sequence, its owner and the enum and domain that a table uses.
+func TestSupportOfARealDump(t *testing.T) {
+	for _, major := range []string{"pg18", "pg19"} {
+		pre, err := os.ReadFile("../dumpnorm/testdata/" + major + "/pre-data.sql")
+		if err != nil {
+			t.Skip("the fixture is not there")
+		}
+		sup, err := SupportOf(string(pre), "", []Table{{Schema: "public", Name: "t_plain"}, {Schema: "app", Name: "items"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, o := range sup.Objects {
+			got = append(got, o.Kind+" "+o.Name+" "+o.Owner)
+		}
+		if want := []string{"type app.mood ", "domain app.posint ", "sequence public.t_plain_id_seq public.t_plain"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", major, got, want)
+		}
+	}
 }

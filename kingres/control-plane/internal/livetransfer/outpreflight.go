@@ -47,6 +47,8 @@ const (
 	ItemTruncateNotCarried = "truncate_not_carried"
 	ItemLedgerAsData       = "ledger_as_data"
 	ItemNotCarried         = "not_carried"
+	// ItemSequenceValues: a table uses a sequence; where its value is set on the target (design section 27.16).
+	ItemSequenceValues = "sequence_values"
 	// ItemDependencyNotCarried: a published table needs a sequence, a type or an extension operator class that the structure of a push does not carry (review N1, N13).
 	ItemDependencyNotCarried = "dependency_not_carried"
 	ItemWALNotMeasured       = "wal_headroom_not_measured"
@@ -263,14 +265,22 @@ func PreflightOut(in OutInput, acks []string) Report {
 	}
 
 	seenDep := map[string]bool{}
+	var seqTables []string
 	for _, d := range in.Dependencies {
+		if d.Carried {
+			seqTables = append(seqTables, d.Table)
+			continue
+		}
 		k := d.Table + "\x00" + d.Reason
 		if seenDep[k] {
 			continue
 		}
 		seenDep[k] = true
 		add(Item{ID: ItemDependencyNotCarried, Severity: Blocker, Subject: d.Table,
-			Detail: d.Reason + "; a push carries no sequence, no type and no extension, so the table could not be made on the target"})
+			Detail: d.Reason + "; a push carries no composite or range type, no type of an extension and no operator class of an extension, so the table could not be made on the target"})
+	}
+	if len(seqTables) > 0 {
+		add(Item{ID: ItemSequenceValues, Severity: Note, Subject: joinSorted(dedupe(seqTables)), Detail: fmt.Sprintf("the sequences of these tables are made on the target and their values are set by the cluster to the largest value of any group plus %d, every %d minutes while the transfer streams and at the cutover and the finish; stop the application, wait for the next setting, then switch over", SequenceMargin, SequenceSyncMinutes)})
 	}
 	if in.Rebalance {
 		add(Item{ID: ItemRebalance, Severity: Blocker, Detail: "a rebalance is running; an outgoing transfer cannot give way to a bucket move"})
@@ -311,7 +321,7 @@ func PreflightOut(in OutInput, acks []string) Report {
 	if len(in.LedgerTables) > 0 {
 		add(Item{ID: ItemLedgerAsData, Severity: Note, Subject: joinSorted(in.LedgerTables), Detail: "ledger tables are carried as data; the copy has no history that proves the data was not changed before"})
 	}
-	add(Item{ID: ItemNotCarried, Severity: Note, Detail: "roles, grants, ownership, functions, triggers, views, foreign keys, check and exclusion constraints and the time-partition policies are not carried"})
+	add(Item{ID: ItemNotCarried, Severity: Note, Detail: "roles, grants, ownership, functions, triggers, views, foreign keys, check and exclusion constraints and the time-partition policies are not carried; sequences, enum types and domains that the tables use are carried"})
 
 	can := true
 	for _, it := range items {
@@ -331,9 +341,24 @@ func joinSorted(s []string) string {
 	return strings.Join(c, ", ")
 }
 
-// TableDependency is one thing that a table of the transfer needs and that the structure of a push does not make on the target (review N1, N13). Reason is a
+// TableDependency is one thing that a table of the transfer needs; unless Carried, the structure of a push does not make it on the target (review N1, N13). Reason is a
 // sentence made of names of this cluster.
 type TableDependency struct {
 	Table  string `json:"table"`
 	Reason string `json:"reason"`
+	// Carried is true for what a push does make on the target (a sequence, an enum or a domain, design section 27.16): it is not a blocker, and a sequence makes the note
+	// ItemSequenceValues.
+	Carried bool `json:"carried,omitempty"`
+}
+
+func dedupe(s []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range s {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
