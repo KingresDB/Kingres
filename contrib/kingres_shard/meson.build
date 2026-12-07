@@ -409,6 +409,10 @@ tests += {
       't/374_av_sender_registry.pl',
       't/375_av_hardening.pl',
       't/376_av_sightings.pl',
+      't/377_av_repartition_gate.pl',
+      't/378_av_fragment_recheck.pl',
+      't/379_av_node_added.pl',
+      't/380_av_subxact.pl',
     ],
   },
 }

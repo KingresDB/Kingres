@@ -1015,7 +1015,7 @@ The model passes only with repairs; the spike corrects the hook. Each finding an
 | F-S1 swapping only `queryDesc->snapshot` trips an assert | The hook registers the candidate, pops the caller's active-stack entry, unregisters the old snapshot, pushes the candidate; asserts at `execMain.c:151/153` and `:325/:336`; the earlier text that said the active stack does not matter is corrected | 1.2 item 1, 4.4, 9.3 row 2 |
 | Sender registry | A covered read has two senders (`fragment_scan.c:521-522`, `remote_scan.c:581-584`); the 21 other `begin_xact` sites are writes; the guard touches two call sites | 4.4 |
 | m11, m16 masked; m26 defence in depth | Stated; both rules of each pair are kept on purpose | 11.1 |
-| Not tested by the spike | `CLOCK_BOOTTIME` on suspend (needs a VM-pause nemesis in P8-T) | 1.2 item 9, 9.1 |
+| Not tested by the spike | `CLOCK_BOOTTIME` on suspend (needs a VM-pause nemesis in P8-T): test written, not yet run (owed), `TestEnforceVMPauseClockAnomaly` | 1.2 item 9, 9.1 |
 
 ## 20. P8-1 part 1: the interface, as built (2026-12-03, branch `p8-cp-int`)
 
@@ -1056,8 +1056,8 @@ and `remote_scan.c` (the group accessors, the two read senders, the EXPLAIN line
 | B9 | `decided_pending_age_ms` | Not measured (NULL): a participant does not know the decision of another node. The alert `inDoubtDecidedTransaction` needs it from the keeper (which sees both ends) and not from the node. |
 | B10 | The collector for a group that is removed | Not built: rows whose participant has no primary stay until the cap (the task of `kingresd` that removes a group has no function to call yet). |
 | B11 | The recovery interval | The launcher runs a pass every second once a worker has seen a database in `enforce` (the first pass is at the configured interval); a LOG line says so. |
-| B12 | Avoiding the repartitioned join (N3) | A gate at the three places of `fragment_scan.c` that make a repartitioned plan (not when the user forced it with `enable_repartition_join = force`). **Not tested** (no repartition fixture in these tests). |
-| B13 | The placement recheck of the fragment start under the helper snapshot (11.7) | The helper reads its catalogue under its snapshot, so a switch that commits between the snapshot and the `DECLARE` is not seen by the second probe; the first probe and the plan's placement number still refuse a plan older than the switch (KS001). **Not tested; open.** |
+| B12 | Avoiding the repartitioned join (N3) | A gate at the three places of `fragment_scan.c` that make a repartitioned plan (not when the user forced it with `enable_repartition_join = force`). **Test written, not yet run (owed): `t/377` (the fixture of `t/260` made larger; the control, the gate, `av_avoid_repartition = off`, `force`, the kill switch).** |
+| B13 | The placement recheck of the fragment start under the helper snapshot (11.7) | The helper reads its catalogue under its snapshot, so a switch that commits between the snapshot and the `DECLARE` is not seen by the second probe; the first probe and the plan's placement number still refuse a plan older than the switch (KS001). **Open. Test written, not yet run (owed): `t/378` (a real bucket move switches while a covered statement is held after its first probe, and the placement changed by hand after the DECLAREs): the answer must be the true one or a retryable error; the outcome of the run decides whether the gap is real.** |
 | B14 | A pause of the origin between its window check and its commit | **Resolved by the review repairs of 21.1 (H1): the origin waits av_slop before COMMIT PREPARED after a slow commit, and the origin pair has the whole window as its seed bound.** |
 
 **Not built:** the REST and console parts (P8-4, done on `p8-int`); the removal of confirmations of a removed group (B10); the measure of `decided_pending_age_ms` (B9); the gap nemeses and mutant builds of P8-T.
@@ -1078,12 +1078,12 @@ and `remote_scan.c` (the group accessors, the two read senders, the EXPLAIN line
 | L-D the tag was compared with `strcmp` | both keys are compared in constant time and both are always computed | by construction |
 | L1 `strstr` in the lookup | exact match of the elements | in the code path of `t/372` and `t/373` |
 | L2 prepared transactions of other databases | filtered on the current database in the report, the confirmation and the collector | `t/375` L2 |
-| L3 a node that is being added | a transaction that has such a participant is not recorded | not tested (needs `add_node` with the mode on) |
+| L3 a node that is being added | a transaction that has such a participant is not recorded | test written, not yet run (owed): `t/379` (`add_node` with the mode `record` on: no member row, the control row after it, the node not ready) |
 | L4 the last-prepare mark | moves forward only (compare and swap) | by construction |
-| L5 a failing subtransaction | the helper transactions end in its abort callback | not tested |
+| L5 a failing subtransaction | the helper transactions end in its abort callback | test written, not yet run (owed): `t/380` (a SAVEPOINT and an exception block, the sessions counted while the block is open; mutant: empty callback) |
 | L6 `mono_now` first | the report takes its clock before anything else | by construction |
 | L-A the start of an aborted transaction stayed and made the next commit of the session wait | reset at the top of the pre-commit and at the end of every transaction | `t/375` L-A |
 | L-B the wait of the origin holds the row locks of the participants and cannot be cancelled | A latch wait that ends with the postmaster and never throws (the transaction is committed): stated in the operator text of the README | by construction |
 | L-C the test functions in the production script | `internal_av_validate` is made by the tests (`CREATE FUNCTION ... AS '$libdir/kingres_shard'`) from the library; the check function of the label is gone with the label | `t/375` |
 
-The strength of the claim is unchanged: "designed to", under the conditions of 7.1 with the new ones: the action `rollback` is in force at every node, and the commit record of the origin is written within `av_slop` of the moment that the origin left its last check (a stall inside the write of the commit record is the part that no rule can see; the process-pause nemesis of P8-T is the test).
+The strength of the claim is unchanged: "designed to", under the conditions of 7.1 with the new ones: the action `rollback` is in force at every node, and the commit record of the origin is written within `av_slop` of the moment that the origin left its last check (a stall inside the write of the commit record is the part that no rule can see; the process-pause nemesis of P8-T is the test; written, not yet run (owed): `TestEnforceProcessPauseNoFracture` and `TestEnforceVMPauseClockAnomaly` in `internal/avharness/enforce_pause_test.go`, the second one also checks `CLOCK_BOOTTIME` against `CLOCK_MONOTONIC` and is the test of mutant m20).
