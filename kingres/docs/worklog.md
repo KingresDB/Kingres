@@ -6,6 +6,21 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-08 (later): phase 24, the fixes of the second review
+
+### What was done
+
+- N1 to N13 of the second review (report `rv24d`), one commit per topic; the decisions are in design 27.15. Highs: the dependencies that a push does not carry are a blocker and a failed prepare ends the transfer for the janitor; a removal opens without the target and an abandon can be repeated; one transfer's failing reading no longer ends the keeper pass. Mediums: a busy abandon is 409 and forward state moves are conditional; the baseline reading is cached an hour; target sessions are closed; the table and its marker are one transaction. Lows: N7, N9, N10, N11, N12 and N13.
+
+### How it was verified
+
+- Go unit tests with mutant checks on Windows; no PostgreSQL run.
+
+### Still open
+
+- PostgreSQL run of: the new keeper query (created and planned objects of an ended transfer count as left), the advisory-lock count in the insert, the multi-statement table command on a real target (one transaction, no aborted session), the dependency query and the `i.indclass::oid[]` cast, and the conditional journal move.
+- Carrying sequences (with their value at the cut) and types, so that `serial` tables can be pushed.
+---
 ## 2026-12-08: phase 24, the start service, the observer, the rotation operation and the fixes of the review of the live world
 
 ### What was done
