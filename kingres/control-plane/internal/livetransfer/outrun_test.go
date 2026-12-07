@@ -89,6 +89,7 @@ type fakeTarget struct {
 	states []TableState
 	counts map[string]int64
 	marker string
+	secret int // the statements that carried the password, each on a session of its own
 }
 
 func (t *fakeTarget) Exec(_ context.Context, st Stmt) error {
@@ -97,6 +98,15 @@ func (t *fakeTarget) Exec(_ context.Context, st Stmt) error {
 		return errors.New("down")
 	}
 	return nil
+}
+func (t *fakeTarget) ExecSecret(ctx context.Context, session []Stmt, st Stmt) error {
+	t.secret++
+	for _, s := range session {
+		if err := t.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	return t.Exec(ctx, st)
 }
 func (t *fakeTarget) QueryOID(context.Context, Stmt) (uint32, error)    { return 16400, nil }
 func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error)   { return t.marker, nil }
@@ -480,4 +490,35 @@ func (t *fakeTarget) Exists(_ context.Context, kind, name string) (bool, string,
 		}
 	}
 	return false, "", nil
+}
+
+// The statement that carries the replication password goes through ExecSecret, once for each subscription, with the five settings of the credential store design
+// before it; a login that is not a superuser sends no settings and still sends the statement the same way.
+func TestTheSubscriptionStatementTravelsOnASessionOfItsOwn(t *testing.T) {
+	r, _, _, tg, log := newRun()
+	if err := r.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	subs := 0
+	for _, l := range *log {
+		if strings.Contains(l, "CREATE SUBSCRIPTION") {
+			subs++
+		}
+	}
+	if subs == 0 || tg.secret != subs {
+		t.Fatalf("%d subscriptions, %d statements on a session of their own", subs, tg.secret)
+	}
+	for _, set := range []string{"SET log_statement = 'none'", "SET log_min_error_statement = 'panic'", "SET track_activities = off", "SET log_parameter_max_length_on_error = 0"} {
+		if i := index(*log, set); i < 0 || i > index(*log, "CREATE SUBSCRIPTION") {
+			t.Errorf("%q is missing or after the statement with the password", set)
+		}
+	}
+	r2, _, _, tg2, log2 := newRun()
+	r2.TargetSuper = false
+	if err := r2.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if index(*log2, "SET log_") >= 0 || index(*log2, "CREATE SUBSCRIPTION") < 0 || tg2.secret == 0 {
+		t.Errorf("a login that cannot set them:\n%s", strings.Join(*log2, "\n"))
+	}
 }

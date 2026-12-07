@@ -109,15 +109,24 @@ func CreateSubscription(s SubscriptionSpec) (Stmt, error) {
 		sqlx.MustIdent(name), strings.TrimSpace(lci), sqlx.MustIdent(pub), strings.Join(opts, ", "))}, nil
 }
 
-// SessionHardening is what kingresd sets for its own session before a statement that carries the replication password (CREATE or
-// ALTER SUBSCRIPTION ... CONNECTION), so that the target does not write the text to its log. Only a superuser may set these two
-// parameters; for any other login the function returns no statement and the caller says in the report that the password may reach the
-// target's log, which only the target's administrator can prevent.
+// SessionHardening is what kingresd sets for its own session before a statement that carries the replication password (CREATE or ALTER SUBSCRIPTION ...
+// CONNECTION), so that the target does not write the text to its log or show it in its activity views (design of the credential store, 11.5 item 2; checked on
+// PostgreSQL 18 and 19, V-S3). Without them a failed CREATE SUBSCRIPTION writes the whole statement, password included, to the target's log whatever
+// log_statement says, because log_min_error_statement is "error" by default. Only a superuser may set them; for any other login the function returns no
+// statement, the connection test reads the target's settings instead and the start asks for the acknowledgement target_may_log_password, which only the
+// target's administrator can make unnecessary. The statements run on a session of their own (Target.ExecSecret).
 func SessionHardening(superuser bool) []Stmt {
 	if !superuser {
 		return nil
 	}
-	return []Stmt{{SQL: "SET log_statement = 'none'"}, {SQL: "SET log_min_duration_statement = -1"}}
+	return []Stmt{
+		{SQL: "SET log_statement = 'none'"},
+		{SQL: "SET log_min_duration_statement = -1"},
+		{SQL: "SET log_min_error_statement = 'panic'"},
+		{SQL: "SET track_activities = off"},
+		{SQL: "SET log_parameter_max_length_on_error = 0"},
+		{SQL: "SET pg_stat_statements.track = 'none'"},
+	}
 }
 
 // ReadSubscriptionOID reads the OID of a subscription just made, which names its tablesync slots; it is recorded in the same step.

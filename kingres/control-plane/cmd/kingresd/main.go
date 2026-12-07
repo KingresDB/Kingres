@@ -597,9 +597,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if err != nil {
 			return fmt.Errorf("preparing the signing keys of the ledger: %w", err)
 		}
-		if err := wireLiveTransfer(lgs.sched, opsSvc, lgs.sys, pg, haReg, log); err != nil {
+		liveSecrets, err := wireLiveTransfer(lgs.sched, opsSvc, lgs.sys, pg, haReg, log)
+		if err != nil {
 			return fmt.Errorf("wiring the live transfer: %w", err)
 		}
+		deps.LiveSecrets = liveSecrets
 		deps.LedgerSigning = lgs.svc
 		deps.LedgerPublication = lgs.coll
 		deps.LedgerAnchoring = lgs.anchor

@@ -114,8 +114,15 @@ func TestSessionHardeningOnlyForSuperuser(t *testing.T) {
 		t.Error("statements for a login that cannot run them")
 	}
 	h := SessionHardening(true)
-	if len(h) != 2 || h[0].SQL != "SET log_statement = 'none'" || h[1].SQL != "SET log_min_duration_statement = -1" {
-		t.Errorf("%+v", h)
+	want := []string{"SET log_statement = 'none'", "SET log_min_duration_statement = -1", "SET log_min_error_statement = 'panic'", "SET track_activities = off",
+		"SET log_parameter_max_length_on_error = 0", "SET pg_stat_statements.track = 'none'"}
+	if len(h) != len(want) {
+		t.Fatalf("%+v", h)
+	}
+	for i, w := range want {
+		if h[i].SQL != w {
+			t.Errorf("statement %d is %q, want %q", i, h[i].SQL, w)
+		}
 	}
 }
 

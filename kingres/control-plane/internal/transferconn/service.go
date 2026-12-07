@@ -5,11 +5,10 @@ package transferconn
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,38 +16,8 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
-
-// SecretStore keeps the secrets of the connections: the shared credential store of the cluster (sealed under the passphrase file of
-// each server, rule R4). The store is built by phase 16 and is not in this tree yet; the service takes it as an interface so that
-// nothing here depends on how it seals. A cluster without it passes NoStore.
-type SecretStore interface {
-	// SealedEverywhere reports whether every server of the cluster holds a passphrase file, so that a secret is never written in clear.
-	SealedEverywhere(ctx context.Context) (bool, error)
-	// Put stores the secrets under id (a new id, or a new generation of an existing one) and returns the generation.
-	Put(ctx context.Context, id string, s Secrets) (generation int64, err error)
-	// Get returns the secrets of id.
-	Get(ctx context.Context, id string) (Secrets, error)
-	// Delete removes the secrets of id on every server; removing what is not there is not an error.
-	Delete(ctx context.Context, id string) error
-}
-
-// NoStore is the store of a cluster that has no credential store: it never seals, so no connection can be saved and nothing is stored.
-type NoStore struct{}
-
-// SealedEverywhere implements SecretStore.
-func (NoStore) SealedEverywhere(context.Context) (bool, error) { return false, nil }
-
-var errNoStore = errors.New("transferconn: there is no credential store")
-
-// Put implements SecretStore.
-func (NoStore) Put(context.Context, string, Secrets) (int64, error) { return 0, errNoStore }
-
-// Get implements SecretStore.
-func (NoStore) Get(context.Context, string) (Secrets, error) { return nil, errNoStore }
-
-// Delete implements SecretStore.
-func (NoStore) Delete(context.Context, string) error { return nil }
 
 // Actor is the role that makes a change, by name and by OID (a role that was dropped and made again under the same name has another
 // OID and does not inherit the record).
@@ -62,14 +31,9 @@ type Service struct {
 	Records livetransfer.Records
 	Store   SecretStore
 	Guard   *Guard
-}
-
-func newSecretID() (string, error) {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "lt-conn-" + hex.EncodeToString(b[:]), nil
+	// Check tries a new login on the other server before it replaces the old one (design 8.1 step 2 of the credential store: the connection test); nil: none.
+	// A login that it refuses is not stored.
+	Check func(ctx context.Context, c Connection, s Secrets) error
 }
 
 const connColumns = `connection_id, name, purpose, single_use, host, port, database_name, user_name, sslmode, has_password, has_client_cert,
@@ -97,20 +61,23 @@ func (s *Service) checkAddress(ctx context.Context, host string) error {
 	return nil
 }
 
-func (s *Service) needSeal(ctx context.Context) error {
-	ok, err := s.Store.SealedEverywhere(ctx)
+// needReady refuses a write while a server of the audience cannot hold or open a secret: the login would be written where it cannot be read, or not written
+// there at all, and a new leader could not use it (rule R4 of the design; the store's kind of readiness, not a passphrase file).
+func (s *Service) needReady(ctx context.Context) error {
+	bad, err := s.Store.NotReady(ctx)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	if len(bad) > 0 {
 		return problem.New(problem.CredentialSealUnavailable,
-			"Every server of the cluster needs a passphrase file before the login of another server can be stored: without one it would be written in clear.")
+			"Every server that can lead the cluster needs a readable key for the credential store before the login of another server can be stored. Not ready: "+strings.Join(bad, ", ")+".")
 	}
 	return nil
 }
 
-// Create validates a request, checks the address and the seal, stores the secrets, then the record. A failure after the secrets were
-// stored removes them again; no row ever names secrets that were not stored.
+// Create validates a request, checks the address and the readiness of the store, writes the record and then the secrets under it (the store asks the record for the
+// binding, so the record comes first, in the same transaction). A failure removes the secrets again and the transaction removes the record; no row ever names
+// secrets that were not stored.
 func (s *Service) Create(ctx context.Context, by Actor, in Input) (Connection, error) {
 	if errs := in.Validate(true); len(errs) > 0 {
 		return Connection{}, problem.Validation("The connection is not valid.", errs...)
@@ -118,30 +85,35 @@ func (s *Service) Create(ctx context.Context, by Actor, in Input) (Connection, e
 	if err := s.checkAddress(ctx, in.Host); err != nil {
 		return Connection{}, err
 	}
-	if err := s.needSeal(ctx); err != nil {
-		return Connection{}, err
-	}
-	id, err := newSecretID()
-	if err != nil {
-		return Connection{}, err
-	}
-	gen, err := s.Store.Put(ctx, id, in.Secrets)
-	if err != nil {
+	if err := s.needReady(ctx); err != nil {
 		return Connection{}, err
 	}
 	var out Connection
-	err = s.Records.Run(ctx, func(tx pgx.Tx) error {
+	var written Written
+	err := s.Records.Run(ctx, func(tx pgx.Tx) error {
+		written = Written{}
 		row := tx.QueryRow(ctx, `INSERT INTO kingres_cp.transfer_connection
-			(name, purpose, single_use, host, port, database_name, user_name, sslmode, ca_digest, secret_id, secret_generation, has_password, has_client_cert, created_by, created_by_oid)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10, $11, $12, $13, $14, $15) RETURNING `+connColumns,
+			(name, purpose, single_use, host, port, database_name, user_name, sslmode, ca_digest, has_password, has_client_cert, created_by, created_by_oid)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10, $11, $12, $13) RETURNING `+connColumns,
 			in.Name, in.Purpose, in.SingleUse, in.Host, in.Port, in.Database, in.User, in.SSLMode, RootDigest(in.Secrets[SecretRootCertificate]),
-			id, gen, len(in.Secrets[SecretPassword]) > 0, len(in.Secrets[SecretClientCertificate]) > 0, by.Name, by.OID)
-		var e error
-		out, e = scanConn(row)
+			len(in.Secrets[SecretPassword]) > 0, len(in.Secrets[SecretClientCertificate]) > 0, by.Name, by.OID)
+		c, e := scanConn(row)
+		if e != nil {
+			return e
+		}
+		w, e := s.Store.Write(ctx, Write{Owner: c.ID, Binding: BindingOf(c), Secrets: in.Secrets, Actor: by.Name})
+		written = w
+		if e != nil {
+			return StoreProblem(e)
+		}
+		out, e = scanConn(tx.QueryRow(ctx, `UPDATE kingres_cp.transfer_connection SET secret_id = $2, secret_generation = $3 WHERE connection_id = $1 RETURNING `+connColumns,
+			c.ID, w.ID, w.Generation))
 		return e
 	})
 	if err != nil {
-		_ = s.Store.Delete(context.WithoutCancel(ctx), id)
+		if written.ID != "" {
+			_ = s.Store.Remove(context.WithoutCancel(ctx), written.ID)
+		}
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) && pe.Code == "23505" {
 			return Connection{}, problem.New(problem.AlreadyExists, "A connection of this name exists.")
@@ -219,7 +191,12 @@ type Changed []string
 
 // Update changes the fields that are given and replaces the secrets that are given (the others stay). The purpose cannot change: a
 // source and a target are two different logins. A change of the host or the port is checked like a new address, a change of the host, the
-// port or the user needs the login again (reenter_secret), and any change of a secret needs the seal like a new connection does.
+// port or the user needs the login again (reenter_secret), and any change of a secret needs the store to be ready like a new connection does.
+//
+// A secret is bound to the place it may be sent to (the binding: purpose, host, port, database, user, TLS mode, pinned root certificate) and never changes its
+// binding. A change of any of those members is therefore a new secret under a new id: the old values are read here, merged with what is given and written
+// as the new secret, the row names the new id, and the old secret is removed after the row is committed. A change of the values only is a new generation of the
+// same secret, tried on the other server first when Check is set; the old values stay in force when the try is refused.
 //
 // The whole update is one transaction that holds the row: a delete and another update wait for it, so none of them can write a sealed
 // secret for a row that is gone, or lose a rotation. The secret is written last and put back as it was when the row cannot be written, so
@@ -240,8 +217,9 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 	var out Connection
 	var changed Changed
 	var restore func()
+	var newID, oldID string // a new secret that must go when the row is not written, and the old one that goes when it is
 	err := s.Records.Run(ctx, func(tx pgx.Tx) error {
-		restore = nil
+		restore, newID, oldID = nil, "", ""
 		cur, err := lock(ctx, tx, id)
 		if err != nil {
 			return err
@@ -269,22 +247,60 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 				return problem.Validation("The connection is not valid.", fieldErr("/rootCertificate", "the host, the port or the user changed: give the pinned root certificate again", "reenter_secret"))
 			}
 		}
+		// What the row will say after the update, and so what the secret is bound to.
+		next := cur.Connection
+		if in.Host != "" {
+			next.Host = in.Host
+		}
+		if in.Port != 0 {
+			next.Port = in.Port
+		}
+		if in.Database != "" {
+			next.Database = in.Database
+		}
+		if in.User != "" {
+			next.User = in.User
+		}
+		if in.SSLMode != "" {
+			next.SSLMode = in.SSLMode
+		}
+		if root := in.Secrets[SecretRootCertificate]; len(root) > 0 {
+			next.RootCertificateDigest = RootDigest(root)
+		} else if moved {
+			next.RootCertificateDigest = "" // a login that goes elsewhere takes no pinned certificate of the old place with it
+		}
+		curBinding, nextBinding := BindingOf(cur.Connection), BindingOf(next)
+		rebind := !sameBinding(curBinding, nextBinding)
+		given := len(in.Secrets) > 0
 		merged := Secrets(nil)
-		var gen int64
-		if len(in.Secrets) > 0 {
-			if err := s.needSeal(ctx); err != nil {
+		var written Written
+		if given || rebind {
+			if err := s.needReady(ctx); err != nil {
 				return err
 			}
-			old, err := s.Store.Get(ctx, cur.secretID)
-			haveOld := err == nil
-			if err != nil {
-				if !moved {
-					return problem.New(problem.ServiceUnavailable, "The stored login of this connection cannot be read on this server.").WithRetryAfter(5)
+			var old Secrets
+			haveOld := false
+			var oldErr error
+			if cur.secretID != "" {
+				old, oldErr = s.Store.Read(ctx, cur.secretID, curBinding)
+				haveOld = oldErr == nil
+			} else {
+				oldErr = errors.New("no secret")
+			}
+			// A login that cannot be read (the store was restored, the key is gone) is entered again: what is given replaces it, and nothing of it is carried over. That
+			// needs the whole login in the request, and the pinned root certificate again when one is pinned (the record keeps only its digest). Without a login in the
+			// request there is nothing to put in its place, and the answer says that the stored one cannot be read.
+			fresh := moved || !haveOld
+			if !haveOld && !moved {
+				if !given {
+					return StoreProblem(errOrMissing(oldErr))
 				}
-				old = Secrets{} // a login that goes elsewhere takes nothing of the old one, so an unreadable one is not needed
+				if _, root := in.Secrets[SecretRootCertificate]; cur.RootCertificateDigest != "" && !root {
+					return problem.Validation("The connection is not valid.", fieldErr("/rootCertificate", "the stored login cannot be read: give the pinned root certificate again with the password", "reenter_secret"))
+				}
 			}
 			merged = Secrets{}
-			if !moved { // a login that goes to another place takes nothing of the old one with it
+			if !fresh { // a login that goes to another place, or that cannot be read, takes nothing of the old one with it
 				for k, v := range old {
 					merged[k] = v
 				}
@@ -303,18 +319,26 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 					return problem.Validation("The connection is not valid.", fieldErr("/clientCertificate", "the certificate does not match the key that is stored with it: give both", "mismatch"))
 				}
 			}
-			if gen, err = s.Store.Put(ctx, cur.secretID, merged); err != nil {
-				return err
+			w := Write{Owner: cur.ID, Binding: nextBinding, Secrets: merged, Actor: in.Actor}
+			if !rebind {
+				w.ID = cur.secretID
 			}
-			if gen <= cur.generation {
-				// Another writer has been at the store: put back what was there and say so.
-				if haveOld {
-					_, _ = s.Store.Put(context.WithoutCancel(ctx), cur.secretID, old)
+			if given && s.Check != nil {
+				w.Check = func(ctx context.Context, sec Secrets) error { return s.Check(ctx, next, sec) }
+			}
+			written, err = s.Store.Write(ctx, w)
+			if rebind && written.ID != "" {
+				newID = written.ID
+			}
+			if err != nil {
+				return StoreProblem(err)
+			}
+			if rebind {
+				oldID = cur.secretID
+			} else if haveOld {
+				restore = func() {
+					_, _ = s.Store.Write(context.WithoutCancel(ctx), Write{ID: cur.secretID, Owner: cur.ID, Binding: curBinding, Secrets: old})
 				}
-				return problem.New(problem.Conflict, "The stored login of this connection was changed by another request. Read it again and retry.")
-			}
-			if haveOld {
-				restore = func() { _, _ = s.Store.Put(context.WithoutCancel(ctx), cur.secretID, old) }
 			}
 		}
 		changed = changedMembers(cur, in)
@@ -322,18 +346,19 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 			out = cur.Connection
 			return nil
 		}
-		set := len(in.Secrets) > 0
+		set := written.ID != ""
 		row := tx.QueryRow(ctx, `UPDATE kingres_cp.transfer_connection SET
 				host = coalesce(NULLIF($2, ''), host), port = coalesce(NULLIF($3, 0), port),
 				database_name = coalesce(NULLIF($4, ''), database_name), user_name = coalesce(NULLIF($5, ''), user_name),
 				sslmode = coalesce(NULLIF($6, ''), sslmode),
-				secret_generation = CASE WHEN $7 THEN $8 ELSE secret_generation END,
-				has_password = CASE WHEN $7 THEN $9 ELSE has_password END, has_client_cert = CASE WHEN $7 THEN $10 ELSE has_client_cert END,
-				ca_digest = CASE WHEN $7 THEN NULLIF($11, '') ELSE ca_digest END,
+				secret_id = CASE WHEN $7 THEN $8 ELSE secret_id END,
+				secret_generation = CASE WHEN $7 THEN $9 ELSE secret_generation END,
+				has_password = CASE WHEN $7 THEN $10 ELSE has_password END, has_client_cert = CASE WHEN $7 THEN $11 ELSE has_client_cert END,
+				ca_digest = CASE WHEN $7 THEN NULLIF($12, '') ELSE ca_digest END,
 				last_test_at = NULL, last_test_code = NULL, last_test_version = NULL, updated_at = now()
 			WHERE connection_id = $1 RETURNING `+connColumns,
-			id, in.Host, in.Port, in.Database, in.User, in.SSLMode, set, gen,
-			len(merged[SecretPassword]) > 0, len(merged[SecretClientCertificate]) > 0, RootDigest(merged[SecretRootCertificate]))
+			id, in.Host, in.Port, in.Database, in.User, in.SSLMode, set, written.ID, written.Generation,
+			len(merged[SecretPassword]) > 0, len(merged[SecretClientCertificate]) > 0, next.RootCertificateDigest)
 		out, err = scanConn(row)
 		return err
 	})
@@ -341,7 +366,13 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 		if restore != nil {
 			restore() // the row was not written (or not committed): the old login stays
 		}
+		if newID != "" {
+			_ = s.Store.Remove(context.WithoutCancel(ctx), newID) // the new secret has no row
+		}
 		return Connection{}, nil, err
+	}
+	if oldID != "" && oldID != newID {
+		_ = s.Store.Remove(context.WithoutCancel(ctx), oldID) // the row names the new secret now
 	}
 	return out, changed, nil
 }
@@ -386,7 +417,8 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 			return err
 		}
 		if cur.secretID != "" {
-			return s.Store.Delete(ctx, cur.secretID)
+			// the row is gone in this transaction: the store must not count it as a reference to the secret that goes with it
+			return StoreProblem(s.Store.Remove(withOwnerDeleting(ctx, id), cur.secretID))
 		}
 		return nil
 	})
@@ -420,13 +452,13 @@ func (s *Service) Test(ctx context.Context, id int64, timeout time.Duration) (Pr
 	}); err != nil {
 		return ProbeResult{}, err
 	}
-	sec, err := s.Store.Get(ctx, snap.secretID)
+	sec, err := s.Store.Read(ctx, snap.secretID, BindingOf(snap.Connection))
 	if err != nil {
 		// The error of the store is not shown: it can name a file or a key. A connection that was deleted meanwhile is 404.
 		if _, gone := s.Get(ctx, id); gone != nil {
 			return ProbeResult{}, gone
 		}
-		return ProbeResult{}, problem.New(problem.ServiceUnavailable, "The stored login of this connection cannot be read on this server.").WithRetryAfter(5)
+		return ProbeResult{}, StoreProblem(err)
 	}
 	res := s.Guard.Probe(ctx, snap.Connection, sec, timeout)
 	err = s.Records.Run(ctx, func(tx pgx.Tx) error {
@@ -441,4 +473,55 @@ func (s *Service) Test(ctx context.Context, id int64, timeout time.Duration) (Pr
 		return ProbeResult{}, gone
 	}
 	return res, nil
+}
+
+// Use is the read of a transfer: the connection as its row says now and its secrets, opened on this server for exactly that row (the binding of the sealed file
+// is compared with the row, so a row that was edited outside the console cannot send the stored login to another place). The time of the use is kept for the
+// alert of an unused login. A secret that cannot be opened is the answer of StoreProblem, which a transfer reports as credential_missing.
+func (s *Service) Use(ctx context.Context, id int64) (Connection, Secrets, error) {
+	var snap lockedRow
+	if err := s.Records.Run(ctx, func(tx pgx.Tx) error {
+		var err error
+		snap, err = scanLocked(tx.QueryRow(ctx, `SELECT `+lockedColumns+` FROM kingres_cp.transfer_connection WHERE connection_id = $1`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound(id)
+		}
+		return err
+	}); err != nil {
+		return Connection{}, nil, err
+	}
+	if snap.secretID == "" {
+		return Connection{}, nil, fmt.Errorf("%w: %w", livetransfer.ErrCredentialMissing, problem.New(problem.ServiceUnavailable, "This connection holds no stored login.").WithRetryAfter(5))
+	}
+	sec, err := s.Store.Read(ctx, snap.secretID, BindingOf(snap.Connection))
+	if err != nil {
+		return Connection{}, nil, usable(err)
+	}
+	err = s.Records.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.transfer_connection SET last_used_at = now() WHERE connection_id = $1`, id)
+		return err
+	})
+	return snap.Connection, sec, err
+}
+
+// usable is the error of a use that could not open its secret: the answer of the contract, with the reason that a transfer pauses for (credential_missing or
+// binding_mismatch) in the chain.
+func usable(err error) error {
+	p := StoreProblem(err)
+	c := livetransfer.ClassifyCredential(err)
+	switch {
+	case errors.Is(c, livetransfer.ErrCredentialBinding):
+		return fmt.Errorf("%w: %w", livetransfer.ErrCredentialBinding, p)
+	case errors.Is(c, livetransfer.ErrCredentialMissing):
+		return fmt.Errorf("%w: %w", livetransfer.ErrCredentialMissing, p)
+	}
+	return p
+}
+
+// errOrMissing is the error of a read, or the one that says there was nothing to read.
+func errOrMissing(err error) error {
+	if err == nil {
+		return secretstore.ErrNotFound
+	}
+	return err
 }

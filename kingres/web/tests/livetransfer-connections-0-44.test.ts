@@ -72,7 +72,7 @@ describe('the connections to other servers in the console', () => {
     expect(JSON.stringify(getState().liveConnections)).not.toContain('pa55')
   })
 
-  it('says why a connection was refused: an address of the cluster itself, and a server without a passphrase file', async () => {
+  it('says why a connection was refused: an address of the cluster itself, and a server that cannot open the key of the store', async () => {
     on()
     const user = userEvent.setup()
     await renderApp('/settings')

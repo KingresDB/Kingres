@@ -168,10 +168,12 @@ const lastCode = (c: TransferConnection): string | null =>
     </div>
     <p class="muted">
       A source is read by an incoming transfer; a target is written to by an outgoing push. The
-      login is stored sealed on every server and is never shown again. Every server of the cluster
-      needs a passphrase file for that. Only <code>verify-full</code> and <code>verify-ca</code> are
-      offered: a connection that does not check who answers would give the password to whoever
-      stands in between.
+      login is kept in the credential store, sealed on every server that can lead, and is never
+      shown again. It is bound to the address it was saved for: a changed host, port, database, user
+      or TLS mode stores it again, and a new password is asked for when the host, port or user
+      changes. Every server that can lead needs to open the key of the store for that. Only
+      <code>verify-full</code> and <code>verify-ca</code> are offered: a connection that does not
+      check who answers would give the password to whoever stands in between.
     </p>
     <QueryBoundary
       :loading="list.isPending.value"

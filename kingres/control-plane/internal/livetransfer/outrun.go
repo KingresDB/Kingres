@@ -75,6 +75,9 @@ type Source interface {
 // Target reaches the other server. Every method has a deadline of its own and returns codes, never the text of the server.
 type Target interface {
 	Exec(ctx context.Context, st Stmt) error
+	// ExecSecret runs the session statements and then st, which carries the replication password, on a session that is opened for them and closed straight after (G5 of
+	// the credential store design): the session is never pooled or reused, so the target's activity view of an idle session never shows the text of the last statement.
+	ExecSecret(ctx context.Context, session []Stmt, st Stmt) error
 	QueryOID(ctx context.Context, st Stmt) (uint32, error)
 	QueryText(ctx context.Context, st Stmt) (string, error)
 	// Exists says whether a subscription or a table is on the target and, for a table, what its comment is.
@@ -299,12 +302,7 @@ func (r *OutRun) subscribe(ctx context.Context, have map[string]Object, g GroupP
 	}
 	o := Object{Side: SideTarget, Kind: KindSubscription, Name: name, Group: g.Group}
 	return r.make(ctx, have, o, func() error {
-		for _, st := range SessionHardening(r.TargetSuper) {
-			if err := r.Target.Exec(ctx, st); err != nil {
-				return err
-			}
-		}
-		if err := r.Target.Exec(ctx, create); err != nil {
+		if err := r.Target.ExecSecret(ctx, SessionHardening(r.TargetSuper), create); err != nil {
 			return err
 		}
 		oid, err := r.Target.QueryOID(ctx, oidStmt)

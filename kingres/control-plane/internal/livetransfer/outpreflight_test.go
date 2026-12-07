@@ -3,7 +3,10 @@
 
 package livetransfer
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func goodInput() OutInput {
 	g := func(n int) GroupFacts {
@@ -17,7 +20,7 @@ func goodInput() OutInput {
 			{Group: 0, Schema: "public", Name: "orders_p0", Root: "public.orders", Identity: 'd', HasPrimary: true},
 			{Group: 1, Schema: "public", Name: "orders_p1", Root: "public.orders", Identity: 'd', HasPrimary: true},
 		},
-		Target:              TargetFacts{Major: 17, SyncWorkers: 2, EncodingMatch: true},
+		Target:              TargetFacts{Major: 17, SyncWorkers: 2, EncodingMatch: true, Superuser: true},
 		MaxRetainedWALBytes: 20 << 30,
 		WALFreeMinPercent:   15,
 	}
@@ -187,5 +190,33 @@ func TestDigestIsStaleOnAChangeAndNotOnAnAcknowledgement(t *testing.T) {
 	a, b := goodInput(), goodInput()
 	if a.Digest() != b.Digest() {
 		t.Fatal("digest is not deterministic")
+	}
+}
+
+// A login that is not a superuser of the target cannot keep the replication password out of the target's log, so every start asks for target_may_log_password as well,
+// names what was read, and the acknowledgement is not part of the digest (giving it does not make the report stale). A superuser login is not asked.
+func TestPreflightOutAsksForTheLogAcknowledgementOfALoginThatIsNotASuperuser(t *testing.T) {
+	in := goodInput()
+	if r := PreflightOut(in, []string{ItemTrustedTarget}); !r.CanStart || ids(r, Acknowledge)[ItemTargetMayLogSecret] != 0 {
+		t.Fatalf("a superuser login is asked: %+v", r.Items)
+	}
+	in.Target.Superuser = false
+	in.Target.Logging = []string{"log_statement=all", "pg_stat_statements"}
+	r := PreflightOut(in, []string{ItemTrustedTarget})
+	if r.CanStart || ids(r, Acknowledge)[ItemTargetMayLogSecret] != 1 {
+		t.Fatalf("the acknowledgement is not asked: %+v", r.Items)
+	}
+	for _, it := range r.Items {
+		if it.ID == ItemTargetMayLogSecret && (it.Given || !strings.Contains(it.Detail, "log_statement=all, pg_stat_statements")) {
+			t.Errorf("%+v", it)
+		}
+	}
+	r2 := PreflightOut(in, []string{ItemTrustedTarget, ItemTargetMayLogSecret})
+	if !r2.CanStart || r2.Digest != r.Digest {
+		t.Errorf("giving it must start the transfer and keep the report valid: %+v", r2)
+	}
+	// the other acknowledgement alone is not enough
+	if PreflightOut(in, []string{ItemTargetMayLogSecret}).CanStart {
+		t.Error("the trusted target was not given")
 	}
 }

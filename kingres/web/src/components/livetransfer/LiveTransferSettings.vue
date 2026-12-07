@@ -4,7 +4,7 @@
 // The settings of the live transfer of a database (contract 0.49.0, phase 24) on the Settings page: the switch and the limits an
 // administrator tunes first. The other settings (the timeouts, the sizes of the chunks and of the spool) are read and changed with
 // kingres-cli (`live-transfer settings`, `live-transfer set`) or the API. The block has a form and a button of its own, because it is
-// the only part of the page that refuses a change for a reason of its own (a server without a passphrase file; an active transfer).
+// the only part of the page that refuses a change for a reason of its own (a server that cannot open the key of the credential store; an active transfer).
 import { computed, reactive, ref, watch } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import FormField from '@/components/FormField.vue'
@@ -163,9 +163,9 @@ function reset(): void {
       >
       <template v-else
         >Off. Nothing of the live transfer runs: no connection, no slot, no rule in pg_hba.conf.
-        Switching it on needs a passphrase file on every server, because the logins of other servers
-        are stored sealed under it; switching it off needs every transfer to be finished or
-        abandoned.</template
+        Switching it on needs every server that can lead to open the key of the credential store,
+        because the logins of other servers are kept there; switching it off needs every transfer to
+        be finished or abandoned.</template
       >
     </p>
     <form

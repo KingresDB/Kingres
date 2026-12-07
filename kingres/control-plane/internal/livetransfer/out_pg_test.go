@@ -307,6 +307,16 @@ func (s pgSource) Exists(ctx context.Context, _ int, kind, name string) (bool, e
 type pgTarget struct{ c *pgx.Conn }
 
 func (g pgTarget) Exec(ctx context.Context, st livetransfer.Stmt) error { return exec(ctx, g.c, st) }
+
+// ExecSecret runs the statements on the connection of the test: the real adapter opens a session of its own and closes it.
+func (g pgTarget) ExecSecret(ctx context.Context, session []livetransfer.Stmt, st livetransfer.Stmt) error {
+	for _, s := range session {
+		if err := exec(ctx, g.c, s); err != nil {
+			return err
+		}
+	}
+	return exec(ctx, g.c, st)
+}
 func (g pgTarget) QueryOID(ctx context.Context, st livetransfer.Stmt) (uint32, error) {
 	var oid int64
 	err := g.c.QueryRow(ctx, st.SQL, st.Args...).Scan(&oid)

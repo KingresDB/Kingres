@@ -87,7 +87,7 @@ type ClusterNeeds interface {
 	RequiredSlots(ctx context.Context) ([]SlotRef, error)
 }
 
-// ServerReader says which servers cannot hold a secret of this feature (no passphrase file).
+// ServerReader says which servers cannot hold or open a secret of this feature (the key of the credential store cannot be opened, or the server does not answer).
 type ServerReader interface {
 	UnsealedServers(ctx context.Context) ([]string, error)
 }

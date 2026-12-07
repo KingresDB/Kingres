@@ -6,6 +6,24 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-07: phase 24, the logins and the replication password move into the shared credential store
+
+### What was done
+
+- **Merged `040-int` into `p24-impl`.** The integration branch took contract 0.43.0 to 0.48.0 and migrations up to 0052, so the contract placeholder of phase 24 moved from 0.44.0 to 0.49.0 (every text of phase 24 follows; the number is still a placeholder that the coordinator takes at the merge) and the migration stays 0053 (the placeholder, after 0052). The guide section of the live transfer became 19 (adoption took 18).
+- **Design section 27 of [live-transfer-phase24.md](design/live-transfer-phase24.md)**: what moves into the store (kinds `transfer.connection` and `transfer.role`), how a write goes, the access rules, the rekey path, no export, the warning and the acknowledgement `target_may_log_password` for a push target, and what happens when the store is locked.
+- **The connections** (`transferconn.CredStore`, `OwnerProvider`, the service over them): the record is the owner and comes first, the secret is bound to the address and a changed address is a new secret, a changed password is tried on the other server first, a removal is a tombstone, and a login that cannot be read is entered again. `NoStore` stays only for a process without a store.
+- **The replication password** (`livetransfer.RoleVault`, `RoleOwner`, `RecordsRoleLink`; column `live_transfer.role_secret_id`): made by the leader, sealed as `transfer.role`, read again by a new leader.
+- **The acknowledgement `target_may_log_password`**, the six session settings and `Target.ExecSecret` (a session of its own, closed at once); the classification of a secret that cannot be used (`credential_missing`, `binding_mismatch`); `kingresd` registers the owners, opens the kinds and gives the switch its question (`wireLiveSecrets`); the console, `kingres-cli`, the contract texts and the guide say so.
+
+### How it was verified
+
+- Go unit tests and mutant checks of `transferconn`, `livetransfer` and `cmd/kingresd`; the PostgreSQL tests of `transferconn` and the other touched packages on PostgreSQL 18 in WSL; the console tests (vitest), type check and lint.
+
+### Still open
+
+- The factory that maps a record to its run, so that the steps call `Service.Use` and `RoleVault`; the move of the keeper to `paused` with `credential_missing`; the automatic rotation after the copy phase; the reading of the logging settings of the target in the test of a connection; cluster tests (section 27.8).
+---
 ## 2026-12-05: phase 24, increments 22 and 23: the driver over OutRun, and the live transfer wired into kingresd
 
 ### What was done

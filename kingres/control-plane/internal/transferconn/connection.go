@@ -110,6 +110,8 @@ type Input struct {
 	SSLMode   string
 	// Secrets carries the password, the client key and certificate and the root certificate, each only when given.
 	Secrets Secrets
+	// Actor is the name of the person who makes the change, for the audit of the credential store. It is not a member of a request.
+	Actor string
 }
 
 // Connection is the record of a connection as the contract shows it: no secret, only whether one is held.

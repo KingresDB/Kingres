@@ -15,7 +15,7 @@ type liveFlag struct {
 
 // liveSettingFlags lists the settings with their flags. A test compares it with the settings of the server (TestLiveFlagsAreTheSettings).
 var liveSettingFlags = []liveFlag{
-	{"enabled", "enabled", "bool", "switch the live transfer on or off (on needs a passphrase file on every server; off needs no active transfer)"},
+	{"enabled", "enabled", "bool", "switch the live transfer on or off (on needs every server that can lead to open the key of the credential store; off needs no active transfer)"},
 	{"paused", "paused", "bool", "stop the receiver, the applier and the copiers at a transaction boundary (slots stay)"},
 	{"max-active", "maxActive", "int", "transfers in an active state at once, 1 to 8"},
 	{"copy-workers", "copyWorkers", "int", "tables copied at once, 1 to 16"},
@@ -58,7 +58,7 @@ func init() {
 	}
 	specs = append(specs,
 		Spec{Name: "live-transfer settings", Short: "the settings of the live transfer of a database (off until switched on)", Op: "getClusterSettings", Cols: settingsCols},
-		Spec{Name: "live-transfer enable", Short: "switch the live transfer on (every server needs a passphrase file)", Op: "updateClusterSettings",
+		Spec{Name: "live-transfer enable", Short: "switch the live transfer on (every server that can lead needs a readable key of the credential store)", Op: "updateClusterSettings",
 			Fixed: map[string]any{"liveTransfer": map[string]any{"enabled": true}}},
 		Spec{Name: "live-transfer disable", Short: "switch the live transfer off (refused while a transfer is active)", Op: "updateClusterSettings",
 			Fixed: map[string]any{"liveTransfer": map[string]any{"enabled": false}}},
@@ -100,11 +100,12 @@ func init() {
 		Spec{Name: "live-transfer show", Short: "one live transfer and its state", Op: "getLiveTransfer", Args: []ArgSpec{transferArg}},
 		Spec{Name: "live-transfer start", Short: "start an outgoing push of a database to a saved target connection", Op: "startLiveTransfer",
 			Long: "The preflight runs first. Every open acknowledgement has to be named with --acknowledge, and trusted_target is always one of them: the administrators of the target hold\n" +
-				"the replication login of this cluster and see the text of the subscriptions. A refusal lists each blocker and each acknowledgement that is still open.",
+				"the replication login of this cluster and see the text of the subscriptions. When the login of the connection is not a superuser of the target, target_may_log_password is\n" +
+				"asked too, at every start: such a login cannot keep the replication password out of the target's log. A refusal lists each blocker and each acknowledgement that is still open.",
 			Args:  []ArgSpec{{Name: "DATABASE", Body: "databaseName"}},
 			Fixed: map[string]any{"mode": "push"},
 			Flags: []FlagSpec{{Name: "connection", Body: "connectionId", Kind: "int", Help: "the id of a connection of purpose target", Required: true},
-				{Name: "acknowledge", Body: "acknowledge", Kind: "list", Help: "acknowledgements, comma separated; always trusted_target", Required: true},
+				{Name: "acknowledge", Body: "acknowledge", Kind: "list", Help: "acknowledgements, comma separated; always trusted_target, and target_may_log_password for a login that is not a superuser of the target", Required: true},
 				bf("adopt-table", "adoptTables", "list", "tables that exist empty on the target and may be filled, schema.name, comma separated"),
 				bf("preflight-digest", "preflightDigest", "string", "the digest of the report that was read; the start fails if the facts changed since")}},
 		Spec{Name: "live-transfer abandon", Short: "end a live transfer and remove what it made", Op: "abandonLiveTransfer", Args: []ArgSpec{transferArg},

@@ -38,7 +38,12 @@ const refresh = () => client.invalidateQueries({ queryKey: keys.liveTransfers })
 
 const starting = ref(false)
 const submitted = ref(false)
-const form = ref({ databaseName: '', connectionId: '' as number | '', trusted: false })
+const form = ref({
+  databaseName: '',
+  connectionId: '' as number | '',
+  trusted: false,
+  mayLog: false,
+})
 const databaseError = computed(() =>
   form.value.databaseName.trim() ? undefined : 'The database is required.',
 )
@@ -54,7 +59,9 @@ const start = useMutation({
       databaseName: form.value.databaseName.trim(),
       mode: 'push',
       connectionId: Number(form.value.connectionId),
-      acknowledge: ['trusted_target'],
+      acknowledge: form.value.mayLog
+        ? ['trusted_target', 'target_may_log_password']
+        : ['trusted_target'],
     }),
   onSuccess: () => {
     starting.value = false
@@ -65,7 +72,7 @@ const start = useMutation({
 function openStart(): void {
   start.reset()
   submitted.value = false
-  form.value = { databaseName: '', connectionId: '', trusted: false }
+  form.value = { databaseName: '', connectionId: '', trusted: false, mayLog: false }
   starting.value = true
 }
 function submit(): void {
@@ -192,6 +199,15 @@ const abandon = useMutation({
         target is trusted
       </label>
       <p v-if="submitted && trustError" class="field-error" role="alert">{{ trustError }}</p>
+      <label class="check">
+        <input v-model="form.mayLog" type="checkbox" data-testid="ot-maylog" /> The login of the
+        target is not a superuser of it: its log may show the replication password
+      </label>
+      <p class="muted">
+        Tick this when the push is refused for it. A login that is not a superuser cannot keep the
+        password out of the target's log, and a failed subscription writes its statement there. The
+        password is made by the cluster and never shown to anyone.
+      </p>
     </form>
     <template #footer>
       <button type="button" class="btn" :disabled="start.isPending.value" @click="starting = false">

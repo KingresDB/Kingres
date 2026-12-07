@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,37 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
-// memStore is a credential store that holds everything in memory and counts what is asked of it.
-type memStore struct {
-	sealed bool
-	data   map[string]transferconn.Secrets
-	gen    map[string]int64
-	puts   int
-}
-
-func newMem(sealed bool) *memStore {
-	return &memStore{sealed: sealed, data: map[string]transferconn.Secrets{}, gen: map[string]int64{}}
-}
-
-func (m *memStore) SealedEverywhere(context.Context) (bool, error) { return m.sealed, nil }
-func (m *memStore) Put(_ context.Context, id string, s transferconn.Secrets) (int64, error) {
-	m.puts++
-	cp := transferconn.Secrets{}
-	for k, v := range s {
-		cp[k] = append([]byte(nil), v...)
-	}
-	m.data[id] = cp
-	m.gen[id]++
-	return m.gen[id], nil
-}
-func (m *memStore) Get(_ context.Context, id string) (transferconn.Secrets, error) {
-	s, ok := m.data[id]
-	if !ok {
-		return nil, errors.New("no such secret")
-	}
-	return s, nil
-}
-func (m *memStore) Delete(_ context.Context, id string) error { delete(m.data, id); return nil }
+func newMem(ready bool) *transferconn.MemStore { return transferconn.NewMemStore(ready) }
 
 func newService(t *testing.T, store transferconn.SecretStore) (*transferconn.Service, *pgx.Conn) {
 	t.Helper()
@@ -114,8 +85,8 @@ func TestCreateKeepsNoSecretInTheRecord(t *testing.T) {
 	if j, _ := json.Marshal(c); strings.Contains(string(j), "pa55") {
 		t.Errorf("the record shows the password: %s", j)
 	}
-	if len(store.data) != 1 || store.puts != 1 {
-		t.Fatalf("the store holds %d secrets after %d writes", len(store.data), store.puts)
+	if len(store.Data) != 1 || store.Writes != 1 {
+		t.Fatalf("the store holds %d secrets after %d writes", len(store.Data), store.Writes)
 	}
 	// Nothing of the row, in any column, is the password.
 	var row string
@@ -124,7 +95,7 @@ func TestCreateKeepsNoSecretInTheRecord(t *testing.T) {
 	}
 	var sid string
 	var gen int64
-	if err := conn.QueryRow(ctx, `SELECT secret_id, secret_generation FROM kingres_cp.transfer_connection`).Scan(&sid, &gen); err != nil || gen != 1 || string(store.data[sid][transferconn.SecretPassword]) != "pa55-word-pa55" {
+	if err := conn.QueryRow(ctx, `SELECT secret_id, secret_generation FROM kingres_cp.transfer_connection`).Scan(&sid, &gen); err != nil || gen != 1 || string(store.Data[sid][transferconn.SecretPassword]) != "pa55-word-pa55" {
 		t.Errorf("the row names %q generation %d: %v", sid, gen, err)
 	}
 	got, err := svc.Get(ctx, c.ID)
@@ -149,11 +120,11 @@ func TestCreateRefusalsLeaveNothing(t *testing.T) {
 		want   problem.Code
 		puts   int
 	}{
-		"loopback typed":      {true, func(i *transferconn.Input) { i.Host = "127.0.0.1" }, problem.AddressRefused, 0},
-		"a cluster address":   {true, func(i *transferconn.Input) { i.Host = "203.0.113.99" }, problem.AddressRefused, 0},
-		"a name that is lost": {true, func(i *transferconn.Input) { i.Host = "lost.example.org" }, problem.AddressRefused, 0},
-		"no passphrase file":  {false, func(*transferconn.Input) {}, problem.CredentialSealUnavailable, 0},
-		"not valid":           {true, func(i *transferconn.Input) { i.SSLMode = "require" }, problem.ValidationFailed, 0},
+		"loopback typed":        {true, func(i *transferconn.Input) { i.Host = "127.0.0.1" }, problem.AddressRefused, 0},
+		"a cluster address":     {true, func(i *transferconn.Input) { i.Host = "203.0.113.99" }, problem.AddressRefused, 0},
+		"a name that is lost":   {true, func(i *transferconn.Input) { i.Host = "lost.example.org" }, problem.AddressRefused, 0},
+		"a server is not ready": {false, func(*transferconn.Input) {}, problem.CredentialSealUnavailable, 0},
+		"not valid":             {true, func(i *transferconn.Input) { i.SSLMode = "require" }, problem.ValidationFailed, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := newMem(tc.seal)
@@ -168,8 +139,8 @@ func TestCreateRefusalsLeaveNothing(t *testing.T) {
 			if err := conn.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.transfer_connection`).Scan(&n); err != nil || n != 0 {
 				t.Errorf("%d rows (%v)", n, err)
 			}
-			if store.puts != tc.puts || len(store.data) != 0 {
-				t.Errorf("the store was written %d times and holds %d", store.puts, len(store.data))
+			if store.Writes != tc.puts || len(store.Data) != 0 {
+				t.Errorf("the store was written %d times and holds %d", store.Writes, len(store.Data))
 			}
 		})
 	}
@@ -183,8 +154,8 @@ func TestCreateRefusalsLeaveNothing(t *testing.T) {
 		if codeOf(err) != problem.AlreadyExists {
 			t.Fatalf("%v", err)
 		}
-		if len(store.data) != 1 {
-			t.Errorf("the store holds %d secrets, want the one of the first connection", len(store.data))
+		if len(store.Data) != 1 {
+			t.Errorf("the store holds %d secrets, want the one of the first connection", len(store.Data))
 		}
 	})
 	t.Run("without a store nothing is saved", func(t *testing.T) {
@@ -222,9 +193,21 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 	if got, _ := svc.Get(ctx, c.ID); got.Port != 5432 || got.Host != "203.0.113.5" || got.User != "kingres_push" {
 		t.Fatalf("a refused change was stored: %+v", got)
 	}
+	var sid0 string
+	if err := conn.QueryRow(ctx, `SELECT secret_id FROM kingres_cp.transfer_connection`).Scan(&sid0); err != nil {
+		t.Fatal(err)
+	}
 	u, _, err := svc.Update(ctx, c.ID, transferconn.Input{Port: 6432, Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("new-pass-new")}})
 	if err != nil || u.Port != 6432 || u.Host != "203.0.113.5" || u.LastTestCode != nil || u.User != "kingres_push" {
 		t.Fatalf("%+v %v", u, err)
+	}
+	// A new port is a new binding: the login is a new secret under a new id and the old one is gone.
+	var sid1 string
+	if err := conn.QueryRow(ctx, `SELECT secret_id FROM kingres_cp.transfer_connection`).Scan(&sid1); err != nil || sid1 == sid0 {
+		t.Fatalf("the id did not change with the binding: %q %q %v", sid0, sid1, err)
+	}
+	if _, old := store.Data[sid0]; old || len(store.Data) != 1 {
+		t.Errorf("the old secret stays (%d secrets)", len(store.Data))
 	}
 	// A new host is checked as a new address.
 	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Host: "127.0.0.1"}); codeOf(err) != problem.AddressRefused {
@@ -248,14 +231,14 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 	}
 	var sid string
 	var gen int64
-	if err := conn.QueryRow(ctx, `SELECT secret_id, secret_generation FROM kingres_cp.transfer_connection`).Scan(&sid, &gen); err != nil || gen != 4 {
+	if err := conn.QueryRow(ctx, `SELECT secret_id, secret_generation FROM kingres_cp.transfer_connection`).Scan(&sid, &gen); err != nil || gen != 2 {
 		t.Errorf("generation %d: %v", gen, err)
 	}
-	if string(store.data[sid][transferconn.SecretPassword]) != "another-password" || len(store.data[sid][transferconn.SecretRootCertificate]) == 0 {
-		t.Errorf("the store holds %v", store.data[sid])
+	if string(store.Data[sid][transferconn.SecretPassword]) != "another-password" || len(store.Data[sid][transferconn.SecretRootCertificate]) == 0 {
+		t.Errorf("the store holds %v", store.Data[sid])
 	}
 	// A change of a secret needs the seal like a new connection.
-	store.sealed = false
+	store.Down = []string{"s2"}
 	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("third-password")}}); codeOf(err) != problem.CredentialSealUnavailable {
 		t.Errorf("%v", err)
 	}
@@ -281,7 +264,7 @@ func TestDeleteIsRefusedForAnActiveTransferAndFreesTheSecretOtherwise(t *testing
 	if err := svc.Delete(ctx, c.ID); codeOf(err) != problem.ConnectionInUse {
 		t.Fatalf("an active transfer uses it: %v", err)
 	}
-	if len(store.data) != 1 {
+	if len(store.Data) != 1 {
 		t.Errorf("the secret was removed although the connection stays")
 	}
 	if _, err := conn.Exec(ctx, `UPDATE kingres_cp.live_transfer SET state = 'finished' WHERE transfer_id = $1`, active); err != nil {
@@ -290,8 +273,8 @@ func TestDeleteIsRefusedForAnActiveTransferAndFreesTheSecretOtherwise(t *testing
 	if err := svc.Delete(ctx, c.ID); err != nil {
 		t.Fatalf("an ended transfer does not hold it: %v", err)
 	}
-	if len(store.data) != 0 {
-		t.Errorf("the secret stays after the connection went: %d", len(store.data))
+	if len(store.Data) != 0 {
+		t.Errorf("the secret stays after the connection went: %d", len(store.Data))
 	}
 	var left *int64
 	if err := conn.QueryRow(ctx, `SELECT connection_id FROM kingres_cp.live_transfer WHERE transfer_id = $1`, active).Scan(&left); err != nil || left != nil {
@@ -299,5 +282,105 @@ func TestDeleteIsRefusedForAnActiveTransferAndFreesTheSecretOtherwise(t *testing
 	}
 	if err := svc.Delete(ctx, c.ID); codeOf(err) != problem.NotFound {
 		t.Errorf("deleting twice: %v", err)
+	}
+}
+
+// A change of the address without a new password keeps the password under the new binding; a change of the values alone is a new generation of the same secret;
+// and what a transfer reads is the secret for the row as it is now.
+func TestAChangeOfTheBindingKeepsTheLoginAndUseOpensItForTheRowAsItIs(t *testing.T) {
+	ctx := context.Background()
+	store := newMem(true)
+	svc, conn := newService(t, store)
+	c, err := svc.Create(ctx, alice, input("bind"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() (string, int64) {
+		var id string
+		var gen int64
+		if err := conn.QueryRow(ctx, `SELECT secret_id, secret_generation FROM kingres_cp.transfer_connection WHERE connection_id = $1`, c.ID).Scan(&id, &gen); err != nil {
+			t.Fatal(err)
+		}
+		return id, gen
+	}
+	id0, _ := read()
+	// the database name is part of the binding: a new secret, and the password is the one that was stored
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Database: "elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	id1, gen1 := read()
+	if id1 == id0 || gen1 != 1 || len(store.Data) != 1 {
+		t.Fatalf("%q -> %q generation %d, %d secrets", id0, id1, gen1, len(store.Data))
+	}
+	got, sec, err := svc.Use(ctx, c.ID)
+	if err != nil || got.Database != "elsewhere" || string(sec[transferconn.SecretPassword]) != "pa55-word-pa55" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	var used *time.Time
+	if err := conn.QueryRow(ctx, `SELECT last_used_at FROM kingres_cp.transfer_connection`).Scan(&used); err != nil || used == nil {
+		t.Errorf("the use is not recorded: %v %v", used, err)
+	}
+	// a new password under the same binding is the next generation of the same secret
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("second-password")}}); err != nil {
+		t.Fatal(err)
+	}
+	if id2, gen2 := read(); id2 != id1 || gen2 != 2 {
+		t.Errorf("%q generation %d", id2, gen2)
+	}
+	// a row that was edited outside the console does not send the stored login anywhere else
+	if _, err := conn.Exec(ctx, `UPDATE kingres_cp.transfer_connection SET host = '203.0.113.77'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.Use(ctx, c.ID); !errors.Is(err, livetransfer.ErrCredentialBinding) || livetransfer.CredentialDetail(err) != "binding_mismatch" || codeOf(err) != problem.Conflict {
+		t.Errorf("an edited row: %v", err)
+	}
+	if _, err := svc.Test(ctx, c.ID, time.Second); codeOf(err) != problem.Conflict {
+		t.Errorf("a test of an edited row: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE kingres_cp.transfer_connection SET host = '203.0.113.5'`); err != nil {
+		t.Fatal(err)
+	}
+	// a secret that is gone is credential_missing, and the answer is still the one of the contract
+	store.Lose(id1)
+	if _, _, err := svc.Use(ctx, c.ID); !errors.Is(err, livetransfer.ErrCredentialMissing) || livetransfer.CredentialDetail(err) != "credential_missing" || codeOf(err) != problem.ServiceUnavailable {
+		t.Errorf("a missing secret: %v", err)
+	}
+	// the login is entered again at the same address: a new secret under the same row
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Database: "again"}); codeOf(err) != problem.ServiceUnavailable {
+		t.Errorf("a change that needs the old login when it cannot be read: %v", err)
+	}
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("entered-again-1")}}); err != nil {
+		t.Fatalf("the login cannot be entered again at the same address: %v", err)
+	}
+	if _, sec, err := svc.Use(ctx, c.ID); err != nil || string(sec[transferconn.SecretPassword]) != "entered-again-1" {
+		t.Errorf("%v", err)
+	}
+}
+
+// A check that refuses the new login leaves the old one in force, and the answer is the validation of the contract.
+func TestAnUpdateThatTheOtherServerRefusesKeepsTheOldLogin(t *testing.T) {
+	ctx := context.Background()
+	store := newMem(true)
+	svc, _ := newService(t, store)
+	c, err := svc.Create(ctx, alice, input("check"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Check = func(_ context.Context, _ transferconn.Connection, s transferconn.Secrets) error {
+		if string(s[transferconn.SecretPassword]) == "wrong-password" {
+			return errors.New("password authentication failed for user")
+		}
+		return nil
+	}
+	_, _, err = svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("wrong-password")}})
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.ValidationFailed || len(p.Errors) != 1 || p.Errors[0].Code != "check_failed" || strings.Contains(err.Error(), "authentication") {
+		t.Fatalf("%v", err)
+	}
+	if _, sec, err := svc.Use(ctx, c.ID); err != nil || string(sec[transferconn.SecretPassword]) != "pa55-word-pa55" {
+		t.Errorf("the old login is not in force: %v", err)
+	}
+	if _, _, err := svc.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretPassword: []byte("right-password")}}); err != nil {
+		t.Errorf("%v", err)
 	}
 }

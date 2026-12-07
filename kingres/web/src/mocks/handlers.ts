@@ -2049,7 +2049,7 @@ paths: {}
       if (!liveSwitches.sealed)
         throw problem(
           'credential_seal_unavailable',
-          'Every server needs a passphrase file before a login can be stored.',
+          'Every server that can lead needs a readable key of the credential store before a login can be stored.',
         )
       if (c.s.liveConnections.some((x) => x.name === b.name))
         throw problem('already_exists', 'A connection of this name exists.')
@@ -2176,7 +2176,11 @@ paths: {}
             code: 'not_found',
           },
         ])
-      if (liveSwitches.blocked || !b.acknowledge.includes('trusted_target'))
+      if (
+        liveSwitches.blocked ||
+        !b.acknowledge.includes('trusted_target') ||
+        (!liveSwitches.superuser && !b.acknowledge.includes('target_may_log_password'))
+      )
         throw problem(
           'preflight_failed',
           'The preflight has a blocker or an acknowledgement that was not given.',
@@ -3295,7 +3299,7 @@ paths: {}
         if (b.liveTransfer.enabled && !liveSwitches.sealed)
           throw problem(
             'credential_seal_unavailable',
-            'Every server needs a passphrase file before the live transfer is switched on.',
+            'Every server that can lead needs a readable key of the credential store before the live transfer is switched on.',
           )
         if (!b.liveTransfer.enabled && liveSwitches.active > 0)
           throw problem('transfer_in_progress', 'A live transfer is active.')

@@ -81,5 +81,6 @@ export function addressRefused(host: string): boolean {
   return /^(127\.|169\.254\.|0\.0\.0\.0$|::1$|fe80:|localhost$)/i.test(host.trim())
 }
 
-/** What the mock cluster answers to the two questions that decide the switch (tests change them): a passphrase file on every server, and the transfers in an active state. */
-export const liveSwitches = { sealed: true, active: 0, blocked: false }
+/** What the mock cluster answers to the two questions that decide the switch (tests change them): a readable key of the credential store on every server that can lead, and the transfers in an active state. `superuser` is whether the login of the target is a superuser
+ * of it (a login that is not asks for the acknowledgement target_may_log_password). */
+export const liveSwitches = { sealed: true, active: 0, blocked: false, superuser: true }

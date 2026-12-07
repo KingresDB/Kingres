@@ -34,7 +34,7 @@ describe('the live transfer settings in the console', () => {
     const b = await block()
     expect(b.getByTestId('live-transfer-enabled')).not.toBeChecked()
     expect(b.getByTestId('live-transfer-state')).toHaveTextContent(
-      /off\. nothing of the live transfer runs.*passphrase file on every server/i,
+      /off\. nothing of the live transfer runs.*key of the credential store/i,
     )
     expect(getState().settings.liveTransfer?.enabled).toBe(false)
   })

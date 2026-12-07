@@ -21,23 +21,6 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
-// hookStore is a credential store whose writes can be watched and held.
-type hookStore struct {
-	*memStore
-	mu    sync.Mutex
-	onPut func()
-}
-
-func (h *hookStore) Put(ctx context.Context, id string, s transferconn.Secrets) (int64, error) {
-	h.mu.Lock()
-	f := h.onPut
-	h.mu.Unlock()
-	if f != nil {
-		f()
-	}
-	return h.memStore.Put(ctx, id, s)
-}
-
 // pair makes two services over two connections to one system database, so that two requests can really run at the same time.
 func pair(t *testing.T, store transferconn.SecretStore, wrap func(livetransfer.Records) livetransfer.Records) (a, b *transferconn.Service) {
 	t.Helper()
@@ -74,8 +57,8 @@ func pair(t *testing.T, store transferconn.SecretStore, wrap func(livetransfer.R
 	return mk(), mk()
 }
 
-func passwordOf(m *memStore) string {
-	for _, s := range m.data {
+func passwordOf(m *transferconn.MemStore) string {
+	for _, s := range m.Data {
 		return string(s[transferconn.SecretPassword])
 	}
 	return ""
@@ -84,14 +67,14 @@ func passwordOf(m *memStore) string {
 // A delete that comes while an update holds the connection waits for it: the secret of the update is not written for a row that is gone.
 func TestADeleteWaitsForAnUpdateAndLeavesNoSecret(t *testing.T) {
 	ctx := context.Background()
-	h := &hookStore{memStore: newMem(true)}
+	h := newMem(true)
 	a, b := pair(t, h, nil)
 	c, err := a.Create(ctx, alice, input("race"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	deleted := make(chan error, 1)
-	h.onPut = func() { // inside the update, after it has the row and before it has written the secret
+	h.OnWrite = func(transferconn.Write) { // inside the update, after it has the row and before it has written the secret
 		go func() { deleted <- b.Delete(ctx, c.ID) }()
 		select {
 		case err := <-deleted:
@@ -111,8 +94,8 @@ func TestADeleteWaitsForAnUpdateAndLeavesNoSecret(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the delete never went on")
 	}
-	if len(h.data) != 0 {
-		t.Errorf("the store holds %d secrets of a connection that is gone", len(h.data))
+	if len(h.Data) != 0 {
+		t.Errorf("the store holds %d secrets of a connection that is gone", len(h.Data))
 	}
 	if _, err := a.Get(ctx, c.ID); codeOf(err) != problem.NotFound {
 		t.Errorf("%v", err)
@@ -122,7 +105,7 @@ func TestADeleteWaitsForAnUpdateAndLeavesNoSecret(t *testing.T) {
 // Two updates at once do not lose a rotation: the second waits, reads what the first wrote and writes after it.
 func TestTwoUpdatesAtOnceKeepBothRotations(t *testing.T) {
 	ctx := context.Background()
-	h := &hookStore{memStore: newMem(true)}
+	h := newMem(true)
 	a, b := pair(t, h, nil)
 	c, err := a.Create(ctx, alice, input("two"))
 	if err != nil {
@@ -130,10 +113,9 @@ func TestTwoUpdatesAtOnceKeepBothRotations(t *testing.T) {
 	}
 	_, root := certPair(t)
 	second := make(chan error, 1)
-	h.onPut = func() {
-		h.mu.Lock()
-		h.onPut = nil
-		h.mu.Unlock()
+	var once sync.Once
+	h.OnWrite = func(transferconn.Write) {
+		once.Do(func() { h.OnWrite = nil })
 		go func() { // a rotation of the root certificate while the first rotates the password
 			_, _, err := b.Update(ctx, c.ID, transferconn.Input{Secrets: transferconn.Secrets{transferconn.SecretRootCertificate: root}})
 			second <- err
@@ -146,7 +128,7 @@ func TestTwoUpdatesAtOnceKeepBothRotations(t *testing.T) {
 	if err := <-second; err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range h.data {
+	for _, s := range h.Data {
 		if string(s[transferconn.SecretPassword]) != "first-rotation" || len(s[transferconn.SecretRootCertificate]) == 0 {
 			t.Errorf("a rotation was lost: password %q, root %d bytes", s[transferconn.SecretPassword], len(s[transferconn.SecretRootCertificate]))
 		}

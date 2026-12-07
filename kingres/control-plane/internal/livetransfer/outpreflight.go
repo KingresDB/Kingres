@@ -42,6 +42,7 @@ const (
 	ItemLargeObjects       = "large_objects_present"
 	ItemColumnarOrder      = "columnar_order"
 	ItemTrustedTarget      = "trusted_target"
+	ItemTargetMayLogSecret = "target_may_log_password"
 	ItemNoFailoverSlots    = "no_failover_slots"
 	ItemTruncateNotCarried = "truncate_not_carried"
 	ItemLedgerAsData       = "ledger_as_data"
@@ -102,6 +103,11 @@ type TargetFacts struct {
 	SyncWorkers   int // max_sync_workers_per_subscription
 	EncodingMatch bool
 	Existing      []TargetTable
+	// Superuser says that the login of the connection is a superuser of the target: only such a login can set the session settings that keep the replication
+	// password out of the target's log and views (SessionHardening). Unknown is false. Logging names what the connection test read of the target's own settings
+	// that would write or show the statement (log_statement = all, pg_stat_statements loaded, ...); it is only said in the item, never a text of the target.
+	Superuser bool
+	Logging   []string
 }
 
 // OutInput is everything the report depends on, apart from the acknowledgements.
@@ -245,6 +251,15 @@ func PreflightOut(in OutInput, acks []string) Report {
 	}
 	add(Item{ID: ItemTrustedTarget, Severity: Acknowledge, Subject: "target", Given: given[ItemTrustedTarget],
 		Detail: "the target's administrators hold the replication login of the cluster and see the subscription text"})
+	if !in.Target.Superuser {
+		// A login that is not a superuser cannot silence the target's log and views, and the default log_min_error_statement writes the whole statement, password
+		// included, when CREATE SUBSCRIPTION fails. It is asked at every start (the owner's decision Q4 A of the credential store), never remembered.
+		detail := "the login is not a superuser of the target, so the replication password may be written to the target's log and statistics, whatever its settings look like"
+		if len(in.Target.Logging) > 0 {
+			detail += " (read: " + joinSorted(in.Target.Logging) + ")"
+		}
+		add(Item{ID: ItemTargetMayLogSecret, Severity: Acknowledge, Subject: "target", Given: given[ItemTargetMayLogSecret], Detail: detail})
+	}
 
 	if !in.FailoverSlots {
 		add(Item{ID: ItemNoFailoverSlots, Severity: Note, Detail: "a failover of a group ends the transfer"})

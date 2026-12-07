@@ -269,6 +269,11 @@ func (s *Server) updateTransferConnection(c *call, w http.ResponseWriter, r *htt
 	if err != nil {
 		return err
 	}
+	by, err := s.actor(r.Context(), c)
+	if err != nil {
+		return err
+	}
+	in.Actor = by.Name
 	x, changed, err := svc.Update(r.Context(), id, in)
 	if err != nil {
 		return err

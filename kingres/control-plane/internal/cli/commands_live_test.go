@@ -218,3 +218,19 @@ func TestLiveTransferStartNeedsTheAcknowledgements(t *testing.T) {
 		t.Error("a start without --acknowledge was sent")
 	}
 }
+
+// The help of a start says that a login that is not a superuser of the target also needs target_may_log_password, and the acknowledgements travel as given.
+func TestLiveTransferStartNamesTheLogAcknowledgement(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) { writeJSONBody(w, 200, `{"transferId":9,"state":"preparing"}`) })
+	e := newEnv(t, f)
+	code, out, errs := e.run("live-transfer", "start", "--help")
+	if code != ExitOK || !strings.Contains(out+errs, "target_may_log_password") {
+		t.Errorf("%d: %s%s", code, out, errs)
+	}
+	if code, _, errs := e.run("live-transfer", "start", "app", "--connection", "4", "--acknowledge", "trusted_target,target_may_log_password"); code != ExitOK {
+		t.Fatalf("%d %s", code, errs)
+	}
+	if r := f.last(); !strings.Contains(string(r.Body), `"acknowledge":["trusted_target","target_may_log_password"]`) {
+		t.Errorf("%s", r.Body)
+	}
+}

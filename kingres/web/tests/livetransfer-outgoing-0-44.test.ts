@@ -21,6 +21,7 @@ mockServer.events.on('request:start', async ({ request }) => {
 beforeEach(() => {
   bodies.length = 0
   liveSwitches.blocked = false
+  liveSwitches.superuser = true
 })
 
 function seed() {
@@ -96,6 +97,24 @@ describe('the outgoing transfers in the console', () => {
     expect(await screen.findByText(/the transfer cannot start/i)).toBeInTheDocument()
     expect(getState().liveTransfers).toHaveLength(0)
     expect(within(screen.getByRole('dialog')).getByLabelText(/^database/i)).toHaveValue('shop')
+  })
+
+  it('asks for the log acknowledgement of a login that is not a superuser, and sends it only when it is ticked', async () => {
+    seed()
+    liveSwitches.superuser = false
+    const user = userEvent.setup()
+    await renderApp('/settings')
+    const d = await openStart(user)
+    await user.click(d.getByTestId('ot-trusted'))
+    await user.click(d.getByTestId('ot-save'))
+    expect(await screen.findByText(/the transfer cannot start/i)).toBeInTheDocument()
+    expect(bodies.at(-1)!.body.acknowledge).toEqual(['trusted_target'])
+    expect(getState().liveTransfers).toHaveLength(0)
+    await user.click(d.getByTestId('ot-maylog'))
+    await user.click(d.getByTestId('ot-save'))
+    await screen.findByTestId('ot-row-1')
+    expect(bodies.at(-1)!.body.acknowledge).toEqual(['trusted_target', 'target_may_log_password'])
+    expect(getState().liveTransfers).toHaveLength(1)
   })
 
   it('abandons after a confirmation and can drop the tables of the target', async () => {

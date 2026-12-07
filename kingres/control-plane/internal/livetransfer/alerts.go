@@ -114,7 +114,7 @@ type AlertSnapshot struct {
 	Now         time.Time
 	Transfers   []TransferFacts
 	Connections []ConnectionFacts
-	// UnsealedServers are the servers that have no passphrase file (only meaningful while a secret of the feature is stored).
+	// UnsealedServers are the servers that cannot open the key of the shared credential store, or do not answer (only meaningful while a secret of the feature is stored).
 	UnsealedServers []string
 	// Slots are the slots the cluster needs; Headroom, Foreign and Untracked are read from the primaries by the keeper pass.
 	Slots     []SlotFacts
@@ -204,7 +204,7 @@ func EvaluateAlerts(s AlertSnapshot) []Condition {
 		}
 	}
 	for _, srv := range s.UnsealedServers {
-		add(AlertSecretUnsealed, "warning", "server:"+srv, fmt.Sprintf("Server %s has no passphrase file, so a secret of the live transfer is refused there.", srv))
+		add(AlertSecretUnsealed, "warning", "server:"+srv, fmt.Sprintf("Server %s cannot open the key of the credential store, so a secret of the live transfer cannot be used there.", srv))
 	}
 	for _, sl := range s.Slots {
 		if !sl.MissingSince.IsZero() && s.Now.Sub(sl.MissingSince) >= time.Duration(s.SlotGraceSeconds)*time.Second {

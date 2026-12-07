@@ -145,3 +145,13 @@ func TestRecoverRefusesATableThatIsNotOurs(t *testing.T) {
 		t.Fatalf("%+v %v", rec, err)
 	}
 }
+
+// ExecSecret goes through the failing Exec, so that a crash after the statement with the password is modelled too.
+func (f *failingTarget) ExecSecret(ctx context.Context, session []Stmt, st Stmt) error {
+	for _, s := range session {
+		if err := f.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	return f.Exec(ctx, st)
+}

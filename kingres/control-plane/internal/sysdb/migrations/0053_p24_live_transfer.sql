@@ -67,6 +67,9 @@ CREATE TABLE kingres_cp.live_transfer (
     restore_epoch        bigint NOT NULL DEFAULT 0,
     -- out: the end of the transfer role's life.
     expires_at           timestamptz,
+    -- out, push: the id of the secret of the kind transfer.role in the shared credential store that holds the password of the transfer role (never the password). The
+    -- store refuses to delete a secret that a row names, so this column is cleared in the same step that deletes it.
+    role_secret_id       text,
     -- The request: tables, distribution, acknowledgements, limits. No secret.
     options              jsonb  NOT NULL,
     preflight            jsonb,

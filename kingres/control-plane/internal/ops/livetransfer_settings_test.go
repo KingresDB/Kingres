@@ -18,7 +18,7 @@ type liveGateFake struct {
 	calls  int
 }
 
-func (g *liveGateFake) SealedEverywhere(context.Context) (bool, error) {
+func (g *liveGateFake) ReadableEverywhere(context.Context) (bool, error) {
 	g.calls++
 	return g.sealed, nil
 }
@@ -43,7 +43,7 @@ func TestLiveTransferSwitchIsDecidedBeforeTheStore(t *testing.T) {
 		return err
 	}
 	if p := problemOf(t, up(&liveGateFake{sealed: false}, api.LiveTransferSettingsUpdate{Enabled: &yes})); p.Code != problem.CredentialSealUnavailable || p.Status != 422 {
-		t.Errorf("a server without a passphrase file: %+v", p)
+		t.Errorf("a server whose key cannot be opened: %+v", p)
 	}
 	if p := problemOf(t, up(&liveGateFake{active: 1}, api.LiveTransferSettingsUpdate{Enabled: &no})); p.Code != problem.TransferInProgress || p.Status != 409 {
 		t.Errorf("an active transfer: %+v", p)

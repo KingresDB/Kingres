@@ -18,7 +18,7 @@ type fakeGate struct {
 	asked  []string
 }
 
-func (f *fakeGate) SealedEverywhere(context.Context) (bool, error) {
+func (f *fakeGate) ReadableEverywhere(context.Context) (bool, error) {
 	f.asked = append(f.asked, "sealed")
 	return f.sealed, f.err
 }
@@ -42,7 +42,7 @@ func TestCheckSwitchOn(t *testing.T) {
 		t.Errorf("sealed everywhere: %v", err)
 	}
 	if c := codeOf(CheckSwitch(ctx, &fakeGate{sealed: false}, true)); c != problem.CredentialSealUnavailable {
-		t.Errorf("a server without a passphrase file: %q", c)
+		t.Errorf("a server whose key cannot be opened: %q", c)
 	}
 	// Switching on does not look at the transfers, and a read that failed is no permission.
 	g := &fakeGate{sealed: true}
@@ -71,12 +71,12 @@ func TestCheckSwitchOff(t *testing.T) {
 }
 
 func TestRecordsGateWithoutAStoreNeverSeals(t *testing.T) {
-	ok, err := RecordsGate{}.SealedEverywhere(context.Background())
+	ok, err := RecordsGate{}.ReadableEverywhere(context.Background())
 	if ok || err != nil {
 		t.Errorf("no credential store: %v %v", ok, err)
 	}
-	g := RecordsGate{Sealed: func(context.Context) (bool, error) { return true, nil }}
-	if ok, _ := g.SealedEverywhere(context.Background()); !ok {
+	g := RecordsGate{Readable: func(context.Context) (bool, error) { return true, nil }}
+	if ok, _ := g.ReadableEverywhere(context.Background()); !ok {
 		t.Error("the store's answer is passed on")
 	}
 }

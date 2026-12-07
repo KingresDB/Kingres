@@ -215,10 +215,10 @@ func TestTheCutsSurviveTheRoundTripAndAnEmptyValueIsAnError(t *testing.T) {
 	}
 }
 
-func TestWithoutACredentialStoreTheStepsAnswerWithTheCodeOfIt(t *testing.T) {
+func TestTheStepsOfAPushSayThatTheirMappingIsNotBuilt(t *testing.T) {
 	_, err := (liveFactory{}).Open(context.Background(), 1)
 	var p *problem.Problem
-	if !errors.As(err, &p) || p.Code != problem.CredentialSealUnavailable {
+	if !errors.As(err, &p) || p.Code != problem.UnsupportedOp {
 		t.Errorf("%v", err)
 	}
 	h := liveHooks{}

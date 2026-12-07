@@ -21,8 +21,29 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
+
+// wireLiveSecrets puts the live transfer on the shared credential store (ADR 0067): the owners of the two kinds of secret are registered with it, the kinds are
+// opened, the switch asks it whether every server that can lead holds a readable key, and the store that the connections write through is returned. Without a store
+// on this server (o.Creds nil) the kinds stay closed, the switch cannot go on and the store that is returned is never ready.
+func wireLiveSecrets(o *ops.Ops, records livetransfer.Records) transferconn.SecretStore {
+	if o.Creds == nil || o.CredOwners == nil {
+		return transferconn.NoStore{}
+	}
+	cs := transferconn.NewCredStore(o.Creds)
+	o.CredOwners.Register(transferconn.OwnerKind, transferconn.OwnerProvider{Records: records})
+	o.CredOwners.Register(livetransfer.RoleOwnerKind, livetransfer.RoleOwner{Link: livetransfer.RecordsRoleLink{Records: records}})
+	secretstore.SetKindAvailable(secretstore.KindTransferConnection, true)
+	secretstore.SetKindAvailable(secretstore.KindTransferRole, true)
+	o.LiveGate = livetransfer.RecordsGate{Records: records, Readable: func(ctx context.Context) (bool, error) {
+		bad, err := cs.NotReady(ctx)
+		return len(bad) == 0, err
+	}}
+	return cs
+}
 
 // liveKeeperEvery is the period of the keeper pass of the live transfer (design section 12).
 const liveKeeperEvery = 30 * time.Second
@@ -31,13 +52,19 @@ const liveKeeperEvery = 30 * time.Second
 // of the task kinds. The keeper job is gated: it is dormant (no goroutine, no timer, no pass) while the switch liveTransfer.enabled reads off and no transfer
 // is active; a write of the settings reconciles it through the same OnLiveTransferChange that the other gated jobs use. It runs in the term of the leader and
 // ends with it, like every job of the scheduler, so a leader that is deposed stops dropping slots at once.
-func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, log *slog.Logger) error {
+//
+// The logins of the connections and the password of the replication role live in the shared credential store (ADR 0067, design section 27 of phase 24): this
+// function registers the owners with the store, opens the two kinds, gives the switch its question (every server that can lead holds a readable key) and returns the
+// store that the REST operations of the connections write through. A process that runs no store (nil o.Creds) gets the store that is never ready, so the switch stays
+// off and nothing is kept.
+func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, log *slog.Logger) (transferconn.SecretStore, error) {
 	records := livetransfer.Records{Run: o.SystemTx}
+	secrets := wireLiveSecrets(o, records)
 	readers := &liveReaders{
 		topology: cachedTopology(pg.ReplicationTopology, 5*time.Second),
 		standbys: reg.Standbys().List,
 		dial:     pg.ConnectGroupPrimary,
-		unsealed: noSecretStore,
+		unsealed: func(ctx context.Context) ([]string, error) { return secrets.NotReady(ctx) },
 	}
 	factory := liveFactory{records: records}
 	driver := &livetransfer.RunDriver{Factory: factory, Hooks: liveHooks{records: records}}
@@ -57,7 +84,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	}
 	o.LiveMetrics = keeper.Metrics.WriteText
 	o.OnLiveTransferChange = sched.Reconcile
-	return sched.Add(scheduler.Job{
+	return secrets, sched.Add(scheduler.Job{
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
 		Run: func(ctx context.Context, _ scheduler.Term) error {
@@ -109,10 +136,6 @@ func cachedTopology(read func(ctx context.Context) (api.ReplicationTopology, err
 	}
 }
 
-// noSecretStore: the credential store of the connections is not in this tree (transferconn.NoStore), so no secret of this feature exists on any server and
-// no server can lack the means to seal one.
-func noSecretStore(context.Context) ([]string, error) { return nil, nil }
-
 // transferFinished says whether a transfer ended as finished (a finish never removes the tables of the target).
 func transferFinished(ctx context.Context, r livetransfer.Records, id int64) (bool, error) {
 	var state string
@@ -137,14 +160,14 @@ func (a liveAlerts) Open(ctx context.Context, kinds []string) ([]livetransfer.Op
 	return out, nil
 }
 
-// liveFactory builds the OutRun of a transfer. The records, the groups and the journal exist; the credential store of the connections does not (the
-// replication password of a push must outlive a change of leader, and it may only be kept sealed, rule R4), so the target of a push cannot be reached and the
-// factory says so, with the code that every other part of the feature uses for it. The mapping of the record to the run (the tables with their kinds, the
-// endpoints of each group, the structure of the normaliser) is written together with that store.
+// liveFactory builds the OutRun of a transfer. The records, the groups, the journal and the credential store exist (the password of the connection is read with
+// transferconn.Service.Use and the password of the replication role with livetransfer.RoleVault, both from the shared store, so a new leader can go on); what is
+// still not written is the mapping of the record to the run (the tables with their kinds, the endpoints of each group, the structure of the normaliser, the adapters of
+// the source and the target). Until it is, the steps of a push say so.
 type liveFactory struct{ records livetransfer.Records }
 
 func (liveFactory) Open(context.Context, int64) (*livetransfer.OutRun, error) {
-	return nil, problem.New(problem.CredentialSealUnavailable, "The steps of a push need the shared credential store of the cluster, which this version does not have.")
+	return nil, problem.New(problem.UnsupportedOp, "The steps of a push are not built yet: the mapping of a transfer to its groups and its target is still to be written.")
 }
 
 // liveHooks are the steps that are not an OutRun call. The checks and the writing of the access rules are not built (the rules reach every instance of every
