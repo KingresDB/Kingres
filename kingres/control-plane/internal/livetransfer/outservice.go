@@ -78,3 +78,9 @@ type OutService interface {
 
 // ErrBusy is the error of an operation that needs the one task of a transfer while another task of it runs (an abandon during a prepare, for instance).
 var ErrBusy = errors.New("livetransfer: a task of the transfer is running")
+
+// RefusedError is an operation that could not be done now for a reason that is a code or a short sentence of this cluster (never a text of another server): it
+// answers 409 with the reason.
+type RefusedError struct{ Reason string }
+
+func (e *RefusedError) Error() string { return "livetransfer: refused: " + e.Reason }

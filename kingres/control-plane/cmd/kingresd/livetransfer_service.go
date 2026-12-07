@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -29,7 +30,10 @@ type liveStartRecord struct {
 	Baseline     liveBaseline
 	Tables       []livetransfer.Table
 	MaxOutDays   int
-	By           livetransfer.Actor
+	// MaxActive is liveTransfer.maxActive: the store counts the active transfers again in the transaction of the insert, under a lock, so that two starts at the same
+	// moment cannot both pass (review N12).
+	MaxActive int
+	By        livetransfer.Actor
 }
 
 // liveOutStore is the records side of the service (SQL over the system database).
@@ -166,7 +170,11 @@ func (s *liveOutService) Start(ctx context.Context, by livetransfer.Actor, req l
 		adopt = []string{}
 	}
 	id, err := s.store.Insert(ctx, liveStartRecord{Database: req.Database, ConnectionID: req.ConnectionID, AdoptTables: adopt, Acknowledge: ack, Report: rep,
-		Pin: c.Pin(), Baseline: base, Tables: c.Tables, MaxOutDays: set.MaxOutDays, By: by})
+		Pin: c.Pin(), Baseline: base, Tables: c.Tables, MaxOutDays: set.MaxOutDays, MaxActive: set.MaxActive, By: by})
+	var ma *maxActiveError
+	if errors.As(err, &ma) {
+		return livetransfer.Summary{}, problem.New(problem.TransferInProgress, fmt.Sprintf("%d transfer(s) are active, and liveTransfer.maxActive is %d.", ma.Active, set.MaxActive))
+	}
 	if err != nil {
 		return livetransfer.Summary{}, err
 	}
@@ -232,7 +240,7 @@ func (s *liveOutService) RotateSecret(ctx context.Context, id int64) (livetransf
 	defer s.rotMu.Unlock()
 	run, err := s.open(ctx, id)
 	if err != nil {
-		return cur, err
+		return cur, rotationRefusal(err)
 	}
 	defer func() {
 		if c, ok := run.Target.(interface{ Close(context.Context) }); ok {
@@ -240,7 +248,7 @@ func (s *liveOutService) RotateSecret(ctx context.Context, id int64) (livetransf
 		}
 	}()
 	if err := run.Rotate(ctx); err != nil {
-		return cur, err
+		return cur, rotationRefusal(err)
 	}
 	return s.store.Get(ctx, id)
 }
@@ -295,3 +303,28 @@ func (s *liveOutService) PrepareFailed(ctx context.Context, id int64, step livet
 	}
 	_, _ = s.store.Move(context.WithoutCancel(ctx), id, cur.State, livetransfer.StateFailed, "prepare_failed: "+string(step))
 }
+
+// rotationRefusal turns what a rotation met into a reason that the client can read (review N11): a secret that cannot be used, a target that answered with a code, a
+// group that did not answer. Anything else is passed on.
+func rotationRefusal(err error) error {
+	var te *livetransfer.TargetError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, livetransfer.ErrNotFound), errors.Is(err, livetransfer.ErrNotRotatable), errors.Is(err, livetransfer.ErrRotationStale),
+		errors.Is(err, livetransfer.ErrOldRoleRemoved), errors.Is(err, livetransfer.ErrTargetUnreachable), errors.Is(err, livetransfer.ErrBusy):
+		return err
+	case livetransfer.CredentialDetail(err) != "":
+		return &livetransfer.RefusedError{Reason: "a secret of the transfer cannot be used (" + livetransfer.CredentialDetail(err) + ")"}
+	case errors.As(err, &te):
+		return &livetransfer.RefusedError{Reason: "the target answered with the code " + te.Code}
+	case strings.HasPrefix(err.Error(), "group "):
+		return &livetransfer.RefusedError{Reason: err.Error()}
+	}
+	return err
+}
+
+// maxActiveError is the refusal of the insert when the active transfers reached liveTransfer.maxActive in the meantime.
+type maxActiveError struct{ Active int }
+
+func (e *maxActiveError) Error() string { return "livetransfer: maxActive reached" }

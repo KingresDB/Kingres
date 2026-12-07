@@ -227,3 +227,14 @@ func TestABusyAbandonIsAConflictWithAReason(t *testing.T) {
 		t.Errorf("%d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestARefusedRotationIsAConflictWithItsReason(t *testing.T) {
+	f := &fakeOut{list: []livetransfer.Summary{sample()}, rotate: &livetransfer.RefusedError{Reason: "a secret of the transfer cannot be used (credential_missing)"}}
+	e := newEnv(t, func(d *Deps) { d.LiveOut = f })
+	e.initialize()
+	setTransfer(e, true)
+	w := e.do(req{method: "POST", path: "/api/v1/live-transfers/9/secret-rotations", bearer: e.token(auth.RoleAdmin), tls: true})
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "credential_missing") {
+		t.Errorf("%d %s", w.Code, w.Body.String())
+	}
+}

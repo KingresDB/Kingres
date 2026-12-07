@@ -138,6 +138,19 @@ func (r liveOutRecords) Insert(ctx context.Context, rec liveStartRecord) (int64,
 	}
 	var id int64
 	err = r.records.Run(ctx, func(tx pgx.Tx) error {
+		if rec.MaxActive > 0 {
+			// One lock for the starts of the cluster, held to the end of this transaction: the count and the insert are one step.
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kingres.live_transfer.start'))`); err != nil {
+				return err
+			}
+			var n int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.live_transfer WHERE state <> ALL ($1)`, livetransfer.EndStates).Scan(&n); err != nil {
+				return err
+			}
+			if n >= rec.MaxActive {
+				return &maxActiveError{Active: n}
+			}
+		}
 		var raw []byte
 		if err := tx.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = 'cluster.id'`).Scan(&raw); err != nil {
 			return err

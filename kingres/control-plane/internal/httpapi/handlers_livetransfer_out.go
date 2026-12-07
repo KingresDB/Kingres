@@ -52,6 +52,7 @@ func transferOf(t livetransfer.Summary) api.LiveTransfer {
 // 500 without the text.
 func liveOutErr(err error) error {
 	var pf *livetransfer.PreflightError
+	var refused *livetransfer.RefusedError
 	switch {
 	case err == nil:
 		return nil
@@ -73,6 +74,8 @@ func liveOutErr(err error) error {
 		return problem.New(problem.PreflightStale, "The facts changed since the report was read.")
 	case errors.Is(err, livetransfer.ErrNoConnection):
 		return problem.Validation("The connection is not valid.", problem.FieldError{Field: "/connectionId", Message: "there is no such connection of purpose target", Code: "not_found"})
+	case errors.As(err, &refused):
+		return problem.New(problem.Conflict, "The operation could not be done now: "+refused.Reason+".")
 	case errors.Is(err, livetransfer.ErrBusy):
 		return problem.New(problem.Conflict, "A task of this transfer is running; ask again when it has ended (a prepare that cannot go on ends by itself).")
 	case errors.Is(err, livetransfer.ErrNotRotatable):

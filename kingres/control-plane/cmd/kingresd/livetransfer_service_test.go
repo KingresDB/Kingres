@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -426,5 +427,50 @@ func TestAPrepareThatFailsEndsTheTransferAsFailedAndOnlyWhilePreparing(t *testin
 		if e.st.rows[5].State != from || len(e.st.moves) != 0 {
 			t.Errorf("%s: moved %v", from, e.st.moves)
 		}
+	}
+}
+
+func TestARotationThatMeetsASecretATargetOrAGroupErrorIsRefusedWithAReason(t *testing.T) {
+	var r *livetransfer.RefusedError
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"secret": {fmt.Errorf("%w: x", livetransfer.ErrCredentialMissing), "credential_missing"},
+		"target": {&livetransfer.TargetError{Code: "28P01"}, "28P01"},
+		"group":  {errors.New("group 1: sqlstate 42501"), "group 1"},
+	} {
+		got := rotationRefusal(c.err)
+		if !errors.As(got, &r) || !strings.Contains(r.Reason, c.want) {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	for _, keep := range []error{livetransfer.ErrNotRotatable, livetransfer.ErrTargetUnreachable, livetransfer.ErrOldRoleRemoved, errors.New("something else")} {
+		if got := rotationRefusal(keep); got != keep {
+			t.Errorf("%v became %v", keep, got)
+		}
+	}
+	e := newSvcEnv()
+	e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: livetransfer.StateStreaming}}
+	e.svc.open = func(context.Context, int64) (*livetransfer.OutRun, error) {
+		return nil, livetransfer.ErrCredentialBinding
+	}
+	if _, err := e.svc.RotateSecret(context.Background(), 5); !errors.As(err, &r) {
+		t.Errorf("%v", err)
+	}
+}
+
+// Two starts that pass the count together: the insert counts again under a lock and the loser is refused like the first check would have (review N12).
+func TestAStartThatLosesTheCountInTheInsertIsRefusedAsMaxActive(t *testing.T) {
+	e := newSvcEnv()
+	e.st.insErr = &maxActiveError{Active: 2}
+	_, err := e.svc.Start(context.Background(), livetransfer.Actor{}, startReq)
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.TransferInProgress || len(e.tasks) != 0 {
+		t.Errorf("%v", err)
+	}
+	e = newSvcEnv()
+	if _, err := e.svc.Start(context.Background(), livetransfer.Actor{}, startReq); err != nil || e.st.ins[0].MaxActive != 2 {
+		t.Errorf("%v %+v", err, e.st.ins)
 	}
 }
