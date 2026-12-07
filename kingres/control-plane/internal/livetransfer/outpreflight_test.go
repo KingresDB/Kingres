@@ -183,7 +183,7 @@ func TestDigestIsStaleOnAChangeAndNotOnAnAcknowledgement(t *testing.T) {
 	if r2 := PreflightOut(in, []string{ItemTrustedTarget}); r2.Digest != r.Digest {
 		t.Fatal("an acknowledgement changed the digest")
 	}
-	in.Groups[0].UsedSlots++
+	in.Groups[0].MaxSlots++
 	if !r.Stale(in) {
 		t.Fatal("not stale after a change")
 	}
@@ -276,5 +276,24 @@ func TestATableWithoutAnIdentityOnTheTargetIsABlocker(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no blocker: %+v", r.Items)
+	}
+}
+
+// The counters that move on their own are not part of the digest, the facts that decide a blocker are (review N10).
+func TestTheDigestIgnoresTheCountersThatMoveOnTheirOwn(t *testing.T) {
+	base := OutInput{Database: "app", Groups: []GroupFacts{{Group: 0, WALLevel: "logical", MaxSlots: 10, UsedSlots: 1, MaxWALSenders: 10, UsedWALSenders: 1}}, Target: TargetFacts{SyncWorkers: 2}}
+	moved := base
+	moved.Groups = []GroupFacts{{Group: 0, WALLevel: "logical", MaxSlots: 10, UsedSlots: 4, MaxWALSenders: 10, UsedWALSenders: 3}}
+	moved.LargeObjects, moved.Target.SyncWorkers = 5, 3
+	if base.Digest() != moved.Digest() {
+		t.Error("a standby that reconnected made the report stale")
+	}
+	other := base
+	other.Groups = []GroupFacts{{Group: 0, WALLevel: "replica", MaxSlots: 10, UsedSlots: 1, MaxWALSenders: 10, UsedWALSenders: 1}}
+	if base.Digest() == other.Digest() {
+		t.Error("a change of wal_level did not change the digest")
+	}
+	if len(base.Groups) != 1 || base.Groups[0].UsedSlots != 1 {
+		t.Error("the digest changed the input")
 	}
 }

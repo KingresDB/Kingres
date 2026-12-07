@@ -138,10 +138,18 @@ type OutInput struct {
 	WALFreeMinPercent   int   // liveTransfer.walFreeMinPercent
 }
 
-// Digest is the identity of the input: the report is valid for it only. The acknowledgements are not in it, so that a person can give
+// Digest is the identity of the input: the report is valid for it only. The counters that move on their own (slots and senders in use, large objects, the sync workers of
+// the target) are not in it (review N10): what they decide is a blocker of the report, and the recheck refuses a report that cannot start.
+// The acknowledgements are not in it, so that a person can give
 // one without making the report stale.
 func (in OutInput) Digest() string {
-	b, _ := json.Marshal(in)
+	cp := in
+	cp.Groups = append([]GroupFacts(nil), in.Groups...)
+	for i := range cp.Groups {
+		cp.Groups[i].UsedSlots, cp.Groups[i].UsedWALSenders = 0, 0
+	}
+	cp.LargeObjects, cp.Target.SyncWorkers = 0, 0
+	b, _ := json.Marshal(cp)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
