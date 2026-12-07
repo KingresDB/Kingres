@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
@@ -55,6 +56,8 @@ type Repository struct {
 	KeyID      string
 	// S3 says where the bucket of an S3 repository is (no secret: the keys are in the sealed file of this server).
 	S3 *storeopen.S3Config
+	// Refs are the ids of the secrets of the repository in the shared credential store (no secret: a name).
+	Refs repocreds.Refs
 	// PrivateKey is the administrator's private key of a public-key repository, given by a restore that has it; it is never written anywhere.
 	PrivateKey *ecdh.PrivateKey `json:"-"`
 }

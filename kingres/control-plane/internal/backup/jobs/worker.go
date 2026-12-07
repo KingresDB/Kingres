@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 )
@@ -123,11 +123,11 @@ func (w *Worker) Probe(ctx context.Context, req ProbeRequest) (engine.ProbeResul
 		o.ThroughputBytes = int64(req.Megabytes) << 20
 	}
 	res, err := w.Engine.RepositoryProbe(ctx, w.repository(req.Repo), o)
-	if errors.Is(err, credstore.ErrMissing) {
+	if errors.Is(err, repocreds.ErrMissing) {
 		// a server that holds no keys of the repository is not a server that cannot reach it: the probe says which, so that the administrator sets the keys and does not
 		// look for a network fault (design 8.5: credentialsMissing)
 		res.Server = w.Self
-		res.Steps = []repo.ProbeStep{{Name: "credentials", Error: "credentialsMissing: this server holds no keys of the repository; set them again and the task sends them to every server"}}
+		res.Steps = []repo.ProbeStep{{Name: "credentials", Error: "credentialsMissing: this server holds no keys of the repository; set them again and the store sends them to every server"}}
 		return res, nil
 	}
 	return res, err
@@ -329,8 +329,6 @@ func (w *Worker) handle(ctx context.Context, key string, body []byte) (any, erro
 		return w.handleSwitch(ctx, key, body)
 	case CallStatePut:
 		return w.handleStatePut(ctx, body)
-	case CallCredentialsPut, CallCredentialsGeneration:
-		return w.handleCredentials(key, body)
 	case CallRestoreFence, CallRestoreStep:
 		return w.handleRestore(ctx, key, body)
 	case CallRestoreSequences, CallRestoreExit:

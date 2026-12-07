@@ -14,34 +14,40 @@ import (
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/crypt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 )
 
-// putKeys makes the keys of an encrypted repository and puts them in the sealed file of this server, as the creation of the repository does (design 8.5, 17). For a public-key
-// repository the server holds the public key only; the private key is returned to the test, which is the administrator.
+// keyID is the id of the secret that holds the key of the repository of the rig.
+const keyID = "s-nativekey"
+
+// refs are the ids of the secrets of the repository of the rig: the key, for an encrypted repository.
+func (r *pgRig) refs() repocreds.Refs {
+	if r.mode == "" || r.mode == engine.EncryptionNone {
+		return repocreds.Refs{}
+	}
+	return repocreds.Refs{Key: keyID}
+}
+
+// putKeys makes the keys of an encrypted repository and puts them in the shared credential store of this server, as the creation of the repository does (design 8.5, 17).
+// For a public-key repository the server holds the public key only; the private key is returned to the test, which is the administrator.
 func (r *pgRig) putKeys(rp engine.Repository) {
 	r.t.Helper()
-	cs := credstore.Store{Dir: r.dataDir}
 	switch rp.Encryption {
 	case engine.EncryptionSharedKey:
 		k, err := crypt.NewSharedKey()
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if err := cs.Put(rp.ID, 1, credstore.Credentials{SharedKey: k}); err != nil {
-			r.t.Fatal(err)
-		}
+		r.store.InstallKey(r.t, keyID, 1, rp.ID, rp.Encryption, repocreds.Credentials{SharedKey: k})
 	case engine.EncryptionPublicKey:
 		priv, err := crypt.NewKeyPair()
 		if err != nil {
 			r.t.Fatal(err)
 		}
 		r.private = priv
-		if err := cs.Put(rp.ID, 1, credstore.Credentials{PublicKey: priv.PublicKey().Bytes()}); err != nil {
-			r.t.Fatal(err)
-		}
+		r.store.InstallKey(r.t, keyID, 1, rp.ID, rp.Encryption, repocreds.Credentials{PublicKey: priv.PublicKey().Bytes()})
 	}
 }
 
@@ -119,8 +125,12 @@ func TestAnEncryptedRepositoryTakesABackupAndRestoresIt(t *testing.T) {
 				if _, err := r.eng.FetchChain(ctx, noKey, full.Label, filepath.Join(r.in.Root, "no-key")); !errors.Is(err, crypt.ErrKeyNeeded) {
 					t.Fatalf("a restore without the private key: %v", err)
 				}
-				// the restore command of the helper reads WAL: it is given the key in its environment for the one restore, never in a file
-				t.Setenv(archive.PrivateKeyEnv, hex.EncodeToString(r.private.Bytes()))
+				// the restore command of the helper reads WAL: it is given the PATH of a private key file (mode 0600) for the one restore, never the key itself
+				keyFile := filepath.Join(t.TempDir(), "private.key")
+				if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(r.private.Bytes())), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(archive.PrivateKeyFileEnv, keyFile)
 			}
 			if n := r.restoreAndCount(inc.Label); n != 20500 {
 				t.Fatalf("the restored instance has %d rows, want 20500", n)
@@ -142,10 +152,8 @@ func TestAWrongKeyDoesNotOpenAnEncryptedRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	other, _ := crypt.NewSharedKey()
-	// the generation goes up: this is a key that was put on this server by another repository's creation
-	if err := (credstore.Store{Dir: r.dataDir}).Put(r.repoID, 2, credstore.Credentials{SharedKey: other}); err != nil {
-		t.Fatal(err)
-	}
+	// the generation goes up: another key is put in the place of the key of the repository
+	r.store.InstallKey(t, keyID, 2, r.repoID, engine.EncryptionSharedKey, repocreds.Credentials{SharedKey: other})
 	if _, err := r.eng.FetchChain(ctx, r.lin, full.Label, filepath.Join(r.in.Root, "wrong-key")); !errors.Is(err, crypt.ErrOpen) {
 		t.Fatalf("a chain was downloaded with another key: %v", err)
 	}

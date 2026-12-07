@@ -30,6 +30,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/tablerestore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/walallowance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -47,8 +48,10 @@ type backupParts struct {
 	// switcher is the part of this server in the switch-on; it also stages an instance that is made after the switch-on (design 9.3).
 	switcher *switcher.Switcher
 	tasks    *jobs.Tasks
-	starter  *jobs.Starter
-	topology jobs.Topology
+	// credsReconcile brings the servers level with the records of the shared credential store (set when the store is up); the joiner gets its secrets through it.
+	credsReconcile func(ctx context.Context) error
+	starter        *jobs.Starter
+	topology       jobs.Topology
 	// service is the service of the operations; the schedules start their tasks through it.
 	service *service.Service
 	// pusher sends the settings of the archive to the servers.
@@ -384,4 +387,19 @@ func (p *backupParts) continueRestore(ctx context.Context, wg *sync.WaitGroup, l
 			}
 		}
 	}()
+}
+
+// secretServers reads which servers hold the active generation of a secret of the shared credential store, for the task backup.repository.credentials.
+func secretServers(c *credsvc.Service) jobs.SecretServers {
+	return func(ctx context.Context, id string) ([]jobs.CredentialServer, error) {
+		v, err := c.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]jobs.CredentialServer, 0, len(v.Servers))
+		for _, s := range v.Servers {
+			out = append(out, jobs.CredentialServer{ServerID: s.ServerID, State: s.State, Generation: s.ActiveGen})
+		}
+		return out, nil
+	}
 }

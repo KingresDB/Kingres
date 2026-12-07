@@ -8,6 +8,7 @@ import (
 	"crypto/md5" //nolint:gosec // the ETag of a plain object is its MD5
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -412,4 +413,19 @@ func (f *Fake) count(name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.requests[name]
+}
+
+// NewTLS is New served over https with a certificate of its own: the keys of a repository are kept in the shared credential store only for an https endpoint, so a test
+// of a bucket with keys uses this one and gives CAPEM() as the CA bundle of the repository.
+func NewTLS(t *testing.T) *Fake {
+	f := &Fake{t: t, Bucket: "test-bucket", Access: "AKIAFAKEACCESS", Secret: "fake-secret-" + strconv.FormatInt(time.Now().UnixNano(), 36), Region: "eu-test-1",
+		objects: map[string]*fObject{}, uploads: map[string]*fUpload{}, pageSize: 2, requests: map[string]int{}}
+	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// CAPEM is the certificate of a fake made by NewTLS, as a CA bundle in PEM.
+func (f *Fake) CAPEM() string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.srv.Certificate().Raw}))
 }

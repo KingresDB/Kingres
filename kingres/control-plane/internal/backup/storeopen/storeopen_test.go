@@ -12,9 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/crypt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds/repocredstest"
 )
 
 func mustMkdir(t *testing.T, p string) {
@@ -39,16 +40,14 @@ func TestADirectoryThatIsNotEncryptedNeedsNoCredentials(t *testing.T) {
 func TestAnEncryptedDirectoryIsSealedWithTheKeyOfThisServer(t *testing.T) {
 	d := t.TempDir()
 	mustMkdir(t, filepath.Join(d, "r"))
-	creds := credstore.Store{Dir: filepath.Join(d, "data")}
-	p := Params{Kind: "directory", Directory: filepath.Join(d, "r"), Base: d, RepositoryID: 4, Encryption: crypt.ModeSharedKey, Creds: creds}
+	creds := repocredstest.New(t, filepath.Join(d, "data"))
+	p := Params{Kind: "directory", Directory: filepath.Join(d, "r"), Base: d, RepositoryID: 4, Encryption: crypt.ModeSharedKey, Creds: creds.Source(), Refs: repocreds.Refs{Key: "s-key4"}}
 	// a server with no key is a server with no credentials, which is not a missing object
-	if _, err := Open(p); !errors.Is(err, credstore.ErrMissing) {
+	if _, err := Open(p); !errors.Is(err, repocreds.ErrMissing) {
 		t.Fatalf("no credentials: %v", err)
 	}
 	k, _ := crypt.NewSharedKey()
-	if err := creds.Put(4, 1, credstore.Credentials{SharedKey: k}); err != nil {
-		t.Fatal(err)
-	}
+	creds.InstallKey(t, "s-key4", 1, 4, crypt.ModeSharedKey, repocreds.Credentials{SharedKey: k})
 	st, err := Open(p)
 	if err != nil {
 		t.Fatal(err)
@@ -89,23 +88,25 @@ func TestAnEncryptedDirectoryIsSealedWithTheKeyOfThisServer(t *testing.T) {
 	}
 }
 
-func TestAnS3RepositoryIsOpenedFromItsConfigurationAndTheSealedKeys(t *testing.T) {
-	d := t.TempDir()
-	creds := credstore.Store{Dir: d}
-	p := Params{Kind: "s3", RepositoryID: 9, Creds: creds, S3: &S3Config{Endpoint: "https://s3.example.com", Region: "eu-1", Bucket: "b", Prefix: "p"}}
-	if _, err := Open(p); !errors.Is(err, credstore.ErrMissing) {
+func TestAnS3RepositoryIsOpenedFromItsConfigurationAndTheKeysOfTheStore(t *testing.T) {
+	creds := repocredstest.New(t, t.TempDir())
+	p := Params{Kind: "s3", RepositoryID: 9, Creds: creds.Source(), Refs: repocreds.Refs{S3: "s-s39", Key: "s-key9"},
+		S3: &S3Config{Endpoint: "https://s3.example.com", Region: "eu-1", Bucket: "b", Prefix: "p"}}
+	if _, err := Open(p); !errors.Is(err, repocreds.ErrMissing) {
 		t.Fatalf("no credentials: %v", err)
 	}
-	if err := creds.Put(9, 1, credstore.Credentials{AccessKeyID: "AKIATESTONLY", SecretAccessKey: "test-only-secret"}); err != nil {
-		t.Fatal(err)
-	}
+	creds.InstallS3(t, "s-s39", 1, repocreds.PlaceOf("https://s3.example.com", "eu-1", "b", false, ""), repocreds.Credentials{AccessKeyID: "AKIATESTONLY", SecretAccessKey: "test-only-secret"})
 	st, err := Open(p)
 	if err != nil || st.Kind() != "s3" {
 		t.Fatalf("%v %v", st, err)
 	}
 	for name, mod := range map[string]func(p *Params){
-		"no configuration":        func(p *Params) { p.S3 = nil },
-		"plain http to a host":    func(p *Params) { p.S3 = &S3Config{Endpoint: "http://s3.example.com", Region: "r", Bucket: "b"} },
+		"no configuration": func(p *Params) { p.S3 = nil },
+		"another bucket":   func(p *Params) { p.S3 = &S3Config{Endpoint: "https://s3.example.com", Region: "eu-1", Bucket: "other"} },
+		"another endpoint": func(p *Params) { p.S3 = &S3Config{Endpoint: "https://evil.example.com", Region: "eu-1", Bucket: "b"} },
+		"plain http to a host": func(p *Params) {
+			p.S3 = &S3Config{Endpoint: "http://s3.example.com", Region: "eu-1", Bucket: "b", AcknowledgeInsecureTransport: true}
+		},
 		"a CA bundle without one": func(p *Params) { c := *p.S3; c.CAPEM = "not a certificate"; p.S3 = &c },
 	} {
 		q := p
@@ -114,18 +115,20 @@ func TestAnS3RepositoryIsOpenedFromItsConfigurationAndTheSealedKeys(t *testing.T
 			t.Errorf("%s was opened", name)
 		}
 	}
-	q := p
-	q.S3 = &S3Config{Endpoint: "http://s3.example.com", Region: "r", Bucket: "b", AcknowledgeInsecureTransport: true}
-	if _, err := Open(q); err != nil {
-		t.Errorf("the acknowledged insecure transport: %v", err)
+	// the keys are never read for a place that the file does not name
+	if _, err := Open(Params{Kind: "s3", RepositoryID: 9, Creds: creds.Source(), Refs: p.Refs, S3: &S3Config{Endpoint: "https://s3.example.com", Region: "eu-1", Bucket: "other"}}); !errors.Is(err, repocreds.ErrOpen) {
+		t.Errorf("another bucket: %v", err)
 	}
 	// an encrypted S3 repository is sealed over the bucket
 	k, _ := crypt.NewSharedKey()
-	if err := creds.Put(9, 2, credstore.Credentials{AccessKeyID: "AKIATESTONLY", SecretAccessKey: "test-only-secret", SharedKey: k}); err != nil {
-		t.Fatal(err)
-	}
+	creds.InstallKey(t, "s-key9", 1, 9, crypt.ModeSharedKey, repocreds.Credentials{SharedKey: k})
 	p.Encryption = crypt.ModeSharedKey
 	if st, err := Open(p); err != nil || st.Kind() != "s3" {
 		t.Fatalf("%v %v", st, err)
+	}
+	// the key of another repository does not open here
+	p.RepositoryID = 10
+	if _, err := Open(p); !errors.Is(err, repocreds.ErrOpen) {
+		t.Errorf("the key of another repository: %v", err)
 	}
 }

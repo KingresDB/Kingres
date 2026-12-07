@@ -204,7 +204,7 @@ func (s *Switcher) Enable(ctx context.Context, req jobs.EnableRequest) (jobs.Swi
 	}
 	// a server with no finished instance yet is switched on as well: its file is written, and the instances it gets later are staged from it (design 9.3)
 	cfg := enable.Config{Helper: s.Helper, DataDir: s.DataDir, ClusterID: req.Repo.ClusterID, Settings: req.Settings,
-		Repository: archive.RepoRef{Kind: req.Repo.Kind, Path: req.Repo.Directory, S3: req.Repo.S3, RepositoryID: req.Repo.ID, Encryption: req.Repo.Encryption}}
+		Repository: archive.RepoRef{Kind: req.Repo.Kind, Path: req.Repo.Directory, S3: req.Repo.S3, RepositoryID: req.Repo.ID, Encryption: req.Repo.Encryption, Refs: req.Repo.Refs}}
 	pend := map[int][]string{}
 	pendingFn := func(ctx context.Context, id int) (bool, error) {
 		if s.Pending == nil {

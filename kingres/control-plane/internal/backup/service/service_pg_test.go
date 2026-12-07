@@ -6,6 +6,10 @@ package service_test
 import (
 	"context"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds/repocredstest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +43,7 @@ func newService(t *testing.T) (*service.Service, *pgx.Conn, string) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	st := repocredstest.New(t, archive.SecretsDir(dataDir))
 	s := &service.Service{
 		Sys: func(ctx context.Context, f func(c *pgx.Conn) error) error {
 			c, err := pgx.Connect(ctx, in.DSN(sysdb.Database))
@@ -48,10 +53,14 @@ func newService(t *testing.T) (*service.Service, *pgx.Conn, string) {
 			defer c.Close(context.WithoutCancel(ctx))
 			return f(c)
 		},
-		Engine:    native.New(native.Options{DataDir: dataDir}),
+		Engine:    native.New(native.Options{DataDir: dataDir, Creds: st.Source()}),
 		ClusterID: func() string { return "cluster-test" },
 		DataDir:   dataDir,
 	}
+	owners := &credsvc.OwnerRegistry{}
+	owners.Register(repocreds.OwnerKind, s.OwnerProvider())
+	creds, local := st.OneServer(t, owners)
+	s.Creds, s.Source = creds, local
 	return s, sys, dataDir
 }
 

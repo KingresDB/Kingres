@@ -112,20 +112,13 @@ func (p *backupParts) joinHook(svc *cluster.Service, dataDir string) func(ctx co
 		if err := jobs.PutStateToJoiner(ctx, p.dispatcher, dataDir, server, enabled); err != nil {
 			return err
 		}
-		// the keys of the repositories that have them (the access keys of a bucket, the key of an encrypted repository) go before the first instance is made there
-		return jobs.PutCredentialsToJoiner(ctx, p.dispatcher, dataDir, server, func(ctx context.Context) ([]int64, error) {
-			var ids []int64
-			err := p.tasks.Sys(ctx, func(c *pgx.Conn) error {
-				repos, err := catalog.ListRepositories(ctx, c)
-				for _, r := range repos {
-					if r.CredGeneration > 0 {
-						ids = append(ids, r.ID)
-					}
-				}
-				return err
-			})
-			return ids, err
-		})
+		// The secrets of the repositories (the access keys of a bucket, the key of an encrypted repository) are in the shared credential store: the leader brings the new
+		// server level now, before its first instance is made there. A failure is not the end of the join (an archive command that cannot open its repository is tried
+		// again by PostgreSQL); the store does the same pass every minute and when the servers change.
+		if p.credsReconcile != nil {
+			_ = p.credsReconcile(ctx)
+		}
+		return nil
 	}
 }
 

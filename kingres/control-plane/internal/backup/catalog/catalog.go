@@ -123,9 +123,10 @@ type Repository struct {
 	LastProbeAt    *time.Time
 	LastProbe      json.RawMessage
 	ClusterDefault bool
-	// CredFingerprint is the short salted fingerprint of the keys (the salt is CredSalt); CredServers is what the last task that sent the keys found on each server.
-	CredSalt          []byte
-	CredFingerprint   string
+	// S3SecretID and KeySecretID are the ids of the secrets of the repository in the shared credential store (kinds backup.s3 and backup.repokey; empty: none). CredServers is what
+	// the last task that checked the keys found on each server.
+	S3SecretID        string
+	KeySecretID       string
 	CredChangedBy     string
 	CredChangedAt     *time.Time
 	CredServers       json.RawMessage
@@ -165,13 +166,13 @@ func (r Repository) IsFull(fullPercentFree int) bool {
 }
 
 const repoCols = `id, name, kind, config, cred_generation, encryption, identity, state, state_detail, last_probe_at, last_probe, cluster_default,
-	cred_salt, cred_fingerprint, cred_changed_by, cred_changed_at, cred_servers, key_sheet_checked_at`
+	s3_secret_id, key_secret_id, cred_changed_by, cred_changed_at, cred_servers, key_sheet_checked_at`
 
 func scanRepo(r pgx.Row) (Repository, error) {
 	var x Repository
 	var probe []byte
 	err := r.Scan(&x.ID, &x.Name, &x.Kind, &x.Config, &x.CredGeneration, &x.Encryption, &x.Identity, &x.State, &x.StateDetail, &x.LastProbeAt, &probe, &x.ClusterDefault,
-		&x.CredSalt, &x.CredFingerprint, &x.CredChangedBy, &x.CredChangedAt, &x.CredServers, &x.KeySheetCheckedAt)
+		&x.S3SecretID, &x.KeySecretID, &x.CredChangedBy, &x.CredChangedAt, &x.CredServers, &x.KeySheetCheckedAt)
 	x.LastProbe = probe
 	if errors.Is(err, pgx.ErrNoRows) {
 		return x, ErrNotFound
@@ -199,11 +200,22 @@ func ReserveGeneration(ctx context.Context, db DB, id int64) (int64, error) {
 	return g, err
 }
 
-// RecordCredentials stores what the table keeps of a set of credentials: the salt (only when the repository has none yet) and the fingerprint made with it, and who changed
-// them.
-func RecordCredentials(ctx context.Context, db DB, id int64, salt []byte, fingerprint, actor string) error {
-	tag, err := db.Exec(ctx, `UPDATE kingres_cp.backup_repository SET cred_salt = COALESCE(cred_salt, $2), cred_fingerprint = $3, cred_changed_by = $4, cred_changed_at = now(), updated_at = now()
-		WHERE id = $1`, id, salt, fingerprint, actor)
+// RecordCredentials records who changed the keys of a repository and when. The secrets themselves are in the shared credential store.
+func RecordCredentials(ctx context.Context, db DB, id int64, actor string) error {
+	tag, err := db.Exec(ctx, `UPDATE kingres_cp.backup_repository SET cred_changed_by = $2, cred_changed_at = now(), updated_at = now() WHERE id = $1`, id, actor)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetSecretRefs records the ids of the secrets of a repository in the shared credential store; an empty id leaves that one as it is.
+func SetSecretRefs(ctx context.Context, db DB, id int64, s3, key string) error {
+	tag, err := db.Exec(ctx, `UPDATE kingres_cp.backup_repository SET s3_secret_id = CASE WHEN $2 <> '' THEN $2 ELSE s3_secret_id END,
+		key_secret_id = CASE WHEN $3 <> '' THEN $3 ELSE key_secret_id END, updated_at = now() WHERE id = $1`, id, s3, key)
 	if err != nil {
 		return err
 	}
@@ -550,3 +562,9 @@ func (r Repository) Encrypted() bool {
 
 // SheetUnchecked says whether the recovery sheet of the repository was never checked: an encrypted repository whose key canary was never opened with the key as printed.
 func (r Repository) SheetUnchecked() bool { return r.Encrypted() && r.KeySheetCheckedAt == nil }
+
+// DeleteNewRepository removes a repository that was just created and never used (state new): the creation that could not put its key into the store.
+func DeleteNewRepository(ctx context.Context, db DB, id int64) error {
+	_, err := db.Exec(ctx, `DELETE FROM kingres_cp.backup_repository WHERE id = $1 AND state = 'new'`, id)
+	return err
+}

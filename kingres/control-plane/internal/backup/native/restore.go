@@ -171,7 +171,7 @@ func (e *Engine) Restore(ctx context.Context, lin engine.Lineage, ref engine.Bac
 	_ = os.Remove(filepath.Join(dir, "postmaster.pid"))
 	// the helper reads its state from a file of this restore: the repository and the lineage, never anything of the command line
 	st := archive.State{Instance: o.RestoreID, State: archive.StateActive, Repository: archive.RepoRef{Kind: lin.Repository.Kind, Path: lin.Repository.Directory, Base: lin.Repository.Base, S3: lin.Repository.S3, RepositoryID: lin.Repository.ID,
-		Encryption: lin.Repository.Encryption},
+		Encryption: lin.Repository.Encryption, Refs: lin.Repository.Refs},
 		ClusterID: lin.Repository.ClusterID, Lineage: lin.Ref()}
 	if err := archive.WriteState(archive.StatePath(e.opts.DataDir, true, o.RestoreID), st); err != nil {
 		return fail(fmt.Errorf("the state file of the restore: %w", err))
