@@ -73,6 +73,7 @@ func (m *Manager) RejectLdap(id int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer hbaLock(data)()
 	removeStaleHBATemps(data)
 	total := 0
 	for _, name := range []string{"pg_hba.conf", hbaBackupName} {
@@ -114,8 +115,11 @@ func (m *Manager) HasLdapReject(id int) bool {
 
 // removeStaleHBATemps removes the temp files that a crash between a write and its rename leaves next to the files that can hold the password.
 func removeStaleHBATemps(data string) {
-	for _, n := range []string{"pg_hba.conf.tmp", hbaBackupName + ".tmp", "pg_ident.conf.tmp"} {
-		_ = os.Remove(filepath.Join(data, n))
+	for _, n := range []string{"pg_hba.conf", hbaBackupName, "pg_ident.conf"} {
+		p := filepath.Join(data, n)
+		unlock := pathLock(p) // a writer that is between the creation of the temporary file and its rename keeps it
+		_ = os.Remove(p + ".tmp")
+		unlock()
 	}
 }
 

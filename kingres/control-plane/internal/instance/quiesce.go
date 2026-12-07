@@ -126,6 +126,8 @@ func (m *Manager) quiesce(ctx context.Context, id int, keepNodes bool) error {
 	if err != nil {
 		return err
 	}
+	unlock := hbaLock(data)
+	defer unlock()
 	hba := filepath.Join(data, "pg_hba.conf")
 	backup := filepath.Join(data, hbaBackupName)
 	if _, err := os.Stat(backup); errors.Is(err, os.ErrNotExist) {
@@ -154,6 +156,7 @@ func (m *Manager) Unquiesce(ctx context.Context, id int) error {
 	if err != nil {
 		return err
 	}
+	defer hbaLock(data)()
 	backup := filepath.Join(data, hbaBackupName)
 	cur, err := os.ReadFile(backup)
 	if errors.Is(err, os.ErrNotExist) {
