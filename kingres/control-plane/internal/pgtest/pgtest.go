@@ -209,6 +209,7 @@ func create(t testing.TB, hba []instance.HBARule, replication, cleanup bool) *In
 			defer cancel()
 			_ = in.Manager.Stop(c, 1)
 			_ = os.RemoveAll(in.Root)
+			ReleasePorts(in.Port) // a stopped instance gives its port back: a package with many instances would pass the 200 ports of its slice
 		})
 	}
 	return in
@@ -236,6 +237,7 @@ func (i *Instance) Stop() {
 	defer cancel()
 	_ = i.Manager.Stop(c, 1)
 	_ = os.RemoveAll(i.Root)
+	ReleasePorts(i.Port) // the budget of a test binary is one slice of ports: a stopped instance gives its port back
 }
 
 // ConnectRaw opens a service connection to database postgres without test
