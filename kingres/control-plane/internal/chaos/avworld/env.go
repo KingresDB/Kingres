@@ -414,3 +414,10 @@ func (e *Env) WaitTrigger(ctx context.Context, tr chaos.Trigger) (int64, error) 
 }
 
 var _ chaos.Env = (*Env)(nil)
+
+// Snapshot returns the newest reading of the cluster (the zero Snapshot before the first).
+func (e *Env) Snapshot() Snapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.snap
+}
