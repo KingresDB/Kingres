@@ -84,6 +84,14 @@ try {
     Push-Location (Join-Path (Split-Path $module -Parent) 'verifier')
     try { & go build -o (Join-Path $stage 'kingres-verify') ./cmd/kingres-verify } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw 'go build kingres-verify failed' }
+    # The witness of the multi-node ledger (kingres/witness, its own module): the tests of the witnesses run real
+    # processes of it (KINGRES_WITNESS_BIN, exported by run-wsl-tests.sh).
+    $witnessDir = Join-Path (Split-Path $module -Parent) 'witness'
+    if (Test-Path (Join-Path $witnessDir 'go.mod')) {
+        Push-Location $witnessDir
+        try { & go build -o (Join-Path $stage 'kingres-witness') ./cmd/kingres-witness } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { throw 'go build kingres-witness failed' }
+    }
     # The lease watchdog (tiny, next to the instance), once it exists.
     if (Test-Path (Join-Path $module "cmd/kingres-watchdog")) {
         & go build -o (Join-Path $stage "kingres-watchdog") ./cmd/kingres-watchdog
@@ -119,6 +127,7 @@ try {
     $wslStage = ConvertTo-WslPath $stage
     $wslScript = ConvertTo-WslPath (Join-Path $PSScriptRoot 'run-wsl-tests.sh')
     & wsl.exe -d $Distro -u $WslUser bash -c "rm -rf ~/kw-cp/test/bin$laneSuffix && mkdir -p ~/kw-cp/test/bin$laneSuffix && cp '$wslStage'/kingresd '$wslStage'/kingres-verify '$wslStage'/*.test '$wslStage'/openapi.yaml '$wslStage'/README.md '$wslStage'/operations_gen.go.txt '$wslStage'/wsl-allowed-skips.txt ~/kw-cp/test/bin$laneSuffix/ && cp -r '$wslStage'/fixtures '$wslStage'/src '$wslStage'/cli-golden ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/*.test ~/kw-cp/test/bin$laneSuffix/kingresd ~/kw-cp/test/bin$laneSuffix/kingres-verify && { if [ -f '$wslStage'/kingres-upgrade-helper-teststub ]; then cp '$wslStage'/kingres-upgrade-helper-teststub ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-upgrade-helper-teststub; fi; } && { if [ -f '$wslStage'/kingres-release-tool ]; then cp '$wslStage'/kingres-release-tool ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-release-tool; fi; } && { if [ -f '$wslStage'/kingres-backup ]; then cp '$wslStage'/kingres-backup ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-backup; fi; } && { if [ -f '$wslStage'/kingres-watchdog ]; then cp '$wslStage'/kingres-watchdog ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-watchdog; fi; }"
+    & wsl.exe -d $Distro -u $WslUser bash -c "if [ -f '$wslStage'/kingres-witness ]; then cp '$wslStage'/kingres-witness ~/kw-cp/test/bin$laneSuffix/ && chmod +x ~/kw-cp/test/bin$laneSuffix/kingres-witness; fi"
     if ($Install -and $Install -notmatch '^[A-Za-z0-9_./~$-]+$') { throw "-Install must be a plain path inside WSL, got '$Install'" }
     $envInstall = "export KINGRES_TEST_BIN=`$HOME/kw-cp/test/bin$laneSuffix; "
     if ($Install) { $envInstall += "export KINGRES_INSTALL=$Install; " }

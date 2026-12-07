@@ -26,7 +26,7 @@
 #define KS_TZ_LEN 96
 /* the settings that registry entries forward (design, class B rule 5), as "name=value" lines, in the open remote transaction; a list that does not fit is sent every time */
 #define KS_FWD_LEN 384
-#define KS_GID_LEN 160
+#define KS_GID_LEN 200
 
 /*
  * What the owner of an asynchronous fetch does when something else wants the
@@ -46,6 +46,7 @@ typedef struct KsConn
 	/* hash key: must be first and zero padded */
 	char		host[KS_CONN_HOST_LEN];
 	int			port;
+	int			role;			/* KS_CONN_TRANSACTION or KS_CONN_HELPER (atomic visibility, design 4.4) */
 	char		user[NAMEDATALEN];
 	/* state */
 	PGconn	   *conn;
@@ -63,6 +64,10 @@ typedef struct KsConn
 	/* COMMIT PREPARED was acknowledged and the durability question is not answered yet (S8-01) */
 	bool		commit_sent;
 	char		gid[KS_GID_LEN];
+	/* atomic visibility (phase 8): the member row of this participant, written in the batch of its PREPARE (dtx_id and the group ids as an array literal), "" for none */
+	char		av_dtx_id[KS_GID_LEN];
+	char		av_parts[96];
+	char		av_tag[20];		/* the keyed tag of av_dtx_id: the proof that the origin made the row (M-B) */
 	/* the session runs with synchronous_commit raised to at least "on" (S7-07) */
 	bool		sync_forced;
 	/* the session was opened with the previous cluster secret (S9-03) */
@@ -107,6 +112,25 @@ typedef struct KsControlScope
 {
 	int			saved_depth;
 } KsControlScope;
+
+/*
+ * The role of a session (atomic visibility, phase 8, design 4.4): the sessions of the transaction, and the read helpers of a covered statement, which are
+ * sessions of their own to the same nodes whose transaction is REPEATABLE READ READ ONLY and holds the snapshot that the reader validated.  The role is
+ * part of the key of the cache, so a node has two sessions when a covered statement runs.
+ */
+#define KS_CONN_TRANSACTION 0
+#define KS_CONN_HELPER 1
+
+extern KsConn *kingres_shard_get_conn_role(const char *host, int port, bool missing_ok, char **errmsg_out, int role);
+extern KsConn *kingres_shard_get_conn_for_read(const char *host, int port);
+extern void kingres_shard_helper_send_begin(KsConn *kc, const char *first_statement);
+extern void kingres_shard_helper_send(KsConn *kc, const char *sql);
+extern PGresult *kingres_shard_helper_collect(KsConn *kc);
+extern void kingres_shard_helper_end(KsConn *kc);
+extern void kingres_shard_helper_end_all(void);
+extern bool kingres_shard_conn_any_wrote(void);
+/* true while a covered statement runs on its helper sessions (atomic_read.c) */
+extern bool kingres_shard_av_ctx_active(void);
 
 extern void kingres_shard_control_enter(KsControlScope *scope);
 extern void kingres_shard_control_leave(KsControlScope *scope);

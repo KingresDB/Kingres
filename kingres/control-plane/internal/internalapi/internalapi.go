@@ -287,6 +287,9 @@ var Calls = map[string]Policy{
 	"POST /backup/credentials/generation": LeaderOnly,
 	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
 	"POST /backup/report": ToLeader,
+	// Atomic visibility (phase 8, not released; internal-api.md, "The atomic visibility call"): the leader runs one operation of a closed set on a node that this server runs
+	// (the status, the metrics, the prepared transactions, the mode, the action, the kill switch, the readiness, the cluster state).
+	"POST /atomicvis/call": LeaderOnly,
 
 	"POST /config/state":   LeaderOnly,
 	"POST /config/apply":   LeaderOnly,

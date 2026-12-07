@@ -36,6 +36,13 @@ embedding, TLS) is the standard library.
 | `go.yaml.in/yaml/v3` | v3.0.6 | MIT and Apache-2.0 (the maintained continuation of `gopkg.in/yaml.v3`, whose repository is archived) | Parses `openapi.yaml` in the code generator (`internal/contract/gen`) and in the contract tests. The binary imports no YAML parser: the operation table is generated. |
 | `github.com/santhosh-tekuri/jsonschema/v6` | v6.0.3 | Apache-2.0 | JSON Schema 2020-12 validator (the dialect of OpenAPI 3.1) used by the contract tests to validate real responses against the schemas of the contract. |
 
+
+## Modules of this repository
+
+| Module | License | Why |
+|---|---|---|
+| `github.com/KingresDB/Kingres/kingres/verifier` (the directory `../verifier`, through a `replace`) | AGPL-3.0-only (own code) | Only its public package `witness` is imported (the checkpoint cosignature of C2SP tlog-cosignature, the add-checkpoint call of tlog-witness, the policy rule 2k - n > f). `kingresd`, `kingres-witness` and `kingres-verify` must read the formats of the cosignatures with one piece of code. The module uses the standard library only, so it adds nothing to `go.sum`. A build of `kingresd` needs the whole source tree, which the packaging recipe already has. |
+
 ## Tools (not modules of this repository)
 
 - `golangci-lint` v2 for `.golangci.yml`; `oapi-codegen` v2.8.2 was only

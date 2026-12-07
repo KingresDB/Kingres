@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/atomicvis"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
+)
+
+// Atomic visibility of distributed transactions (phase 8, part 1; not released; design phase8-atomic-visibility.md, seams phase8-av-seams.md). The control-plane core is
+// internal/atomicvis; this file gives it the nodes of the catalog, the connections of this server, the internal call to the other servers, the system database and the
+// alert table, and wires its tasks, its keeper job and its hook after a promotion. Nothing happens in a cluster whose primaries lack the objects of atomic visibility (capability.go): the status says
+// so and every stage above "off" is refused.
+
+// avDialer opens service connections to the instances of this server.
+type avDialer struct{ svc *cluster.Service }
+
+// Dial implements atomicvis.Dialer: the instance of a node of this server (its directory is the node id in the catalog).
+func (d avDialer) Dial(ctx context.Context, n atomicvis.Node, db string) (atomicvis.Conn, error) {
+	c, err := d.svc.ServiceConnAt(ctx, int(n.ID), n.Port, db)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// avTopology reads the nodes of the cluster from the catalog in the system database.
+type avTopology struct {
+	sys atomicvis.SysFunc
+}
+
+// Nodes implements atomicvis.Topology.
+func (t avTopology) Nodes(ctx context.Context) ([]atomicvis.Node, error) {
+	var out []atomicvis.Node
+	err := t.sys(ctx, func(c *pgx.Conn) error {
+		rows, err := c.Query(ctx, `SELECT node_id, group_id, host, port, role = 'primary' FROM kingres.node WHERE is_active ORDER BY node_id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n atomicvis.Node
+			if err := rows.Scan(&n.ID, &n.GroupID, &n.Host, &n.Port, &n.Primary); err != nil {
+				return err
+			}
+			out = append(out, n)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// avParts is what main keeps of atomic visibility.
+type avParts struct {
+	svc *atomicvis.Service
+}
+
+// newAtomicVisibility builds the service and registers the internal call that answers for the nodes of this server. The task definitions, the job of the manager
+// leader's scheduler and the failover hook are added by the caller.
+func newAtomicVisibility(svc *cluster.Service, self string, log *slog.Logger, members *membership.Manager, opsSvc *ops.Ops, calls *callTable, auditEv func(context.Context, audit.Event)) *avParts {
+	sys := atomicvis.SysFunc(func(ctx context.Context, f func(c *pgx.Conn) error) error {
+		c, err := svc.ServiceConn(ctx, sysdb.Database)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+		return f(c)
+	})
+	local := &atomicvis.PGExt{Dialer: avDialer{svc: svc}}
+	var ext atomicvis.Ext = local
+	if members != nil && members.Client != nil {
+		ext = &atomicvis.Remote{Self: self, Local: local, Call: members.Client.Do}
+	}
+	store := atomicvis.PGStore{Sys: sys}
+	s := atomicvis.New(atomicvis.Config{
+		Ext: ext, Topology: avTopology{sys: sys}, Store: store, InstanceDB: sysdb.Database, StartTask: opsSvc.StartTask, Audit: auditEv, Log: log.With("component", "atomic-visibility"),
+		TaskOf: func(ctx context.Context, db string) (int64, bool, error) {
+			var id int64
+			var found bool
+			err := sys(ctx, func(c *pgx.Conn) error {
+				err := c.QueryRow(ctx, `SELECT id FROM kingres_cp.task WHERE kind = $1 AND subject_type = $2 AND subject_id = $3 AND state IN ('pending', 'running', 'paused') ORDER BY id DESC LIMIT 1`,
+					atomicvis.KindSetMode, atomicvis.SubjectType, db).Scan(&id)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				found = err == nil
+				return err
+			})
+			return id, found, err
+		},
+	})
+	if calls != nil {
+		agent := &atomicvis.Agent{Ext: local, Self: self}
+		calls.Register(atomicvis.CallKey, func(ctx context.Context, _ string, body []byte) (any, error) {
+			res, err := agent.Handle(ctx, body)
+			switch {
+			case err == nil:
+				return res, nil
+			case errors.Is(err, atomicvis.ErrBadCall):
+				return nil, &internalapi.CallError{Status: http.StatusBadRequest, Code: "av_bad_call", Message: err.Error()}
+			}
+			if u, bad := extguard.IsUntrusted(err); bad {
+				log.Error("atomic visibility: a call was refused, the schema of the extension cannot be trusted", "error", u)
+			}
+			return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The node could not be asked."}
+		})
+	}
+	return &avParts{svc: s}
+}
+
+// promotedHook is the hook of the failover runner: a promoted group is not ready unless the failover proved that it was complete.
+func (p *avParts) promotedHook(ctx context.Context, pr failover.Promoted) error {
+	return p.svc.GroupPromoted(ctx, atomicvis.Promotion{
+		GroupID:        pr.Group,
+		NewPrimary:     atomicvis.Node{ID: pr.NodeID, GroupID: pr.Group, Host: pr.Server, Primary: true},
+		ProvedComplete: pr.ProvedComplete,
+	})
+}
+
+// beforePromoteHook is the step before a promotion that the failover cannot prove complete: not ready is stored and pushed first.
+func (p *avParts) beforePromoteHook(ctx context.Context, pr failover.Promoted) error {
+	return p.svc.BeforePromotion(ctx, atomicvis.Promotion{
+		GroupID:    pr.Group,
+		NewPrimary: atomicvis.Node{ID: pr.NodeID, GroupID: pr.Group, Host: pr.Server, Primary: true},
+	})
+}
+
+// schedulerJob is the keeper as a job of the manager leader's scheduler; it reconciles the conditions of each pass with the alert table (scope "cluster").
+func (p *avParts) schedulerJob(svc *cluster.Service) scheduler.Job {
+	return p.svc.Job(10*time.Second, func(ctx context.Context, conds []monitor.Condition, ev map[string]bool) error {
+		c, err := svc.ServiceConn(ctx, sysdb.Database)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+		return monitor.ReconcileScope(ctx, c, "cluster", conds, ev, time.Now())
+	})
+}

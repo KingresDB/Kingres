@@ -73,6 +73,7 @@ func (e *env) runBundleVerify(args []string) int {
 	fs.Var(&wormURLs, "worm-url", "URL of the WORM object version (anonymous or presigned), or TARGET=URL (repeatable)")
 	fs.Var(&headers, "btc-header", "HEIGHT:HEX of a Bitcoin block header (80 bytes, 160 hex digits) you obtained yourself (repeatable)")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -121,6 +122,8 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 		return o
 	}
 	r.notes = append(r.notes, p.notes...)
+	p.chainsCovered = true // checked after the aggregates: with a witness policy an aggregate of the bundle must name every chain log of it
+	p.deferWitness = p.trust.Witness != nil
 	raw, err := p.src.ReadFile("bundle.json", bundleidx.MaxSize)
 	if err != nil {
 		if absent(err) {
@@ -180,6 +183,8 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 	var inc []string
 	addInc := func(o outcome) { inc = append(inc, o.missing...) }
 	aggMembers := map[string]map[string]uint32{} // aggregate id -> chain id -> epoch of a member of its last leaf
+	aggChecked := map[string]map[string]bool{}   // aggregate id -> "chain:epoch" of the members that were checked against their chain log
+	aggOrigin := map[string]string{}
 	nChains, nAggs := 0, 0
 	bc := newBundleChains()
 	var aggLogs []*openedLog
@@ -264,9 +269,47 @@ func (e *env) bundleVerifyRun(r *result, a bundleVerifyArgs) outcome {
 				m[hex.EncodeToString(mb.ChainID[:])] = mb.Epoch
 			}
 			aggMembers[fl.spec.id] = m
+			// coverage counts only the members that verifyAggregate checked against the signed chain log (rep.checked), not every name in the leaf
+			ck := map[string]bool{}
+			for mk, ok := range rep.checked {
+				if ok {
+					ck[hex.EncodeToString(mk.chain[:])+":"+strconv.FormatUint(uint64(mk.epoch), 10)] = true
+				}
+			}
+			aggChecked[fl.spec.id] = ck
+			aggOrigin[fl.spec.id] = rep.log.cp.Origin
 		}
 		aggLogs = append(aggLogs, rep.log)
 		nAggs++
+	}
+	if p.trust.Witness != nil {
+		dn, derr := p.settleDeferred()
+		r.notes = appendNew(r.notes, dn)
+		if derr != nil {
+			return failedOut("witnesses", derr)
+		}
+	}
+	// A witness policy judges the aggregate logs (the witnesses follow nothing else), so a chain log of the bundle counts only when an
+	// aggregate that passed the policy names it as a member.
+	if p.trust.Witness != nil && nChains > 0 {
+		for _, s := range slugs {
+			fl := logs[s]
+			if fl.spec.kind != "chain" {
+				continue
+			}
+			covered := false
+			for aid := range aggMembers {
+				if _, deferred := p.deferred[aggOrigin[aid]]; deferred {
+					continue // a log that does not meet the policy covers nothing
+				}
+				if aggChecked[aid][fl.spec.id+":"+strconv.FormatUint(fl.spec.epoch, 10)] {
+					covered = true
+				}
+			}
+			if !covered {
+				return failedOut("witnesses", fmt.Errorf("not witnessed: the chain log %s is not a member of any aggregate log of the bundle, and the witnesses follow the aggregate logs only; add the aggregate that covers it", fl.spec.rel()))
+			}
+		}
 	}
 	// proofs and attestations
 	for i, pe := range ix.Proofs {

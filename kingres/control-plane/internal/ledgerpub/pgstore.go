@@ -29,6 +29,11 @@ type PGStore struct {
 	// OnWrite, when set, is called after the guard of every write transaction and before its statements, with the kind of the
 	// write ("tile", "frontier", "pending", "checkpoint", "note", "state", ...). A test uses it to end the process at a write.
 	OnWrite func(kind string)
+	// Cosignatures, when set, gives the cosignatures of witnesses that Object adds to the checkpoint it serves (WithCosignatures). The stored
+	// note is not changed. An error of the source is not an error of the checkpoint: the note is served as it was signed.
+	Cosignatures CosignatureSource
+	// NotaryProofs, when set, gives the registration proof of the notary that Object serves as notary-proof.json (see notaryproof.go).
+	NotaryProofs NotaryProofSource
 }
 
 func (s PGStore) write(ctx context.Context, term scheduler.Term, kind string, f func(tx pgx.Tx) error) error {
@@ -550,6 +555,19 @@ func (s PGStore) Object(ctx context.Context, origin, rest string) (Object, error
 	if strings.HasPrefix(rest, "anchors/") {
 		return s.evidenceFile(ctx, row, rest)
 	}
+	if rest == EpochClosingFile {
+		if note, ok := ClosingNote(row.Detail); ok && row.State == StateClosed {
+			return Object{Data: note, ContentType: "text/plain; charset=utf-8"}, nil
+		}
+		return Object{}, ErrNotFound
+	}
+	if rest == NotaryProofFile {
+		c, err := s.LatestCheckpoint(ctx, row.ID)
+		if err != nil {
+			return Object{}, err
+		}
+		return notaryProof(ctx, s.NotaryProofs, row, c.Size)
+	}
 	r, err := ParseRest(rest)
 	if err != nil {
 		return Object{}, ErrNotFound
@@ -559,7 +577,13 @@ func (s PGStore) Object(ctx context.Context, origin, rest string) (Object, error
 		if err != nil {
 			return Object{}, err
 		}
-		return Object{Data: c.Note, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
+		data := c.Note
+		if s.Cosignatures != nil {
+			if cs, cerr := s.Cosignatures(ctx, row.ID, c.Size); cerr == nil {
+				data = WithCosignatures(data, cs)
+			}
+		}
+		return Object{Data: data, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
 	}
 	d, err := pgTiles{s: s, id: row.ID}.GetTile(ctx, r.Tile)
 	if err != nil {

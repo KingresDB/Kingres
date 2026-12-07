@@ -63,6 +63,7 @@
 #include "utils/tuplestore.h"
 
 #include "catalog.h"
+#include "atomic_read.h"
 #include "kingres_shard.h"
 #include "node_admin.h"
 #include "fanout.h"
@@ -579,7 +580,7 @@ fetch_remote(KsRemoteScanState *s)
 									  ALLOCSET_DEFAULT_SIZES);
 	MemoryContextSwitchTo(old);
 
-	kc = kingres_shard_get_conn(s->host, s->port, false, NULL);
+	kc = s->is_write ? kingres_shard_get_conn(s->host, s->port, false, NULL) : kingres_shard_get_conn_for_read(s->host, s->port);
 	if (s->is_write)
 		kingres_shard_note_remote_write(kc);
 	kingres_shard_ser_note_conn(kc);
@@ -729,6 +730,7 @@ ks_explain_scan(CustomScanState *node, List *ancestors, ExplainState *es)
 	KsRemoteScanState *s = (KsRemoteScanState *) node;
 	char	   *target;
 
+	kingres_shard_av_explain(es);
 	if (s->deferred)
 	{
 		ExplainPropertyText("Routing", "deferred until parameter values are known", es);

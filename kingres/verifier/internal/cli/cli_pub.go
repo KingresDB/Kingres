@@ -16,6 +16,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/signednote"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/tlog"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/trust"
+	"github.com/KingresDB/Kingres/kingres/verifier/witness"
 )
 
 // The commands of phase 7 step 7 (aggregate, bundle, monitor, trust follow, proof with a log leg)
@@ -93,6 +94,17 @@ type pubInputs struct {
 	walk    *events.Walk // the events, read once and tolerantly (see events)
 	walkErr error
 	walked  bool
+	wit     witMode
+	// chainsCovered: this run also judges the aggregate that commits to the chain logs it opens (aggregate, bundle verify).
+	chainsCovered bool
+	// deferWitness (bundle verify): an aggregate log that does not meet the witness policy is not a failure yet, because a log that an epoch
+	// change closed need not be cosigned at its head; deferred holds those logs and closedOrigins the origins that witnessed aggregate logs of
+	// the run name in a closes line. The run decides at its end.
+	deferWitness  bool
+	deferred      map[string]deferredLog
+	closedOrigins map[string]witness.Closing
+	// closeAt: the oldest counted cosignature (Unix seconds) of the witnessed successor that names the old origin, by old origin
+	closeAt map[string]int64
 }
 
 // loadPubInputs reads --trust and --now and opens the source. A problem is an input error.
@@ -107,6 +119,10 @@ func loadPubInputsOpt(trustPath, source string, nowFlag nowArg, applyEvents bool
 		return nil, errors.New("missing --trust")
 	}
 	p := &pubInputs{spec: source}
+	var werr error
+	if p.wit, werr = nowFlag.wit.parse(); werr != nil {
+		return nil, werr
+	}
 	data, err := readArg(trustPath, trust.MaxFileSize)
 	if err != nil {
 		return nil, err
@@ -155,7 +171,7 @@ func (p *pubInputs) logIn(spec logSpec, src pubsrc.Source) *logInputs {
 	if src == nil {
 		src = p.src
 	}
-	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now}
+	return &logInputs{trust: p.trust, spec: spec, source: p.spec, dir: src, shared: true, now: p.now, wit: p.wit, covered: p.chainsCovered, pub: p}
 }
 
 // openLog is a log of the publication whose checkpoint was read and verified.
@@ -198,6 +214,11 @@ func (p *pubInputs) openLog(spec logSpec, src pubsrc.Source) (*openedLog, []stri
 			step = ce.Step
 		}
 		return nil, notes, failedOut(step, fmt.Errorf("%s: %w", spec.rel(), verr))
+	}
+	if spec.kind == "aggregate" && in.trust.Witness != nil {
+		if _, wasDeferred := p.deferred[cp.Origin]; !wasDeferred {
+			p.noteClosedOrigins(cp)
+		}
 	}
 	d, err := in.openSource()
 	if err != nil {

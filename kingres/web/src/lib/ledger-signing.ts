@@ -254,4 +254,11 @@ export const LEDGER_ALERT_KINDS: readonly string[] = [
   'ledgerPublicationUnreadable',
   'ledgerSignerUnavailable',
   'ledgerDigestOverdue',
+  'ledgerWitnessRefused',
+  'ledgerWitnessBelowThreshold',
+  'ledgerWitnessStale',
+  'ledgerNotaryStalled',
+  'ledgerNotaryEquivocation',
+  'ledgerNotaryRefused',
+  'ledgerEpochStartFrozen',
 ]

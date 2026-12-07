@@ -47,7 +47,7 @@ my @call = (extra_params => ['-U', 'ge_direct', '-v', 'VERBOSITY=verbose']);
 my ($rc, $out, $err9) = run_sql($n0, q{SELECT kingres.create_distributed_table('public.ge_t', 'id')}, @call);
 ($err9) = $err9 =~ /(ERROR:  [^\n]*)/;
 note("a role that is not a superuser gets, at 0.9, from the same call: " . ($err9 // '(nothing)'));
-$n0->safe_psql('postgres', q{ALTER EXTENSION kingres_shard UPDATE TO '0.11'});
+$n0->safe_psql('postgres', q{ALTER EXTENSION kingres_shard UPDATE});	# to the current version: written for 0.10, the first with the guards; a later version keeps them, and the calls below need the current one on every node
 for my $e (@entries)
 {
 	(my $body = $e) =~ s/^(\w+)\(/internal_$1_body(/;

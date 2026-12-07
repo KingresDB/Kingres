@@ -44,6 +44,10 @@ type MemStore struct {
 	BeforeWrite func(kind string, n int) error
 	// Clock is the time of created rows (default time.Now).
 	Clock func() time.Time
+	// Cosignatures is the source of the cosignatures that Object adds to a served checkpoint (as PGStore.Cosignatures).
+	Cosignatures CosignatureSource
+	// NotaryProofs is the source of notary-proof.json (as PGStore.NotaryProofs).
+	NotaryProofs NotaryProofSource
 }
 
 // NewMemStore returns an empty store whose stored term is term.
@@ -369,6 +373,7 @@ func (m *MemStore) SetState(_ context.Context, term scheduler.Term, logID int64,
 		return fmt.Errorf("%w: a closed log stays closed", ErrConflict)
 	}
 	r.State, r.Detail = state, detail
+	r.UpdatedAt = m.now()
 	if state == StateClosed && r.ClosedAt == nil {
 		t := m.now()
 		r.ClosedAt = &t
@@ -489,6 +494,19 @@ func (m *MemStore) Object(ctx context.Context, origin, rest string) (Object, err
 	if err != nil {
 		return Object{}, err
 	}
+	if rest == EpochClosingFile {
+		if note, ok := ClosingNote(row.Detail); ok && row.State == StateClosed {
+			return Object{Data: note, ContentType: "text/plain; charset=utf-8"}, nil
+		}
+		return Object{}, ErrNotFound
+	}
+	if rest == NotaryProofFile {
+		c, err := m.LatestCheckpoint(ctx, row.ID)
+		if err != nil {
+			return Object{}, err
+		}
+		return notaryProof(ctx, m.NotaryProofs, row, c.Size)
+	}
 	r, err := ParseRest(rest)
 	if err != nil {
 		return Object{}, ErrNotFound
@@ -498,7 +516,13 @@ func (m *MemStore) Object(ctx context.Context, origin, rest string) (Object, err
 		if err != nil {
 			return Object{}, err
 		}
-		return Object{Data: c.Note, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
+		data := c.Note
+		if m.Cosignatures != nil {
+			if cs, cerr := m.Cosignatures(ctx, row.ID, c.Size); cerr == nil {
+				data = WithCosignatures(data, cs)
+			}
+		}
+		return Object{Data: data, Mutable: true, ContentType: "text/plain; charset=utf-8"}, nil
 	}
 	d, err := m.Tiles(row.ID, 0).GetTile(ctx, r.Tile)
 	if err != nil {

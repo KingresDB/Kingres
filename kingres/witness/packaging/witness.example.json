@@ -1,0 +1,23 @@
+{
+  "name": "witness.example.org/w1",
+  "listen": "0.0.0.0:8443",
+  "key_file": "/etc/kingres-witness/witness.key",
+  "state_dir": "/var/lib/kingres-witness",
+  "tls_cert": "/etc/kingres-witness/tls.crt",
+  "tls_key": "/etc/kingres-witness/tls.key",
+  "logs": [
+    {
+      "origin": "ledger.example.org/kingres/a/0123456789abcdef",
+      "keys": ["REPLACE-WITH-THE-BASE64-OF-THE-32-BYTE-LOG-PUBLIC-KEY"],
+      "epochs": true,
+      "successors": ["ledger.example.org/kingres/a/0123456789abcdef-e2"]
+    }
+  ],
+  "rate": {
+    "per_ip_per_minute": 60,
+    "per_origin_per_minute": 120,
+    "close_log_per_hour": 6,
+    "close_log_per_day": 10
+  },
+  "evidence_max_bytes": 16777216
+}

@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres-notary: a validator of the checkpoint notary of the multi-node ledger (see ../README.md).
+# The home directory holds the validator key and its signing state; neither may be restored from a backup.
+
+[Unit]
+Description=KingresDB ledger notary
+Documentation=file:///usr/share/doc/kingres-notary/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kingres-notary
+Group=kingres-notary
+ExecStart=/usr/bin/kingres-notary start -home /var/lib/kingres-notary -api 127.0.0.1:26658
+Restart=on-failure
+RestartSec=5s
+# the state is written before every answer; a stop waits for requests in flight (10 s in the program)
+TimeoutStopSec=30s
+
+# home (keys, configuration, signing state, data): /var/lib/kingres-notary (mode 0700, made by `kingres-notary init` run as the service user); never restored from a backup
+StateDirectory=kingres-notary
+StateDirectoryMode=0700
+UMask=0077
+# the signing key of the notary is in memory: no core dump
+LimitCORE=0
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6
+# a port below 1024 needs a reverse proxy or AmbientCapabilities=CAP_NET_BIND_SERVICE; the default listen address is above it
+ReadWritePaths=/var/lib/kingres-notary
+
+[Install]
+WantedBy=multi-user.target

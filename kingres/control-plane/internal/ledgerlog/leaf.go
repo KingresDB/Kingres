@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 )
 
 // Tags of leaf data (design 4.3 and 5.2). 0x13 is the tag the extension gives a
@@ -303,6 +304,25 @@ func AggregateID(clusterID [32]byte, database string) [32]byte {
 	h.Write([]byte{0})
 	h.Write(clusterID[:])
 	h.Write([]byte(database))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+// AggregateIDEpoch returns the identifier of the aggregate log of a database in epoch e (witness epochs, design phase8-multinode-ledger.md
+// 5.1): epoch 1 is AggregateID, a later epoch is SHA-256("kingres-aggregate-id" || 0x00 || cluster_id || database || 0x00 || "epoch" || e in
+// decimal). A new epoch is a new origin under the same origin prefix, so the lock of the prefix does not stand in its way.
+func AggregateIDEpoch(clusterID [32]byte, database string, epoch int) [32]byte {
+	if epoch <= 1 {
+		return AggregateID(clusterID, database)
+	}
+	h := sha256.New()
+	h.Write([]byte("kingres-aggregate-id"))
+	h.Write([]byte{0})
+	h.Write(clusterID[:])
+	h.Write([]byte(database))
+	h.Write([]byte{0})
+	h.Write([]byte("epoch" + strconv.Itoa(epoch)))
 	var out [32]byte
 	h.Sum(out[:0])
 	return out

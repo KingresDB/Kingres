@@ -36,6 +36,8 @@ type Egress struct {
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	// Dial connects to an address that has been checked (a net.Dialer when nil); tests replace it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// AlsoBad, when set, names more addresses that a host name may not resolve to (a caller that refuses private ranges).
+	AlsoBad func(netip.Addr) bool
 }
 
 // NewEgress allows the hosts of the given URLs (each with its port, the default of its scheme when it has none)
@@ -103,7 +105,7 @@ func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Con
 		return nil, anchor.Errorf(anchor.ClassRetryable, "egress", "dial", "resolve", "the host name of the target did not resolve")
 	}
 	for _, a := range addrs {
-		if badAddr(a) {
+		if badAddr(a) || (e.AlsoBad != nil && e.AlsoBad(a.Unmap())) {
 			return nil, refused("egress_address", "the host name of the target resolves to a loopback, link-local, unspecified or multicast address; if that is meant, configure the address itself")
 		}
 	}

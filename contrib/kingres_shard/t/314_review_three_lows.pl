@@ -79,11 +79,12 @@ is(reg_row($n1, 'kingres_fx_pure'), '1.0:partial', 'L4: a login whose membership
 $n1->safe_psql('postgres', q{SELECT kingres.internal_ext_sync('kingres_fx_pure'); SELECT kingres.switch_extension_off('kingres_fx_pure')});
 
 # --- L3: a node that runs another version of kingres_shard and does not accept the session of this node
+my $VER = quotemeta($n1->safe_psql('postgres', q{SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard'}));
 $n2->safe_psql('postgres', q{SET kingres_shard.enable_routing = off; UPDATE pg_extension SET extversion = '0.3' WHERE extname = 'kingres_shard'; UPDATE kingres.cluster_secret SET secret = decode(repeat('ab', 40), 'hex')});
 $err = as_login($n1, 't3_maker', q{CREATE EXTENSION kingres_fx_pure});
-like($err, qr/ERROR:  [0-9A-Z]{5}: node 2 runs kingres_shard 0\.3, this node runs 0.11/, 'L3: the role is told the node by its id and the versions');
+like($err, qr/ERROR:  [0-9A-Z]{5}: node 2 runs kingres_shard 0\.3, this node runs $VER/, 'L3: the role is told the node by its id and the versions');
 unlike($err, qr/\Q$host2\E|\b\Q$port2\E\b/, '... and not where it is');
 $err = err_of($n1, q{CREATE EXTENSION kingres_fx_pure});
-like($err, qr/node \S*\Q$host2\E:\Q$port2\E runs kingres_shard 0\.3, this node runs 0.11|node 2 \(\Q$host2\E:\Q$port2\E\) runs/, 'a superuser has the address');
+like($err, qr/node \S*\Q$host2\E:\Q$port2\E runs kingres_shard 0\.3, this node runs $VER|node 2 \(\Q$host2\E:\Q$port2\E\) runs/, 'a superuser has the address');
 
 done_testing();

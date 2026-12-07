@@ -38,7 +38,7 @@ type ArgSpec struct {
 	Query string
 	// AlsoQuery repeats the value as this query parameter (the confirmation of a drop).
 	AlsoQuery string
-	// AlsoBody repeats the value as this body member (the typed confirmation of a going back).
+	// AlsoBody repeats the value as this dotted body member (the typed confirmation of a going back, or of an operation that wants the name typed again).
 	AlsoBody string
 	// Kind is set for the compound references.
 	Kind ArgKind
@@ -52,7 +52,7 @@ type FlagSpec struct {
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
-	// "intlist", "json" (the value is a JSON document or @file), "file" (the value is the path of a text file, or - for the standard input;
+	// "intlist", "json" (the value is a JSON document or @file), "text" (a string, or @file or @- to read it, spaces at both ends cut), "file" (the value is the path of a text file, or - for the standard input;
 	// the member is the text of the file) or "duration" (a Go duration such as 24h; the member is the whole seconds).
 	Kind string
 	Help string
@@ -211,6 +211,12 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			return "copyOpen", nil
 		}
 		return s, nil
+	case "text":
+		raw, err := readAtFile(s, stdin)
+		if err != nil {
+			return nil, err
+		}
+		return strings.TrimSpace(string(raw)), nil
 	case "duration":
 		n, _ := parseSeconds(s)
 		return n, nil
@@ -341,6 +347,9 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 			break
 		}
 		v := args[i]
+		if a.AlsoBody != "" {
+			setPath(body, a.AlsoBody, v)
+		}
 		if a.AlsoQuery != "" {
 			req.Query.Set(a.AlsoQuery, v)
 		}

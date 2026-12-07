@@ -13,6 +13,8 @@ import type { Ctx, Handler } from './http'
 import { createTask, mockConfig, nowIso } from './state'
 import type { DbRec, MockState } from './state'
 import { hex64, NOT_BUILT_YET, prefixLocked, signingKey, type Ledger7State } from './ledger-data'
+import { aggregateWitnesses, witnessHandlers, witnessPolicyOf } from './ledger-witness'
+import { notaryHandlers } from './ledger-notary'
 import {
   aggregateMembers,
   aggregateSummary,
@@ -204,6 +206,26 @@ function trustFile(c: Ctx) {
     client_keys: [],
     witnesses: [],
   }
+  const wp = c.url.searchParams.get('witnessPolicy')
+  if (wp !== null && wp !== 'true' && wp !== 'false')
+    throw validationFailed([
+      { field: 'witnessPolicy', message: 'must be true or false', code: 'type' },
+    ])
+  if (wp === 'true') file.witness_policy = witnessPolicyOf(c)
+  const np = c.url.searchParams.get('notaryPolicy')
+  if (np !== null && np !== 'true' && np !== 'false')
+    throw validationFailed([
+      { field: 'notaryPolicy', message: 'must be true or false', code: 'type' },
+    ])
+  if (np === 'true')
+    file.notary_policy = {
+      chain_id: 'kingres-notary',
+      validators: [{ pub_key: 'a3nFfmoJUjkoLASBjpYRLz8DpAAbqXpWTCOFKj8epfw=', power: 10 }],
+      pinned_at: '2026-12-03T10:00:00Z',
+      trust_period: '720h0m0s',
+      max_notary_age: '24h0m0s',
+      independent_of_log_operator: false,
+    }
   return {
     status: 200,
     rawJson: `${JSON.stringify(file, null, 2)}\n`,
@@ -914,6 +936,8 @@ function auditView(s: MockState): S['LedgerPublicationAudit'] {
 
 export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
   return {
+    ...witnessHandlers(),
+    ...notaryHandlers(),
     getLedgerSettings: (c) => ok(structuredClone(l7(c.s).settings)),
     updateLedgerSettings: updateSettings,
     getLedgerSigning: (c) => ok(signingView(c.s)),
@@ -1078,8 +1102,9 @@ export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
       const size = raw === null ? AGGREGATE_SIZE : Number(raw)
       if (!Number.isInteger(size) || size < 1 || size > AGGREGATE_SIZE)
         throw problem('not_found', 'No aggregate of this size was published.')
+      const summary = aggregateSummary(c.s, rec, size)
       return ok({
-        ...aggregateSummary(c.s, rec, size),
+        ...summary,
         members: aggregateMembers(c.s, rec, size),
         anchors: l7(c.s)
           .anchors.filter((a) => a.databaseName === rec.info.name && a.aggregateSize === size)
@@ -1088,6 +1113,7 @@ export function ledgerHandlers(): Partial<Record<OperationId, Handler>> {
             return a
           }),
         statement: l7(c.s).hostileText ?? STATEMENT,
+        ...aggregateWitnesses(c, summary.generatedAt),
       } satisfies S['LedgerAggregate'])
     },
     listLedgerAggregates: (c) => {

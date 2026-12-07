@@ -122,6 +122,13 @@ function storageBlocked(t: Table): string {
   <PageHeader :title="`Database ${name}`" :subtitle="createdText">
     <template #actions>
       <DatabaseTransferActions v-if="db" :database-name="name" />
+      <RouterLink
+        v-if="db"
+        class="btn"
+        data-testid="atomic-visibility-link"
+        :to="{ name: 'atomicVisibility', params: { name } }"
+        >Atomic visibility</RouterLink
+      >
       <GateButton op="updateDatabase" :disabled="!db" @click="dialog = 'edit'"
         >Edit settings</GateButton
       >

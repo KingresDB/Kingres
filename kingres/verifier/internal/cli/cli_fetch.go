@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/pubsrc"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/signednote"
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/tlog"
+	"github.com/KingresDB/Kingres/kingres/verifier/notaryproof"
 )
 
 // ---- bundle fetch ----
@@ -66,6 +67,7 @@ func (e *env) runBundleFetch(args []string) int {
 	maxFiles := fs.Int("max-files", defaultMaxFetchFiles, "the most files this run writes")
 	maxBytes := fs.Int64("max-bytes", defaultMaxFetchBytes, "the most bytes this run writes")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -425,13 +427,16 @@ func (e *env) fetchOneLog(r *result, f *fetcher, p *pubInputs, a bundleFetchArgs
 		return fetchOutcome(err, rel)
 	}
 	r.ok("log "+s.kindAndShort(), fmt.Sprintf("checkpoint of size %d and %d tile/bundle file(s) copied", cp.Size, nt))
+	if s.kind == "aggregate" {
+		f.copyNotaryProof(r, rel)
+	}
 	if p == nil {
 		if held != nil && held.Size < cp.Size {
 			r.notes = appendNew(r.notes, []string{fmt.Sprintf("%s: the held checkpoint (size %d) was replaced by a larger one (size %d) and that it extends the held one was not checked: no --trust", rel, held.Size, cp.Size)})
 		}
 		return outcome{}
 	}
-	mp := &pubInputs{trust: p.trust, base: p.base, spec: a.out, now: p.now}
+	mp := &pubInputs{trust: p.trust, base: p.base, spec: a.out, now: p.now, wit: p.wit}
 	if mp.src, err = pubsrc.OpenDir(a.out); err != nil {
 		restore()
 		return inputOut(err)
@@ -584,4 +589,32 @@ func (f *fetcher) fetchTiles(rel string, size, since uint64, kind string) (int, 
 		}
 	}
 	return n, nil
+}
+
+// copyNotaryProof copies the registration proof of the notary that the publication serves beside the checkpoint of an aggregate log
+// (notary-proof.json; a bundle carries the same file). The proof is for the head of that checkpoint: it is copied as served when it parses as a
+// proof, and whether it covers the checkpoint and the validator set the auditor pinned is judged by the commands that use it (--notary-proof, or
+// a notary_policy in the trust file). A log with no proof leaves nothing here, and a proof that an earlier run left beside an older checkpoint is
+// removed, so that the directory never holds a proof of another head. Nothing about the proof fails the fetch: an auditor who needs it learns it
+// from the step `notary` of the command that judges the copy.
+func (f *fetcher) copyNotaryProof(r *result, rel string) {
+	name := rel + "/" + notaryProofFile
+	data, err := f.src.ReadFile(name, notaryproof.MaxProofSize)
+	switch {
+	case err == nil:
+		if _, perr := notaryproof.Parse(data); perr != nil {
+			_ = f.root.Remove(name)
+			r.notes = appendNew(r.notes, []string{fmt.Sprintf("%s: the file served is not a notary proof (%v); it was not copied", name, perr)})
+			return
+		}
+		if serr := f.store(name, data); serr != nil {
+			r.notes = appendNew(r.notes, []string{fmt.Sprintf("%s: it could not be written: %v", name, serr)})
+			return
+		}
+		r.ok("notary proof "+rel, "the registration proof of the notary served beside the checkpoint was copied; it is judged by --notary-proof or the notary_policy of the trust file, not by the copy")
+	case absent(err):
+		_ = f.root.Remove(name)
+	default:
+		r.notes = appendNew(r.notes, []string{fmt.Sprintf("%s: it could not be fetched (%v); a proof that was copied before was kept", name, err)})
+	}
 }

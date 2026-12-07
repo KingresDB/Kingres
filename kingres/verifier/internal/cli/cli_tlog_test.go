@@ -132,16 +132,26 @@ func (s signer) note(origin string, size int, root h32) string {
 // publication is a directory with a chain log at two sizes.
 type publication struct {
 	dir, trust, logDir string
+	agg                bool
 	signer             signer
 	all                []h32
 	origin             string
 }
 
 func newPublication(t *testing.T, oldSize, newSize int) *publication {
+	return newPublicationKind(t, false, oldSize, newSize)
+}
+
+// newPublicationKind makes a publication of a chain log (agg false) or of the aggregate log.
+func newPublicationKind(t *testing.T, agg bool, oldSize, newSize int) *publication {
 	t.Helper()
-	p := &publication{dir: testdir.New(t), signer: newSigner(1), all: leaves(newSize)}
+	p := &publication{dir: testdir.New(t), signer: newSigner(1), all: leaves(newSize), agg: agg}
 	p.origin = testPrefix + "/c/" + testChain + "/e1"
 	p.logDir = filepath.Join(p.dir, "c", testChain, "e1")
+	if agg {
+		p.origin = testPrefix + "/a/" + testChain
+		p.logDir = filepath.Join(p.dir, "a", testChain)
+	}
 	writeTiles(t, p.logDir, p.all, newSize)
 	p.write(t, "checkpoint", p.signer.note(p.origin, newSize, refMTH(p.all[:newSize])))
 	p.write(t, "old.note", p.signer.note(p.origin, oldSize, refMTH(p.all[:oldSize])))
@@ -161,7 +171,12 @@ func (p *publication) write(t *testing.T, name, content string) {
 	}
 }
 
-func (p *publication) log() string { return "chain:" + testChain + ":e1" }
+func (p *publication) log() string {
+	if p.agg {
+		return "aggregate:" + testChain
+	}
+	return "chain:" + testChain + ":e1"
+}
 
 func TestTrustInit(t *testing.T) {
 	s := newSigner(9)

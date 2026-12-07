@@ -169,6 +169,31 @@ func (s PGStore) WriteBundle(ctx context.Context, db string, req BundleRequest, 
 		if err := put(lp+"/checkpoint", cp.Data); err != nil {
 			return info, err
 		}
+		if l.Kind == KindAggregate {
+			// the registration proof of the notary, beside the checkpoint it is for (nothing when there is none)
+			// for the size of the checkpoint that was just put (read once: a newer checkpoint made meanwhile must not pair its proof with this one)
+			size, serr := checkpointSize(cp.Data)
+			if serr != nil {
+				return info, fmt.Errorf("the checkpoint of %s: %w", lp, serr)
+			}
+			if o, oerr := notaryProof(ctx, s.NotaryProofs, l, size); oerr == nil {
+				if err := put(lp+"/"+NotaryProofFile, o.Data); err != nil {
+					return info, err
+				}
+			} else if !errors.Is(oerr, ErrNotFound) {
+				return info, oerr
+			}
+		}
+		if l.Kind == KindAggregate && l.State == StateClosed {
+			// the signed closing statement of an epoch change, beside the checkpoint of the log it closed (finding N5)
+			if o, oerr := s.Object(ctx, l.Origin, EpochClosingFile); oerr == nil {
+				if err := put(lp+"/"+EpochClosingFile, o.Data); err != nil {
+					return info, err
+				}
+			} else if !errors.Is(oerr, ErrNotFound) {
+				return info, oerr
+			}
+		}
 		keys, err := ledgerlog.Required(uint64(l.Size))
 		if err != nil {
 			return info, err

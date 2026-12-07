@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres-witness postrm.  Not even purge deletes the key file, the state or the user: losing either means a new
+# witness (a new key, new entries in every trust file), so that is never done without a decision of the operator.
+# What stays is named at the end of a purge.
+
+set -e
+
+case "$1" in
+    remove)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+        ;;
+    purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+        rm -f /etc/kingres-witness/witness.json.dpkg-*
+        if [ -e /etc/kingres-witness/witness.key ] || [ -d /var/lib/kingres-witness ]; then
+            echo "kingres-witness: the key (/etc/kingres-witness/witness.key), the state (/var/lib/kingres-witness) and the user kingres-witness were left in place." >&2
+            echo "kingres-witness: delete them only to retire this witness for good; a witness restored from an old state can cosign a fork." >&2
+        fi
+        ;;
+    upgrade | failed-upgrade | abort-install | abort-upgrade | disappear) ;;
+    *)
+        echo "postrm called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+exit 0

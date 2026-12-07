@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres-witness postinst: make the service user and the configuration directory.  The service is NOT enabled or
+# started: the configuration must be edited first and the key made, and a witness that started with the example
+# configuration would only fail.  The key file is never made here.
+
+set -e
+
+case "$1" in
+    configure)
+        if ! getent group kingres-witness >/dev/null; then
+            addgroup --system --quiet kingres-witness
+        fi
+        if ! getent passwd kingres-witness >/dev/null; then
+            adduser --system --quiet --ingroup kingres-witness --home /nonexistent \
+                --no-create-home --shell /usr/sbin/nologin \
+                --gecos "KingresDB ledger witness" kingres-witness
+        fi
+        # The directory is read by the service group and written by root only.
+        install -d -o root -g kingres-witness -m 0750 /etc/kingres-witness
+        # The unit makes the state directory (StateDirectory=); it must also exist when the operator runs the program by hand.
+        install -d -o kingres-witness -g kingres-witness -m 0700 /var/lib/kingres-witness
+        if [ ! -e /etc/kingres-witness/witness.key ]; then
+            echo "kingres-witness: no key yet. Make one, edit /etc/kingres-witness/witness.json, then start the service (see /usr/share/doc/kingres-witness/README.Debian)." >&2
+        fi
+        ;;
+    abort-upgrade | abort-remove | abort-deconfigure) ;;
+    *)
+        echo "postinst called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+    # An upgrade restarts a witness that was running; nothing is started the first time.
+    if [ -n "$2" ] && systemctl --quiet is-active kingres-witness.service; then
+        systemctl --system restart kingres-witness.service >/dev/null || true
+    fi
+fi
+
+exit 0

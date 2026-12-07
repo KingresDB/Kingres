@@ -1,0 +1,10 @@
+# Decisions of the kingres-notary package, each explained.  The file is installed as
+# /usr/share/lintian/overrides/kingres-notary.
+#
+# kingres-notary is a Go program without libc, built as a static executable on purpose (kingres/notary/scripts/build-one.sh,
+# the flags of kingres-verify), so that it runs on any Ubuntu release.
+kingres-notary: statically-linked-binary [usr/bin/kingres-notary]
+# This is not an upload to the Debian archive; there is no bug to close.
+kingres-notary: initial-upload-closes-no-bugs [usr/share/doc/kingres-notary/changelog.Debian.gz:*]
+# The service is not enabled by the package on purpose: the home directory with the validator key must exist first.
+kingres-notary: maintainer-script-calls-systemctl [postinst]

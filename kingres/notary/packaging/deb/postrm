@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres-notary postrm.  Not even purge deletes the home directory or the user: losing the validator key means a new
+# validator (a new key, a changed validator set, new pins in every trust file), so that is never done without a decision of the operator.
+# What stays is named at the end of a purge.
+
+set -e
+
+case "$1" in
+    remove)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+        ;;
+    purge)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+        if [ -d /var/lib/kingres-notary ]; then
+            echo "kingres-notary: the home directory /var/lib/kingres-notary (the validator key and its signing state) and the user kingres-notary were left in place." >&2
+            echo "kingres-notary: delete them only to retire this validator for good; a validator started from an old signing state can double-sign." >&2
+        fi
+        ;;
+    upgrade | failed-upgrade | abort-install | abort-upgrade | disappear) ;;
+    *)
+        echo "postrm called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+exit 0
