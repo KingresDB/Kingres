@@ -337,3 +337,49 @@ func TestAFailedStageGivesTheReservationBack(t *testing.T) {
 		t.Errorf("the next step cannot try again: %v", err)
 	}
 }
+
+// getHook runs a function after the first reading of the record of the store, as another leader that activates a password between the decision to remake and the stage.
+type getHook struct {
+	RoleStore
+	n    int
+	hook func()
+}
+
+func (g *getHook) Get(ctx context.Context, id string) (credsvc.View, error) {
+	v, err := g.RoleStore.Get(ctx, id)
+	g.n++
+	if g.n == 1 && g.hook != nil {
+		g.hook()
+	}
+	return v, err
+}
+
+// The fact "never activated" can be old: when another leader activates a password between the decision and the stage, the remake is not made, the password that is
+// active is not replaced, and it is the one that is read afterwards.
+func TestARemakeNeverReplacesAPasswordThatWasActivatedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	v, link, svc, _ := roleVault(t)
+	const reserved = "s-000000000000000000000001"
+	if won, _ := link.Reserve(ctx, 42, reserved); !won {
+		t.Fatal("the reservation")
+	}
+	other := &RoleVault{Link: link, Store: svc, Local: svc.Local}
+	var winner string
+	v.Store = &getHook{RoleStore: svc, hook: func() {
+		var err error
+		if winner, err = other.Ensure(ctx, roleParams()); err != nil {
+			t.Errorf("the other leader: %v", err)
+		}
+	}}
+	_, err := v.Ensure(ctx, roleParams())
+	if CredentialDetail(err) != "credential_missing" || winner == "" {
+		t.Fatalf("the remake went on over an active password: %v", err)
+	}
+	if got, err := v.Open(ctx, roleParams()); err != nil || got != winner {
+		t.Errorf("the active password was replaced: %v", err)
+	}
+	v.Store = svc
+	if got, err := v.Ensure(ctx, roleParams()); err != nil || got != winner {
+		t.Errorf("the next step does not read the active password: %v", err)
+	}
+}

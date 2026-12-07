@@ -258,6 +258,13 @@ func (v *RoleVault) neverActivated(ctx context.Context, id string) bool {
 
 // make stages and activates a new password under id and returns it. A failure takes away what was staged; when the id was reserved by this call it is given back too.
 func (v *RoleVault) make(ctx context.Context, p RoleParams, id string, reservedNow bool) (string, error) {
+	if !reservedNow {
+		// The decision to remake was taken from a reading that may be old: another leader can have activated a password since. Looked at again right before the stage;
+		// a password that is active is never replaced (the stage itself is conditional on the version of the record, which closes what is left inside one process).
+		if view, err := v.Store.Get(ctx, id); err == nil && view.Record.ActiveGen > 0 {
+			return "", ClassifyCredential(ErrRoleSecretMissing)
+		}
+	}
 	pass, err := NewRolePassword()
 	if err != nil {
 		return "", err

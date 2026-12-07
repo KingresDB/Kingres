@@ -24,6 +24,8 @@ in [dev/documentation.md](dev/documentation.md).
 
 - The reservation of the role's password that never became a secret is healed by the next `Ensure` (with a new password, only when nothing was ever activated); the old secret of a rebind is listed before the commit; a write is bounded to 3 minutes and the sweep waits 10; the sweep has its own job; the look that resumes a paused transfer only opens (`Service.Peek`, `RoleVault.Open`). Design section 27.11.
 
+- Third check: the remake of a reserved role id reads the record of the store again right before the stage and never replaces a password that was activated meanwhile (option 1: the re-read; the store has no way to pass the expected version into the stage without a change of its API).
+
 ### Still open
 
 - The factory that maps a record to its run, so that the steps call `Service.Use` and `RoleVault`; the move of the keeper to `paused` with `credential_missing`; the automatic rotation after the copy phase; the reading of the logging settings of the target in the test of a connection; cluster tests (section 27.8).
