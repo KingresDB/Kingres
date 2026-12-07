@@ -126,8 +126,19 @@ func (m *Manager) quiesce(ctx context.Context, id int, keepNodes bool) error {
 	if err != nil {
 		return err
 	}
-	unlock := hbaLock(data)
-	defer unlock()
+	if err := m.holdLocked(data, keepNodes); err != nil {
+		return err
+	}
+	// The reload is made after the lock is let go: the rules are on disk, and the reload of a writer that comes in between reads the files as they are then.
+	if up, _ := m.Running(ctx, id); up {
+		return m.Reload(ctx, id)
+	}
+	return nil
+}
+
+// holdLocked writes the hold under the lock of the rules.
+func (m *Manager) holdLocked(data string, keepNodes bool) error {
+	defer hbaLock(data)()
 	hba := filepath.Join(data, "pg_hba.conf")
 	backup := filepath.Join(data, hbaBackupName)
 	if _, err := os.Stat(backup); errors.Is(err, os.ErrNotExist) {
@@ -144,9 +155,6 @@ func (m *Manager) quiesce(ctx context.Context, id int, keepNodes bool) error {
 	} else if err != nil {
 		return err
 	}
-	if up, _ := m.Running(ctx, id); up {
-		return m.Reload(ctx, id)
-	}
 	return nil
 }
 
@@ -156,31 +164,41 @@ func (m *Manager) Unquiesce(ctx context.Context, id int) error {
 	if err != nil {
 		return err
 	}
+	restored, err := m.unholdLocked(id, data)
+	if err != nil || !restored {
+		return err
+	}
+	// reloaded after the lock is let go (see quiesce)
+	if up, _ := m.Running(ctx, id); up {
+		return m.Reload(ctx, id)
+	}
+	return nil
+}
+
+// unholdLocked puts the rules back under the lock of the rules; it reports whether the rules of a primary were put back.
+func (m *Manager) unholdLocked(id int, data string) (bool, error) {
 	defer hbaLock(data)()
 	backup := filepath.Join(data, hbaBackupName)
 	cur, err := os.ReadFile(backup)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !m.IsWritable(id) {
 		// The instance is a standby now (the old primary of a switchover, rebuilt as a copy of the new primary): the rules of the
 		// primary that was held are not put over the ones the rebuild wrote.
 		dropHold(data)
-		return nil
+		return false, nil
 	}
 	if err := writeAtomic(filepath.Join(data, "pg_hba.conf"), cur); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
-	if up, _ := m.Running(ctx, id); up {
-		return m.Reload(ctx, id)
-	}
-	return nil
+	return true, nil
 }
 
 // Quiesced says that the instance holds the hold rules.

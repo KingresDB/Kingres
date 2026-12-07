@@ -776,6 +776,13 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	// The trust and the settings are read, and the rules rendered, under the lock: a change of the trust that commits between the read and the write
+	// (ReplaceNodeTrust) would otherwise be written over with the old node rules.
+	defer hbaLock(data)()
 	trust, err := m.Trust(id)
 	if err != nil {
 		return err
@@ -790,8 +797,6 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	text = withStandbyAccessRule(text, m.IsCopy(id))
 	cur, _ := m.Settings(id)
 	text = withBackupAccessRule(text, cur.Backup != nil && !cur.Backup.Off, m.IsCopy(id))
-	data, _ := m.DataDir(id)
-	defer hbaLock(data)()
 	removeStaleHBATemps(data)
 	if !m.IsWritable(id) {
 		dropHold(data) // a standby has no hold: the rules written for it are the rules
@@ -995,6 +1000,12 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	// pg_ident.conf is also read, compared and written by SyncAccess, and it is made from the trust that ReplaceNodeTrust changes: same lock as the rules.
+	defer hbaLock(data)()
 	trust, err := m.Trust(id)
 	if err != nil {
 		return err
@@ -1004,7 +1015,6 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 		return err
 	}
 	text = withStandbyIdentLine(text, osUser, m.IsCopy(id))
-	data, _ := m.DataDir(id)
 	return writeAtomic(filepath.Join(data, "pg_ident.conf"), []byte(text))
 }
 

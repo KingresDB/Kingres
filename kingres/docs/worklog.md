@@ -7,6 +7,24 @@ is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
 
+## 2026-12-07 (branch p22-impl): the review of the locks of the access-rule writers is answered
+
+Not landed. Placeholders unchanged.
+
+### What was done
+
+- `ReplaceNodeTrust` (the refresh of the peers' addresses) takes the lock of the rules of the instance directory before its first read, so it can no longer write full rules over a hold or lose a concurrent `WriteHBA` or `SetBackupAccess`. Nothing it calls takes the lock again (checked: `SetHBAReloadPending`, `writeAtomic`, `SetTrust`, `Trust` take only the lock of a path, or none).
+- `WriteHBA` reads the trust and the settings and renders under the lock. The other holders were checked for the same read-outside, write-inside pattern: `quiesce`, `Unquiesce`, `SyncAccess`, `RejectLdap`, `refilterHBA` and `SetBackupAccess` read the files they change only after they hold the lock (`SyncAccess` reads its source before the lock, but the source is another directory, and what it writes is made from the files read under the lock of the destination).
+- `WriteIdent` takes the same lock (it reads the trust, and `SyncAccess` reads, compares and writes the same file).
+- `quiesce`, `Unquiesce` and `SyncAccess` let the lock go before the reload: the files are on disk, and a reload reads whatever is on disk then, so a reload of a concurrent writer covers both.
+- Tests: the hold stays in force through concurrent writers and the last change is put back; deterministic tests with the lock held by the test show that `ReplaceNodeTrust`, `WriteIdent` and `WriteHBA` wait for it, and that `WriteHBA` and `WriteIdent` read the trust after they have it; the stress test has `ReplaceNodeTrust`, `WriteHBA`, `WriteIdent` and `SyncAccess` in the mix. The build tag was removed; the stress test is skipped on Windows (a file just created or renamed is held for a moment by the system, so the removal of the temporary file fails at random there; kingresd does not run on Windows).
+- Mutants (each restored): no lock in `ReplaceNodeTrust`, no lock in `WriteIdent`, and the reads of `WriteHBA` moved before the lock each make a test fail.
+
+### Not done / owed
+
+- Nothing owed from this change; no cluster test was run (release gate of 0.3.1 holds the heavy slots).
+
+
 ## 2026-12-06 (branch p23-impl, second entry): the point closure:open:before is reached by a clone and a snapshot; p22-impl merged again; the two long tests are not diagnosed yet
 
 Not landed.

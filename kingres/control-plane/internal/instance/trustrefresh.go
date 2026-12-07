@@ -112,6 +112,13 @@ func rewriteNodeBlock(text, block string) (string, blockState, error) {
 // those of the recorded trust, only their networks differ. It reloads nothing;
 // the caller does. It reports whether anything changed.
 func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err error) {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false, err
+	}
+	// The whole read, change and write is one step against the other writers of the rules (a hold, a pushed set of rules, the switch-on of backup): none of them may
+	// have its change overwritten by rules read before it, and the hold may not be written over. Nothing below takes the lock again.
+	defer hbaLock(data)()
 	old, err := m.Trust(id)
 	if err != nil {
 		return false, err
@@ -121,10 +128,6 @@ func (m *Manager) ReplaceNodeTrust(id int, next NodeTrust) (changed bool, err er
 	}
 	if old.hbaLines() == next.hbaLines() {
 		return false, nil
-	}
-	data, err := m.DataDir(id)
-	if err != nil {
-		return false, err
 	}
 	// Every file is worked out before any is written, so that a refusal (a begin marker without
 	// its end) leaves them all as they were.
