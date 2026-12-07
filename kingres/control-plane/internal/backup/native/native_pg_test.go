@@ -181,13 +181,18 @@ func (r *pgRig) restoreAndCount(label string) int {
 		r.t.Fatal(err)
 	}
 	port := pgtest.FreePort(r.t)
-	sock := filepath.Join(work, "sock")
-	_ = os.MkdirAll(sock, 0o700)
 	log := filepath.Join(work, "pg.log")
-	opts := fmt.Sprintf("-p %d -c listen_addresses=127.0.0.1 -c unix_socket_directories=%s", port, sock)
+	// TCP only: the path of a socket in the root of a test run can pass the 107 bytes a socket path may have
+	opts := fmt.Sprintf("-p %d -c listen_addresses=127.0.0.1 -c unix_socket_directories=", port)
 	cmd := exec.Command(filepath.Join(pgtest.BinDir(), "pg_ctl"), "-D", out, "-l", log, "-o", opts, "-w", "-t", "120", "start")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		lb, _ := os.ReadFile(log)
+		// once the instance is up it logs through its logging collector: its own files say why it stopped
+		files, _ := filepath.Glob(filepath.Join(out, "log", "*"))
+		for _, f := range files {
+			fb, _ := os.ReadFile(f)
+			lb = append(lb, fb...)
+		}
 		r.t.Fatalf("starting the restored instance: %v\n%s\n%s", err, b, lb)
 	}
 	defer func() {
