@@ -8,7 +8,6 @@ package ops
 import (
 	"context"
 	"strconv"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,14 +123,12 @@ func (c *cloneCluster) noPrivateLeft() {
 func TestIntegrationCloneDataTwoGroups(t *testing.T) {
 	c := newCloneCluster(t)
 	ctx := context.Background()
-	var during atomic.Int32
 	closureWatchEvery = 200 * time.Millisecond
 	defer func() { closureWatchEvery = time.Second }()
 	tk := c.run(c.input())
 	if tk.State != task.Done {
 		t.Fatalf("the clone: %s %+v", tk.State, tk.Error)
 	}
-	_ = during
 	for id, in := range c.in {
 		pc := in.Connect(t, "postgres")
 		owner, lim, comment, ok := dbRow(t, pc, "shop_clone")
