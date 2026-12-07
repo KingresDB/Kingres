@@ -23,6 +23,8 @@ import (
 // liveFeedWorld is the part of the world that the feed needs.
 type liveFeedWorld interface {
 	Cluster(ctx context.Context, db string) (liveCluster, error)
+	// Carried says, per table "schema.name", whether the structure that a push gives the target has a primary key or a replica identity for it.
+	Carried(ctx context.Context, db string, tables []livetransfer.Table) (map[string]bool, error)
 }
 
 // liveFeed builds the input of the preflight of a push.
@@ -86,6 +88,13 @@ func (f liveFeed) Input(ctx context.Context, req livetransfer.StartRequest) (liv
 		in.Groups = append(in.Groups, gf)
 		in.Leaves = append(in.Leaves, leaves...)
 		in.LargeObjects += lo
+	}
+	carried, err := f.world.Carried(ctx, req.Database, c.Tables)
+	if err != nil {
+		return in, err
+	}
+	for i := range in.Leaves {
+		in.Leaves[i].NotCarried = !carried[in.Leaves[i].Root]
 	}
 	conn, secrets, err := f.conns.Peek(ctx, req.ConnectionID)
 	if err != nil {

@@ -14,7 +14,10 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
-type feedWorld struct{ c liveCluster }
+type feedWorld struct {
+	c          liveCluster
+	noIdentity map[string]bool
+}
 
 func (w feedWorld) Cluster(context.Context, string) (liveCluster, error) { return w.c, nil }
 
@@ -50,7 +53,7 @@ func indexOf(s, sub string) int {
 
 func newTestFeed(g *fakeGroups, tgt liveTargetCloser, probe transferconn.ProbeResult) liveFeed {
 	return liveFeed{
-		world: feedWorld{liveCluster{
+		world: feedWorld{c: liveCluster{
 			Tables:   []livetransfer.Table{{Schema: "public", Name: "orders", Kind: livetransfer.KindHash}},
 			Groups:   []livetransfer.GroupPlan{{Group: 0, Major: 18}, {Group: 1, Major: 18}},
 			MapGroup: 0, Publishing: []int{0, 1},
@@ -178,5 +181,22 @@ func TestFeedAGroupThatIsDownIsAnError(t *testing.T) {
 	}
 	if g.open != 0 {
 		t.Fatal("a session was left open")
+	}
+}
+
+func (w feedWorld) Carried(_ context.Context, _ string, tables []livetransfer.Table) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, t := range tables {
+		out[t.Schema+"."+t.Name] = w.noIdentity[t.Schema+"."+t.Name] == false
+	}
+	return out, nil
+}
+
+func TestFeedRefusesATableWhoseStructureHasNoIdentityOnTheTarget(t *testing.T) {
+	f := newTestFeed(goodGroups(), goodTgt(), okProbe)
+	f.world = feedWorld{c: f.world.(feedWorld).c, noIdentity: map[string]bool{"public.orders": true}}
+	rep, err := f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
+	if err != nil || rep.CanStart {
+		t.Fatalf("a table without an identity on the target was accepted: %v %+v", err, rep.Items)
 	}
 }

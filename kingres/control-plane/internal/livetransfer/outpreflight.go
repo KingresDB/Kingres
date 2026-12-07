@@ -90,6 +90,9 @@ type LeafFacts struct {
 	Identity     byte   // pg_class.relreplident: 'd' default, 'n' nothing, 'f' full, 'i' index
 	HasPrimary   bool   // the leaf has a primary key (what 'd' uses)
 	IndexUsable  bool   // for 'i': the chosen index is unique, immediate and over NOT NULL columns
+	// NotCarried says that the structure that a push gives the target has no primary key and no replica identity for the table, so the apply worker of the target
+	// could not find the row of an update or a delete however the source is set up.
+	NotCarried bool
 }
 
 // TargetTable is a table of the transfer that already exists on the target.
@@ -233,11 +236,14 @@ func PreflightOut(in OutInput, acks []string) Report {
 		return leaves[i].Name < leaves[j].Name
 	})
 	for _, l := range leaves {
-		if ReplicaIdentityOK(l) {
+		if ReplicaIdentityOK(l) && !l.NotCarried {
 			continue
 		}
 		it := Item{ID: ItemReplicaIdentity, Severity: Blocker, Subject: fmt.Sprintf("group %d: %s.%s", l.Group, l.Schema, l.Name),
 			Detail: "an update or delete of table " + l.Root + " would fail once it is published"}
+		if l.NotCarried {
+			it.Detail = "the structure that is carried to the target has no primary key and no replica identity for table " + l.Root + "; the apply on the target would stop at the first update or delete"
+		}
 		if q, err := sqlx.QualifiedIdent(l.Schema, l.Name); err == nil {
 			it.Statement = "ALTER TABLE " + q.String() + " REPLICA IDENTITY FULL"
 		}
@@ -283,7 +289,7 @@ func PreflightOut(in OutInput, acks []string) Report {
 	if len(in.LedgerTables) > 0 {
 		add(Item{ID: ItemLedgerAsData, Severity: Note, Subject: joinSorted(in.LedgerTables), Detail: "ledger tables are carried as data; the copy has no history that proves the data was not changed before"})
 	}
-	add(Item{ID: ItemNotCarried, Severity: Note, Detail: "roles, grants, ownership, functions, triggers, views and the time-partition policies are not carried"})
+	add(Item{ID: ItemNotCarried, Severity: Note, Detail: "roles, grants, ownership, functions, triggers, views, foreign keys, check and exclusion constraints and the time-partition policies are not carried"})
 
 	can := true
 	for _, it := range items {

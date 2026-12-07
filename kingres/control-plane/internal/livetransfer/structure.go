@@ -5,6 +5,7 @@ package livetransfer
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/dumpnorm"
@@ -29,8 +30,8 @@ func keptVerb(v string) bool {
 
 // StructureOf returns the function that gives the statements of one table. pre is the normalised pre-data of the database and tables are the tables of the
 // transfer; a table whose CREATE TABLE is not in pre is an error when it is asked for (never an empty structure).
-func StructureOf(pre string, tables []Table) (func(Table) ([]Stmt, error), error) {
-	sts, err := dumpnorm.Statements(pre)
+func StructureOf(pre, post string, tables []Table) (func(Table) ([]Stmt, error), error) {
+	sts, err := statementsOf(pre, post)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the structure cannot be read", ErrPlan)
 	}
@@ -60,7 +61,7 @@ func StructureOf(pre string, tables []Table) (func(Table) ([]Stmt, error), error
 	by := map[string][]Stmt{}
 	made := map[string]bool{}
 	for _, s := range sts {
-		if !keptVerb(s.Verb) || s.Table == "" {
+		if !keptStatement(s) || s.Table == "" {
 			continue
 		}
 		root, ok := rootOf(s.Table)
@@ -87,4 +88,88 @@ func StructureOf(pre string, tables []Table) (func(Table) ([]Stmt, error), error
 		}
 		return append(out, by[key]...), nil
 	}, nil
+}
+
+// carriedConstraint matches the only constraints that a push carries: a primary key and a unique constraint. They are what the apply worker of the target finds the row of
+// an update or a delete by. A foreign key would need every table it names to exist first and would make the apply order matter, a check constraint may name a function
+// the target lacks, and an exclusion constraint needs an extension; none of them is carried, and the preflight note says so.
+var carriedConstraint = regexp.MustCompile(`(?is)\badd\s+(constraint\s+("[^"]*"|\S+)\s+)?(primary\s+key|unique)\b`)
+
+func keptStatement(s dumpnorm.Statement) bool {
+	if !keptVerb(s.Verb) {
+		return false
+	}
+	if s.Verb == "alter table add" || strings.HasPrefix(s.Verb, "alter table add ") {
+		return carriedConstraint.MatchString(s.Text)
+	}
+	return true
+}
+
+// statementsOf reads the pre-data and the post-data in the order pg_dump puts them: the tables first, then the constraints, the indexes and the replica identity,
+// which pg_dump keeps in the post-data (a table made from the pre-data alone has no primary key and no replica identity, so the first update on the source would
+// stop the apply worker of the target for good).
+func statementsOf(pre, post string) ([]dumpnorm.Statement, error) {
+	a, err := dumpnorm.Statements(pre)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the structure cannot be read", ErrPlan)
+	}
+	b, err := dumpnorm.Statements(post)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the structure cannot be read", ErrPlan)
+	}
+	return append(a, b...), nil
+}
+
+var primaryKeyRE = regexp.MustCompile(`(?is)\bprimary\s+key\b`)
+
+// IdentityCarried says, for each table of the transfer (as "schema.name"), whether the structure of a push gives the target a way to find a row: a primary key, or a
+// replica identity of the kinds that are carried (full, or an index). A table with user partitions has one when every partition has one (the leaves are what the
+// apply worker looks at) or when the table itself has. The preflight refuses a published table that is not carried.
+func IdentityCarried(pre, post string, tables []Table) (map[string]bool, error) {
+	sts, err := statementsOf(pre, post)
+	if err != nil {
+		return nil, err
+	}
+	has := map[string]bool{}
+	children := map[string][]string{}
+	for _, s := range sts {
+		if s.Verb == "create table" && s.Parent != "" {
+			children[s.Parent] = append(children[s.Parent], s.Table)
+		}
+		if !keptStatement(s) || s.Table == "" {
+			continue
+		}
+		low := strings.ToLower(s.Text)
+		switch {
+		case strings.HasPrefix(s.Verb, "alter table add"):
+			if primaryKeyRE.MatchString(s.Text) {
+				has[s.Table] = true
+			}
+		case strings.HasPrefix(s.Verb, "alter table replica"):
+			if strings.Contains(low, "replica identity full") || strings.Contains(low, "replica identity using index") {
+				has[s.Table] = true
+			}
+		}
+	}
+	var leafOK func(name string, depth int) bool
+	leafOK = func(name string, depth int) bool {
+		if has[name] {
+			return true
+		}
+		kids := children[name]
+		if len(kids) == 0 || depth > 32 {
+			return false
+		}
+		for _, k := range kids {
+			if !leafOK(k, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	out := map[string]bool{}
+	for _, t := range tables {
+		out[t.Schema+"."+t.Name] = leafOK(t.Schema+"."+t.Name, 0)
+	}
+	return out, nil
 }

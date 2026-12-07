@@ -40,8 +40,8 @@ type clusterWorld struct {
 	topology func(ctx context.Context) (api.ReplicationTopology, error)
 	// major reads server_version_num of the primary of a group.
 	major func(ctx context.Context, group int, db string) (int, error)
-	// structure is the normalised pre-data of a database.
-	structure func(ctx context.Context, db string) (string, error)
+	// structure is the normalised pre-data and post-data of a database.
+	structure func(ctx context.Context, db string) (pre, post string, err error)
 	// rootPEM is the root certificate of the cluster.
 	rootPEM func() ([]byte, error)
 	dial    func(ctx context.Context, group int, database string) (liveSQL, error)
@@ -147,11 +147,11 @@ func (w clusterWorld) Plan(ctx context.Context, r liveRecord) (livePlan, error) 
 	if len(c.Tables) == 0 {
 		return livePlan{}, unsupported("The database has no table to carry.")
 	}
-	pre, err := w.structure(ctx, r.Database)
+	pre, post, err := w.structure(ctx, r.Database)
 	if err != nil {
 		return livePlan{}, err
 	}
-	structure, err := livetransfer.StructureOf(pre, c.Tables)
+	structure, err := livetransfer.StructureOf(pre, post, c.Tables)
 	if err != nil {
 		return livePlan{}, err
 	}
@@ -210,4 +210,13 @@ func allTables(page func(ctx context.Context, db, cursor string) (api.TablePage,
 		}
 		return nil, unsupported("The database has too many tables for a transfer.")
 	}
+}
+
+// Carried implements liveFeedWorld: the identity that the structure gives each table on the target (post-data included).
+func (w clusterWorld) Carried(ctx context.Context, db string, tables []livetransfer.Table) (map[string]bool, error) {
+	pre, post, err := w.structure(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return livetransfer.IdentityCarried(pre, post, tables)
 }

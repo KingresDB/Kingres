@@ -44,8 +44,8 @@ func newTestWorld(tables []api.Table, groups ...api.ShardGroup) clusterWorld {
 		tables:   func(context.Context, string) ([]api.Table, error) { return tables, nil },
 		topology: testTopology(groups...),
 		major:    func(context.Context, int, string) (int, error) { return 180007, nil },
-		structure: func(context.Context, string) (string, error) {
-			return "CREATE TABLE public.orders (id int);\nCREATE TABLE public.countries (c int);", nil
+		structure: func(context.Context, string) (string, string, error) {
+			return "CREATE TABLE public.orders (id int NOT NULL);\nCREATE TABLE public.countries (c int NOT NULL);", "ALTER TABLE ONLY public.orders ADD CONSTRAINT o PRIMARY KEY (id);\nALTER TABLE ONLY public.countries ADD CONSTRAINT c PRIMARY KEY (c);", nil
 		},
 		rootPEM: func() ([]byte, error) { return testPEM(), nil },
 		dial:    g.dial,

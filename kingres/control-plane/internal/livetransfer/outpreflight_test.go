@@ -256,3 +256,25 @@ func TestPreflightOutSaysWhenTheWALVolumeIsNotMeasured(t *testing.T) {
 		t.Fatalf("subject %q, canStart %v: %+v", subj, r.CanStart, r.Items)
 	}
 }
+
+// A table whose structure would reach the target without a primary key or a replica identity is refused, even when the source is fine (review H1).
+func TestATableWithoutAnIdentityOnTheTargetIsABlocker(t *testing.T) {
+	in := goodInput()
+	if r := PreflightOut(in, []string{ItemTrustedTarget}); !r.CanStart {
+		t.Fatalf("the good input does not start: %+v", r.Items)
+	}
+	in.Leaves[0].NotCarried = true
+	r := PreflightOut(in, []string{ItemTrustedTarget})
+	if r.CanStart {
+		t.Fatal("started although the target would have no way to find a row")
+	}
+	found := false
+	for _, it := range r.Items {
+		if it.ID == ItemReplicaIdentity && it.Severity == Blocker && strings.Contains(it.Detail, "no primary key") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no blocker: %+v", r.Items)
+	}
+}
