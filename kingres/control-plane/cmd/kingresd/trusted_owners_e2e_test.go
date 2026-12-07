@@ -22,6 +22,8 @@ func TestTrustedOwnersEndToEnd(t *testing.T) {
 	}
 	owner := e.expect(t, 201, "POST", "/roles", map[string]any{"name": "tr57_owner", "password": "Passw0rd-tr57-xyz", "canLogin": true})
 	_ = owner
+	q("grant create on schema public to tr57_owner") // PostgreSQL 15 and later: the new owner of a table needs CREATE on its schema, and the caller has to be able to SET ROLE to it
+	q("grant tr57_owner to root_admin")
 	q("create table public.t57 (id int primary key, v text)")
 	q("alter table public.t57 owner to tr57_owner")
 	preview := func() map[string]any {
@@ -59,6 +61,7 @@ func TestTrustedOwnersEndToEnd(t *testing.T) {
 	// dropping the role through the API removes it from the list first, and says so in its audit event
 	e.expect(t, 200, "PATCH", "/settings/cluster", map[string]any{"analytics": map[string]any{"trustedOwners": map[string]any{"add": []string{"tr57_owner"}}}})
 	q("alter table public.t57 owner to current_user")
+	q("revoke create on schema public from tr57_owner")
 	e.expect(t, 204, "DELETE", "/roles/tr57_owner", nil)
 	if a := settings(); len(a["trustedOwners"].([]any)) != 0 {
 		t.Errorf("the dropped role left the list: %v", a)
