@@ -1577,15 +1577,15 @@ func (e *Engine) SubmitHeld(ctx context.Context, kind string, subj Subject, inpu
 // operation_in_progress (a rebalance refused by a change of the servers).
 func (e *ExcludedError) Problem() *problem.Problem {
 	switch {
+	case upgradeTargetRE.MatchString(e.Other):
+		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
+		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
 	case strings.HasPrefix(e.Other, "backup.restore.") && !strings.HasPrefix(e.Kind, "backup."):
 		return problem.New(problem.RestoreInProgress, "A restore ("+e.Other+") is under way and holds back what changes the servers, the configuration and the primaries; wait until it has finished.")
 	case strings.HasPrefix(e.Kind, "backup."):
 		return problem.New(problem.OperationInProgress, "A task of the backup feature gives way to another operation ("+e.Other+"); wait until it has finished.")
 	case strings.HasPrefix(e.Other, "backup."):
 		return problem.New(problem.OperationInProgress, "A backup or a restore ("+e.Other+") is unfinished; this operation waits until it has finished.")
-	case upgradeTargetRE.MatchString(e.Other):
-		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
-		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
 	case e.Kind == KindDatabaseAdopt:
 		// KX-I59-B (the adoption gives way) and KX-I59-A (another task of the same database): migration 0051, placeholder codes
 		return problem.New(problem.OperationInProgress, "The adoption waits: a task of kind "+e.Other+" is unfinished (a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of this database); start it again when that has ended.")

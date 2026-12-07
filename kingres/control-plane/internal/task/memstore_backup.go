@@ -17,11 +17,11 @@ var backupRefusers = map[string]bool{"server.add": true, "server.remove": true, 
 	"config.restart": true, "config.apply": true, "preload.update": true, "preload.check": true, "rebalance": true, "bucket.split": true, "schema.move": true,
 	"wal.move": true, "cluster.upgrade": true, "cluster.upgrade.image": true, "backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true}
 
-// backupRestores are the kinds of a restore that is alone (KX015).
+// backupRestores are the kinds of a restore that is alone (KX015). The exit of a failed upgrade is the package run only (cluster.upgrade is let through below); the image run is refused, as in the migration.
 var backupRestores = map[string]bool{"backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true, "backup.restore.cleanup": true}
 
-// operationsFenced are the kinds that a cluster restore and an instance restore refuse (KX014).
-var operationsFenced = map[string]bool{"server.add": true, "server.remove": true, "server.leave": true, "config.restart": true, "config.apply": true,
+// operationsFenced are the kinds that a cluster restore, an instance restore and a rollback refuse (KX014): an upgrade (either run) never starts beside one.
+var operationsFenced = map[string]bool{"cluster.upgrade": true, "cluster.upgrade.image": true, "server.add": true, "server.remove": true, "server.leave": true, "config.restart": true, "config.apply": true,
 	"preload.update": true, "preload.check": true, "rebalance": true, "bucket.split": true, "schema.move": true, "wal.move": true}
 
 // failoversFenced are the kinds that a restore refuses (KX016), the failover class.
