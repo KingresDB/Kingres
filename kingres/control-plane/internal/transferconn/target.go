@@ -106,7 +106,7 @@ func (t *Target) session(ctx context.Context) (*pgx.Conn, error) {
 	if t.conn != nil && !t.conn.IsClosed() {
 		return t.conn, nil
 	}
-	c, err := t.Guard.Open(ctx, t.Conn, t.Secrets, t.Timeout, map[string]string{"application_name": "kingres-transfer"})
+	c, err := t.Guard.Open(ctx, t.Conn, t.Secrets, t.Timeout, sessionParams("kingres-transfer"))
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +136,7 @@ func (t *Target) Exec(ctx context.Context, st livetransfer.Stmt) error {
 
 // ExecSecret implements livetransfer.Target: a connection of its own, never the session and never a pool, closed before it returns.
 func (t *Target) ExecSecret(ctx context.Context, session []livetransfer.Stmt, st livetransfer.Stmt) error {
-	c, err := t.Guard.Open(ctx, t.Conn, t.Secrets, t.Timeout, map[string]string{"application_name": "kingres-transfer-secret"})
+	c, err := t.Guard.Open(ctx, t.Conn, t.Secrets, t.Timeout, sessionParams("kingres-transfer-secret"))
 	if err != nil {
 		return err
 	}
@@ -319,4 +319,17 @@ func (t *Target) Sequences(ctx context.Context, names []string) ([]livetransfer.
 		out = append(out, st)
 	}
 	return out, nil
+}
+
+// sessionParams are the settings of every session on the other server (review F6). The statements of the structure are text of this cluster's dump, joined into one
+// command: with standard_conforming_strings off on the login's role a backslash in a literal would be read differently by the server than by the tokenizer that checked
+// the text, and the statements run with the login's rights. The search path holds nothing but the catalogue (every name of the structure is qualified) and no statement
+// may run for ever.
+func sessionParams(application string) map[string]string {
+	return map[string]string{
+		"application_name":            application,
+		"standard_conforming_strings": "on",
+		"search_path":                 "pg_catalog",
+		"statement_timeout":           "300000",
+	}
 }
