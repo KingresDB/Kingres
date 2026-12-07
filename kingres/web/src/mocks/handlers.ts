@@ -2219,6 +2219,15 @@ paths: {}
       t.updatedAt = new Date().toISOString()
       return ok(t)
     },
+    rotateLiveTransferSecret: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t) throw problem('not_found', 'There is no such transfer.')
+      if (t.state !== 'copying' && t.state !== 'streaming')
+        throw problem('conflict', 'The transfer is not copying or streaming.')
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
+    },
 
     getServerPackages: (c) =>
       ok({
