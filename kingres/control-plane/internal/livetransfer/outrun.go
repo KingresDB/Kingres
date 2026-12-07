@@ -683,7 +683,7 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 		for _, o := range objs2 {
 			_ = r.Journal.Mark(ctx, o, ObjDropped)
 		}
-		if len(rem.Slots) == 0 && !(len(roles) == 1 && roles[0] == r.baseRole()) {
+		if len(rem.Slots) == 0 {
 			for _, o := range objs {
 				if o.Side == SideSource && o.Kind == KindRole && o.State != ObjDropped {
 					_ = r.Journal.Mark(ctx, o, ObjDropped)
