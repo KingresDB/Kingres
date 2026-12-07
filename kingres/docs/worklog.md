@@ -8,6 +8,17 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-07 (branch p8-ext): the cases marked "not tested" now have tests (written, not run)
+
+Light work only (the 0.3.1 gate holds the heavy slots), so every test below is written and checked for syntax, and none was run.
+New: `t/377_av_repartition_gate.pl` (B12), `t/378_av_fragment_recheck.pl` (B13, with a real bucket move and the hand-made change of
+`t/174`), `t/379_av_node_added.pl` (L3), `t/380_av_subxact.pl` (L5), and in
+`control-plane/internal/avharness/enforce_pause_test.go` `TestEnforceProcessPauseNoFracture` and `TestEnforceVMPauseClockAnomaly`
+(the process-pause nemesis and the `CLOCK_BOOTTIME` item). The tables of design 21 and 21.1 say "test written, not yet run (owed)".
+Checked: `perl -c` of the four files (with stub test modules), `gofmt`, `go vet` and `go test ./internal/avharness` (the unit part;
+the cluster tests skip). No code was changed. Owed: the runs on PG18 and PG19 and the mutant checks named in the headers of the
+files. B13 stays open until `t/378` has run: its answer is the true one or a retryable error, anything else is the gap.
+
 ## 2026-12-06 (branch p8-ext, third entry): the second review
 
 ### What was done
