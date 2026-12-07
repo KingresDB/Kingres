@@ -85,7 +85,14 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		if _, err := pauses.Pause(ctx, id, detail); err != nil {
 			log.Warn("a transfer could not be paused for its secret", "transfer", id, "error", err)
 		}
-	}}
+	},
+		OnEnded: func(ctx context.Context, id int64) error {
+			if vault == nil {
+				return nil
+			}
+			return vault.Remove(ctx, id)
+		},
+	}
 	o.LiveDriver = driver
 	o.LiveRecover = livetransfer.RunRecover(factory)
 

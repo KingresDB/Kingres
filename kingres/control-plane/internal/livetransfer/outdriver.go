@@ -51,6 +51,9 @@ type RunDriver struct {
 	// OnCredential is told when a step could not use a secret (credential_missing or binding_mismatch), so that the transfer is paused with that detail; the step
 	// still fails with the error (nil: nobody is told).
 	OnCredential func(ctx context.Context, transferID int64, detail string)
+	// OnEnded is called once a finish or an abandon teardown left nothing behind: the secrets of the transfer (the role password, a reserved rotation) are no
+	// longer needed (review L5b). A failure is returned, so the step runs again; the removal is idempotent.
+	OnEnded func(ctx context.Context, transferID int64) error
 }
 
 var _ Driver = (*RunDriver)(nil)
@@ -142,11 +145,19 @@ func (d *RunDriver) onRun(ctx context.Context, step StepID, in TaskInput) error 
 		}
 		return nil
 	case StepFinishTeardown:
-		return cleanupResult(run.Teardown(ctx, TeardownOptions{Finished: true}))
+		return d.ended(ctx, in, cleanupResult(run.Teardown(ctx, TeardownOptions{Finished: true})))
 	case StepAbandonTeardown:
-		return cleanupResult(run.Teardown(ctx, TeardownOptions{RemoveTargetTables: in.RemoveTargetTables, DropUntracked: in.DropUntrackedSlots}))
+		return d.ended(ctx, in, cleanupResult(run.Teardown(ctx, TeardownOptions{RemoveTargetTables: in.RemoveTargetTables, DropUntracked: in.DropUntrackedSlots})))
 	}
 	return fmt.Errorf("livetransfer: no work for the step %s", step)
+}
+
+// ended runs OnEnded after a teardown that succeeded completely.
+func (d *RunDriver) ended(ctx context.Context, in TaskInput, err error) error {
+	if err != nil || d.OnEnded == nil {
+		return err
+	}
+	return d.OnEnded(ctx, in.TransferID)
 }
 
 func cleanupResult(rem Remaining, err error) error {

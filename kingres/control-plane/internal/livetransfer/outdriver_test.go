@@ -259,3 +259,28 @@ func TestTheAbandonStepPassesTheUntrackedSlotsThatWereNamed(t *testing.T) {
 		t.Error("an untracked slot was dropped without being named")
 	}
 }
+
+// The secrets of a transfer go when its teardown left nothing behind, and only then (review L5b).
+func TestOnEndedRunsAfterACompleteTeardownOnly(t *testing.T) {
+	r, _, _, _, _ := preparedRun(t)
+	d, _, _ := driverFor(r)
+	var ended []int64
+	d.OnEnded = func(_ context.Context, id int64) error { ended = append(ended, id); return nil }
+	if err := d.Do(context.Background(), StepAbandonTeardown, TaskInput{TransferID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(ended, []int64{7}) {
+		t.Fatalf("ended %v", ended)
+	}
+	r2, _, s2, _, _ := preparedRun(t)
+	d2, _, _ := driverFor(r2)
+	ended = nil
+	d2.OnEnded = func(_ context.Context, id int64) error { ended = append(ended, id); return nil }
+	s2.failOn = "pg_drop_replication_slot"
+	if err := d2.Do(context.Background(), StepAbandonTeardown, TaskInput{TransferID: 7}); !errors.Is(err, ErrCleanupIncomplete) {
+		t.Fatal(err)
+	}
+	if len(ended) != 0 {
+		t.Errorf("the secrets were removed while a slot is left: %v", ended)
+	}
+}
