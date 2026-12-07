@@ -98,10 +98,10 @@ func rootFinder(sts []dumpnorm.Statement, tables []Table) func(string) (string, 
 // carriedConstraint matches the only constraints that a push carries: a primary key and a unique constraint. They are what the apply worker of the target finds the row of
 // an update or a delete by. A foreign key would need every table it names to exist first and would make the apply order matter, a check constraint may name a function
 // the target lacks, and an exclusion constraint needs an extension; none of them is carried, and the preflight note says so.
-var carriedConstraint = regexp.MustCompile(`(?is)\badd\s+(constraint\s+("[^"]*"|\S+)\s+)?(primary\s+key|unique)\b`)
+var carriedConstraint = regexp.MustCompile(`(?is)^\s*alter\s+table\s+(only\s+)?("[^"]*"|[\w$]+)(\.("[^"]*"|[\w$]+))?\s+add\s+(constraint\s+("[^"]*"|[\w$]+)\s+)?(primary\s+key|unique)\b`)
 
 func keptStatement(s dumpnorm.Statement) bool {
-	if !keptVerb(s.Verb) {
+	if !keptVerb(s.Verb) || s.Multi {
 		return false
 	}
 	if s.Verb == "alter table add" || strings.HasPrefix(s.Verb, "alter table add ") {

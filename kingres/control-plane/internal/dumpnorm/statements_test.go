@@ -108,3 +108,13 @@ func TestReferences(t *testing.T) {
 		t.Error("an invented pair")
 	}
 }
+
+func TestStatementsMultiAction(t *testing.T) {
+	got, err := Statements("ALTER TABLE public.t ALTER COLUMN a SET DEFAULT 1, OWNER TO bob;\nALTER TABLE public.t ADD CONSTRAINT p PRIMARY KEY (a, b);\nALTER TABLE public.t ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.s START WITH 1, INCREMENT BY 1);")
+	if err != nil || len(got) != 3 {
+		t.Fatal(err, got)
+	}
+	if !got[0].Multi || got[1].Multi || got[2].Multi {
+		t.Errorf("%v %v %v", got[0].Multi, got[1].Multi, got[2].Multi)
+	}
+}

@@ -17,6 +17,8 @@ type Statement struct {
 	// Name is the unquoted "schema.name" of the object that a "create sequence", "create type" or "create domain" statement makes (empty for the others). For an
 	// "alter sequence ... owned by" statement Name is the sequence and Table is the table that owns it.
 	Name string
+	// Multi is true for an ALTER TABLE with more than one action (a comma outside parentheses): pg_dump never writes one, so a caller that keeps a statement by its verb refuses it.
+	Multi bool
 }
 
 // Statements cuts a dump into statements and says what each is about. Comments and backslash commands are dropped. It reads text only; it never changes it.
@@ -110,6 +112,22 @@ func describe(s stmt) Statement {
 		}
 		if len(w) >= 3 && w[1].lower() == "table" {
 			st.Verb = "alter table"
+			depth := 0
+			for _, t := range w {
+				if t.kind != kPunct {
+					continue
+				}
+				switch t.text {
+				case "(":
+					depth++
+				case ")":
+					depth--
+				case ",":
+					if depth == 0 {
+						st.Multi = true
+					}
+				}
+			}
 			i := skip(2, "if", "exists", "only")
 			st.Table = qname(w[i:])
 			// the action: the words after the name, for a caller that drops "owner to"
