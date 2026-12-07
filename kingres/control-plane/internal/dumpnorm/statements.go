@@ -60,8 +60,15 @@ func describe(s stmt) Statement {
 			st.Verb = "create table"
 			i := skip(2, "if", "not", "exists")
 			st.Table = qname(w[i:])
-			if p := indexOfWord(w, "partition"); p > 0 && p+2 < len(w) && w[p+1].lower() == "of" {
-				st.Parent = qname(w[p+2:])
+			head := w
+			for k, t := range w {
+				if t.kind == kPunct && t.text == "(" {
+					head = w[:k]
+					break
+				}
+			}
+			if p := indexOfWord(head, "partition"); p > 0 && p+2 < len(head) && head[p+1].lower() == "of" {
+				st.Parent = qname(head[p+2:])
 			}
 		case "index", "unique":
 			st.Verb = "create index"

@@ -48,3 +48,14 @@ func TestStatementsEndsInsideStatement(t *testing.T) {
 		t.Fatal("an unterminated statement was accepted")
 	}
 }
+
+// A column named partition, followed by of, is not a partition clause (review L8): the clause is looked for before the first parenthesis only.
+func TestStatementsDoNotTakeAColumnNamedPartitionForAParent(t *testing.T) {
+	got, err := Statements("CREATE TABLE public.t (partition of int, b int);\nCREATE TABLE public.c PARTITION OF public.t FOR VALUES IN (1);\n")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got[0].Parent != "" || got[1].Parent != "public.t" {
+		t.Errorf("parents %q %q", got[0].Parent, got[1].Parent)
+	}
+}
