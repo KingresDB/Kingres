@@ -121,3 +121,35 @@ func TestGroupOfSlotNameReadsWhatSlotNameWrites(t *testing.T) {
 		}
 	}
 }
+
+// The states of the tables are read for the subscriptions of this transfer only and each carries the group of its subscription (review M2).
+func TestTableStateOfReadsTheGroupAndOnlyOfThisTransfer(t *testing.T) {
+	id := Identity{ID: 7, NameHex: "a1b2c3d4", ClusterID: "c-9f3.example"}
+	cases := []struct {
+		sub   string
+		group int
+		ok    bool
+	}{
+		{"kingres_xfer_7_a1b2c3d4_g0", 0, true},
+		{"kingres_xfer_7_a1b2c3d4_g12", 12, true},
+		{"kingres_xfer_7_a1b2c3d4_g", 0, false},
+		{"kingres_xfer_7_a1b2c3d4_g01", 0, false},
+		{"kingres_xfer_7_a1b2c3d4_g-1", 0, false},
+		{"kingres_xfer_71_a1b2c3d4_g0", 0, false},
+		{"kingres_xfer_7_ffffffff_g0", 0, false}, // another cluster's transfer with the same id
+		{"my_own_subscription", 0, false},
+	}
+	for _, c := range cases {
+		ts, ok := TableStateOf(id, "public", "t", "r", c.sub)
+		if ok != c.ok || (ok && (ts.Group != c.group || ts.State != 'r' || ts.Schema != "public" || ts.Name != "t")) {
+			t.Errorf("%s: %+v %v", c.sub, ts, ok)
+		}
+	}
+	if _, ok := TableStateOf(id, "public", "t", "", "kingres_xfer_7_a1b2c3d4_g0"); ok {
+		t.Error("a row without a state was taken")
+	}
+	p, err := SubscriptionPrefix(id)
+	if err != nil || p != "kingres_xfer_7_a1b2c3d4_g" {
+		t.Errorf("%q %v", p, err)
+	}
+}

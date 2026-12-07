@@ -203,3 +203,46 @@ func RoleOfTransfer(id int64, name string) bool {
 	_, err = strconv.Atoi(rest)
 	return err == nil
 }
+
+// SubscriptionPrefix is what the names of every subscription of the transfer start with: kingres_xfer_<id>_<name_hex>_g. The random part is in it, so another
+// transfer, another cluster's transfer or a subscription of an administrator is never taken for this one's.
+func SubscriptionPrefix(i Identity) (string, error) {
+	n, err := SubscriptionName(i, 0)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(n, "0"), nil
+}
+
+// SubscriptionGroup reads the group out of the name of a subscription of the transfer; ok is false for any other name.
+func SubscriptionGroup(i Identity, name string) (int, bool) {
+	p, err := SubscriptionPrefix(i)
+	if err != nil {
+		return 0, false
+	}
+	rest, found := strings.CutPrefix(name, p)
+	if !found || rest == "" || (len(rest) > 1 && rest[0] == '0') {
+		return 0, false
+	}
+	g, err := strconv.Atoi(rest)
+	if err != nil || g < 0 {
+		return 0, false
+	}
+	return g, true
+}
+
+// TableStatesSQL reads, for the subscriptions whose name starts with the prefix ($1), the schema, the table, the state letter and the name of the subscription, one row
+// per table of a subscription. The caller turns the name into a group with SubscriptionGroup.
+const TableStatesSQL = `SELECT n.nspname, c.relname, r.srsubstate::text, s.subname FROM pg_catalog.pg_subscription_rel r
+	JOIN pg_catalog.pg_subscription s ON s.oid = r.srsubid
+	JOIN pg_catalog.pg_class c ON c.oid = r.srrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE s.subdbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()) AND left(s.subname, length($1::text)) = $1::text`
+
+// TableStateOf makes the state of one row of TableStatesSQL; ok is false for a row that is not a subscription of the transfer or has no state.
+func TableStateOf(i Identity, schema, name, state, subname string) (TableState, bool) {
+	g, ok := SubscriptionGroup(i, subname)
+	if !ok || state == "" {
+		return TableState{}, false
+	}
+	return TableState{Group: g, Schema: schema, Name: name, State: state[0]}, true
+}

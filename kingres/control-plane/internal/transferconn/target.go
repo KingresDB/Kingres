@@ -174,27 +174,29 @@ func (t *Target) QueryText(ctx context.Context, st livetransfer.Stmt) (string, e
 }
 
 // TableStates implements livetransfer.Target.
-func (t *Target) TableStates(ctx context.Context) ([]livetransfer.TableState, error) {
+func (t *Target) TableStates(ctx context.Context, id livetransfer.Identity) ([]livetransfer.TableState, error) {
+	prefix, err := livetransfer.SubscriptionPrefix(id)
+	if err != nil {
+		return nil, err
+	}
 	c, err := t.session(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := c.Query(ctx, `SELECT n.nspname, c.relname, r.srsubstate::text FROM pg_subscription_rel r
-		JOIN pg_class c ON c.oid = r.srrelid JOIN pg_namespace n ON n.oid = c.relnamespace`)
+	rows, err := c.Query(ctx, livetransfer.TableStatesSQL, prefix)
 	if err != nil {
 		return nil, targetErr(err)
 	}
 	defer rows.Close()
 	var out []livetransfer.TableState
 	for rows.Next() {
-		var s, n, st string
-		if err := rows.Scan(&s, &n, &st); err != nil {
+		var s, n, st, sub string
+		if err := rows.Scan(&s, &n, &st, &sub); err != nil {
 			return nil, targetErr(err)
 		}
-		if st == "" {
-			continue
+		if ts, ok := livetransfer.TableStateOf(id, s, n, st, sub); ok {
+			out = append(out, ts)
 		}
-		out = append(out, livetransfer.TableState{Group: 0, Schema: s, Name: n, State: st[0]})
 	}
 	return out, targetErr(rows.Err())
 }

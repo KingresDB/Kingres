@@ -113,10 +113,12 @@ func (t *fakeTarget) ExecSecret(ctx context.Context, session []Stmt, st Stmt) er
 	}
 	return t.Exec(ctx, st)
 }
-func (t *fakeTarget) QueryOID(context.Context, Stmt) (uint32, error)    { return 16400, nil }
-func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error)   { return t.marker, t.qerr }
-func (t *fakeTarget) TableStates(context.Context) ([]TableState, error) { return t.states, nil }
-func (t *fakeTarget) Count(_ context.Context, tb Table) (int64, error)  { return t.counts[tb.Name], nil }
+func (t *fakeTarget) QueryOID(context.Context, Stmt) (uint32, error)  { return 16400, nil }
+func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error) { return t.marker, t.qerr }
+func (t *fakeTarget) TableStates(context.Context, Identity) ([]TableState, error) {
+	return t.states, nil
+}
+func (t *fakeTarget) Count(_ context.Context, tb Table) (int64, error) { return t.counts[tb.Name], nil }
 
 func newRun() (*OutRun, *fakeJournal, *fakeSource, *fakeTarget, *[]string) {
 	log := &[]string{}

@@ -330,20 +330,25 @@ func (g pgTarget) QueryText(ctx context.Context, st livetransfer.Stmt) (string, 
 	}
 	return *s, err
 }
-func (g pgTarget) TableStates(ctx context.Context) ([]livetransfer.TableState, error) {
-	rows, err := g.c.Query(ctx, `SELECT n.nspname, c.relname, r.srsubstate::text FROM pg_subscription_rel r
-		JOIN pg_class c ON c.oid = r.srrelid JOIN pg_namespace n ON n.oid = c.relnamespace`)
+func (g pgTarget) TableStates(ctx context.Context, id livetransfer.Identity) ([]livetransfer.TableState, error) {
+	prefix, err := livetransfer.SubscriptionPrefix(id)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := g.c.Query(ctx, livetransfer.TableStatesSQL, prefix)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []livetransfer.TableState
 	for rows.Next() {
-		var s, n, st string
-		if err := rows.Scan(&s, &n, &st); err != nil {
+		var s, n, st, sub string
+		if err := rows.Scan(&s, &n, &st, &sub); err != nil {
 			return nil, err
 		}
-		out = append(out, livetransfer.TableState{Group: 0, Schema: s, Name: n, State: st[0]})
+		if ts, ok := livetransfer.TableStateOf(id, s, n, st, sub); ok {
+			out = append(out, ts)
+		}
 	}
 	return out, rows.Err()
 }

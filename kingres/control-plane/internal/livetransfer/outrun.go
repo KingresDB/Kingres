@@ -84,7 +84,8 @@ type Target interface {
 	QueryText(ctx context.Context, st Stmt) (string, error)
 	// Exists says whether a subscription or a table is on the target and, for a table, what its comment is.
 	Exists(ctx context.Context, kind, name string) (bool, string, error)
-	TableStates(ctx context.Context) ([]TableState, error)
+	// TableStates reads the state of the tables of the subscriptions of this transfer only (by the subscription names), each with the group of its subscription.
+	TableStates(ctx context.Context, id Identity) ([]TableState, error)
 	Count(ctx context.Context, t Table) (int64, error)
 }
 
@@ -340,7 +341,7 @@ func (r *OutRun) Observe(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	states, err := r.Target.TableStates(ctx)
+	states, err := r.Target.TableStates(ctx, r.Identity)
 	if err != nil {
 		return Status{}, err
 	}
@@ -403,7 +404,7 @@ func (r *OutRun) LevelNow(ctx context.Context, cuts map[int]LSN) (LevelResult, e
 	if err != nil {
 		return LevelResult{}, err
 	}
-	states, err := r.Target.TableStates(ctx)
+	states, err := r.Target.TableStates(ctx, r.Identity)
 	if err != nil {
 		return LevelResult{}, err
 	}

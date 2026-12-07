@@ -89,9 +89,11 @@ func (t *fakeTarget) QueryText(_ context.Context, st livetransfer.Stmt) (string,
 func (t *fakeTarget) Exists(context.Context, string, string) (bool, string, error) {
 	return false, "", nil
 }
-func (t *fakeTarget) TableStates(context.Context) ([]livetransfer.TableState, error) { return nil, nil }
-func (t *fakeTarget) Count(context.Context, livetransfer.Table) (int64, error)       { return 0, nil }
-func (t *fakeTarget) Close(context.Context)                                          { t.closed++ }
+func (t *fakeTarget) TableStates(context.Context, livetransfer.Identity) ([]livetransfer.TableState, error) {
+	return nil, nil
+}
+func (t *fakeTarget) Count(context.Context, livetransfer.Table) (int64, error) { return 0, nil }
+func (t *fakeTarget) Close(context.Context)                                    { t.closed++ }
 
 func newFactory(use *fakeUse, vault *fakeVault, world liveWorld, tgt *fakeTarget) liveFactory {
 	return liveFactory{

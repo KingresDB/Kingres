@@ -193,7 +193,7 @@ func roleGenOf(name string) int {
 // CopyFinished says whether the initial copy is over: the target lists the tables and every table that every group is expected to publish is ready. An empty
 // reading is not ready (the position of a slot, or the absence of a row, is never the proof, rule R6).
 func (r *OutRun) CopyFinished(ctx context.Context) (bool, error) {
-	states, err := r.Target.TableStates(ctx)
+	states, err := r.Target.TableStates(ctx, r.Identity)
 	if err != nil {
 		return false, err
 	}
