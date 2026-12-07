@@ -1,0 +1,7 @@
+{"i":0,"t":1000000,"p":0,"type":"invoke","f":"write","tx":1,"rows":[{"k":10,"g":0},{"k":11,"g":1}]}
+{"i":1,"t":2000000,"p":0,"type":"info","f":"write","tx":1,"err":"connection reset at commit"}
+{"i":2,"t":2500000,"p":1,"type":"invoke","f":"write","tx":2,"rows":[{"k":20,"g":1},{"k":21,"g":2}]}
+{"i":3,"t":3000000,"p":1,"type":"fail","f":"write","tx":2,"err":"deadlock detected"}
+{"i":4,"t":3500000,"p":2,"type":"invoke","f":"write","tx":3,"rows":[{"k":30,"g":0},{"k":31,"g":2}]}
+{"i":5,"t":7000000,"p":3,"type":"invoke","f":"final-read"}
+{"i":6,"t":8000000,"p":3,"type":"ok","f":"final-read","seen":[{"tx":1,"keys":[10,11]}]}

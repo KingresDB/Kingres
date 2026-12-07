@@ -1,0 +1,6 @@
+{"rec":"op","id":1,"workload":"append","op":"insert","key":"1","value":1,"invoke_ns":1000000,"complete_ns":2000000,"type":"ok"}
+{"rec":"op","id":2,"client":1,"workload":"append","op":"insert","key":"2","value":2,"invoke_ns":1500000,"complete_ns":3000000,"type":"ok"}
+{"rec":"op","id":3,"client":2,"workload":"append","op":"read","invoke_ns":4500000,"complete_ns":5000000,"type":"ok"}
+{"rec":"obs","kind":"nemesis","at_ms":2,"data":{"name":"kill-instance-1","note":"start"}}
+{"rec":"obs","kind":"nemesis","at_ms":6,"data":{"name":"kill-instance-1","note":"stop"}}
+{"rec":"obs","kind":"append_final","at_ms":8,"data":{"values":[1,2]}}
