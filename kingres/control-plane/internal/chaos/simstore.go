@@ -273,3 +273,53 @@ func (m SimMutant) String() string {
 	}
 	return fmt.Sprint(string(m))
 }
+
+// StaleReads wraps a Dialer so that, after a few writes, a read of a key
+// returns the version before the last acknowledged one: the mutant of the
+// register workload, a standby or a deposed primary serving an old value. The
+// stale-read check must report it.
+func StaleReads(d Dialer) Dialer {
+	st := &staleState{last: map[string]int64{}, prev: map[string]int64{}}
+	return func(ctx context.Context) (Conn, error) {
+		c, err := d(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &staleConn{Conn: c, st: st}, nil
+	}
+}
+
+type staleState struct {
+	mu         sync.Mutex
+	last, prev map[string]int64
+	writes     int
+}
+
+type staleConn struct {
+	Conn
+	st *staleState
+}
+
+func (c *staleConn) Write(ctx context.Context, key string, v int64) error {
+	err := c.Conn.Write(ctx, key, v)
+	if err == nil {
+		c.st.mu.Lock()
+		c.st.prev[key], c.st.last[key] = c.st.last[key], v
+		c.st.writes++
+		c.st.mu.Unlock()
+	}
+	return err
+}
+
+func (c *staleConn) Read(ctx context.Context, key string) (int64, error) {
+	v, err := c.Conn.Read(ctx, key)
+	if err != nil {
+		return v, err
+	}
+	c.st.mu.Lock()
+	defer c.st.mu.Unlock()
+	if p := c.st.prev[key]; c.st.writes > 3 && p > 0 && p < v {
+		return p, nil
+	}
+	return v, nil
+}

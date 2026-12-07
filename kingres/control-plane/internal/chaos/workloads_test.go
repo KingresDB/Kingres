@@ -147,7 +147,9 @@ func TestSuiteFinalReadErrorIsReported(t *testing.T) {
 
 type failingFinals struct{ *SimStore }
 
-func (failingFinals) AppendFinal(context.Context) ([]int64, error) { return nil, context.DeadlineExceeded }
+func (failingFinals) AppendFinal(context.Context) ([]int64, error) {
+	return nil, context.DeadlineExceeded
+}
 
 func TestSuiteCapsAndRefusals(t *testing.T) {
 	base := suiteCfg()
