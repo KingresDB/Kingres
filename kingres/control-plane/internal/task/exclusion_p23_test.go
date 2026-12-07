@@ -389,6 +389,7 @@ func TestP23EveryTaskKindOfTheContractIsClassified(t *testing.T) {
 		"ledger.key.distribute": "cluster keys", "archive.validate": "an upload, no database", "preload.update": "the preload list, no database", "preload.check": "the preload list, no database",
 		"ldapSecret.stage": "the sealed password store, no database", "ldapSecret.activate": "the sealed password store, no database", "ldapSecret.delete": "the sealed password store, no database",
 		"upgrade.fetch": "a download of release files, no database", "memory.run": "a calculation, nothing changes",
+		"secret.rekey":  "the sealed secret store of one server (credential store), no database",
 		"backup.expire": "deletes backups of the repository, no database", "backup.repository.probe": "asks a repository, no database", "backup.repository.credentials": "a credential of a repository, no database",
 		"backup.catalog.rebuild": "reads the repository into the catalogue, no database", "backup.enable": "settings of the archive (a restart is a separate step), no database", "backup.disable": "settings of the archive, no database",
 		"backup.restorepoint": "takes the barrier, which the closure retries around (design 24.1, barrier_contended); not refused", "backup.restore.cleanup": "removes what a restore left, no database",
