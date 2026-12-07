@@ -68,7 +68,20 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0059](0059-the-server-checks-its-own-anchors-and-audits-its-own-publication-and-says-what-that-does-not-prove.md) | The server checks its own anchors and audits its own publication, and says what that does not prove | Proposed | 2026-11-29 | - |
 | [0060](0060-a-vanished-server-is-failed-over-like-a-crashed-one-and-the-fix-ships-in-0-2-2.md) | A vanished server is failed over like a crashed one, and the fix ships in a patch release 0.2.2 | Accepted | 2026-12-02 | - |
 | [0061](0061-a-failover-that-paused-for-a-connection-is-repeated-by-the-leader.md) | A failover that paused only because a node could not be reached is repeated by the leader | Accepted | 2026-12-04 | - |
-| [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 | Accepted | 2026-12-04 | - |
+| [0062](0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md) | The stored LDAP bind password is held out of 0.3.0 (lifted in 0.3.1 by the hook library) | Accepted | 2026-12-04 | - |
+| [0063](0063-change-data-capture-is-one-release-for-six-sources-with-a-bundled-java-runtime-and-a-cutover-for-every-source.md) | Change data capture is one release for six sources, with a bundled Java runtime and a cutover for every source | Accepted | 2026-12-05 | - |
+| [0064](0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) | A SERIALIZABLE transaction that works on several shard groups warns, or is refused  | Accepted | 2026-12-05 | - |
+| [0065](0065-the-alerts-of-a-server-whose-system-database-is-a-standby-are-kept-in-a-local-file-store.md) | The alerts of a server whose system database is a standby are kept in a local file store | Accepted | 2026-12-05 | - |
+| 0066 | (number not used: it was reserved by the credential-store session and no branch took it; no file exists) | - | 2026-12-06 | - |
+| [0067](0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md) | One credential store, sealed per server, with each secret bound to where it may be sent | Accepted | 2026-12-05 | - |
+| [0068](0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md) | A cluster setting lists the table owners that the analytics operations trust | Accepted | 2026-12-06 | - |
+| [0069](0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md) | A default partition that is empty at run time is accepted by the partition policy | Accepted | 2026-12-06 | - |
+| [0070](0070-an-explicit-adopt-database-operation-registers-a-database-that-sql-made.md) | An explicit adopt-database operation registers a database that SQL made | Accepted | 2026-12-06 | - |
+| [0071](0071-kingresd-serves-the-openapi-document-of-its-own-version.md) | kingresd serves the OpenAPI document of its own version | Accepted | 2026-12-06 | - |
+| [0072](0072-the-lease-watchdog-is-started-with-the-primary-that-a-restart-brings-back.md) | The lease watchdog is started with the primary that a restart brings back | Accepted | 2026-12-06 | - |
+| [0073](0073-stale-lock-files-are-removed-only-when-proved-stale-and-the-image-clears-its-sockets.md) | Stale lock files are removed only when proved stale, and the image clears its sockets | Accepted | 2026-12-06 | - |
+| [0074](0074-release-0-4-0-also-carries-phase-8-after-phase-23.md) | Release 0.4.0 also carries phase 8, after phase 23 | Accepted | 2026-12-06 | changes 0058 point 6 |
+| [0075](0075-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md) | The operator upgrades a Kubernetes cluster by replacing pods in the order of an image run of kingresd | Accepted | 2026-12-06 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

@@ -131,9 +131,14 @@ func TestTheOperatorFormsTheCluster(t *testing.T) {
 	if l.f.Inits != 1 {
 		t.Errorf("initCluster took effect %d times", l.f.Inits)
 	}
-	// The Secret of the first administrator that the operator made is gone (13.3).
-	if !l.absent("kdb-admin-bootstrap", &corev1.Secret{}) {
-		t.Errorf("the bootstrap Secret that the operator made stays after the formation")
+	// The Secret of the first administrator that the operator made is kept (0.3.1: the password is lost if unread) and the condition says where it is.
+	var boot corev1.Secret
+	l.mustGet("kdb-admin-bootstrap", &boot)
+	if len(boot.Data["admin-password"]) == 0 || boot.Annotations[MadeByAnnotation] != "true" {
+		t.Errorf("the bootstrap Secret that the operator made is not kept intact after the formation: %v", boot.Annotations)
+	}
+	if c := cond(kc, v1.ConditionFormed); c == nil || !strings.Contains(c.Message, "kdb-admin-bootstrap") {
+		t.Errorf("the Formed message does not say where the password is: %+v", c)
 	}
 	var op corev1.Secret
 	l.mustGet("kdb-operator", &op)

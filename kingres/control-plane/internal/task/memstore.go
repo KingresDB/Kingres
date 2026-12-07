@@ -92,6 +92,9 @@ func (m *MemStore) Create(_ context.Context, t Task) (Task, error) {
 	if x := m.upgradeExcludedLocked(t); x != nil {
 		return Task{}, x
 	}
+	if x := m.adoptExcludedLocked(t); x != nil {
+		return Task{}, x
+	}
 	m.next++
 	t.ID = m.next
 	m.tasks[t.ID] = &t
@@ -458,7 +461,7 @@ func (m *MemStore) upgradeExcludedLocked(t Task) error {
 	if m.upgradeState != "mixed" {
 		return nil
 	}
-	if t.Kind == "cluster.upgrade" {
+	if t.Kind == "cluster.upgrade" || t.Kind == "cluster.upgrade.image" {
 		var in struct {
 			Version string `json:"version"`
 		}

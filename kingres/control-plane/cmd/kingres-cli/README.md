@@ -122,9 +122,9 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | Group | Commands |
 |---|---|
 | session | `login`, `logout`, `whoami`, `version` |
-| cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `health live`, `health ready`, `node state` |
+| cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `settings trusted-owners list`, `add`, `remove`, `health live`, `health ready`, `node state` |
 | servers | `server list`, `show`, `add`, `update`, `drain-preview`, `drain`, `remove`, `failover` (graceful is the switchover), `server-group list`, `create`, `delete` |
-| databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive` |
+| databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive`; adoption of a database that SQL made (issue 59): `database unmanaged`, `adopt-check` (exit status 7 when the database cannot be adopted) and `adopt` (`--confirm` the name again, `--ack CODE` for each warning, `--ledger-mode optIn`, `--durability`, `--owner`) |
 | schemas, tables | `schema list`, `show`, `distribute`, `undistribute`, `move`; `table list`, `show`, `related`, `partitions`, `distribute`, `reference`, `undistribute`, `alter`, `export`, `import` |
 | rebalance, buckets | `rebalance status`, `plan`, `start`, `stop`, `reports`, `report`; `bucket list`, `distribution`, `split-preview`, `split`; `colocation list` |
 | standbys, failover | `cluster topology`, `failover status`, `reports`, `report`, `restore-primaries`, `abandon`, `reset-counter` |
@@ -137,8 +137,9 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
 | this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
 | SQL | `query` (runs as the signed-in role) |
+| API description | `openapi [--format yaml|json] [--out FILE] [--check]` (the OpenAPI document of the server; `--check` compares its revision with the one this program was built against) |
 | Warm-up (phase 20, off until an administrator switches it on) | `warmup show`, `settings`, `settings-set` (the only way to switch the feature or a part on), `pause-all`, `server-set`, `report`, `report-refresh`, `databases`, `database-set`, `tables`, `policy show`, `set`, `delete`, `preview`, `adopt`, `run`, `runs`, `run-show`, `run-pause`, `run-resume`, `advice`, `memory-calculate`, `advice-apply`, `memory-revert`, `autoprewarm`, `autoprewarm-stop`, `hosts`, `hosts-refresh`; `server wal-directory`, `server wal-move`; and for the server the command is sent to (`--url`): `this-server settings` and `this-server memory-set` (the memory quota and profile, staged for every instance and checked by the memory calculator). An operation whose part is off answers 409 `warmup_disabled`; one that is not built in this version answers 422 `unsupported_operation` |
-| upgrade (phase 19, contract 0.39.0) | `upgrade status`, `check`, `settings show`, `settings set`, `release list`, `release fetch`, `preflight`, `start`, `show`, `pause`, `resume`, `cancel`, `state clear`, `state restore-primaries`, `key list`, `key add`, `key retire` (the chunked upload and the local commands of the helper, run by root, are not part of this tool) |
+| upgrade (phase 19, contract 0.39.0; the image run of 0.48.0, adds the variant and the awaited server to `upgrade status` and the refusal of `upgrade start` on a cluster that runs from the container image) | `upgrade status`, `check`, `settings show`, `settings set`, `release list`, `release fetch`, `preflight`, `start`, `show`, `pause`, `resume`, `cancel`, `state clear`, `state restore-primaries`, `key list`, `key add`, `key retire` (the chunked upload and the local commands of the helper, run by root, are not part of this tool) |
 | extensions (phase 15) | `extension catalog`, `extension show` (with the description and the conflicts with other extensions), `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
 | any operation | `api list`, `api call OPERATION` |
 
@@ -158,11 +159,14 @@ kingres-cli preload plan --libraries auto_explain
 kingres-cli upgrade preflight 0.3.0
 kingres-cli upgrade start 0.3.0 --confirm 0.3.0 --confirm-backup --wait
 kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json
+kingres-cli openapi --out openapi.yaml && kingres-cli openapi --check
 kingres-cli --json task list --state failed | jq '.items[].id'
 ```
 
 `config apply` and `config preview` take changes as `LEVEL[@SCOPE]:NAME=VALUE`; levels are `cluster`, `serverGroup`,
 `server` and `database`.
+
+**Trusted table owners.** `settings trusted-owners list` shows the roles whose tables the analytics operations (conversion between heap and columnar, partition policies and their runs) may touch, whether each still exists, can log in and is still the role that was listed, and who can become it. `add ROLE...` asks you to type each role name (`--yes` is not accepted; a script repeats the names with `--confirm a,b`; `--allow-group-role` confirms a role that cannot log in) and `remove ROLE...` asks a plain confirmation. A listed role is as good as the rights of the service role, a superuser: list only a role that you would give superuser access to. The global setting `analytics.allowNonSuperuserOwners` is deprecated and trusts every role; `cluster settings` shows both. The other members of `updateClusterSettings` are reached with `api call`.
 
 **Transfers.** `table export --out FILE` starts the export, waits for it, downloads the file and compares its
 SHA-256 with the one the server recorded. The whole download happens in `FILE.part`; the name `FILE` appears only

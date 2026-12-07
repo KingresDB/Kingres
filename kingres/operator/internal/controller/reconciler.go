@@ -47,9 +47,13 @@ const PollInterval = 30 * time.Second
 type Reconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
-	// Upgrade is phase 19's run for container clusters. In this increment it is
-	// upgrade.Unsupported{}; a test uses upgrade.Fake.
+	// Upgrade is the driver of the image run of kingresd. Nil in production: each pass then uses the REST driver of the leader's server (driverFor). A test sets upgrade.Fake, and a
+	// build that does not upgrade can set upgrade.Unsupported{}.
 	Upgrade upgrade.Driver
+	// FieldManagerName is the name under which the operator writes to the resource (default FieldManager); the approval is the write of another manager.
+	FieldManagerName string
+	// Approver says who approved the staged revision; nil is the field manager that wrote spec.update.approve (approver). A test sets it, because a fake client keeps no managed fields.
+	Approver func(*v1.KingresCluster) string
 	// Now is the clock; time.Now in production.
 	Now func() time.Time
 	// Connect gives access to kingresd and to the Kubernetes objects of the formation
@@ -291,6 +295,12 @@ func (r *Reconciler) specConditions(kc *v1.KingresCluster) {
 		r.setCondition(kc, v1.ConditionAutoFailoverOff, metav1.ConditionTrue, "Default",
 			"automatic failover is off, as in the product (K-i); switch it on in the console")
 	}
+	if m := kc.MaskedRanges(); len(m) > 0 && s.Services.Console.Ingress.Enabled {
+		r.setCondition(kc, v1.ConditionRangesMasked, metav1.ConditionTrue, "HostBitsMasked",
+			"a range of the console Ingress has host bits set and its network was used ("+strings.Join(m, "; ")+"): write the network in the resource")
+	} else {
+		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionRangesMasked)
+	}
 	kc.Status.AutoFailover.Enabled = s.Initial.AutoFailover
 }
 
@@ -308,10 +318,22 @@ func (r *Reconciler) stageUpdate(ctx context.Context, kc *v1.KingresCluster) (ct
 	}
 	if st.Version == target {
 		if !updateRunning(kc) {
-			st.Update = v1.UpdateStatus{}
+			// the number of the revision is kept: an approval of an old revision must never match a new one
+			if st.Update.ImageCheck != nil {
+				if err := r.deleteCheckPods(ctx, kc); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			st.Update = v1.UpdateStatus{Revision: st.Update.Revision}
 		}
 		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpdatePending)
 		meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpgradeUnsupported)
+		return ctrl.Result{}, nil
+	}
+	if updateRunning(kc) && target != st.Update.Target {
+		// the update that runs goes on with the version and the digest that were approved; the new target waits until it ends
+		r.setCondition(kc, v1.ConditionUpdatePending, metav1.ConditionTrue, "UpdateRunning",
+			fmt.Sprintf("an update to %s is running; the change of spec.version to %s is held until it ends", st.Update.Target, target))
 		return ctrl.Result{}, nil
 	}
 	if cmp, err := compareVersions(target, st.Version); err == nil && cmp < 0 {
@@ -325,22 +347,30 @@ func (r *Reconciler) stageUpdate(ctx context.Context, kc *v1.KingresCluster) (ct
 		st.Update.Phase = "Staged"
 		st.Update.AwaitingServer = ""
 	}
-	r.setCondition(kc, v1.ConditionUpdatePending, metav1.ConditionTrue, "Staged",
-		fmt.Sprintf("version %s is staged as revision %d; nothing restarts until it is approved", target, st.Update.Revision))
+	// the first word on a staged update; update() says more (what the approval lacks, what the preflight refuses) in the same condition and is not overwritten
+	if meta.FindStatusCondition(st.Conditions, v1.ConditionUpdatePending) == nil {
+		r.setCondition(kc, v1.ConditionUpdatePending, metav1.ConditionTrue, "Staged",
+			fmt.Sprintf("version %s is staged as revision %d; nothing restarts until it is approved", target, st.Update.Revision))
+	}
 
-	ok, err := r.Upgrade.Supported(ctx)
+	if r.Upgrade == nil {
+		// the approval, the preflight and the start are the work of update() when the pass is connected to the cluster
+		return ctrl.Result{}, nil
+	}
+	// a driver that was given to the reconciler (a test, or a build that does not upgrade): the condition follows what it offers
+	cp, err := r.Upgrade.Capability(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !ok {
-		// The decided fallback (R-P21-4, design 15.3): say plainly that the
-		// operator does not upgrade this cluster.
-		r.setCondition(kc, v1.ConditionUpgradeUnsupported, metav1.ConditionTrue, "NoImageVariant",
-			"the operator does not upgrade this cluster: use the manual procedure of the guide (docs/guide/upgrade.md)")
+	if !cp.Offered {
+		msg := cp.Message
+		if msg == "" {
+			msg = "the operator does not upgrade this cluster: use the manual procedure of the guide (docs/guide/upgrade.md)"
+		}
+		r.setCondition(kc, v1.ConditionUpgradeUnsupported, metav1.ConditionTrue, cp.Reason, msg)
 		return ctrl.Result{}, nil
 	}
 	meta.RemoveStatusCondition(&st.Conditions, v1.ConditionUpgradeUnsupported)
-	// Approval, preflight and the start of the run: the work of phase 19 (design 15.2).
 	return ctrl.Result{}, nil
 }
 

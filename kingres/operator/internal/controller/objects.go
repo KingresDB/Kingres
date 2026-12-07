@@ -171,7 +171,11 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 		return getErr
 	}
 	stsSource := kc.DeepCopy()
-	if run := kc.Status.Version; getErr == nil && run != "" && run != kc.Spec.Version {
+	switch {
+	case updateReleased(kc):
+		// the run awaits a server: the template takes the version and the digest that the person approved, whatever the resource says meanwhile (design 6.2 step 7)
+		stsSource = updateTemplateSource(kc)
+	case getErr == nil && kc.Status.Version != "" && kc.Status.Version != kc.Spec.Version:
 		if held := live.Annotations[VersionAnnotation]; held != "" {
 			stsSource.Spec.Version = held
 			stsSource.Spec.Image.Digest = ""

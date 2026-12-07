@@ -49,6 +49,12 @@ var Allowed = []Op{
 	{"updateClusterSettings", "kingres_admin", "the initial settings, once"},
 	{"getCaEscrow", "kingres_admin", "the state of the CA key escrow"},
 	{"setCaEscrow", "kingres_admin", "switch the escrow on at the formation, once"},
+	{"getUpgradeStatus", "kingres_readonly", "the image run of an upgrade: what it awaits, whether it is offered"},
+	{"getUpgradePreflight", "kingres_admin", "the preflight of the operator's start (driver operator)"},
+	{"listUpgradeReleases", "kingres_readonly", "whether the release of the target is in the store"},
+	{"getUpgradeSettings", "kingres_readonly", "whether the cluster may fetch a release by itself (the operator never changes it)"},
+	{"fetchUpgradeRelease", "kingres_admin", "the signed files of the target, only when the administrator allowed a fetch"},
+	{"startUpgrade", "kingres_admin", "the start of the image run, after a person approved it (driver operator)"},
 	{"getThisServerSettings", "kingres_readonly", "the memory quota after a scale-up"},
 	{"updateThisServerSettings", "kingres_admin", "the memory quota derived from the container limit, nothing else"},
 }
@@ -76,6 +82,15 @@ var Forbidden = []string{
 	"renewServerCertificates",
 	"revokeServerCertificates",
 	"rotateCaEscrow",
+	"pauseUpgrade",
+	"resumeUpgrade",
+	"cancelUpgrade",
+	"declareUpgradeConsistent",
+	"restoreUpgradePrimaries",
+	"addUpgradeKey",
+	"retireUpgradeKey",
+	"updateUpgradeSettings",
+	"checkUpgrade",
 }
 
 // IsAllowed reports whether the operator may call the operation.

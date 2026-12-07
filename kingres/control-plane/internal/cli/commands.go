@@ -43,7 +43,7 @@ var specs = []Spec{
 	{Name: "cluster summary", Short: "the short form of the cluster status (works with the kingres_stats role)", Op: "getClusterSummary"},
 	{Name: "cluster topology", Short: "shard groups, their primaries and standbys, and the replication lag", Op: "getReplicationTopology", Items: "groups",
 		Cols: []Col{{Head: "group", Path: "id"}, {Head: "map", Path: "isMapGroup"}, {Head: "primary", Path: "primary.serverId"}, {Head: "standbys", Path: "standbys", Fmt: "count"}, {Head: "health", Path: "health"}, {Head: "preferred primary", Path: "preferredPrimaryServerId"}}},
-	{Name: "cluster settings", Short: "cluster-wide settings (replica count, automatic failover ...)", Op: "getClusterSettings"},
+	{Name: "cluster settings", Short: "cluster-wide settings (replica count, automatic failover ...)", Op: "getClusterSettings", Detail: renderClusterSettings},
 
 	// Servers.
 	{Name: "server list", Short: "the servers of the cluster", Op: "listServers", Cols: serverCols,
@@ -173,7 +173,7 @@ var specs = []Spec{
 	{Name: "ledger checkpoints", Short: "the aggregate checkpoints of the ledger of a database", Op: "listLedgerAggregates", Args: []ArgSpec{dbArg}, Paged: true},
 	{Name: "ledger blocks", Short: "ledger blocks", Op: "listLedgerBlocks", Args: []ArgSpec{dbArg}, Paged: true, Flags: []FlagSpec{qs("shard-group", "shardGroupId", "only this shard group")}},
 	{Name: "ledger verify", Short: "start a verification of the ledger", Op: "startLedgerVerification", Async: true, Args: []ArgSpec{dbArg}, SendBody: true,
-		Flags: []FlagSpec{bf("scope", "scope", "string", "full or sinceLastVerified"), bf("digest-id", "digestId", "int", "check against this digest"),
+		Flags: []FlagSpec{bf("scope", "scope", "string", "full or sinceLastVerified"), bf("digest-id", "digestId", "int", "also check the chain against this recorded digest (an id from ledger digests); a digest kept outside the database is checked with kingres-verify"),
 			bf("checks", "checks", "list", "checks to run, comma separated: chain, publication, anchors (anchors verifies the anchors on the server and stores a report)")}},
 	{Name: "ledger check-reports", Short: "stored results of the ledger checks (anchors, publication audit)", Op: "listLedgerCheckReports", Args: []ArgSpec{dbArg}, Paged: true,
 		Cols:  []Col{{Head: "id", Path: "id"}, {Head: "kind", Path: "kind"}, {Head: "source", Path: "source"}, {Head: "result", Path: "result"}, {Head: "task", Path: "taskId"}, {Head: "finished", Path: "finishedAt"}, {Head: "summary", Path: "summary"}},
@@ -250,25 +250,35 @@ var specs = []Spec{
 		Op: "replaceNetworkAccess", Async: true,
 		Flags: []FlagSpec{{Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules"),
 			{Name: "rules", Body: "rules", Kind: "json", Help: "the complete ordered list of rules, as a JSON document or @file", Required: true}}, Confirm: "replace the network access rules of the cluster"},
-	// HELD OUT of 0.3.0 (owner decision of 2026-12-04; internal/secretstore/gate.go): the server answers 422 unsupported_operation; the commands stay for 0.3.1.
+	// Held out of 0.3.0 (owner decision of 2026-12-04, ADR 0062) and available from 0.3.1 (a reference in pg_hba.conf and the library kingres_ldap_password).
 	// The stored LDAP bind password of search and bind (phase 16, increment 9b). The password is read from a file ('-' is the standard input; a file must have the mode
-	// 0600) or from the environment, never from an argument. It stands in clear text in the access file of every server: --acknowledge-clear-password says that the
-	// administrator has read this.
-	{Name: "ldap-secret list", Short: "held out of 0.3.0, planned for 0.3.1 (the server refuses it): the stored LDAP bind passwords (metadata only: the generations, the tuple and the state on every server)", Op: "listLdapBindSecrets", Items: "items",
+	// 0600) or from the environment, never from an argument. It is sealed in the store of every server and the access file carries only a reference: --acknowledge-clear-password says that the
+	// administrator has read what remains exposed (code that runs as the server user can read it).
+	{Name: "ldap-secret list", Short: "the stored LDAP bind passwords (metadata only: the generations, the tuple and the state on every server)", Op: "listLdapBindSecrets", Items: "items",
 		Cols: []Col{{Head: "reference", Path: "secretId"}, {Head: "active", Path: "activeGeneration"}, {Head: "staged", Path: "stagedGeneration"}, {Head: "rules", Path: "referencedBy"}, {Head: "set by", Path: "setBy"}, {Head: "set at", Path: "setAt"}}},
-	{Name: "ldap-secret show", Short: "held out of 0.3.0, planned for 0.3.1 (the server refuses it): one stored LDAP bind password: the generations, the tuple and what every server holds (never the password)", Op: "getLdapBindSecretStatus", Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}},
-	{Name: "ldap-secret set", Short: "held out of 0.3.0, planned for 0.3.1 (the server refuses it): store a new generation of a bind password (it is staged: nothing changes until 'ldap-secret activate'). The password comes from --password-file (mode 0600; '-' is the standard input) or KINGRES_LDAP_BIND_PASSWORD, never from an argument. The password is written in clear text in pg_hba.conf of every server, in base backups and standby copies, and a superuser can read it with pg_hba_file_rules: --acknowledge-clear-password says that you have read this.",
+	{Name: "ldap-secret show", Short: "one stored LDAP bind password: the generations, the tuple and what every server holds (never the password)", Op: "getLdapBindSecretStatus", Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}},
+	{Name: "ldap-secret set", Short: "store a new generation of a bind password (it is staged: nothing changes until 'ldap-secret activate'). The password comes from --password-file (mode 0600; '-' is the standard input) or KINGRES_LDAP_BIND_PASSWORD, never from an argument. The password is sealed in the store of every server and pg_hba.conf carries only a reference to it; code that runs as the service user can still read it: --acknowledge-clear-password says that you have read this.",
 		Op: "setLdapBindSecret", Async: true, Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}},
 		Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_LDAP_BIND_PASSWORD", Body: "password", What: "bind password of the service account", Strict: true},
 		Flags: []FlagSpec{{Name: "servers", Body: "servers", Kind: "list", Help: "the directory servers, comma separated", Required: true}, bf("scheme", "scheme", "string", "ldap (with --start-tls) or ldaps (the default)"), bf("port", "port", "int", "the port (the default of the scheme)"),
 			bf("start-tls", "startTls", "bool", "upgrade the connection with STARTTLS"), {Name: "bind-dn", Body: "bindDn", Kind: "string", Help: "the DN of the service account", Required: true}, bf("base-dn", "baseDn", "string", "the base of the search"),
-			{Name: "acknowledge-clear-password", Body: "acknowledgeClearPassword", Kind: "bool", Help: "I have read that the password is written in clear text in pg_hba.conf of every server, in base backups and standby copies, and in pg_hba_file_rules", Required: true}}},
-	{Name: "ldap-secret activate", Short: "held out of 0.3.0, planned for 0.3.1 (the server refuses it): make the staged generation the active one on every server (change the password in the directory first, or use the two-account route of the guide)", Op: "activateLdapBindSecret", Async: true,
+			{Name: "acknowledge-clear-password", Body: "acknowledgeClearPassword", Kind: "bool", Help: "I have read that the password is sealed in the store of every server (the access file carries only a reference) and that code that runs as the server user can read it", Required: true}}},
+	{Name: "ldap-secret activate", Short: "make the staged generation the active one on every server (change the password in the directory first, or use the two-account route of the guide)", Op: "activateLdapBindSecret", Async: true,
 		Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}, Flags: []FlagSpec{{Name: "generation", Body: "generation", Kind: "int", Help: "the staged generation that the directory was changed for (see 'ldap-secret show')", Required: true}}},
-	{Name: "ldap-secret delete", Short: "held out of 0.3.0, planned for 0.3.1 (the server refuses it): delete a stored bind password (refused while a rule names it); a reminder stays until 'ldap-secret confirm-changed'", Op: "deleteLdapBindSecret", Async: true,
+	{Name: "ldap-secret delete", Short: "delete a stored bind password (refused while a rule names it); a reminder stays until 'ldap-secret confirm-changed'", Op: "deleteLdapBindSecret", Async: true,
 		Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}, Confirm: "delete the stored bind password %s"},
-	{Name: "ldap-secret confirm-changed", Short: "held out of 0.3.0, planned for 0.3.1 (the server refuses it): say that the password of the service account was changed in the directory (clears the reminders of the reference)", Op: "confirmLdapBindPasswordChanged",
+	{Name: "ldap-secret confirm-changed", Short: "say that the password of the service account was changed in the directory (clears the reminders of the reference)", Op: "confirmLdapBindPasswordChanged",
 		Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}, Flags: []FlagSpec{bf("server", "serverId", "string", "only the reminder of this server")}},
+	// The shared credential store (0.4.0, ADR 0067). No command prints or accepts a secret: the state of the store, the discard of a staged generation, the
+	// confirmation of a rotation and the new root key of a server. The write calls belong to the owner of each kind (a backup repository, a transfer connection).
+	{Name: "secret list", Short: "the secrets that KingresDB keeps for other systems (metadata only: the kind, the owner, the generations and the state on every server; never a value)", Op: "listSecrets", Items: "items",
+		Cols: []Col{{Head: "id", Path: "secretId"}, {Head: "kind", Path: "kind"}, {Head: "owner", Path: "owner.id"}, {Head: "audience", Path: "audience"}, {Head: "active", Path: "activeGeneration"}, {Head: "staged", Path: "stagedGeneration"}, {Head: "updated by", Path: "updatedBy"}, {Head: "updated at", Path: "updatedAt"}}},
+	{Name: "secret show", Short: "one secret: the generations and what every server of its audience holds (ok, behind, missing, unreadable, bindingMismatch, staged or unreachable); never a value", Op: "getSecret", Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}}},
+	{Name: "secret discard", Short: "drop a staged generation that was not activated, on every server of its audience (the active generation is not touched)", Op: "discardStagedSecret", Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}},
+		Flags: []FlagSpec{{Name: "generation", Query: "generation", Kind: "int", Help: "the staged generation to discard (default: the staged one, whichever it is)"}}, Confirm: "discard the staged generation of the secret %s"},
+	{Name: "secret confirm-rotated", Short: "say that a secret was changed at the external system after a server that held it was removed (clears the reminder of that secret, for one server or for all)", Op: "confirmSecretRotated",
+		Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}}, Flags: []FlagSpec{bf("server", "serverId", "string", "only the reminder of this server")}},
+	{Name: "secret rekey", Short: "move the secrets of one server to a new root key (a task); every server has its own key and no secret travels", Op: "rekeyServerStore", Async: true, Args: []ArgSpec{serverArg}},
 	{Name: "grant list", Short: "privileges on databases, schemas and tables", Op: "listGrants", Paged: true,
 		Flags: []FlagSpec{qs("grantee", "grantee", "only this role"), qs("database", "database", "only this database"), qs("schema", "schema", "only this schema"), qs("table", "table", "only this table"), qs("level", "level", "database, schema or table")}},
 	{Name: "cluster-roles", Short: "the built-in cluster roles and what they allow", Op: "listClusterRoles"},
@@ -285,9 +295,10 @@ func Commands() []*Command {
 	}
 	out = append(out, loginCommand(), logoutCommand(), versionCommand(), apiListCommand(), apiCallCommand(), taskWaitCommand())
 	out = append(out, transferCommands()...)
+	out = append(out, trustedOwnersCommands()...)
 	out = append(out, upgradeUploadCommand())
 	out = append(out, configCommands()...)
-	out = append(out, ledgerProofCommand(), queryCommand())
+	out = append(out, ledgerProofCommand(), queryCommand(), openapiCommand())
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

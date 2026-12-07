@@ -1,0 +1,28 @@
+{
+  "defaultReplicaCount": 1,
+  "analytics": {
+    "allowNonSuperuserOwners": true,
+    "trustedOwners": [
+      "wallet_migrator",
+      "old_role"
+    ],
+    "trustedOwnersInfo": [
+      {
+        "name": "wallet_migrator",
+        "exists": true,
+        "canLogin": true,
+        "identity": "ok",
+        "members": [
+          "alice"
+        ]
+      },
+      {
+        "name": "old_role",
+        "exists": false,
+        "canLogin": false,
+        "identity": "missing",
+        "members": []
+      }
+    ]
+  }
+}

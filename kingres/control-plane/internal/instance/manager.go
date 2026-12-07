@@ -96,6 +96,7 @@ type Manager struct {
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
+	started             func(id int) // SetStartedHook
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
@@ -104,6 +105,7 @@ type Manager struct {
 	fsReadlink func(string) (string, error)
 	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
 	secrets      SecretResolver
+	hookLibrary  func() bool // nil: look in the library directory of pg_config (a test sets it)
 	ldapVerified func() bool
 	// buildOptions replaces the reading of share/BUILD-OPTIONS in a test (nil: read the file).
 	buildOptions func() BuildOptions
@@ -114,6 +116,12 @@ type Manager struct {
 	walFsType    func(path string) (string, error)
 	walMoveToken WalMoveExpect
 	walRef       walRefused
+	// procs replaces the reading of /proc in the check of stale lock files in a test (nil: read /proc); see stalelock.go.
+	procs procView
+	// shm replaces the lookup of shared memory segments in a test (nil: read /proc/sysvipc/shm).
+	shm shmView
+	// sockProbe replaces the connection to a postmaster socket in the liveness test of a lock, in a test (nil: connect to the Unix socket).
+	sockProbe func(path string) bool
 }
 
 // New validates the options and returns a Manager.
@@ -375,6 +383,11 @@ func (m *Manager) Running(ctx context.Context, id int) (bool, error) {
 	data, _ := m.DataDir(id)
 	_, err := m.run(ctx, "pg_ctl", "status", "-D", data)
 	if err == nil {
+		// pg_ctl status asks only whether the process id of postmaster.pid is alive. After a restart of the container or of the host that id can belong to
+		// any new process; a lock file that is proved stale is removed and the instance is not running (issue 65, stalelock.go).
+		if m.clearStaleDataLock(id) {
+			return false, nil
+		}
 		return true, nil
 	}
 	var ee *exec.ExitError
@@ -470,6 +483,10 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	}
 	if err := os.MkdirAll(sock, 0o700); err != nil {
 		return fmt.Errorf("instance: creating the socket directory: %w", err)
+	}
+	// The lock of the socket of an instance that is not running: one that names a process that cannot be its postmaster would stop the start (issue 65).
+	if data, derr := m.DataDir(id); derr == nil {
+		m.clearStaleSocketLocks(sock, data)
 	}
 	// The rules are made to fit the build that starts now (a method that the build lacks is a reject rule: the server does not start with such a line).
 	if n, err := m.refilterHBA(id); err != nil {
@@ -569,6 +586,9 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			_ = m.StopImmediate(sctx, id)
 			return gerr
 		}
+	}
+	if m.started != nil {
+		m.started(id)
 	}
 	return nil
 }
@@ -977,6 +997,12 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 // start. The lease manager uses it so that an instance that fenced itself is not
 // started as a primary again without a lease. Call it before the first Start.
 func (m *Manager) SetStartGate(f func(id int) error) { m.gate = f }
+
+// SetStartedHook installs a call that runs after an instance was started by this manager and passed the start gate (an instance found running calls
+// nothing). The lease manager uses it to start the lease watchdog of a primary that was restarted (0.3.1): the watchdog ends with its instance, and a
+// switchover or failover asked right after a planned restart must find it running. The hook runs with the lock of the instance held and must not
+// start, stop or restart an instance. Call it before the first Start.
+func (m *Manager) SetStartedHook(f func(id int)) { m.started = f }
 
 // StopImmediate stops the instance with an immediate shutdown (no checkpoint,
 // recovery on the next start) and waits. It is the fence of the lease protocol:

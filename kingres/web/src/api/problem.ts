@@ -749,6 +749,13 @@ const entries: Record<ProblemCode, Entry> = {
       'An upgrade is ended with the cancel of the upgrade, which asks for the version to be typed.',
     withDetail: false,
   },
+  adoption_refused: {
+    tone: 'danger',
+    heading: 'The database cannot be adopted',
+    message:
+      'A check of the adoption refuses it. The checks name what is in the way and what to do; nothing was changed.',
+    withDetail: true,
+  },
   upgrade_upload_order: {
     tone: 'warning',
     heading: 'Upload the sums and the note first',

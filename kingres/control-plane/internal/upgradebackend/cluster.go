@@ -18,7 +18,7 @@ import (
 
 // Preflighter reads the checks for a version (Planner).
 type Preflighter interface {
-	Preflight(ctx context.Context, version string) (upgradesvc.Preflight, error)
+	Preflight(ctx context.Context, version, driver string) (upgradesvc.Preflight, error)
 }
 
 // Cluster is the clusterupgrade.Cluster of a build with a backend. It owns the order and the idempotence of what a step asks and where each fact lives (the repository for the
@@ -67,7 +67,7 @@ func (c *Cluster) release(ctx context.Context, version string) (Release, error) 
 // Preflight evaluates the checks and adds what the administrator had to accept at the start: a group without a synchronous standby whose outage was not accepted, and a
 // database in an atomic visibility mode when the gap was not accepted. The first step of the run is authoritative, so it asks again what the start asked.
 func (c *Cluster) Preflight(ctx context.Context, in clusterupgrade.Input) ([]clusterupgrade.Check, error) {
-	pf, err := c.Plan.Preflight(ctx, in.Version)
+	pf, err := c.Plan.Preflight(ctx, in.Version, driverOf(in))
 	if err != nil {
 		return nil, err
 	}
@@ -292,4 +292,12 @@ func (c *Cluster) Abandon(ctx context.Context) error {
 		return nil
 	}
 	return c.RestoreRouting(ctx)
+}
+
+// driverOf is the driver the first step of a run asks the preflight about: an image run was started by the operator, a package run by the console or the command line.
+func driverOf(in clusterupgrade.Input) string {
+	if in.IsImage() {
+		return upgradesvc.DriverOperator
+	}
+	return upgradesvc.DriverConsole
 }

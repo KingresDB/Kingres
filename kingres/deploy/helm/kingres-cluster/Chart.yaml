@@ -2,7 +2,7 @@
 # Copyright (c) 2026, RooyeKhat Media Co
 apiVersion: v2
 name: kingres-cluster
-description: A KingresDB cluster on Kubernetes - one pod is one KingresDB server (phase 21, not released; planned for 0.3.0).
+description: A KingresDB cluster on Kubernetes - one pod is one KingresDB server (phase 21).
 type: application
 # The chart's version and appVersion are the KingresDB version of the release
 # that carries the chart (design section 18). The tree is at 0.2.0; this is the

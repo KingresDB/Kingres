@@ -167,6 +167,8 @@ func StatefulSet(kc *v1.KingresCluster) (*appsv1.StatefulSet, error) {
 		corev1.EnvVar{Name: "KINGRES_LISTEN", Value: "0.0.0.0:8091"},
 		corev1.EnvVar{Name: "KINGRES_INTERNAL_LISTEN", Value: "0.0.0.0:8092"},
 		corev1.EnvVar{Name: "KINGRES_ORCHESTRATOR", Value: "kubernetes"},
+		// the PostgreSQL certificate also names the client Service, so that sslmode=verify-full works through it (from 0.4.0)
+		corev1.EnvVar{Name: "KINGRES_CERTIFICATE_DNS_NAMES", Value: ClientServiceDNSNames(kc)},
 		corev1.EnvVar{Name: "KINGRES_ALLOW_REMOTE_SETUP", Value: "true"},
 		corev1.EnvVar{Name: "KINGRES_STANDBY_PORT_BASE", Value: "6432"},
 		corev1.EnvVar{Name: "KINGRES_STANDBY_PORT_END", Value: "6531"},
@@ -174,7 +176,7 @@ func StatefulSet(kc *v1.KingresCluster) (*appsv1.StatefulSet, error) {
 		corev1.EnvVar{Name: "KINGRES_TLS_KEY_FILE", Value: "/etc/kingres/rest-tls/tls.key"},
 	)
 	if ing := s.Services.Console.Ingress; ing.Enabled {
-		env = append(env, corev1.EnvVar{Name: "KINGRES_TRUSTED_PROXIES", Value: strings.Join(ing.TrustedProxyRanges, ",")})
+		env = append(env, corev1.EnvVar{Name: "KINGRES_TRUSTED_PROXIES", Value: strings.Join(v1.MaskedRangeList(ing.TrustedProxyRanges), ",")})
 	}
 
 	limits := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(s.Resources.Memory)}
@@ -334,3 +336,10 @@ func StatefulSet(kc *v1.KingresCluster) (*appsv1.StatefulSet, error) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// ClientServiceDNSNames are the DNS names of the client Service (<name>-client) in the forms an application uses: the short name, with the namespace, with .svc, and with the cluster domain
+// of the default installation. The PostgreSQL server certificate carries them (the setting certificate-dns-names of kingresd).
+func ClientServiceDNSNames(kc *v1.KingresCluster) string {
+	s := kc.Name + "-client"
+	return strings.Join([]string{s, s + "." + kc.Namespace, s + "." + kc.Namespace + ".svc", s + "." + kc.Namespace + ".svc.cluster.local"}, ",")
+}

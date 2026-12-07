@@ -111,6 +111,7 @@ Requires(post): systemd
 Requires(preun): systemd
 Requires(postun): systemd
 Recommends:     ca-certificates
+Recommends:     glibc-langpack-en
 
 # Nothing is compiled or stripped by rpmbuild: build.sh built, stripped and checked the
 # tree, and a package that is the same bytes on every build must not be changed by a
@@ -192,6 +193,9 @@ getent passwd kingres >/dev/null || \
 # The sealed store of the secrets is a directory that root makes and owns the mode of: a symbolic link there (planted by the service account, which owns
 # /var/lib/kingres) would be followed by the chown and chmod of the file list, so it is removed first (review of 2026-12-03).
 [ ! -L /var/lib/kingres/secrets ] || rm -f /var/lib/kingres/secrets
+# Does the package that is being replaced already have the socket of the upgrade helper (phase 19)?  A server upgraded from a version without it gets the socket
+# enabled by the post-install script; one that had it keeps what the administrator made of it (the file of /run goes there).
+if [ "$1" -ge 2 ] && [ -e /usr/lib/systemd/system/kingres-upgrade.socket ]; then : >/run/kingres-upgrade-had-socket 2>/dev/null || :; fi
 exit 0
 
 %post
@@ -200,8 +204,31 @@ exit 0
 if [ "$1" -eq 1 ]; then
     systemctl enable kingres.service >/dev/null 2>&1 || :
 fi
+# The keys that this package ships are written down for the upgrade helper (ADR 0039).  The helper may be the process that runs this script and holds its lock:
+# the command takes none and only creates files that do not exist.  Its failure must not fail the install (the helper records the keys at its next request).
+/opt/kingres/bin/kingres-upgrade-helper keys record-shipped >/dev/null 2>&1 || :
+# The socket of the upgrade helper: enabled on a first installation and on an upgrade from a version that did not have it; never stopped here (the
+# helper can be the process that runs this script), see below for the start.
+if [ "$1" -eq 1 ] || [ ! -e /run/kingres-upgrade-had-socket ]; then
+    systemctl enable kingres-upgrade.socket >/dev/null 2>&1 || :
+fi
+rm -f /run/kingres-upgrade-had-socket
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || :
+    # The socket of the upgrade helper: a first installation starts it; an upgrade restarts it so that a changed unit file reaches the running system, but only when no
+    # instance kingres-upgrade@*.service is active (a restart would cut the connection of the helper that runs this very script; then a note is left in /run and the
+    # new unit applies at the next start of the socket or the next boot); a socket that the administrator disabled stays stopped.
+    if systemctl is-enabled --quiet kingres-upgrade.socket 2>/dev/null; then
+        if [ "$1" -eq 1 ]; then
+            systemctl start kingres-upgrade.socket >/dev/null 2>&1 || :
+        elif [ -n "$(systemctl list-units --no-legend --state=active,activating 'kingres-upgrade@*.service' 2>/dev/null)" ]; then
+            : >/run/kingres-upgrade-socket-restart-pending || :
+            echo "kingres: kingres-upgrade.socket is not restarted now (an upgrade helper instance is running); a changed unit applies at its next start or at the next boot" >&2
+        else
+            rm -f /run/kingres-upgrade-socket-restart-pending
+            systemctl restart kingres-upgrade.socket >/dev/null 2>&1 || :
+        fi
+    fi
     # An upgrade restarts a service that is running (new server programs must not run under
     # an old postmaster; the database is shut down and started by the unit) and leaves a
     # service that was stopped on purpose stopped: try-restart.
@@ -228,6 +255,7 @@ exit 0
 # Stop and disable the service when the package is erased (not on an upgrade: the
 # post-install scriptlet of the new package restarts it).  The data, the settings and the user stay.
 %systemd_preun kingres.service
+%systemd_preun kingres-upgrade.socket
 
 %postun
 # Nothing is deleted here, on purpose: RPM has no "purge".  The data directory
@@ -235,11 +263,14 @@ exit 0
 # "Removing everything" in /usr/share/doc/kingres/README.rpm.  A settings file
 # that you changed is kept as kingresd.json.rpmsave / kingresd.env.rpmsave.
 %systemd_postun kingres.service
+%systemd_postun kingres-upgrade.socket
 
 %files -f %{optional_files}
 %defattr(-,root,root,-)
 /opt/kingres
 %{_unitdir}/kingres.service
+%{_unitdir}/kingres-upgrade.socket
+%{_unitdir}/kingres-upgrade@.service
 %{_tmpfilesdir}/kingres-wal.conf
 %dir %attr(0755,root,root) /etc/kingres
 %config(noreplace) %attr(0644,root,root) /etc/kingres/kingresd.json

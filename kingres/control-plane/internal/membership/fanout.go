@@ -57,6 +57,16 @@ func (m *Manager) Query(ctx context.Context, server, db, sql string) ([][]any, e
 	return res.Rows, nil
 }
 
+// Manager reads another server for the adoption of a database (the internal call POST /database/inspect, leader only).
+var _ ops.DatabaseInspector = (*Manager)(nil)
+
+// InspectDatabase asks a server about one database: the facts of the preflight of an adoption. It changes nothing there.
+func (m *Manager) InspectDatabase(ctx context.Context, server string, req ops.DatabaseInspectRequest) (ops.DatabaseInspection, error) {
+	var res ops.DatabaseInspection
+	err := m.do(ctx, server, "POST", "/database/inspect", req, &res)
+	return res, err
+}
+
 // Manager reads the package state of another server (the internal call POST /host/facts).
 var _ ops.HostFactsReader = (*Manager)(nil)
 

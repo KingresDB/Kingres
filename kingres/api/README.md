@@ -2,8 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.44.0) is the contract between the Go backend (`kingresd`) and the
-Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
+`openapi.yaml` (OpenAPI 3.1, version 0.49.0) is the contract between the Go backend (`kingresd`) and the
+Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
 npx --yes @redocly/cli@latest lint kingres/api/openapi.yaml     # from the repository root
@@ -156,6 +156,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `partition.maintain` (0.17.0) | `table` | `database/schema.table`: one run of the time-partitioning policy of the table. Steps: `Begin the run`, `Create partitions`, `Convert partitions`, `Retire partitions`, `Finish the run`. The task's `createdBy` is `system` for a scheduled run and the role for `runPartitionPolicy` |
 | `table.distribute`, `table.undistribute`, `table.alter`, `table.partition` | `table` | `database/schema.table` (0.14.0: the table the request named; one table task per colocation group) |
 | `database.export` (0.29.0) | `database` | The database name: one unfinished database task per database, and a table task of the database is refused while it runs (and the reverse). Steps: `Check the request`, `Take the structure`, `Normalise the schema`, `Write the data`, `Check the archive`, `Seal`; its `detail` is `transfer <id>` when done. Failing codes of its own: `schema_changed`, `schema_unrecognised` |
+| `database.adopt` (0.46.0) | `database` | The name of the database that is adopted: one unfinished database task per database, and (by migration 0051) no task of the same database beside it. Steps: `Check the database again`, `Change the owner` (and `... on server <id>`, only when the request names an owner), `Install the ledger` (and `... on server <id>`, only when the request asks for `optIn` and the extension is absent), `Set the durability` (and `... on server <id>`, only when the request names one), `Register the database`. It creates no database on any server and moves no data; the registry rows are written by the last step |
 | `database.import` (0.30.0) | `database` | The name of the new database (the final name; the work is done in `kingres_import_<task id>`): one unfinished database task per database. Steps: `Check the archive`, `Create the private database` (and `Create the private database on server <id>` for each other server), `Install the extensions`, `Check the functions`, `Create the tables`, `Distribute the tables`, `Create the views`, `Load the data`, `Create the indexes and constraints`, `Set the sequences`, `Enable the ledger and the policies`, `Verify`, `Take the final name`; its `detail` when done lists the disabled time-partition policies and the ledger chains that started again. Failing codes of its own: `archive_statement_refused`, `foreign_key_violation` |
 | `archive.validate` (0.29.0) | `upload` | `<upload id>`. Steps: `Check the upload`, `Read the archive`, `Check the plan`, `Store the report`; the report is stored with the upload and read with `getDataUpload` |
 | `table.export`, `table.import` (0.19.0) | `table` | `database/schema.table`: one unfinished task per table. `table.export` steps: `Check the request`, `Read the table class`, `Write the file`, `Seal`; its `detail` is `transfer <id>` when done. `table.import` steps: `Check the upload`, `Check the table`, `Load rows` (load and commit), `Confirm the commit`, `Clean up`; `Task.cancellable` is false once the commit was sent |
@@ -168,14 +169,16 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
+| `secret.rekey` (0.43.0) | `secretStore` | the `ServerId` whose store is moved to a new root key: one rekey per server at a time. |
 | `ldapSecret.stage`, `ldapSecret.activate`, `ldapSecret.delete` (0.40.0) | `ldapSecret` | the reference name of the stored LDAP bind password: one unfinished task per reference (a second is 409 `operation_in_progress`). `ldapSecret.stage` steps: `Check the servers`, `Store the staged generation on server <id>` for each server; `ldapSecret.activate`: `Check the servers`, `Promote the staged generation on server <id>` for each server, `Record the activated generation`, `Write pg_hba.conf and reload on server <id>` for each server; `ldapSecret.delete`: `Check the rules`, `Delete on server <id>`, `Leave the reminders`. The password is never in the input or in a step. |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
 | `memory.run`, `memory.apply`, `warmup.install` (0.41.0) | `warmup` (`memory.run`: id `run`, one manual run at a time; `warmup.install`: id `database:<name>`), `memory` (`memory.apply`: id `apply`) | Warm-up (phase 20). `memory.run` steps: `Plan the run`, `Warm` (every server of the scope at once, inside a server its instances one after the other), `Record the run`; it only reads, so it takes part in no exclusion and a switch that is turned off ends it canceled. `memory.apply` steps: `Check the plan on server <id>`, `Stage the memory settings on server <id>`, `Record`; its input has `mode` `stage` or `revert`; it stages values that no running instance reads. `warmup.install` installs the two extensions on every node of a database and switches the database on only when every node succeeded, otherwise it undoes what it created |
 | `wal.move` (0.41.0) | `walmove` | the `ServerId` whose instances move their WAL to `/var/lib/kingres/wal`: one move per server (not `server`, which is the subject of a failover of the server). The instances of the server are stopped one at a time, their WAL is copied, and they are started again; after the first stop the task is committed and is brought to its end or to its rollback, never left half-done |
 | `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
-| `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (0.44.0) | `transfer` | the numeric id of the transfer (`kingres_cp.live_transfer`); none of them is in a failover exclusion; `transfer.abandon` cannot be canceled, `transfer.out.finish` only before its first step is done, `transfer.out.prepare` until its last step starts |
-| `transfer.failoverslots.apply` (0.44.0) | `cluster` | `failover-slots`: applies the settings that make the slots of outgoing transfers follow a failover; it gives way and is in no exclusion |
+| `cluster.upgrade.image` (0.48.0) | `cluster` | `upgrade`, shared with `cluster.upgrade`: the run of a cluster whose servers all run from the container image, started only by the Kubernetes operator. The step list is frozen: `Preflight`, `Take a restore point`, `Switch the routing settings off`, `Await image on server <id>` and `Wait for server <id>` for every server, `Migrate the system database`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store` |
+| `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (0.49.0) | `transfer` | the numeric id of the transfer (`kingres_cp.live_transfer`); none of them is in a failover exclusion; `transfer.abandon` cannot be canceled, `transfer.out.finish` only before its first step is done, `transfer.out.prepare` until its last step starts |
+| `transfer.failoverslots.apply` (0.49.0) | `cluster` | `failover-slots`: applies the settings that make the slots of outgoing transfers follow a failover; it gives way and is in no exclusion |
 | `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
@@ -422,10 +425,10 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 
 ## Changelog
 
-### 0.44.0
+### 0.49.0
 
 Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number is a placeholder that is taken at the merge. Summary for the panel:
-10 operations added (267 operations, 211 paths): `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, six problem codes and six audit actions added; **no change that is not additive**.
+10 operations added (277 operations, 221 paths): `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, six problem codes and six audit actions added; **no change that is not additive**.
 
 #### Breaking
 
@@ -444,6 +447,147 @@ None.
 #### Documentation
 
 The descriptions of `updateClusterSettings`, `ProblemCode` and the two schemas say so; the console has a "Live transfer" block in Settings, and `kingres-cli live-transfer settings` and `live-transfer set` read and change it.
+
+### 0.48.0
+
+The upgrade of a Kubernetes cluster by the operator (the image run of the upgrade, [ADR 0075](../docs/adr/0075-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md)). Summary for the panel:
+0 operations added (267 operations, 215 paths): the Upgrade tag gets the variant of a cluster whose servers all run from the container image. Nothing is removed and nothing that was required becomes more strict.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- All members are additive and optional. `StartUpgradeRequest` has the optional `driver` (`console`, the default, or `operator`), `approvedBy` and `imageDigest` (the last two only with `driver: operator`, and required with it); `UpgradePreflightRequest` has the optional `driver`. A cluster whose servers all run from the container image is started only by the Kubernetes operator (`driver: operator`); every other start of it is 409 `upgrade_blocked` with the check P3.
+- `UpgradeStatus` has `imageRun`, `variant` (`packages`, `image`) and `awaiting` (`UpgradeAwaiting`: `serverId` and `since`; present only while the image run waits for a server to run the new image); `UpgradeServerState` has `fromImage` and `orchestrator`.
+- `TaskKind` has `cluster.upgrade.image` (subject `cluster`/`upgrade`, one unfinished upgrade of either kind at a time). Its step list is frozen like the other's: `Preflight`, `Take a restore point`, `Switch the routing settings off`, then `Await image on server <id>` and `Wait for server <id>` for every server, and the same tail. `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade` and `declareUpgradeConsistent` serve a run of either kind; `cancelTask` refuses both kinds (422 `use_cancel_upgrade`).
+- The audit event `upgrade.start` has `variant`, `driver`, `approvedBy` and `imageDigest` in its details for an image run.
+- The system database has a migration for the exclusion codes `KX011` and `KX012` of the new kind (migration 0052, no contract effect).
+
+#### Documentation
+
+The design is `kingres/docs/design/kubernetes-upgrade-image-run.md`. The operations of the tag are the same 20; a client that does not know the new members ignores them.
+
+
+### 0.47.0
+
+The OpenAPI document served by the server (issue 61). Summary for the panel:
+2 operations added (267 operations, 215 paths): the tag `Reference` with `getOpenApiYaml` (`GET /openapi.yaml`) and `getOpenApiJson` (`GET /openapi.json`).
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `getOpenApiYaml` returns the document of record of the build of the server that answers, byte for byte (`application/yaml`); `getOpenApiJson` returns the same document converted once to JSON. Both need a sign-in, any role (`kingres_stats` and up: all four cluster roles); they are not public. `HEAD` is not offered.
+- Each representation has a strong `ETag` (`"sha256-<hex>"`, suffix `-gzip` for the gzip variant), `Cache-Control: private, no-cache`, `Vary: Accept-Encoding` and answers `If-None-Match` with 304 and a `Range` request with 206; `Accept-Encoding: gzip` receives the embedded compressed bytes with `Content-Encoding: gzip`.
+- During a rolling upgrade two servers answer with two revisions; `info.version` says which. The release page of a version carries the same YAML file (from 0.3.1) and `kingresd -print-openapi` prints it.
+- The revision is additive: no schema and no existing operation changes. `kingres-cli openapi` fetches the document (`--format`, `--out`, `--check`).
+
+#### Documentation
+
+- The operator guide says where to fetch the document and how; the limitations and the migration guide no longer say that a server does not serve it.
+
+
+### 0.46.0
+
+Adoption of an existing database (GitHub issue 59, ADR 0070). Summary for the panel:
+3 operations added (265 operations, 213 paths): `listUnmanagedDatabases` (`GET /unmanaged-databases`), `getDatabaseAdoption` (`GET /databases/{databaseName}/adoption`, the read-only preflight) and `adoptDatabase` (`POST /databases/{databaseName}/adopt`, task kind `database.adopt`); `Database.managed` and `Database.adoption`; the problem code `adoption_refused` with `Problem.checks`; the audit action `adoptDatabase`; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- The three operations above, all for `kingres_admin`. Adoption registers a database that SQL made (the row of `kingres_cp.database_setting` and the record `kingres_cp.database_adoption`); it creates no database on any server, moves no data, and installs the ledger, changes the owner or sets the durability only when the request asks. A database that already has the ledger is adopted with `ledger.mode: optIn`, after the checks `ledger_stale`, `ledger_chain_shared` and `ledger_verify_failed`. There is no way back in 0.4.0.
+- `Database.managed` (always present) and `Database.adoption` (null for a database that the control plane made); `Problem.checks` for `adoption_refused` (409).
+- The internal call `POST /internal/v1/database/inspect` (leader to server) and three kinds of `POST /internal/v1/apply` (see `control-plane/internal-api.md`); they are not part of this contract.
+
+#### Documentation
+
+- The three 409 answers of an unmanaged database (`configureApproximateAggregates`, `updateDatabase`, `enableTableLedger`) now say that the database is not managed and point to `POST /databases/{databaseName}/adopt`; their codes (`conflict`) do not change.
+
+
+### 0.45.0
+
+An empty default partition is accepted by the partition policy (issue 58, [ADR 0069](../docs/adr/0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md)), with the part of issue 55 that needs the extension. Summary for the panel:
+0 operations added (262 operations, 210 paths): fields only, additive.
+
+#### Breaking
+
+None. A table with a default partition, which `putPartitionPolicy` refused with 409 `partition_policy_conflict`, is accepted; a client that showed the refusal no longer sees it.
+
+#### Additive
+
+- `PartitionPolicy` has `defaultPartition` (`PartitionDefaultState`: `name`, `state` one of `none`, `empty`, `clear`, `hasRows`, `notEmpty`, `unknown`, `detail`), null when the table has no default partition.
+- A `PartitionAction` of a plan has `defaultPartition` for the ranges to create and the new kind `gap` (a range that the policy would leave with no partition; not an action).
+- `PartitionPolicyHealth.problems` has `defaultPartitionHasRows`, `defaultPartitionNotEmpty` and `gapAhead`; `defaultPartitionPresent` stays for a distributed table. `partitionsAhead` counts only the unbroken run of partitions that holds now.
+- The refusal of a range by the default partition is an action `failed` of the run (the detail starts with `default_partition_has_rows:` or `default_partition_not_empty:`), the ranges after it are `skipped`, the run is `partial`; retention and conversion go on.
+
+#### Documentation
+
+The design is `kingres/docs/design/empty-default-partition-issue58.md`. The new setting is `kingres_timepart.default_scan_max_mb` of the extension (default 0), not a setting of the control plane.
+### 0.44.0
+
+Trusted table owners (issue 57, [ADR 0068](../docs/adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md)). Summary for the panel:
+0 operations added (262 operations, 210 paths): fields only, additive.
+
+#### Breaking
+
+None. `ClusterSettingsUpdateRequest.analytics.allowNonSuperuserOwners` is no longer required to be present in the object (the object needs one of its two members), which only accepts more requests.
+
+#### Additive
+
+- `ClusterSettings.analytics` has `trustedOwners` (the roles whose tables the analytics operations may touch; always present, empty by default) and the read-only `trustedOwnersInfo` (`name`, `exists`, `canLogin`, `identity`, `members`). `allowNonSuperuserOwners` is **deprecated** and keeps its meaning (every role is trusted).
+- `ClusterSettingsUpdateRequest.analytics.trustedOwners` takes `add`, `remove` and `allowGroupRole`; the errors are `validation_failed` with the field `/analytics/trustedOwners/add/<index>` and the codes `not_found`, `already_trusted`, `group_role`, `too_many`, `conflict`. An entry is bound to the identity of the role on each server group, not its name.
+- `ClusterSettingsUpdateRequest.analytics.trustedOwners.confirmDifferences`, the codes `groups_differ` and `not_bound`, and, in the answer, `trustedOwnersInfo[].boundGroups` and `analytics.trustedOwnersWarnings`: an add is refused when the role of the same name has other attributes or memberships on another server group, unless the administrator confirms it by name.
+- `PartitionPolicy` and `TableStoragePreview` have `ownerTrustedBy` (`superuser`, `listed`, `switch` or null); `TableBlocker` has the optional `owner` and the codes `owner_not_trusted` and `trusted_owner_changed`.
+- `AlertKind` has `trustedOwnerMissing` (`critical`; subject `aspect` `role:<name>`).
+- Every change of an analytics setting is audited with the old and the new list (role names and booleans only), and `deleteRole` of a listed role removes it from the list first and says so in its audit event.
+
+#### Documentation
+
+The design is `kingres/docs/design/trusted-table-owners-issue57.md`.
+### 0.43.0
+
+The shared credential store of 0.4.0 (ADR 0067). Summary for the panel:
+5 operations added (262 operations, 210 paths): the tag `Secrets` with `listSecrets`, `getSecret`, `discardStagedSecret`, `confirmSecretRotated` and `rekeyServerStore`; the schemas `StoredSecret`, `StoredSecretList`, `StoredSecretKind`, `StoredSecretOwner`, `StoredSecretServerState`, `StoredSecretRotationConfirmation` and `StoredSecretRotationConfirmationResult`; the task kind `secret.rekey`; eight alert kinds (`secretMissing`, `secretBehind`, `secretUnreadable`, `secretBindingMismatch`, `secretReadableByDbRole`, `secretRotationDue`, `secretKeyLocationWarning`, `secretSurroundingsUnsafe`) and eleven audit actions (`secret.stage`, `secret.activate`, `secret.discard`, `secret.delete`, `secret.rekey`, `secret.use`, `secret.unreadable`, `secret.bindingMismatch`, `secret.pushRefused`, `discardStagedSecret`, `confirmSecretRotated`, `rekeyServerStore`).
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- **No operation of the store returns a secret.** The answers carry the kind, the owner, the audience, the generations, a random `version`, who changed the secret and when, when it was last used, and the state on every server (`ok`, `behind`, `missing`, `unreadable`, `bindingMismatch`, `staged`, `unreachable`); no member holds a value, a sealed value or a number derived from one (no fingerprint). Every answer of the store is `Cache-Control: no-store`. The write calls stay with the owner of each kind (a backup repository, a transfer connection, an LDAP rule), which calls the store; there is no generic write.
+- `discardStagedSecret` drops a staged generation that was not activated; `confirmSecretRotated` clears the reminder `secretRotationDue` of a server that held a secret and was removed; `rekeyServerStore` starts the task `secret.rekey`.
+- The problem codes `secret_servers_unavailable` (a server that cannot be reached or is not level blocks the call and is named), `secret_generation_mismatch` and `secret_in_use` (an owner still references the secret) are the existing codes of the stored LDAP bind password and are used for the same meanings. The release is additive only.
+
+#### Documentation
+
+The design is [credential-store-040.md](../docs/design/credential-store-040.md); the guide chapter is "The credential store" in `docs/guide`.
+
+### 0.42.0
+
+Release 0.3.1. The setup request can carry network access rules, and the texts of several fields were corrected. Summary for the panel:
+0 operations added (257 operations, 205 paths); one optional member added to `InitClusterRequest`; **no change that is not additive**, and no type, enum value or problem code changes otherwise (the corrected texts change only the comments of the generated types). The console and `kingres-cli` do not use `initCluster` (it is a setup operation), so neither changes; a client built for 0.41.0 keeps working unchanged.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `InitClusterRequest.networkRules` (optional array of `NetworkAccessRule`, at most 50): rules stored as part of revision 1 after the default rules, so that a cluster made by the Kubernetes operator or chart can admit its first clients without a step in the console. Only `hostssl` rules with `scram-sha-256` or `cert` for a network of at least /8 (IPv4) or /32 (IPv6) and no `options` are accepted (400 `validation_failed` on `/networkRules/N/...` otherwise). A client that does not send it gets the default rules, as before.
+
+#### Documentation
+
+- `Health.partitionsAhead` (time partitioning, issue 55): the text now says that the value is the duration from now to the end of the unbroken run of partitions that holds now, that the count stops at the first range that no partition holds, and that it is `PT0S` when no partition holds now. The type stays `string | null`; a server that answers with this text never sends `null`. The console shows `PT0S` like `null` (no coverage).
+- `digestId` of the request (`LedgerVerifyRequest`) and of the run record (`LedgerVerification`): the request text says that it names a recorded digest (`kingres.ledger_digest`) to check the chain against, in addition to the chain check, and that null checks no digest; the run record says that `digestId` is the digest the run was checked against, or null. The type is unchanged.
+- `acknowledgeClearPassword` (`NetworkRuleOptions` and `LdapBindSecretWriteRequest`) and `setLdapBindSecret`: the text says what 0.3.1 does, namely that the bind password is sealed in the secret store of every server and that `pg_hba.conf` carries only a reference to it (read at login by the preloaded library `kingres_ldap_password`), and what stays exposed to code that runs as the server user. The member keeps its name, its type and its meaning (the administrator has read what stays exposed); it is still required to be `true`.
 
 ### 0.41.0
 
@@ -482,7 +626,7 @@ None.
 - `NetworkAccessRule.method` has `gss`, `ldap` and `pam`, `NetworkAccessRule.type` has `hostgssenc` (valid for `gss` only; `ldap` and `pam` need `hostssl`), and the rule has an optional `options` object (`NetworkRuleOptions`, closed: `includeRealm`, `krbRealm`, `map` for `gss`; `scheme`, `servers`, `port`, `startTls`, `prefix`, `suffix`, `baseDn`, `searchAttribute`, `searchFilter` for `ldap`). A rule set that uses a method is refused with 422 while a server of the cluster has no build with it; a server whose build lacks it later writes the rule as `reject`, and `applyStatus[].rejectedRules` lists the positions. `NetworkRuleOptions` also has `bindDn`, `bindPasswordRef` (only together) and `acknowledgeClearPassword`: the search and bind of a service account whose password is stored with `setLdapBindSecret`; the rule names the reference and never carries the password.
 - `Role.externalAuth` and `RoleCreateRequest.externalAuth`: a role that logs in without a password verifier; it cannot sign in to the console.
 - `getServerPackages` (`GET /servers/packages`, `kingres_readonly`): per server the build options, the optional packages, the state of the keytab file, of the PAM service file and of the LDAP TLS verification; the cluster's required packages and whether the servers differ.
-- The stored LDAP bind password is HELD OUT of 0.3.0 (owner decision of 2026-12-04, ADR 0062; no contract change): `setLdapBindSecret`, `activateLdapBindSecret`, `deleteLdapBindSecret` and `confirmLdapBindPasswordChanged` answer 422 `unsupported_operation` with "Storing an LDAP bind password is not available in this release; it is planned for 0.3.1. Use simple bind or search and bind with an anonymous search.", and a rule that names `bindPasswordRef` is refused with 422 on `/rules/N/options/bindPasswordRef`; the two reads stay and are empty on an install that never stored one. The rest of this item describes what 0.3.1 turns on (decision R-P16-1: the password stands in clear text in `pg_hba.conf` as PostgreSQL requires, and the exposure is told before it is stored): `setLdapBindSecret` (`PUT /settings/ldap-bind-secrets/{secretId}`, write-only `password`, stages a generation and renders nothing), `activateLdapBindSecret` (`POST .../activation`, `generation` required, 409 `secret_generation_mismatch`), `deleteLdapBindSecret` (a tombstone; 409 `secret_in_use` while a rule names it), `confirmLdapBindPasswordChanged` (`POST .../directory-confirmation`), `getLdapBindSecretStatus` and `listLdapBindSecrets` (metadata only: no response schema has a password member). All six need `kingres_admin`. Problem codes `secret_generation_mismatch`, `secret_in_use` and `secret_servers_unavailable` (all 409); task kinds `ldapSecret.stage`, `ldapSecret.activate` and `ldapSecret.delete` (subject type `ldapSecret`); audit actions are the four mutating operation ids.
+- **0.3.1 opens the gate that this item describes as closed (no contract change; the real fix is the hook library of [docs/design/ldap-password-hook-0.3.1.md](../docs/design/ldap-password-hook-0.3.1.md): `pg_hba.conf` holds a reference and never the password, and the six operations work).** The wording of `acknowledgeClearPassword` below ("clear text in `pg_hba.conf`") is the wording of 0.3.0 and is replaced in 0.42.0 (descriptions only): the field keeps its name and meaning (the administrator has read what stays exposed). The stored LDAP bind password was HELD OUT of 0.3.0 (owner decision of 2026-12-04, ADR 0062; no contract change): `setLdapBindSecret`, `activateLdapBindSecret`, `deleteLdapBindSecret` and `confirmLdapBindPasswordChanged` answer 422 `unsupported_operation` with "Storing an LDAP bind password is not available in this release; it is planned for 0.3.1. Use simple bind or search and bind with an anonymous search.", and a rule that names `bindPasswordRef` is refused with 422 on `/rules/N/options/bindPasswordRef`; the two reads stay and are empty on an install that never stored one. The rest of this item describes what 0.3.1 turns on (decision R-P16-1: the password stands in clear text in `pg_hba.conf` as PostgreSQL requires, and the exposure is told before it is stored): `setLdapBindSecret` (`PUT /settings/ldap-bind-secrets/{secretId}`, write-only `password`, stages a generation and renders nothing), `activateLdapBindSecret` (`POST .../activation`, `generation` required, 409 `secret_generation_mismatch`), `deleteLdapBindSecret` (a tombstone; 409 `secret_in_use` while a rule names it), `confirmLdapBindPasswordChanged` (`POST .../directory-confirmation`), `getLdapBindSecretStatus` and `listLdapBindSecrets` (metadata only: no response schema has a password member). All six need `kingres_admin`. Problem codes `secret_generation_mismatch`, `secret_in_use` and `secret_servers_unavailable` (all 409); task kinds `ldapSecret.stage`, `ldapSecret.activate` and `ldapSecret.delete` (subject type `ldapSecret`); audit actions are the four mutating operation ids.
 - Alert kinds `packageSetDiffers`, `authMethodUnavailable`, `kerberosKeytabMissing`, `ldapBindSecretStale` and `ldapTlsUnverified`, `ldapBindPasswordChangeDue` and `ldapRoleNameUnsafe`, and `serverFactsUnreadable` (the facts of a server could not be read for ten minutes; `warning`; cleared when they can be read again); audit actions `language.untrusted.enable`, `language.untrusted.disable` and `package.set.changed`.
 - `InstallExtensionRequest.acknowledgeUntrustedLanguage` and `reason` (required by the server for an untrusted language, optional in the schema), the query `reason` of `removeDatabaseExtension`, and the members `package`, `untrustedLanguage` and `untrustedLanguageText` of `ExtensionCatalogEntry`.
 

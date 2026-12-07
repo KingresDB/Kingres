@@ -32,8 +32,10 @@ SELECT proname, prokind FROM members
 -- SECURITY DEFINER is used by the functions that write the policy and
 -- history tables for a caller that has no right on them, and by nothing else.
 SELECT proname FROM members WHERE prosecdef ORDER BY proname;
--- No function is executable by PUBLIC except the pure helpers and the two
--- DDL steps that run with the caller's own rights.
+-- No function is executable by PUBLIC except the pure helpers, the two DDL
+-- steps that run with the caller's own rights, and the default-partition gate
+-- and state, which are SECURITY DEFINER and refuse a caller that is not a
+-- superuser or a member of the role that owns the table (timepart_default).
 SELECT proname FROM members
  WHERE has_function_privilege('public', oid, 'EXECUTE') ORDER BY proname;
 -- The policy and the history are shown to a role through security_barrier

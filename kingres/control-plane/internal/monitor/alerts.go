@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -128,8 +129,12 @@ func Evaluate(r Readings) (conds []Condition, evaluated map[string]bool) {
 // resolved. An open alert survives a restart of kingresd. The conditions must
 // be about host (their subject is "server:<host>", optionally followed by
 // "|database:<name>" or "|ca").
+//
+// When the database refuses the write because it is a standby (SQLSTATE 25006), the change goes to the local store
+// of the process (SetLocal) when there is one.
 func Reconcile(ctx context.Context, c *pgx.Conn, host string, conds []Condition, evaluated map[string]bool, now time.Time) error {
-	return ReconcileScope(ctx, c, "server:"+host, conds, evaluated, now)
+	_, err := ReconcileLocal(ctx, c, defaultLocal.Load(), "server:"+host, conds, evaluated, now)
+	return err
 }
 
 // ReconcileScope is Reconcile for a scope: "server:<host>" or "cluster" (the
@@ -199,13 +204,26 @@ var titles = map[string]string{
 }
 
 func scanAlert(r pgx.Row) (api.Alert, error) {
-	var a api.Alert
-	var subject string
+	a, _, err := scanAlertRaw(r)
+	return a, err
+}
+
+// scanAlertRaw is scanAlert that also returns the stored subject.
+func scanAlertRaw(r pgx.Row) (api.Alert, string, error) {
+	var id int64
+	var kind, severity, subject, message string
 	var raised time.Time
 	var ack, cleared *time.Time
-	if err := r.Scan(&a.ID, &a.Kind, &a.Severity, &subject, &a.Message, &raised, &ack, &a.AcknowledgedBy, &cleared); err != nil {
-		return a, err
+	var ackBy *string
+	if err := r.Scan(&id, &kind, &severity, &subject, &message, &raised, &ack, &ackBy, &cleared); err != nil {
+		return api.Alert{}, "", err
 	}
+	return makeAlert(id, kind, severity, subject, message, raised, ack, ackBy, cleared), subject, nil
+}
+
+// makeAlert builds the alert of the contract from the stored columns; the system database and the local store hold the same.
+func makeAlert(id int64, kind, severity, subject, message string, raised time.Time, ack *time.Time, ackBy *string, cleared *time.Time) api.Alert {
+	a := api.Alert{ID: id, Kind: kind, Severity: severity, Message: message, AcknowledgedBy: ackBy}
 	a.Title = titles[a.Kind]
 	if a.Title == "" {
 		a.Title = a.Kind
@@ -229,7 +247,7 @@ func scanAlert(r pgx.Row) (api.Alert, error) {
 		u := cleared.UTC()
 		a.ResolvedAt = &u
 	}
-	return a, nil
+	return a
 }
 
 // List returns alerts newest first with a keyset cursor on the id.
@@ -274,6 +292,13 @@ func List(ctx context.Context, c *pgx.Conn, state, severity string, p store.Page
 // Acknowledge marks an open alert acknowledged by user; an acknowledged alert
 // is returned as it is, a resolved one is ErrResolved.
 func Acknowledge(ctx context.Context, c *pgx.Conn, id int64, user string, now time.Time) (api.Alert, error) {
+	if id >= LocalIDBase {
+		// An alert of the local store (see LocalStore).
+		if l := defaultLocal.Load(); l != nil {
+			return l.Acknowledge(id, user, now)
+		}
+		return api.Alert{}, ErrNotFound
+	}
 	var cleared *time.Time
 	if err := c.QueryRow(ctx, "SELECT cleared_at FROM kingres_cp.alert WHERE id = $1", id).Scan(&cleared); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -320,13 +345,22 @@ func ListAfter(ctx context.Context, c *pgx.Conn, state, severity string, after *
 	if after != nil {
 		t, gid = after.Time, after.ID
 	}
+	// The open alerts of the table that the local store replaces (it holds an alert of the same kind and subject, open or resolved: a copy of
+	// the table's alert made when the system database became a standby, and what has happened since) are left out in the query, so that
+	// the page keeps its size. Resolved alerts of the table are history and are never left out.
+	heldKinds, heldSubjects := []string{}, []string{}
+	l := defaultLocal.Load()
+	if l != nil {
+		heldKinds, heldSubjects = l.keyLists()
+	}
 	rows, err := c.Query(ctx, `SELECT `+alertCols+` FROM kingres_cp.alert
 		WHERE ($1::timestamptz IS NULL OR (raised_at, ($3::bigint * 4294967296 + id)) < ($1::timestamptz, $2::bigint))
 		  AND ($4 = '' OR severity = $4)
 		  AND ($5 = '' OR ($5 = 'resolved' AND cleared_at IS NOT NULL)
 		       OR ($5 = 'acknowledged' AND cleared_at IS NULL AND acknowledged_at IS NOT NULL)
 		       OR ($5 = 'open' AND cleared_at IS NULL AND acknowledged_at IS NULL))
-		ORDER BY raised_at DESC, id DESC LIMIT $6`, t, gid, int64(ordinal), severity, state, limit)
+		  AND NOT (cleared_at IS NULL AND (kind, subject) IN (SELECT * FROM unnest($7::text[], $8::text[])))
+		ORDER BY raised_at DESC, id DESC LIMIT $6`, t, gid, int64(ordinal), severity, state, limit, heldKinds, heldSubjects)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +374,25 @@ func ListAfter(ctx context.Context, c *pgx.Conn, state, severity string, after *
 		a.ID = gather.AlertID(ordinal, a.ID)
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if l == nil || l.Len() == 0 {
+		return out, nil
+	}
+	// Each source gives its newest limit alerts after the position, so the newest limit of the two together are right.
+	merged := out
+	for _, a := range l.Alerts(state, severity, after, limit, ordinal) {
+		a.ID = gather.AlertID(ordinal, a.ID)
+		merged = append(merged, a)
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		return gather.AlertKey{Time: merged[i].RaisedAt, ID: merged[i].ID}.Before(gather.AlertKey{Time: merged[j].RaisedAt, ID: merged[j].ID})
+	})
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged, nil
 }
 
 // parseSubject reads the stored subject ("server:<id>|behind:<id>|group:<n>|

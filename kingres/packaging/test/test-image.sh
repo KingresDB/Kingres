@@ -160,6 +160,7 @@ echo "${smoke_out}"
 check_smoke_output "image" "${major}" "${smoke_out}"
 check "kingres-verify runs" docker run --rm --entrypoint kingres-verify "${tag}" --help
 check "kingres-cli runs" docker run --rm --entrypoint kingres-cli "${tag}" version
+check "the image does not carry the upgrade helper or its units (a server that runs from the image is not upgraded by the console; phase 19 design, section 12)" docker run --rm --entrypoint sh "${tag}" -c '! test -e /opt/kingres/bin/kingres-upgrade-helper && ! test -e /usr/lib/systemd/system/kingres-upgrade.socket && ! test -e /usr/lib/systemd/system/kingres-upgrade@.service'
 if [ "${node_down}" -eq 0 ]; then
     check_eq "kingresd reports its version" "${kversion}" \
         "$(curl -fsS "${base}/api/v1/setup/state" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
@@ -171,6 +172,7 @@ check_eq "label org.kingres.postgresql.major" "${major}" "$(label org.kingres.po
 check_eq "label org.kingres.postgresql.version" "${pg_version}" "$(label org.kingres.postgresql.version)"
 check_eq "label org.kingres.version" "${kversion}" "$(label org.kingres.version)"
 check_eq "label org.opencontainers.image.version" "${kversion}-pg${major}" "$(label org.opencontainers.image.version)"
+check_eq "label org.opencontainers.image.source (GitHub Packages connect the image to the repository by it)" "https://github.com/KingresDB/Kingres" "$(label org.opencontainers.image.source)"
 check_eq "label org.opencontainers.image.licenses" "AGPL-3.0-only AND PostgreSQL" "$(label org.opencontainers.image.licenses)"
 check_eq "the server in the image is PostgreSQL ${pg_version}" "postgres (PostgreSQL) ${pg_version}" \
     "$(docker run --rm --entrypoint postgres "${tag}" --version)"

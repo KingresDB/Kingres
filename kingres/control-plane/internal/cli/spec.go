@@ -88,6 +88,9 @@ type Spec struct {
 	Done string
 	// Secret is a body member that is read from a file, an environment variable or a prompt, never from an argument.
 	Secret *SecretSpec
+	// Verdict, when set, is asked with the answer (an object) after it was shown, in JSON mode too: a non-nil error ends the command with its exit code
+	// (the answer of a check that says no).
+	Verdict func(obj map[string]any) error
 }
 
 // SecretSpec describes a secret member of the request body.

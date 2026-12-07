@@ -46,7 +46,7 @@ either from **the source it is given**; the major is never typed a second time:
 
 `kingres:<version>` without a suffix is not produced.
 
-`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.2.3 was set on the maintenance branches `kingres-18-0.2` and `kingres-19-0.2`; the main branches carry the version of their last release line until the next release sets it; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
+`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.3.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches `kingres-18-0.3` and `kingres-19-0.3` are at the tag commits; 0.2.3 was set on the 0.2 maintenance branches; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
 
 ### Checking the files of a release
 
@@ -97,7 +97,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   write (it registers a WAL resource manager). **What the product preloads
   is described in
   [The preload of `kingres_columnar`](#the-preload-of-kingres_columnar).** In
-  short: since phase 12 `kingresd` preloads `kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements`
+  short: since phase 12 `kingresd` preloads `kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password`
   (`instance.PreloadLibraries`; an instance made by an earlier package gets the new list when
   `kingresd` starts and the instance is restarted); without the preload `CREATE EXTENSION` works,
   a columnar table can be read, and creating one, a write, and the conversion of a
@@ -120,6 +120,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   view answers in `postgres`, and a plpgsql function.
 - `kingresd`: one static Go binary with the web panel embedded, and
   `kingres-watchdog`, the lease watchdog next to it.
+- `kingres-upgrade-helper` (phase 19): the root-owned helper that installs a signed set of packages for the console upgrade. Built by `kingres/verifier/scripts/build-helper.sh` (the reproducible flags of the verifier; `-X main.packageManager=dpkg` for the Debian package, `rpm` for the RPM, chosen by `build.sh` from `KINGRES_SKIP_SHLIBDEPS`), shipped with `kingres-upgrade.socket` and `kingres-upgrade@.service` (`packaging/deb/`, the RPM takes the same files). The image does not carry it (`KINGRES_NO_UPGRADE_HELPER=1` in the Dockerfile).
 - `kingres-verify`: the standalone ledger verifier, when `kingres/verifier/go.mod`
   exists in the source tree (the build has a marked hook and skips it
   otherwise). It is a copy for convenience: `README.Debian` and the manual page say that an
@@ -281,6 +282,8 @@ PostgreSQL version and the major from the context and passes them to the
 Dockerfile, which compares them with what the recipe found (a plain `docker
 build` without them fails with a message). Use a volume with one major only: a
 data directory of one major does not start under the other.
+
+**A cluster needs `KINGRES_INTERNAL_LISTEN` on every container.** The image leaves the internal server-to-server API off (a one-node install does not need it). When you write your own Compose file, Kubernetes manifest or `docker run` for several servers, set `KINGRES_INTERNAL_LISTEN=0.0.0.0:8092` (the REST port plus one) on **every** server, the first one too, and make the port reachable between the containers (it need not be published to the host). Without it a join stops at the step "Ask the cluster to add this server", and before 0.3.1 with only `connect: connection refused` (`the existing server could not be reached: peerclient: the server cannot be reached: <host>:8092 dial tcp <ip>:8092: connect: connection refused`). From 0.3.1 the request is refused before a task starts with `nothing listens on <host>:8092: the internal API of that server is off or on another port; set internal-listen (environment KINGRES_INTERNAL_LISTEN, ...) on every server and restart it`, a timeout is told as a firewall or address problem, and `kingresd` logs a warning when a join or an add is asked for on a server whose internal API is off. See the troubleshooting entry in [../docs/guide/quickstart.md](../docs/guide/quickstart.md).
 
 The image build compiles with every CPU of the machine. On a machine that is shared,
 `KINGRES_IMAGE_JOBS=8 kingres/packaging/docker/build-image.sh --rev kingres-18` holds it to 8 jobs (the build
@@ -480,9 +483,10 @@ before the package is looked at.
 
 | Path | Content |
 |---|---|
-| `/opt/kingres/{bin,lib,share}` | the product (server, clients, `kingresd`, `kingres-verify`, extensions, `share/BUILD-INFO`) |
+| `/opt/kingres/{bin,lib,share}` | the product (server, clients, `kingresd`, `kingres-verify`, `kingres-upgrade-helper`, extensions, `share/BUILD-INFO`) |
 | `/usr/bin/kingres-psql`, `kingres-pg_dump`, `kingres-pg_dumpall`, `kingres-pg_restore`, `kingres-pg_basebackup`, `kingres-pg_isready`, `kingres-pg_config`, `kingresd`, `kingres-verify` | symbolic links into `/opt/kingres/bin` |
 | `/usr/lib/systemd/system/kingres.service` | the one service of the node |
+| `/opt/kingres/bin/kingres-upgrade-helper` (root 0755, no link in `/usr/bin`), `/usr/lib/systemd/system/kingres-upgrade.socket` and `kingres-upgrade@.service` (root 0644) | the root-owned helper of the console upgrade (phase 19) and its units: the socket `/run/kingres-upgrade/helper.sock` is `root:kingres` 0660, enabled and started by the package; one helper process per connection; its state is `/var/lib/kingres-upgrade` (root 0755; `apt purge` removes it). Not in the container image. |
 | `/etc/kingres/kingresd.json` | settings (conffile, 0644): listen address, data directory, `pg-bin-dir`, `socket-dir`, `pg-port`, `pg-listen`, log settings |
 | `/etc/kingres/kingresd.env` | environment and secrets such as `KINGRES_METRICS_TOKEN`, TLS file names (conffile, 0600 root) |
 | `/var/lib/kingres/secrets` | the sealed store of the secrets that `kingresd` hands to a server process (the bind password of an LDAP rule, phase 16): mode 0700, owner `kingres`, made empty by the package, outside every instance directory so that no base backup or standby copy carries it; a backup of the data directory by hand must leave it out or protect it as the access files (the key `store.key` and the sealed files stay together or not at all) |
@@ -871,9 +875,9 @@ Verified by the tests against the commit built:
 ## The preload of `kingres_columnar`
 
 **What the product does.** `kingresd` writes
-`shared_preload_libraries = 'kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements'` for every instance
+`shared_preload_libraries = 'kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password'` for every instance
 (`instance.PreloadLibraries`; `EnsureConfig` brings an older `kingres-managed.conf` up to date at the start of
-`kingresd` and reloads a running instance, and the list takes effect at a restart). An optional library (`kingres_columnar`, `pg_stat_statements`) is left out when
+`kingresd` and reloads a running instance, and the list takes effect at a restart). An optional library (`kingres_columnar`, `pg_stat_statements`, `kingres_ldap_password`) is left out when
 the installation has no file for it. The parameter is managed: the settings API refuses a change of it
 (`config_parameter_managed`). **Until an instance has been restarted with the new list** (an instance made by an
 earlier package, or any instance of a cluster that was not restarted):
@@ -921,7 +925,7 @@ dead weight in the package without it. What it costs every backend, from reading
   never be taken away from an instance that holds columnar data.
 
 **Preload behaviour.** `kingresd` writes `shared_preload_libraries` as `kingres_shard`, `kingres_ledger`,
-`kingres_columnar` and `pg_stat_statements` (in this order; `kingres_shard` stays first) for every instance it makes.
+`kingres_columnar`, `pg_stat_statements` and `kingres_ldap_password` (the library of the stored LDAP bind password, release 0.3.1; in this order; `kingres_shard` stays first) for every instance it makes.
 The last two are left out when the installation has no library file for them. `kingres_columnar` is kept in the list
 of an instance that has had it, even when the file is missing, because the instance may hold columnar WAL that it can
 replay only with the library. `EnsureConfig` re-renders `kingres-managed.conf` at the start of `kingresd` when its list

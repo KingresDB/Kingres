@@ -301,14 +301,14 @@ func TestRequestsMatchTheContract(t *testing.T) {
 		"PUT /api/v1/certificate-authority/escrow":     {200, `{}`, nil},
 	})
 	ctx := context.Background()
-	_ = c.InitCluster(ctx, "x", "t", formation.InitRequest{ClusterName: "kdb", AdminUser: "root_admin", AdminPassword: "pw-long-enough", DataDir: "/var/lib/kingres", MemoryMB: 2048, Sharding: true, Ledger: true, Replicas: 1, Durability: "sync"})
+	_ = c.InitCluster(ctx, "x", "t", formation.InitRequest{ClusterName: "kdb", AdminUser: "root_admin", AdminPassword: "pw-long-enough", DataDir: "/var/lib/kingres", MemoryMB: 2048, Sharding: true, Ledger: true, Replicas: 1, Durability: "sync", NetworkRules: []formation.NetworkRule{{Source: "10.244.0.0/16", Description: "pods"}, {Source: "fd00:10::/48"}}})
 	_, _ = c.Login(ctx, "x", "u", "p")
 	_ = c.CreateRole(ctx, "x", "b", "k8s_operator", "op-password", []string{"kingres_admin"})
 	_ = c.SetClusterRoles(ctx, "x", "b", "k8s_operator", []string{"kingres_admin"})
 	_, _ = c.AddServer(ctx, "x", "b", "kdb-1.kingres-hl.db.svc:8091", "t", strings.Repeat("a", 64))
 	_ = c.SetAutoFailover(ctx, "x", "b", true)
 	_ = c.SetCaEscrow(ctx, "x", "b", true)
-	checked := 0
+	checked, sawRules := 0, false
 	for _, r := range s.reqs {
 		if r.Body == nil {
 			continue
@@ -323,7 +323,13 @@ func TestRequestsMatchTheContract(t *testing.T) {
 			continue
 		}
 		sp.check(t, r.Method+" "+cpath, schema, r.Body)
+		if r.Body["networkRules"] != nil {
+			sawRules = true
+		}
 		checked++
+	}
+	if !sawRules {
+		t.Errorf("the networkRules of initCluster were not in a checked request")
 	}
 	if checked != 7 {
 		t.Errorf("checked %d requests, want 7", checked)
@@ -396,5 +402,38 @@ func TestTheExpiryOfATokenIsRemembered(t *testing.T) {
 	exp, ok := c.TokenExpiry(tok)
 	if !ok || !exp.Equal(time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)) {
 		t.Errorf("%v %v", exp, ok)
+	}
+}
+
+// A refusal of fields names the fields in the error (the log of the formation Job says which value to change).
+func TestARefusedFieldIsNamedInTheError(t *testing.T) {
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {400, `{"code":"validation_failed","detail":"The request is not valid.","errors":[{"field":"/networkRules/0/address","message":"has host bits set: write the network (10.1.0.0/16)","code":"pattern"}]}`, nil},
+	})
+	_, err := c.Login(context.Background(), "x", "u", "p")
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("%v", err)
+	}
+	want := "/networkRules/0/address: has host bits set: write the network (10.1.0.0/16)"
+	if !strings.Contains(ae.Error(), want) || !strings.Contains(ae.Error(), "validation_failed") {
+		t.Fatalf("the error does not name the field: %q", ae.Error())
+	}
+}
+
+func TestServerTextIsCleanedAndCutByCharacter(t *testing.T) {
+	long := strings.Repeat("\u00e9", 400)
+	if got := clean(long, 300); len([]rune(got)) != 300 || !strings.HasPrefix(got, "\u00e9") {
+		t.Errorf("cut mid-character or wrong length: %d runes", len([]rune(got)))
+	}
+	if got := clean("a\nb\x1b[31mc\r\td", 50); strings.ContainsAny(got, "\n\r\t\x1b") {
+		t.Errorf("control characters stay: %q", got)
+	}
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {400, `{"code":"validation_failed","detail":"x\ny","errors":[{"field":"/a","message":"line1\nline2"}]}`, nil},
+	})
+	_, err := c.Login(context.Background(), "x", "u", "p")
+	if err == nil || strings.ContainsAny(err.Error(), "\n\r") {
+		t.Errorf("a line break reaches the log: %q", err)
 	}
 }

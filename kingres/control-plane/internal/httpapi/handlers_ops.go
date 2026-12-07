@@ -70,6 +70,9 @@ func (s *Server) opsHandlers() map[string]handlerFunc {
 	for id, h := range s.liveHandlers() {
 		m[id] = h
 	}
+	for id, h := range s.adoptHandlers() {
+		m[id] = h
+	}
 	return m
 }
 
@@ -167,7 +170,12 @@ func (s *Server) deleteRole(c *call, w http.ResponseWriter, r *http.Request) err
 	if p := pp.err(); p != nil {
 		return p
 	}
-	if err := o.DeleteRole(r.Context(), c.session.Username, name); err != nil {
+	ctx, notes := ops.WithAuditNotes(r.Context())
+	err = o.DeleteRole(ctx, c.session.Username, name)
+	if d := notes.Details(); len(d) > 0 {
+		c.addDetails(d)
+	}
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -559,7 +567,7 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 	if gerr != nil {
 		return s.storeProblem(r, gerr, "No such task.")
 	}
-	if cur.Kind == "cluster.upgrade" {
+	if cur.Kind == "cluster.upgrade" || cur.Kind == "cluster.upgrade.image" {
 		return problem.New(problem.UseCancelUpgrade, "An upgrade is ended with cancelUpgrade, which asks for the target version to be typed.")
 	}
 	if err := eng.Cancel(r.Context(), id); err != nil {
@@ -715,7 +723,16 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 			oldLT = cur.LiveTransfer
 		}
 	}
-	started, err := o.UpdateClusterSettings(r.Context(), c.session.Username, req)
+	// The audit event of a change of an analytics setting names the old and the new values (role names and booleans only); the names that were asked for are kept when the call
+	// is refused.
+	ctx, notes := ops.WithAuditNotes(r.Context())
+	if a := req.Analytics; a != nil && a.TrustedOwners != nil {
+		c.addDetails(map[string]any{"analytics": map[string]any{"trustedOwners": map[string]any{"requestedAdd": a.TrustedOwners.Add, "requestedRemove": a.TrustedOwners.Remove}}})
+	}
+	started, err := o.UpdateClusterSettings(ctx, c.session.Username, req)
+	if d := notes.Details(); len(d) > 0 {
+		c.addDetails(d)
+	}
 	if err != nil {
 		return err
 	}
@@ -748,8 +765,27 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 		return s.storeProblem(r, err, "")
 	}
 	s.showMaxAtomic(&out)
+	s.showTrustedOwners(r.Context(), &out)
+	if w, ok := notes.Details()["trustedOwnersWarnings"].([]string); ok && out.Analytics != nil {
+		out.Analytics.TrustedOwnersWarnings = w
+	}
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
+}
+
+// showTrustedOwners adds the list of trusted table owners and what is true of each listed role to the analytics settings (always present; the list is empty by default).
+func (s *Server) showTrustedOwners(ctx context.Context, v *api.ClusterSettings) {
+	a := api.AnalyticsSettings{}
+	if v.Analytics != nil {
+		a = *v.Analytics
+	}
+	a.TrustedOwners = []string{}
+	if s.deps.Ops != nil {
+		if names, info, err := s.deps.Ops.TrustedOwnersView(ctx); err == nil {
+			a.TrustedOwners, a.TrustedOwnersInfo = names, info
+		}
+	}
+	v.Analytics = &a
 }
 
 // showMaxAtomic adds the cap of one import of this server to the data transfer settings (read only, not stored).

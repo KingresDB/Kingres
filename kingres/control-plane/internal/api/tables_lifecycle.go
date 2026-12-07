@@ -17,6 +17,8 @@ type TableBlocker struct {
 	Code    string `json:"code"`
 	Object  string `json:"object"`
 	Message string `json:"message"`
+	// Owner (optional) names the role of an owner_not_trusted blocker, so that a client can offer to add it to the list of trusted owners.
+	Owner string `json:"owner,omitempty"`
 }
 
 // ColocateChoice is the colocateWith of AlterTableDistributionRequest: a table, or one of the words default and none.

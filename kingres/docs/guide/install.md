@@ -17,33 +17,33 @@ The bases are PostgreSQL 18.7 (`kingres-18`, upstream tag `REL_18_7`) and Postgr
 
 ## Download a release
 
-The current release is KingresDB 0.2.3 (2026-12-04). Install 0.2.3, not 0.1.0, 0.1.1, 0.2.0, 0.2.1 or 0.2.2: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing), and 0.2.1 those that the `[0.2.2]` section lists (a change to the settings of a server lost when two writers change them at once, the failed build of the image on a clean cache), and 0.2.2 the one that the `[0.2.3]` section lists (adding a server after a failover failed with `KS001`); they are superseded. Each major has its own release page on GitHub:
+The current release is KingresDB 0.3.0 (2026-12-05). Install 0.3.0, not 0.1.0, 0.1.1, 0.2.0, 0.2.1, 0.2.2 or 0.2.3: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing), and 0.2.1 those that the `[0.2.2]` section lists (a change to the settings of a server lost when two writers change them at once, the failed build of the image on a clean cache), and 0.2.2 the one that the `[0.2.3]` section lists (adding a server after a failover failed with `KS001`), and 0.2.3 those that the `[0.3.0]` section lists (a new standby that stayed in the state `creating` after a cut-off copy, and a failover that paused for a connection and waited for an operator); they are superseded. Each major has its own release page on GitHub:
 
 | | Release page | Tag |
 |---|---|---|
-| PostgreSQL 18 | [kingres-0.2.3-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.3-pg18) | `kingres-0.2.3-pg18` |
-| PostgreSQL 19 | [kingres-0.2.3-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.2.3-pg19) | `kingres-0.2.3-pg19` |
+| PostgreSQL 18 | [kingres-0.3.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.0-pg18) | `kingres-0.3.0-pg18` |
+| PostgreSQL 19 | [kingres-0.3.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.0-pg19) | `kingres-0.3.0-pg19` |
 
-Each page carries the Debian package (`kingres_0.2.3+pg<N>-1_amd64.deb`), the RPM package of each target (`kingres-pg<N>-0.2.3-1.el9.x86_64.rpm`, `.el10`, `.fc44` and `.fc45`), the image archive (`kingres-0.2.3-pg<N>-image.tar.gz`, for `docker load`), and `kingres-SHA256SUMS` with its signed note `kingres-SHA256SUMS.note`. The sums name the files of both majors by their plain names, without a folder. The release pages of 0.1.1 ([kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18), [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)) and of 0.1.0 ([kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18), [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19)) are marked as superseded; 0.1.0 and 0.1.1 have no RPM. The files of the standalone verifier were not released again: they stay on the page of `kingres-0.1.0-pg18` (the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier named `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`).
+Each page carries the Debian package (`kingres_0.3.0+pg<N>-1_amd64.deb`), the RPM package of each target (`kingres-pg<N>-0.3.0-1.el9.x86_64.rpm`, `.el10`, `.fc44` and `.fc45`), the image archive (`kingres-0.3.0-pg<N>-image.tar.gz`, for `docker load`), the manifest `kingres-upgrade-0.3.0.json` that the upgrade from the console reads, and `kingres-SHA256SUMS` with its signed note `kingres-SHA256SUMS.note`. The sums name the files of both majors by their plain names, without a folder. The release pages of 0.1.1 ([kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18), [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)) and of 0.1.0 ([kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18), [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19)) are marked as superseded; 0.1.0 and 0.1.1 have no RPM. The files of the standalone verifier were not published again: they stay on the page of `kingres-0.1.0-pg18` (the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier named `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`).
 
 Check the files before you install anything. Put the downloaded files into one folder, and let `sha256sum` skip the files of the other major:
 
 ```
-mkdir kingres-0.2.3 && cd kingres-0.2.3
+mkdir kingres-0.3.0 && cd kingres-0.3.0
 # download kingres-SHA256SUMS and kingres-SHA256SUMS.note here, and the .deb, the RPM or the image archive of your major
 sha256sum -c --ignore-missing kingres-SHA256SUMS      # every line that is checked must read OK
-sudo apt install ./kingres_0.2.3+pg18-1_amd64.deb
-# or: gunzip -c kingres-0.2.3-pg18-image.tar.gz | docker load
+sudo apt install ./kingres_0.3.0+pg18-1_amd64.deb
+# or: gunzip -c kingres-0.3.0-pg18-image.tar.gz | docker load
 ```
 
 `kingres-SHA256SUMS` protects against a damaged download. Its note is signed with the release key, which protects against a release page that someone else controls, if you check the note with a verifier you trust and the key from the documentation:
 
 ```
 kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
-    --key <release key> --binary kingres_0.2.3+pg18-1_amd64.deb
+    --key <release key> --binary kingres_0.3.0+pg18-1_amd64.deb
 ```
 
-Use a `kingres-verify` built from the source of `kingres-18` at or after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1, 0.2.0, 0.2.1, 0.2.2 or 0.2.3. The packages and images themselves are not signed, and there is no apt or dnf repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed; those of 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 are.
+Use a `kingres-verify` built from the source of `kingres-18` at or after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3 or 0.3.0. The packages and images themselves are not signed, and there is no apt or dnf repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed; those of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3 and 0.3.0 are.
 
 The verifier files are signed. Check them with a verifier you already trust (a build of your own, or one from an earlier release) and with the release key printed in [../../verifier/README.md](../../verifier/README.md) and on the wiki page of the verifier, not with a key from the place you downloaded the files:
 
@@ -64,7 +64,7 @@ sudo apt install ./kingres_<version>+pg18-<revision>_amd64.deb
 
 What it does:
 
-- Puts the product under `/opt/kingres` and links the commands into `/usr/bin`: `kingresd`, `kingres-verify` and the clients with a `kingres-` prefix (`kingres-psql`, `kingres-pg_dump`, `kingres-pg_dumpall`, `kingres-pg_restore`, `kingres-pg_basebackup`, `kingres-pg_isready`, `kingres-pg_config`). The prefix keeps them apart from the `psql` of the distribution. The server programs (`postgres`, `initdb`, `pg_ctl`) are not on the `PATH`; `kingresd` runs them from `/opt/kingres/bin`.
+- Puts the product under `/opt/kingres` and links the commands into `/usr/bin`: `kingresd`, `kingres-verify` and the clients with a `kingres-` prefix (`kingres-psql`, `kingres-pg_dump`, `kingres-pg_dumpall`, `kingres-pg_restore`, `kingres-pg_basebackup`, `kingres-pg_isready`, `kingres-pg_config`). The prefix keeps them apart from the `psql` of the distribution. The server programs (`postgres`, `initdb`, `pg_ctl`) are not on the `PATH`; `kingresd` runs them from `/opt/kingres/bin`. It also installs the root-owned upgrade helper `/opt/kingres/bin/kingres-upgrade-helper` (not on the `PATH`) with the systemd units `kingres-upgrade.socket` and `kingres-upgrade@.service`, and enables the socket: the console upgrade (phase 19) installs packages through it, and only the `kingres` user can connect (`/run/kingres-upgrade/helper.sock`, `root:kingres` 0660). The image has no helper.
 - Installs the service `kingres.service` (runs as the user `kingres`, never root) and starts it. The node is then uninitialized and its console listens on `127.0.0.1:8091` only.
 - Keeps settings in `/etc/kingres/kingresd.json` and secrets in `/etc/kingres/kingresd.env` (mode 0600). Both are conffiles: your changes survive an upgrade.
 - Keeps all state in `/var/lib/kingres` (the database in `instances/1/pgdata`, the certificates in `pki/`, the audit log). The server log is in `instances/1/pgdata/log/`, and the log of `kingresd` is in the journal (`journalctl -u kingres`).
@@ -81,7 +81,7 @@ Then create or join a cluster: [quickstart.md](quickstart.md).
 | Setup from another machine while the node is uninitialized | `KINGRES_ALLOW_REMOTE_SETUP=true` (the setup token is still required) |
 | Another database port (the distribution's PostgreSQL uses 5432) | `pg-port` in `kingresd.json` |
 | Another port for the instance, the standby instances (`standby-port-base`, `standby-port-end`), the console or the internal API | Keep every such port outside the range of source ports of the kernel (`cat /proc/sys/net/ipv4/ip_local_port_range`, usually 32768-60999), or add it to `net.ipv4.ip_local_reserved_ports`: an outgoing connection can hold a port of that range when the instance binds it, and the instance then starts without that address. The defaults (5432, 6432-6930, 8091, 8092) are outside the range, and `kingresd` logs a warning at start for a port that is inside it |
-| Several servers | `server-host`, `internal-listen` (the console port plus one), `pg-listen`: see [quickstart.md](quickstart.md) |
+| Several servers | `server-host`, `internal-listen` (the console port plus one; **required on every server, the first one too**, and not set by the container image: without it nothing can be joined, see the troubleshooting entry in [quickstart.md](quickstart.md)), `pg-listen`: see [quickstart.md](quickstart.md) |
 | Prometheus scraping | `KINGRES_METRICS_TOKEN` in `kingresd.env`; metrics are at `/metrics` |
 
 All settings of `kingresd` are listed in [../../control-plane/README.md](../../control-plane/README.md), "Configuration".
@@ -126,35 +126,35 @@ Check the package with `kingres-verify release verify` and the release key befor
 
 ## From a container image
 
-The image is `kingres/kingres:<version>-pg18` or `kingres/kingres:<version>-pg19` on [Docker Hub](https://hub.docker.com/r/kingres/kingres) (public), and `kingres:<version>-pg18` or `-pg19` when you load the archive of a release or build it yourself. There is no tag without the major. The tags `latest-pg18` and `latest-pg19` follow the newest release (0.2.0 now); a cluster should name the version. **Use 0.2.0:** 0.1.0 has a known wrong answer of the pushdown of some outer joins ([../../CHANGELOG.md](../../CHANGELOG.md), `[0.1.1]`).
+The image is `kingres/kingres:<version>-pg18` or `kingres/kingres:<version>-pg19` on [Docker Hub](https://hub.docker.com/r/kingres/kingres) (public) and, from 0.3.1, also on GitHub Packages as `ghcr.io/kingresdb/kingres:<version>-pg18` or `-pg19` (the same image, the same digest; use it where Docker Hub is limited or blocked), and `kingres:<version>-pg18` or `-pg19` when you load the archive of a release or build it yourself. There is no tag without the major. The tags `latest-pg18` and `latest-pg19` follow the newest release (0.2.0 now); a cluster should name the version. **Use 0.2.0:** 0.1.0 has a known wrong answer of the pushdown of some outer joins ([../../CHANGELOG.md](../../CHANGELOG.md), `[0.1.1]`).
 
 **Pull it** (the first way):
 
 ```
-docker pull kingres/kingres:0.2.3-pg18
+docker pull kingres/kingres:0.3.0-pg18
 docker run -d --name kingres --stop-timeout 120 \
   -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 \
-  -v kingres-data:/var/lib/kingres kingres/kingres:0.2.3-pg18
+  -v kingres-data:/var/lib/kingres kingres/kingres:0.3.0-pg18
 docker exec kingres cat /var/lib/kingres/setup-token
 ```
 
 **Check what you pulled.** Each image on Docker Hub is the image of the release archive, and its label `org.opencontainers.image.revision` is the commit of the tag of the release. Compare it with the tag on the release page:
 
 ```
-docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' kingres/kingres:0.2.3-pg18
-# the commit of the tag kingres-0.2.3-pg18 for 0.2.3-pg18 and of kingres-0.2.3-pg19 for 0.2.3-pg19
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' kingres/kingres:0.3.0-pg18
+# the commit of the tag kingres-0.3.0-pg18 for 0.3.0-pg18 and of kingres-0.3.0-pg19 for 0.3.0-pg19
 # (for the history: 0.1.1-pg18 gives b70e7d0c90ac8bb31585ac248a848b55a93ae4f2 and 0.1.1-pg19 gives c796d5f43f1b6151e97fbcd4223fda8e7ef96b4f)
 ```
 
 The label shows which source the image was built from; it is not a signature (the images are not signed, and a registry tag can be moved). To check the bytes, use the archive of the release page and the signed `kingres-SHA256SUMS` ([above](#download-a-release)).
 
-**Offline, or to check the archive first.** Load the image archive of a release ([above](#download-a-release)); the image is then `kingres:0.2.3-pg18`:
+**Offline, or to check the archive first.** Load the image archive of a release ([above](#download-a-release)); the image is then `kingres:0.3.0-pg18`:
 
 ```
-gunzip -c kingres-0.2.3-pg18-image.tar.gz | docker load
+gunzip -c kingres-0.3.0-pg18-image.tar.gz | docker load
 docker run -d --name kingres --stop-timeout 120 \
   -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 \
-  -v kingres-data:/var/lib/kingres kingres:0.2.3-pg18
+  -v kingres-data:/var/lib/kingres kingres:0.3.0-pg18
 docker exec kingres cat /var/lib/kingres/setup-token
 ```
 
@@ -177,15 +177,15 @@ The commands above are for a Linux shell. On Windows (Docker Desktop) three thin
   ```
 
   PowerShell and CMD do not rewrite arguments and need no change.
-- **Loading the image.** In PowerShell or CMD, `docker load` reads the compressed archive itself; there is no `gunzip`: `docker load -i kingres-0.2.3-pg18-image.tar.gz`.
+- **Loading the image.** In PowerShell or CMD, `docker load` reads the compressed archive itself; there is no `gunzip`: `docker load -i kingres-0.3.0-pg18-image.tar.gz`.
 - **Line continuation.** The backslash at the end of a line is bash only. In PowerShell put the command on one line, or end each line with a backtick. The ports stay bound to `127.0.0.1`:
 
   ```
-  docker run -d --name kingres --stop-timeout 120 -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 -v kingres-data:/var/lib/kingres kingres/kingres:0.2.3-pg18
+  docker run -d --name kingres --stop-timeout 120 -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 -v kingres-data:/var/lib/kingres kingres/kingres:0.3.0-pg18
 
   docker run -d --name kingres --stop-timeout 120 `
     -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 `
-    -v kingres-data:/var/lib/kingres kingres/kingres:0.2.3-pg18
+    -v kingres-data:/var/lib/kingres kingres/kingres:0.3.0-pg18
 
   docker exec kingres cat /var/lib/kingres/setup-token
   ```
@@ -224,3 +224,33 @@ For hacking on KingresDB, not for running a cluster: [../dev/getting-started.md]
 - Check the version: `kingresd -version`, and `SELECT version();` in `kingres-psql` (the answer ends with `(KingresDB <version>)`).
 - The extensions of a database: `\dx` in `kingres-psql`. The five extensions are `kingres_shard`, `kingres_ledger`, `kingres_columnar`, `kingres_sketch` and `kingres_timepart`. When a database is created, `kingresd` creates `kingres_shard` or `kingres_ledger` in it when sharding or the ledger is on, and also `kingres_columnar` and `kingres_timepart` (and the same on a server that is added later). `kingres_sketch` is installed by the task `database.approximateAggregates` ([operator-guide.md](operator-guide.md), section 11) or with `CREATE EXTENSION`. A database made by an earlier version gets `kingres_columnar` and `kingres_timepart` at the first storage or policy operation.
 - `kingresd` writes `shared_preload_libraries = 'kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements'`; a library that the installation has no file for is left out (`kingres_columnar` and `pg_stat_statements` are the optional ones; an instance that has had `kingres_columnar` in its list keeps it, and does not start until the package that has the file is installed). The list takes effect at a restart of the instance; the console's restart of pending instances orders standbys before primaries ([../../packaging/README.md](../../packaging/README.md), "The preload of `kingres_columnar`"). A conversion to columnar storage is refused until every instance of every server has loaded the library.
+
+## If an instance does not start after a restart: "lock file already exists"
+
+**What you see.** After a container was killed or the host restarted (a power cut, `docker kill`, the out-of-memory killer), the container stays unhealthy, the readiness endpoint does not answer, the group shows as degraded and the Query API answers 503. The log of the instance says one of
+
+```
+FATAL: lock file "/var/lib/kingres/run/1/.s.PGSQL.5432.lock" already exists
+HINT:  Is another postmaster (PID 48) using socket file "/var/lib/kingres/run/1/.s.PGSQL.5432"?
+FATAL: lock file "postmaster.pid" already exists
+```
+
+**Cause.** PostgreSQL keeps a lock file for its data directory (`postmaster.pid`) and one for its Unix socket (`.s.PGSQL.<port>.lock`). Each holds the process id of the postmaster, and PostgreSQL refuses to start when that id belongs to a process that is alive. After a hard stop the files stay, and where process ids start again from 1 (a container, a rebooted host) the old id can belong to any new process, often one of PostgreSQL's own helpers or of `kingresd`, so the instance never starts although nothing else runs. No data or WAL is damaged.
+
+**What 0.3.1 does.** Before it starts an instance, and before it believes that one is running, `kingresd` reads both lock files and looks at the process they name. It removes a lock only when two things hold. First, no postmaster of the data directory can still be running: the shared memory segment that `postmaster.pid` names (its seventh line) has no process attached; if there is one, or the segment cannot be looked up, nothing is removed. Nothing is removed either if a postmaster accepts a connection on the socket that the lock names (it may run in another namespace), or if the lock names a data directory that cannot be seen from here. Second, the process is proved not to be that postmaster: it is a zombie, or it runs a program that is not PostgreSQL, or its working directory is not the data directory that the lock names (compared by directory identity, not by name). The case of the report is the last one: the id belonged to a helper process of another instance. A process that merely started later than the lock is not taken as proof, because the clock can step. A lock of a live postmaster is never touched, and a file that is not a complete lock is left alone; each removal, and each removal that was held back, is logged as a warning. The image removes the sockets and their locks when the container starts (an instance whose `postmaster.pid` shows a running postmaster is skipped). The Debian and RPM packages keep the sockets in `/run/kingres`, which the system empties at a reboot.
+
+**One data volume, one container.** A data volume (or data directory) must never be shared by two containers or hosts that run PostgreSQL: a process id written in another process id namespace names an unrelated process here, and the shared memory of the other container cannot be seen. PostgreSQL does not protect that case either. Run one instance per volume.
+
+**Recovery on 0.3.0 and earlier.** Make sure that no process of the instance runs, move the stale files away (do not delete them until the instance is up), and start again:
+
+- **Image.** Stop the container (`docker stop <container>`; a stopped container runs nothing). Move the files with a throwaway container on the same volume, the same image and the service user:
+
+  ```
+  docker run --rm --user 10001:10001 --entrypoint sh --volume <volume>:/var/lib/kingres <image> -c \
+    'mkdir -p /var/lib/kingres/stale-locks && mv /var/lib/kingres/run/1/.s.PGSQL.* /var/lib/kingres/stale-locks/'
+  ```
+
+  Then `docker start <container>`. If the log names `postmaster.pid` instead, move that file from `/var/lib/kingres/instances/1/pgdata/` the same way. Never move either file while a process of the instance is running.
+- **Debian package and RPM.** `systemctl stop kingres`, check with `ps -u kingres -o pid,args` that no `postgres` process is left, move `/run/kingres/1/.s.PGSQL.*` (and, if named in the log, `postmaster.pid` of the data directory) to another directory, then `systemctl start kingres`.
+
+**The status of the cluster.** Until 0.3.1 the overall health looked only at the catalog: a primary that the catalog calls active counted as available even when its instance did not accept connections, so a group could be down while the cluster said `healthy`. From 0.3.1 `getClusterOverview` tries the active primary of every group (a connection, at most every few seconds); a primary that does not answer twice in a row makes the cluster `degraded`, and `critical` when the group holds buckets (they are unavailable). Only a failure of the connection counts (refused, timeout, closed); a refused login, a missing certificate or "too many clients" show that the instance answers.

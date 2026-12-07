@@ -219,7 +219,11 @@ cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<'JSON'
   "notes_url": "https://example.invalid/releases"
 }
 JSON
-for n in 0001_first 0002_second 0047_latest; do echo "-- migration" >"${repo}/kingres/control-plane/internal/sysdb/migrations/${n}.sql"; done
+# The highest migration of the fixture is the highest of the real tree, read from it, so that the schema version expected below follows the tree and cannot go stale.
+sysdb_latest="$(ls "${here}/../../control-plane/internal/sysdb/migrations" | sed -n 's/^\([0-9]\{4\}\)_.*/\1/p' | sort -n | tail -1)"
+[ -n "${sysdb_latest}" ] || { echo "test-release.sh: no migration found in kingres/control-plane/internal/sysdb/migrations" >&2; exit 2; }
+sysdb_expected=$((10#${sysdb_latest}))
+for n in 0001_first 0002_second "${sysdb_latest}_latest"; do echo "-- migration" >"${repo}/kingres/control-plane/internal/sysdb/migrations/${n}.sql"; done
 printf 'package internalapi\n\nconst Version = "1"\n' >"${repo}/kingres/control-plane/internal/internalapi/internalapi.go"
 printf 'package instance\n\nconst PreloadLibraries = "kingres_shard,kingres_ledger,pg_stat_statements"\n' >"${repo}/kingres/control-plane/internal/instance/render.go"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
@@ -629,7 +633,7 @@ check "no file named SHA256SUMS is written (it would collide with the sums of th
 check "the signed note exists" test -s "${out1}/kingres-SHA256SUMS.note"
 check "the output has the upgrade manifest, listed in the signed sums" bash -c "test -s '${out1}/kingres-upgrade-${version}.json' && grep -q ' kingres-upgrade-${version}.json\$' '${out1}/kingres-SHA256SUMS'"
 check "the manifest reads back against the sums" "${KINGRES_REL_TOOL}" manifest-verify --manifest "${out1}/kingres-upgrade-${version}.json" --sums "${out1}/kingres-SHA256SUMS"
-check "the manifest has the schema version (the highest migration), the internal version and the files of both majors" bash -c "grep -q '\"sysdb_version\": 47' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"internal_version\": \"1\"' '${out1}/kingres-upgrade-${version}.json' && grep -q 'kingres_${version}+pg19-1_amd64.deb' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"libssl3\"' '${out1}/kingres-upgrade-${version}.json'"
+check "the manifest has the schema version (the highest migration), the internal version and the files of both majors" bash -c "grep -q '\"sysdb_version\": ${sysdb_expected}' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"internal_version\": \"1\"' '${out1}/kingres-upgrade-${version}.json' && grep -q 'kingres_${version}+pg19-1_amd64.deb' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"libssl3\"' '${out1}/kingres-upgrade-${version}.json'"
 check "the manifest says the preload list does not change (no earlier release to compare with: the script warns)" bash -c "grep -q '\"preload_changes\": false' '${out1}/kingres-upgrade-${version}.json'"
 check "the verifier accepts the manifest as a file of the release" "${KINGRES_REL_VERIFY}" release verify --sums "${out1}/kingres-SHA256SUMS" --note "${out1}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out1}/kingres-upgrade-${version}.json"
 check "the shipped key directory of the commit passes keys-check with the key that signed" "${KINGRES_REL_TOOL}" keys-check --dir "${repo}/kingres/packaging/release-keys" --key-file "${keyfile}"
@@ -687,6 +691,14 @@ check "the build was made from the commit of each branch" bash -c "grep -q 'buil
 check "no image was built" bash -c "! grep -q '^image' '${KINGRES_TEST_LOG}'"
 check "the manual steps are printed" has "gh release create kingres-0.1.0-pg19"
 check "the Docker Hub step is printed, with the version and no push by the script" has "docker push kingres/kingres:0.1.0-pg18 && docker push kingres/kingres:0.1.0-pg19"
+check "the operator image step is printed, with the three tags and no push by the script" has "docker push kingres/operator:0.1.0-amd64 && docker push kingres/operator:0.1.0-arm64"
+check "the operator image step names the tag it is built from" has "git worktree add <scratch>/operator-src kingres-0.1.0-pg18"
+check "the GitHub Packages step copies the images by manifest" has "docker buildx imagetools create -t ghcr.io/kingresdb/kingres:0.1.0-pg18 kingres/kingres:0.1.0-pg18"
+check "the GitHub Packages step moves latest-pg19 by manifest" has "docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-pg19 kingres/kingres:0.1.0-pg19"
+check "the GitHub Packages step copies the operator image" has "docker buildx imagetools create -t ghcr.io/kingresdb/operator:0.1.0 kingres/operator:0.1.0"
+check "the GitHub Packages step pushes the charts as OCI" has "helm push kingres-cluster-0.1.0.tgz oci://ghcr.io/kingresdb/charts"
+check "the GitHub Packages step logs out" has "docker logout ghcr.io"
+check "the operator image step makes the multi-architecture tag" has "docker buildx imagetools create -t kingres/operator:0.1.0 kingres/operator:0.1.0-amd64 kingres/operator:0.1.0-arm64"
 check "nothing was pushed" remote_empty
 
 note "a second run into the same directory, and with the tags present"
@@ -865,5 +877,8 @@ miss="$("${ps}" missing "${reg2}" el10 18 || true)"
 check_eq "el10 has a set of vector only: pg_cron is named as missing" "pg_cron" "${miss}"
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
+
+note "the registry digests of the release images (registry-digests.sh, run after the push; its own test)"
+check "registry-digests.sh passes its test (digests of both registries, one signed list, the refusals)" bash "${here}/test-registry-digests.sh" --work "${run}"
 
 summary

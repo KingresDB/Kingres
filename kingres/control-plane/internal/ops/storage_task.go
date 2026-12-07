@@ -216,6 +216,10 @@ func (o *Ops) PreviewSetStorage(ctx context.Context, actor, db, schema, table, p
 	if info.known {
 		trusted := info.trusted
 		prev.TableOwner, prev.OwnerTrusted = info.owner, &trusted
+		if info.trustedBy != "" {
+			by := info.trustedBy
+			prev.OwnerTrustedBy = &by
+		}
 	}
 	if info.known {
 		cur := info.am
@@ -365,8 +369,9 @@ type storageInfo struct {
 	same, sameWithOptions bool
 	notes                 []string
 	// owner is the owner of the table or partition, trusted whether the operations are open for it now.
-	owner   string
-	trusted bool
+	owner     string
+	trusted   bool
+	trustedBy string
 }
 
 // storageRefusals lists the reasons why the conversion cannot be done now, as typed blockers; none means that it can. A table or partition that already
@@ -400,13 +405,22 @@ func (o *Ops) storageRefusals(ctx context.Context, p storageParams) ([]api.Table
 				break
 			}
 		}
-		info.owner = owners[0].Name
-		allowed, err := o.nonSuperuserOwnersAllowed(ctx)
+		// a conversion also reaches the partitions below its target: their owners are checked too
+		desc, err := partitionOwners(ctx, tx, p.Schema, firstNonEmpty(p.Partition, p.Table))
 		if err != nil {
 			return err
 		}
-		untrusted := untrustedOwner(allowed, owners...)
-		info.trusted = untrusted == ""
+		for _, d := range desc {
+			owners = append(owners, d.Owner)
+		}
+		info.owner = owners[0].Name
+		t, err := o.ownerTrust(ctx)
+		if err != nil {
+			return err
+		}
+		untrusted, isUntrusted := untrustedOwner(t, owners...)
+		info.trusted = !isUntrusted
+		info.trustedBy = t.by(owners[0])
 		if p.Partition != "" && !parentOK {
 			return problem.New(problem.NotFound, fmt.Sprintf("%s.%s is not a partition of %s.%s (a partition is addressed in the schema of its table).", p.Schema, p.Partition, p.Schema, p.Table))
 		}
@@ -415,8 +429,8 @@ func (o *Ops) storageRefusals(ctx context.Context, p storageParams) ([]api.Table
 			return nil // nothing to do
 		}
 		info.sameWithOptions = am == p.AccessMethod
-		if untrusted != "" {
-			blockers = append(blockers, api.TableBlocker{Code: "owner_not_trusted", Object: p.Schema + "." + firstNonEmpty(p.Partition, p.Table), Message: ownerNotTrustedText(untrusted)})
+		if isUntrusted {
+			blockers = append(blockers, api.TableBlocker{Code: t.ownerBlockerCode(untrusted), Object: p.Schema + "." + firstNonEmpty(p.Partition, p.Table), Message: t.ownerNotTrustedText(untrusted), Owner: untrusted.Name})
 		}
 		add := func(code, object, msg string) {
 			blockers = append(blockers, api.TableBlocker{Code: code, Object: object, Message: msg})
@@ -587,6 +601,16 @@ func (o *Ops) stepStorageConvert(ctx context.Context, env *task.Env) error {
 	p, err := inputOf[storageParams](env.Task)
 	if err != nil {
 		return err
+	}
+	// The trust is read again before the DDL of the conversion: a removal from the list or an ALTER OWNER after the check is honoured.
+	if bl, _, err := o.storageRefusals(ctx, p); err != nil {
+		return storageTaskError(err)
+	} else {
+		for _, b := range bl {
+			if b.Code == "owner_not_trusted" || b.Code == "trusted_owner_changed" {
+				return storageTaskError(conversionRefused([]api.TableBlocker{b}))
+			}
+		}
 	}
 	c, err := o.trustedConn(ctx, p.Database)
 	if err != nil {

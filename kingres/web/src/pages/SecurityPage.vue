@@ -12,6 +12,7 @@ import NetworkPanel from '@/components/security/NetworkPanel.vue'
 import LdapSecretsPanel from '@/components/security/LdapSecretsPanel.vue'
 import AuditPanel from '@/components/security/AuditPanel.vue'
 import CaEscrowPanel from '@/components/security/CaEscrowPanel.vue'
+import StoredSecretsPanel from '@/components/security/StoredSecretsPanel.vue'
 import { useSessionStore } from '@/stores/session'
 
 const session = useSessionStore()
@@ -22,6 +23,7 @@ const tabs = computed(() => [
   { id: 'access', label: 'Access' },
   { id: 'network', label: 'Network access' },
   ...(session.can('getCaEscrow') ? [{ id: 'ca', label: 'Certificate authority' }] : []),
+  ...(session.can('listSecrets') ? [{ id: 'secrets', label: 'Stored secrets' }] : []),
   { id: 'audit', label: 'Audit log' },
 ])
 </script>
@@ -40,6 +42,7 @@ const tabs = computed(() => [
       <LdapSecretsPanel />
     </template>
     <CaEscrowPanel v-else-if="tab === 'ca'" />
+    <StoredSecretsPanel v-else-if="tab === 'secrets'" />
     <AuditPanel v-else />
   </div>
 </template>

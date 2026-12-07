@@ -263,6 +263,9 @@ func manifestVerify(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if release.IsImageDigests(entries) {
+		return errors.New("these sums are a signed list of registry digests of images, not the checksums of a release")
+	}
 	if filepath.Base(*mp) != upgrade.ManifestName(m.Version) {
 		return fmt.Errorf("the file is named %s, the version in it makes the name %s", filepath.Base(*mp), upgrade.ManifestName(m.Version))
 	}

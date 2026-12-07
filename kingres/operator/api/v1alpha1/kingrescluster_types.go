@@ -162,18 +162,27 @@ type InitialSpec struct {
 	// +kubebuilder:default=true
 	// +optional
 	CAKeyEscrow bool `json:"caKeyEscrow"`
-	// NetworkRules are the rules of the network access page, applied once. Not supported yet: applying them
-	// needs the current revision of the page, which is not an operation of the closed table; a resource
-	// that sets them is refused.
-	// +kubebuilder:validation:XValidation:rule="size(self) == 0",message="initial.networkRules is not supported yet: set the network access in the console after the formation"
+	// NetworkRules admit clients to PostgreSQL when the cluster is made, in addition to the default rules (which
+	// admit the local machine only). Each rule is 'hostssl, all databases, all users, this network, password'
+	// (scram-sha-256): a TLS connection from the network Source. Applied once, when the cluster is created (the
+	// setup request of the first server); a cluster that is already formed keeps its rules, and the network access
+	// page of the console owns them afterwards. The network must be of at least /8 (IPv4) or /32 (IPv6). The
+	// NetworkPolicy (networkPolicy.clientSelectors) is a second gate that must admit the same clients.
+	// WARNING: a listed network can reach EVERY role over TLS with a password, the administrator accounts (root_admin,
+	// k8s_operator) and the service role included: list only narrow networks of trusted pods, with no host bits, and use
+	// strong passwords. Public ranges pass the limits and should be avoided.
+	// +kubebuilder:validation:MaxItems=16
 	// +optional
 	NetworkRules []NetworkRule `json:"networkRules,omitempty"`
 }
 
 // NetworkRule is one rule of the network access page (applied once).
 type NetworkRule struct {
-	// Source is a network in CIDR form.
+	// Source is a network in CIDR form (at least /8 for IPv4, /32 for IPv6).
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[0-9a-fA-F:.]+/[0-9]{1,3}$`
 	Source string `json:"source"`
+	// +kubebuilder:validation:MaxLength=200
 	// +optional
 	Description string `json:"description,omitempty"`
 }
@@ -182,7 +191,9 @@ type NetworkRule struct {
 type AuthSpec struct {
 	// SecretPrefix is the prefix of <prefix>-admin-bootstrap, -operator,
 	// -formation and -metrics; the default is the name of the resource. The
-	// operator makes the Secrets that are absent.
+	// operator makes the Secrets that are absent. The first-administrator Secret holds a kingres_admin password in
+	// clear text (base64) in etcd, and the operator keeps it: delete it once the first sign-in works and the
+	// password is changed.
 	// +optional
 	SecretPrefix string `json:"secretPrefix,omitempty"`
 	// RotateOperatorPassword is a counter: raising it rotates the password of
@@ -409,17 +420,22 @@ const (
 
 // Condition types (design 16.2).
 const (
-	ConditionAvailable        = "Available"
-	ConditionFormed           = "Formed"
-	ConditionHealthy          = "Healthy"
-	ConditionProgressing      = "Progressing"
-	ConditionRestartRequired  = "RestartRequired"
-	ConditionUpdatePending    = "UpdatePending"
+	ConditionAvailable       = "Available"
+	ConditionFormed          = "Formed"
+	ConditionHealthy         = "Healthy"
+	ConditionProgressing     = "Progressing"
+	ConditionRestartRequired = "RestartRequired"
+	ConditionUpdatePending   = "UpdatePending"
+	// ConditionUpdateBlocked says why a staged or running update does not go on: the approval lacks something, kingresd's preflight refuses, the run is paused or stopped.
+	ConditionUpdateBlocked    = "UpdateBlocked"
 	ConditionBlocked          = "Blocked"
 	ConditionCaKeyNotEscrowed = "CaKeyNotEscrowed"
 	ConditionPdbOverride      = "PdbOverrideNeeded"
 	ConditionCertExpiring     = "CertificateExpiring"
 	ConditionAutoFailoverOff  = "AutoFailoverOff"
+	// ConditionRangesMasked (reason HostBitsMasked) says that a range of the console Ingress has host bits set and the operator used its
+	// network instead; write the network in the resource.
+	ConditionRangesMasked = "RangesMasked"
 	// ConditionUpgradeUnsupported says that the operator does not upgrade a
 	// cluster: phase 19's image variant is not there (R-P21-4, design 15.3).
 	ConditionUpgradeUnsupported = "UpgradeUnsupported"
@@ -436,21 +452,24 @@ const (
 
 // Reasons of the Blocked condition.
 const (
-	ReasonInvalidSpec             = "InvalidSpec"
-	ReasonObjectNotManaged        = "ObjectNotManaged"
-	ReasonScaleBlocked            = "ScaleBlocked"
-	ReasonNamespaceInUse          = "NamespaceInUse"
-	ReasonSecretMissing           = "SecretMissing"
-	ReasonSecretNotReadable       = "SecretNotReadable"
-	ReasonDrainStalled            = "DrainStalled"
-	ReasonNameTooLong             = "NameTooLong"
-	ReasonFormationRecordedEmpty  = "FormationRecordedButPodsEmpty"
-	ReasonClusterIdentityConflict = "ClusterIdentityConflict"
-	ReasonPinMismatch             = "PinMismatch"
-	ReasonServerLost              = "ServerLost"
-	ReasonUnsupportedVersion      = "UnsupportedVersion"
-	ReasonImageCheckFailed        = "ImageCheckFailed"
-	ReasonFormationFailed         = "FormationFailed"
+	ReasonInvalidSpec               = "InvalidSpec"
+	ReasonObjectNotManaged          = "ObjectNotManaged"
+	ReasonScaleBlocked              = "ScaleBlocked"
+	ReasonNamespaceInUse            = "NamespaceInUse"
+	ReasonSecretMissing             = "SecretMissing"
+	ReasonSecretNotReadable         = "SecretNotReadable"
+	ReasonDrainStalled              = "DrainStalled"
+	ReasonNameTooLong               = "NameTooLong"
+	ReasonFormationRecordedEmpty    = "FormationRecordedButPodsEmpty"
+	ReasonClusterIdentityConflict   = "ClusterIdentityConflict"
+	ReasonPinMismatch               = "PinMismatch"
+	ReasonServerLost                = "ServerLost"
+	ReasonUnsupportedVersion        = "UnsupportedVersion"
+	ReasonImageCheckFailed          = "ImageCheckFailed"
+	ReasonImageCheckNotAllowed      = "ImageCheckNotAllowed"
+	ReasonImageCheckRefusedByPolicy = "ImageCheckRefusedByPolicy"
+	ReasonImageCheckPolicyMissing   = "ImageCheckPolicyMissing"
+	ReasonFormationFailed           = "FormationFailed"
 )
 
 // KingresClusterStatus is the observed state.
@@ -527,6 +546,40 @@ type UpdateStatus struct {
 	Revision       int64  `json:"revision,omitempty"`
 	Phase          string `json:"phase,omitempty"`
 	AwaitingServer string `json:"awaitingServer,omitempty"`
+	// RunID is the id of the task cluster.upgrade.image that the operator started for this revision; it is written before anything else is done after the start.
+	RunID int64 `json:"runId,omitempty"`
+	// ReleasedRevision is the controller-revision-hash of the StatefulSet template that carries the new image, as the operator read it back after it released the template.
+	ReleasedRevision string `json:"releasedRevision,omitempty"`
+	// ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
+	// meanwhile.
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// ImageCheck is the result of the image check that update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md, section 14).
+	// +optional
+	ImageCheck *ImageCheckStatus `json:"imageCheck,omitempty"`
+}
+
+// The phases of the image check.
+const (
+	ImageCheckRunning = "Running"
+	ImageCheckPassed  = "Passed"
+	ImageCheckFailed  = "Failed"
+)
+
+// ImageCheckStatus is what the operator remembers of the image check of the staged revision: it is repeated when the revision or the approved digest changes, a failed check no
+// sooner than two minutes after it ended, and a passed one after an hour.
+type ImageCheckStatus struct {
+	// +kubebuilder:validation:Enum=Running;Passed;Failed
+	Phase string `json:"phase,omitempty"`
+	// Revision is the staged revision that was checked.
+	Revision int64 `json:"revision,omitempty"`
+	// ImageDigest is the digest that was checked.
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// Message names each node that failed and why (the registry's own answer), or the nodes that passed. It holds no secret and no log line.
+	Message string `json:"message,omitempty"`
 }
 
 // AutoFailoverStatus is the cluster's setting as read from kingresd.

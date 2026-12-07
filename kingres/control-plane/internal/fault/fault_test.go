@@ -178,3 +178,24 @@ func TestTheWalMoveHoldPointHoldsUntilTheFileChanges(t *testing.T) {
 		t.Fatal("the move was not let go when the file changed")
 	}
 }
+
+func TestMonitorDiskUsedFollowsTheFile(t *testing.T) {
+	var nilHook *Hook
+	if _, ok := nilHook.MonitorDiskUsed(); ok {
+		t.Fatal("a nil hook must inject nothing")
+	}
+	dir := t.TempDir()
+	h := New(dir)
+	at := time.Unix(1000, 0)
+	h.now = func() time.Time { return at }
+	if _, ok := h.MonitorDiskUsed(); ok {
+		t.Fatal("no file, no fault")
+	}
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(`{"monitorDiskUsedPercent":96}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(time.Second)
+	if v, ok := h.MonitorDiskUsed(); !ok || v != 96 {
+		t.Fatalf("got %v %v", v, ok)
+	}
+}

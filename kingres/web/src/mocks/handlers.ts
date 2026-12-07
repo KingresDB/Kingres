@@ -16,13 +16,16 @@ import { extensionHandlers, withFeatureLocks } from './extensions'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
 import { ldapSecretHandlers } from './ldapsecrets'
+import { storedSecretHandlers } from './storedsecrets'
 import { upgradeHandlers } from './upgrade'
+import { adoptionHandlers } from './adoption'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
 import { operations, type OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
 import { addressRefused, liveSwitches, liveTest, liveTransferErrors } from './livetransfer'
+import { applyTrustedOwners, trustedOwnersInfo } from './trustedOwners'
 import {
   accepted,
   created,
@@ -578,6 +581,12 @@ const login: Handler = (ctx) => {
 }
 
 /** The address the mock "sees" the request come from (documentation range, never a real host). */
+/** The settings with the read-only list information of the trusted table owners (contract 0.44.0). */
+function withTrustedInfo(s: MockState): S['ClusterSettings'] {
+  const a = s.settings.analytics ?? { allowNonSuperuserOwners: false, trustedOwners: [] }
+  return { ...s.settings, analytics: { ...a, trustedOwnersInfo: trustedOwnersInfo(s) } }
+}
+
 export const MOCK_CLIENT_ADDRESS = '203.0.113.7'
 
 function sessionBody(s: MockState): S['Session'] {
@@ -961,6 +970,8 @@ function newDatabase(s: MockState, b: S['DatabaseCreateRequest']): Database {
     health: { underReplicatedBuckets: 0, unavailableBuckets: 0 },
     ledgerSummary: { verificationState: 'never', lastVerifiedBlockHeight: null },
     rebalanceRequired: false,
+    managed: true,
+    adoption: null,
     createdBy: s.session?.username ?? 'admin',
     createdAt: nowIso(),
   }
@@ -1423,6 +1434,8 @@ async function executeStatement(ctx: Ctx): Promise<S['QueryResult']> {
 
 // --- the table of handlers -----------------------------------------------------------------------------
 
+const MOCK_CONTRACT_REVISION = '0.47.0'
+
 export function createHandlers(): HttpHandler[] {
   const h: Partial<Record<OperationId, Handler>> = {
     ...configHandlers(),
@@ -1434,11 +1447,33 @@ export function createHandlers(): HttpHandler[] {
     ...extensionHandlers(),
     ...warmupHandlers(),
     ...ldapSecretHandlers(),
+    ...storedSecretHandlers(),
     ...upgradeHandlers(),
+    ...adoptionHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),
     getHealth: () => ok({ status: 'ok' }),
+    // The OpenAPI document of the server (issue 61): the mock sends a small stand-in with the revision of this build, not the megabyte.
+    getOpenApiYaml: () => ({
+      status: 200,
+      rawBody: new TextEncoder().encode(`openapi: 3.1.0
+info:
+  title: KingresDB Management API
+  version: ${MOCK_CONTRACT_REVISION}
+paths: {}
+`),
+      headers: { 'Content-Type': 'application/yaml', 'Cache-Control': 'private, no-cache' },
+    }),
+    getOpenApiJson: () => ({
+      status: 200,
+      rawJson: JSON.stringify({
+        openapi: '3.1.0',
+        info: { title: 'KingresDB Management API', version: MOCK_CONTRACT_REVISION },
+        paths: {},
+      }),
+      headers: { 'Cache-Control': 'private, no-cache' },
+    }),
     getReadiness: (c) =>
       ok({
         status: 'ready',
@@ -1992,7 +2027,7 @@ export function createHandlers(): HttpHandler[] {
         throw problem('failover_needs_decision', decision.message, decisionExtra(plan))
       return accepted(startFailoverRun(s, { serverId: rec.id, mode, req, plan, trigger: 'manual' }))
     },
-    // --- live transfer: the connections to other servers (0.44.0)
+    // --- live transfer: the connections to other servers (0.49.0)
     listTransferConnections: (c) => (
       liveOn(c),
       ok({ items: [...c.s.liveConnections].sort((a, b) => a.name.localeCompare(b.name)) })
@@ -2110,7 +2145,7 @@ export function createHandlers(): HttpHandler[] {
       conn.lastTest = { at: new Date().toISOString(), code, serverVersion: out.serverVersion }
       return ok(out)
     },
-    // --- live transfer: the outgoing transfers (0.44.0)
+    // --- live transfer: the outgoing transfers (0.49.0)
     listLiveTransfers: (c) => (
       liveOn(c),
       ok({ items: [...c.s.liveTransfers].sort((a, b) => b.transferId - a.transferId) })
@@ -3159,7 +3194,7 @@ export function createHandlers(): HttpHandler[] {
     },
 
     // --- settings
-    getClusterSettings: (c) => ok(c.s.settings),
+    getClusterSettings: (c) => ok(withTrustedInfo(c.s)),
     updateClusterSettings: (c) => {
       const s = c.s
       const b = body<S['ClusterSettingsUpdateRequest']>(c)
@@ -3210,10 +3245,23 @@ export function createHandlers(): HttpHandler[] {
           field: 'clock.maxDifferenceMs',
           message: 'Between 10 and 600000 milliseconds.',
         })
-      if (b.analytics !== undefined && typeof b.analytics.allowNonSuperuserOwners !== 'boolean')
+      if (
+        b.analytics !== undefined &&
+        b.analytics.allowNonSuperuserOwners !== undefined &&
+        typeof b.analytics.allowNonSuperuserOwners !== 'boolean'
+      )
         errors.push({
           field: 'analytics.allowNonSuperuserOwners',
           message: 'Say true or false.',
+        })
+      if (
+        b.analytics !== undefined &&
+        b.analytics.allowNonSuperuserOwners === undefined &&
+        b.analytics.trustedOwners === undefined
+      )
+        errors.push({
+          field: '/analytics',
+          message: 'allowNonSuperuserOwners or trustedOwners is required',
         })
       const dt = b.dataTransfer
       if (dt !== undefined) {
@@ -3279,8 +3327,14 @@ export function createHandlers(): HttpHandler[] {
           if (window !== undefined) cur.rebalance.automatic.window = window
         }
       }
-      if (b.analytics)
-        cur.analytics = { allowNonSuperuserOwners: b.analytics.allowNonSuperuserOwners === true }
+      if (b.analytics) {
+        if (b.analytics.trustedOwners) applyTrustedOwners(s, b.analytics.trustedOwners)
+        cur.analytics = {
+          ...(cur.analytics ?? { trustedOwners: [] }),
+          allowNonSuperuserOwners:
+            b.analytics.allowNonSuperuserOwners ?? cur.analytics?.allowNonSuperuserOwners ?? false,
+        }
+      }
       if (b.dataTransfer && cur.dataTransfer)
         cur.dataTransfer = {
           ...cur.dataTransfer,
@@ -3306,7 +3360,7 @@ export function createHandlers(): HttpHandler[] {
         const r = accepted(started)
         return { ...r, headers: { ...r.headers, 'Preference-Applied': 'respond-async' } }
       }
-      return ok(cur)
+      return ok(withTrustedInfo(s))
     },
 
     // --- ledger

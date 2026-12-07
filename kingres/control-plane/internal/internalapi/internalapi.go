@@ -114,17 +114,37 @@ var Calls = map[string]Policy{
 	"POST /node/reset":        LeaderOrJoining,
 	"POST /apply":             LeaderOnly,
 	"POST /preload/instances": LeaderOnly,
+	// The read of one server for the adoption of a database (issue 59): the database, its extensions, the ledger, the roles; it changes nothing.
+	"POST /database/inspect": LeaderOnly,
 	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
 	"POST /host/facts": LeaderOnly,
 	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
 	// generations of another and fetches a slot from a holder (a server that joins or comes back brings itself up to date by generation). The body of a call that
 	// carries a slot holds the password and is never logged.
 	// state and fetch need a member (memberRequired), not only a certificate.
-	"POST /secret/state":   AnyPeer,
-	"POST /secret/fetch":   AnyPeer,
+	"POST /secret/state": AnyPeer,
+	"POST /secret/fetch": AnyPeer,
+	// A server that does not lead asks the leader whether a caller is a member (the list of members is in the system database, which only the leader holds); the answer is
+	// {"member": true|false}. The asker is itself judged as a member by the leader (ToLeader).
+	"POST /member/check":   ToLeader,
 	"POST /secret/install": LeaderOnly,
 	"POST /secret/promote": LeaderOnly,
 	"POST /secret/delete":  LeaderOnly,
+
+	// The shared credential store of 0.4.0 (credential-store-040.md 7.2, ADR 0067): the manager leader PUSHES a secret to the servers of its audience; there is no
+	// call that reads a secret from a server (R-H5). Every call is LeaderOnly: the server accepts it only from the server that its catalog names as the manager
+	// leader, and every call that writes carries a fence (fenceRequired): the task run of the owner's step, or, for the reconcile loop of the leader, the term of the
+	// scheduler under the number CredReconcileFenceTask; a call of a leader whose term or run was overtaken is refused (409 fenced). On top of that a receiver
+	// compares the binding of a pushed slot with the record and refuses a push or a promotion when it cannot read the record, and only a generation above its own is
+	// accepted. The body of a call that carries a slot holds the value and is never logged. V-S1 of the design is settled by this paragraph (design 17.3).
+	"POST /secrets/put":     LeaderOnly,
+	"POST /secrets/promote": LeaderOnly,
+	"POST /secrets/discard": LeaderOnly,
+	"POST /secrets/delete":  LeaderOnly,
+	"POST /secrets/forget":  LeaderOnly,
+	"POST /secrets/wipe":    LeaderOnly,
+	"POST /secrets/report":  LeaderOnly,
+	"POST /secrets/rekey":   LeaderOnly,
 
 	// Warm-up (phase 20, internal-api.md, "Warm-up"): all from the leader, each acting on the callee's own instances only.
 	"POST /warmup/inspect":          LeaderOnly,
@@ -259,7 +279,8 @@ var handled = map[string]bool{
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
 	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
-	"POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	"POST /database/inspect": true, "POST /member/check": true, "POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true, "POST /secrets/wipe": true, "POST /secrets/report": true, "POST /secrets/rekey": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,
@@ -289,7 +310,11 @@ var fenceRequired = map[string]bool{"POST /failover/demote": true, "POST /failov
 	// The WAL root (phase 20, design section 8): the preparation of the root and every phase of a move change files, so they come from a live run of the task only.
 	"POST /wal/prepare": true, "POST /wal/move": true, "POST /standby/move-sync": true,
 	// The sealed store of the stored LDAP bind password (phase 16, security review of increment 11, L1): stage, promote and delete are steps of a task run.
-	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true}
+	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	// The shared credential store (0.4.0): every call that writes carries the fence of a live task run, or of the term of the leader's reconcile loop; a call of a leader whose
+	// term was overtaken is refused. The reads (report) are not fenced.
+	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true,
+	"POST /secrets/wipe": true, "POST /secrets/rekey": true}
 
 // memberRequired are the calls of policy AnyPeer that give out or reveal a secret: a valid certificate is not enough, the caller must also be a current member of
 // the cluster (security review of increment 11, M2). A removed server whose revocation has not arrived, or a server in the middle of its join, holds a valid

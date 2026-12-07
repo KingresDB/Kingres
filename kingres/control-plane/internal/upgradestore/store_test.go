@@ -460,3 +460,32 @@ func TestAnOverlongBodyIsNotAQuotaError(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// build_commit is accepted when present and ignored when absent (nothing reads it yet); a malformed one is refused like any other member.
+func TestManifestAcceptsAnOptionalBuildCommit(t *testing.T) {
+	enc := func(m map[string]any) []byte { b, _ := jsonMarshal(m); return b }
+	m, err := ParseManifest(enc(goodManifest()))
+	if err != nil || m.BuildCommit != nil {
+		t.Fatalf("absent: %v %v", m.BuildCommit, err)
+	}
+	with := goodManifest()
+	with["build_commit"] = "0123456789abcdef0123456789abcdef01234567"
+	if m, err := ParseManifest(enc(with)); err != nil || m.BuildCommit == nil || *m.BuildCommit != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("present: %v %v", m.BuildCommit, err)
+	}
+	for _, bad := range []string{"", "ABCDEF1234", "abc", "main", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01"} {
+		with["build_commit"] = bad
+		if _, err := ParseManifest(enc(with)); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestManifestRefusesANullBuildCommit(t *testing.T) {
+	enc := func(m map[string]any) []byte { b, _ := jsonMarshal(m); return b }
+	with := goodManifest()
+	with["build_commit"] = nil
+	if _, err := ParseManifest(enc(with)); err == nil {
+		t.Fatal("a null build_commit was accepted")
+	}
+}

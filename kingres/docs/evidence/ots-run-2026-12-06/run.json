@@ -1,0 +1,204 @@
+{
+  "format": 1,
+  "tool": "kingres-ots-run",
+  "created_at": "2026-12-06T05:59:06Z",
+  "calendars": [
+    "https://alice.btc.calendar.opentimestamps.org",
+    "https://bob.btc.calendar.opentimestamps.org",
+    "https://finney.calendar.eternitywall.com",
+    "https://ots.btc.catallaxy.com"
+  ],
+  "header_sources": [
+    "https://blockstream.info/api",
+    "https://mempool.space/api",
+    "https://mempool.emzy.de/api"
+  ],
+  "entries": [
+    {
+      "id": "e01",
+      "digest": "1568ce2001d3a2e6c2f0173c13465b432aff22682ba2fd0e266431a6fbfd4a0d",
+      "submitted_at": "2026-12-06T05:59:06Z",
+      "state": "anchored",
+      "calendars": [
+        "https://alice.btc.calendar.opentimestamps.org",
+        "https://bob.btc.calendar.opentimestamps.org",
+        "https://finney.calendar.eternitywall.com",
+        "https://ots.btc.catallaxy.com"
+      ],
+      "bitcoin_heights": [
+        978980
+      ],
+      "events": [
+        {
+          "at": "2026-12-06T05:59:08Z",
+          "what": "submit",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T05:59:40Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:07:36Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:12:59Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:14:48Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:29:51Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:44:56Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T07:00:07Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T08:00:22Z",
+          "what": "upgrade",
+          "state": "anchored"
+        }
+      ]
+    },
+    {
+      "id": "e02",
+      "digest": "ef08d3a8e1956bd532116d8395c8c23514f7aa51346d7de61fc35461594c9c06",
+      "submitted_at": "2026-12-06T05:59:08Z",
+      "state": "anchored",
+      "calendars": [
+        "https://alice.btc.calendar.opentimestamps.org",
+        "https://bob.btc.calendar.opentimestamps.org",
+        "https://finney.calendar.eternitywall.com",
+        "https://ots.btc.catallaxy.com"
+      ],
+      "bitcoin_heights": [
+        978980
+      ],
+      "events": [
+        {
+          "at": "2026-12-06T05:59:09Z",
+          "what": "submit",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T05:59:40Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:07:36Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:12:59Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:14:48Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:29:51Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:44:57Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T07:00:07Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T08:00:22Z",
+          "what": "upgrade",
+          "state": "anchored"
+        }
+      ]
+    },
+    {
+      "id": "e03",
+      "digest": "abe559127568afce16b7d7f690fe5c794d088e3c6eebef79d9a6d879a39f037f",
+      "submitted_at": "2026-12-06T05:59:09Z",
+      "state": "anchored",
+      "calendars": [
+        "https://alice.btc.calendar.opentimestamps.org",
+        "https://bob.btc.calendar.opentimestamps.org",
+        "https://finney.calendar.eternitywall.com",
+        "https://ots.btc.catallaxy.com"
+      ],
+      "bitcoin_heights": [
+        978980
+      ],
+      "events": [
+        {
+          "at": "2026-12-06T05:59:10Z",
+          "what": "submit",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T05:59:41Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:07:36Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:12:59Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:14:48Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:29:52Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T06:44:57Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T07:00:08Z",
+          "what": "upgrade",
+          "state": "submitted"
+        },
+        {
+          "at": "2026-12-06T08:00:22Z",
+          "what": "upgrade",
+          "state": "anchored"
+        }
+      ]
+    }
+  ]
+}

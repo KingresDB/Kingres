@@ -1,0 +1,16 @@
+Preflight
+Take a restore point
+Switch the routing settings off
+Await image on server 10.0.0.1
+Wait for server 10.0.0.1
+Await image on server 10.0.0.2
+Wait for server 10.0.0.2
+Await image on server 10.0.0.3
+Wait for server 10.0.0.3
+Migrate the system database
+Update the extensions
+Switch the routing settings back
+Restore the atomic visibility modes
+Restore the preferred primaries
+Final check
+Clean the store

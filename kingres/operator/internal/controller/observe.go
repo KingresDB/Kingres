@@ -84,8 +84,7 @@ func formationConfig(kc *v1.KingresCluster) formation.Config {
 	c.Initial.Durability, c.Initial.Sharding, c.Initial.Ledger = s.Initial.Durability, s.Initial.Sharding, s.Initial.Ledger
 	c.Initial.AutoFailover, c.Initial.CAKeyEscrow = s.Initial.AutoFailover, s.Initial.CAKeyEscrow
 	for _, n := range s.Initial.NetworkRules {
-		raw := []byte(fmt.Sprintf("%q", n.Source))
-		c.Initial.NetworkRules = append(c.Initial.NetworkRules, raw)
+		c.Initial.NetworkRules = append(c.Initial.NetworkRules, formation.NetworkRule{Source: n.Source, Description: n.Description})
 	}
 	c.AdminUsername = DefaultAdminUser
 	prefix := builder.SecretPrefix(kc)
@@ -152,10 +151,7 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 		switch {
 		case err == nil:
 			st.Formation.Phase = formation.PhaseComplete
-			r.setCondition(kc, v1.ConditionFormed, metav1.ConditionTrue, "Formed", "the cluster is formed")
-			if err := r.dropBootstrapSecret(ctx, kc); err != nil {
-				return 0, true, err
-			}
+			r.setCondition(kc, v1.ConditionFormed, metav1.ConditionTrue, "Formed", r.formedMessage(ctx, kc))
 		case errors.Is(err, formation.ErrNotReady):
 			r.setCondition(kc, v1.ConditionFormed, metav1.ConditionFalse, "Waiting", err.Error())
 			st.Phase = v1.PhaseForming
@@ -176,7 +172,7 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 	// restart) is formed: a Formed condition left over from the time the pods did not exist must not stay
 	// (found on kind).
 	if kc.FormationComplete() && !meta.IsStatusConditionTrue(st.Conditions, v1.ConditionFormed) {
-		r.setCondition(kc, v1.ConditionFormed, metav1.ConditionTrue, "Formed", "the cluster is formed")
+		r.setCondition(kc, v1.ConditionFormed, metav1.ConditionTrue, "Formed", r.formedMessage(ctx, kc))
 	}
 	obs, err := r.observe(ctx, kc, cl)
 	if err != nil {
@@ -197,6 +193,14 @@ func (r *Reconciler) converse(ctx context.Context, kc *v1.KingresCluster) (time.
 	delay, err := r.scale(ctx, kc, cl, obs)
 	if err != nil {
 		return 0, true, err
+	}
+	// An update that was approved (design kubernetes-upgrade-image-run.md, section 6).
+	udelay, err := r.update(ctx, kc, cl, obs)
+	if err != nil {
+		return 0, true, err
+	}
+	if udelay > 0 && (delay == 0 || udelay < delay) {
+		delay = udelay
 	}
 	if err := r.togglePDB(ctx, kc, obs); err != nil {
 		return 0, true, err

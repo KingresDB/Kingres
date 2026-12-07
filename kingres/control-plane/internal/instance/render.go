@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
 // ErrInvalid is wrapped by validation errors of this package.
@@ -138,6 +137,9 @@ type RenderPolicy struct {
 	// before the rules of the administrator, so that a general reject earlier in the administrator's list cannot silently stop a transfer that the administrator
 	// started, and so that a transfer rule can match nothing but its own role and database). The zero value writes no line.
 	Transfer TransferRules
+	// HookReady says whether this server can turn a reference into a password at login: the library kingres_ldap_password is in its installation (nil: yes). When
+	// it is not, a rule that names a stored password is a reject line, like a rule whose secret is missing: the reference would reach the directory as a password.
+	HookReady func() bool
 }
 
 // RenderHBAFull is RenderHBAForBuild with the rules of the outgoing live transfers (phase 24); with no transfer rule the text is that of RenderHBAWithNodes.
@@ -147,7 +149,7 @@ func RenderHBAFull(rules []HBARule, tlsRequired bool, nodes NodeTrust, transfer 
 
 // RenderHBAForBuildPolicy is RenderHBAForBuildSecrets with the policy of the server.
 func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, pol RenderPolicy) (string, error) {
-	res := pol.Secrets
+	res := withHookReady(pol.Secrets, pol.HookReady)
 	if err := nodes.Validate(); err != nil {
 		return "", err
 	}
@@ -192,9 +194,10 @@ func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust,
 		sb.WriteString(line)
 		sb.WriteByte('\n')
 	}
-	// The guard of the hold-out (secretstore/gate.go): whatever a rule holds, no line of the file carries a bind password while the stored password is held out.
-	if !secretstore.StoredPasswordAvailable() && strings.Contains(strings.ToLower(sb.String()), "ldapbindpasswd") {
-		return "", errors.New("the stored LDAP bind password is held out of this release: ldapbindpasswd is never written")
+	// The guard of the file: whatever a rule holds, a bind password in the file is only a reference of the library (never a clear password), and none while the gate is
+	// closed (secretstore/gate.go).
+	if err := checkBindPasswords(sb.String()); err != nil {
+		return "", err
 	}
 	return sb.String(), nil
 }
@@ -333,8 +336,8 @@ type ManagedSettings struct {
 // PreloadLibraries is the value of shared_preload_libraries of every instance. kingres_columnar is preloaded because it registers a WAL
 // resource manager: without it a columnar table is refused every write and kingres_timepart cannot convert a partition. kingres_shard stays
 // first. pg_stat_statements is preloaded because it needs shared memory that only the postmaster can set up: without it nothing is collected and its views
-// fail. kingres_timepart and kingres_sketch need no preload. The manager leaves out a library the installation lacks (see optionalLibraries).
-const PreloadLibraries = "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements"
+// fail. kingres_ldap_password (release 0.3.1) sets ldap_password_hook, so that the bind password of an LDAP rule is never in pg_hba.conf; it is loaded in every instance and does nothing until a rule names a reference. kingres_timepart and kingres_sketch need no preload. The manager leaves out a library the installation lacks (see optionalLibraries).
+const PreloadLibraries = "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password"
 
 // preloadValue is the list the settings ask for.
 func preloadValue(s ManagedSettings) string {
@@ -426,6 +429,21 @@ func RenderManaged(s ManagedSettings) (string, error) {
 	}
 	if s.NodeConninfo != "" {
 		settings = append(settings, kv{"kingres_shard.node_conninfo", s.NodeConninfo})
+	}
+	// The directory of the secret store, for the library that gives the bind password at login (a setting of the library: it is written only when the library is
+	// in the list, so that a server without it never sees the name).
+	if dir := LdapSecretDir(); dir != "" && libraryIn(preloadValue(s), HookLibrary) {
+		if err := validateConfPath(dir); err != nil {
+			return "", err
+		}
+		settings = append(settings, kv{HookLibrary + ".store_dir", dir})
+	}
+	// The key file that the administrator provides (secrets-key-file): the library reads the key from it and not from store.key (design 18 of credential-store-040.md).
+	if kf := LdapSecretKeyFile(); kf != "" && libraryIn(preloadValue(s), HookLibrary) {
+		if err := validateConfPath(kf); err != nil {
+			return "", err
+		}
+		settings = append(settings, kv{HookLibrary + ".key_file", kf})
 	}
 	reserved := map[string]bool{}
 	for _, e := range settings {

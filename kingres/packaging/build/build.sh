@@ -9,7 +9,7 @@
 #      KingresDB extension, contrib/kingres_*) with meson, as an optimized
 #      build with assertions OFF;
 #   2. the web panel (npm ci, type-check, vite build);
-#   3. kingresd with the panel embedded, and kingres-verify when its module
+#   3. kingresd with the panel embedded, and kingres-verify and the upgrade helper when their module
 #      exists (static Linux binaries, -trimpath, version embedded);
 #   4. the bundled third-party extensions of kingres/extensions, built against
 #      the staged server before its development files are pruned
@@ -425,6 +425,27 @@ else
     log "kingres/verifier has no go.mod: kingres-verify is skipped"
 fi
 
+# The root-owned upgrade helper (phase 19, ADR 0036 to 0039, 0046).  It lives in the module of the verifier and is built there, by the script that
+# knows the reproducible flags, once for the package manager of the package that carries it: dpkg for the Debian package, rpm for the RPM (the RPM build
+# sets KINGRES_SKIP_SHLIBDEPS; KINGRES_PACKAGE_MANAGER overrides the guess).  The Debian and the RPM package install it with its socket and service units
+# (packaging/deb/kingres-upgrade.socket and kingres-upgrade@.service); the container image does not carry it (a server that
+# runs from the image is not upgraded by the console, design section 12, Q5; the Dockerfile sets KINGRES_NO_UPGRADE_HELPER=1).  Without a verifier module there is no helper.
+helper_status="absent from the source tree (no kingres/verifier/go.mod)"
+if [ "${KINGRES_NO_UPGRADE_HELPER:-}" = 1 ]; then
+    helper_status="not built: the container image does not carry it (KINGRES_NO_UPGRADE_HELPER=1)"
+elif [ -f "${src}/kingres/verifier/go.mod" ]; then
+    helper_pm="${KINGRES_PACKAGE_MANAGER:-}"
+    if [ -z "${helper_pm}" ]; then
+        if [ -n "${KINGRES_SKIP_SHLIBDEPS:-}" ]; then helper_pm=rpm; else helper_pm=dpkg; fi
+    fi
+    log "building kingres-upgrade-helper ${version} (${helper_pm})"
+    bash "${src}/kingres/verifier/scripts/build-helper.sh" "${version}" "${helper_pm}" "${bin}/kingres-upgrade-helper" ||
+        die "the upgrade helper does not build"
+    [ "$("${bin}/kingres-upgrade-helper" version)" = "kingres-upgrade-helper ${version} (${helper_pm})" ] ||
+        die "kingres-upgrade-helper version does not show the version and the package manager ${helper_pm}"
+    helper_status="built for ${helper_pm}"
+fi
+
 # ------------------------------------------------------------ dependencies
 # The run-time packages of the dynamically linked programs.  dpkg-shlibdeps
 # needs a debian/control file to exist, so a throw-away tree is created.  The
@@ -446,7 +467,7 @@ printf 'Source: kingres\n\nPackage: kingres\nArchitecture: amd64\n' >"${tmp}/deb
 # the package instead of being looked up in the system.
 ln -s "${stage}" "${tmp}/debian/kingres"
 mapfile -t elfs < <(
-    { find "${tmp}/debian/kingres${prefix}/bin/" -type f ! -name kingresd ! -name kingres-verify
+    { find "${tmp}/debian/kingres${prefix}/bin/" -type f ! -name kingresd ! -name kingres-verify ! -name kingres-upgrade-helper
       find "${tmp}/debian/kingres${prefix}/lib/" -type f -name '*.so*'; } | sort)
 shl_args=()
 for f in "${elfs[@]}"; do shl_args+=("-e${f}"); done
@@ -564,6 +585,14 @@ else
     ls "${keys_dst}"/*.key >/dev/null 2>&1 || die "kingres/packaging/release-keys has no key file: the helper would trust nothing"
 fi
 
+# The test functions of the hook library (klp_test_*) are built only for its own tests (-DKLP_TEST_FUNCS): a product library that has one would let SQL read a
+# stored password.  The check is on the file that is packaged.
+if [ -f "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" ]; then
+    if nm -D --defined-only "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" | grep -q 'klp_test'; then
+        die "kingres_ldap_password.so has test functions (klp_test_*): it was built with KLP_TEST_FUNCS"
+    fi
+fi
+
 # ------------------------------------------------------------- build info
 bi="${stage}${prefix}/share/BUILD-INFO"
 mkdir -p "$(dirname "${bi}")"
@@ -572,6 +601,12 @@ mkdir -p "$(dirname "${bi}")"
     echo "PostgreSQL: ${pg_version} (major ${pg_major})"
     echo "platform: ${KINGRES_PLATFORM:-ubuntu2404-amd64}"
     echo "kingres extensions: ${kingres_exts[*]}"
+    # a preload library that is not an extension (no control file): the hook that gives the stored LDAP bind password to the server at login (release 0.3.1)
+    if [ -f "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" ]; then
+        echo "kingres preload libraries: kingres_ldap_password (ldap_password_hook, stored LDAP bind password)"
+    else
+        echo "kingres preload libraries: none (kingres_ldap_password was not built: a build without OpenSSL)"
+    fi
     echo "kingres extension versions: $(printf '%s, ' "${kingres_ext_versions[@]}" | sed 's/, $//')"
     if [ -s "${info}/bundled-extensions" ]; then
         echo "bundled third-party extensions: $(awk '{ printf "%s%s %s (%s)", sep, $1, $2, $3; sep = ", " }' "${info}/bundled-extensions")"
@@ -586,6 +621,10 @@ mkdir -p "$(dirname "${bi}")"
     echo "prefix: ${prefix}"
     echo "release keys: ${keys_n} file(s) in share/release-keys"
     echo "kingres-verify: ${verify_status}"
+    echo "kingres-upgrade-helper: ${helper_status}"
+    if [ -f "${bin}/kingres-upgrade-helper" ]; then
+        echo "kingres-upgrade-helper sha256: $(sha256sum "${bin}/kingres-upgrade-helper" | cut -d" " -f1) (built by kingres/verifier/scripts/build-helper.sh)"
+    fi
     if [ "${verify_status}" = built ]; then
         echo "kingres-verify sha256: $(sha256sum "${bin}/kingres-verify" | cut -d" " -f1) (built by kingres/verifier/scripts/build-one.sh, flags of its own)"
     fi

@@ -87,7 +87,9 @@ spec:
                     description: |-
                       SecretPrefix is the prefix of <prefix>-admin-bootstrap, -operator,
                       -formation and -metrics; the default is the name of the resource. The
-                      operator makes the Secrets that are absent.
+                      operator makes the Secrets that are absent. The first-administrator Secret holds a kingres_admin password in
+                      clear text (base64) in etcd, and the operator keeps it: delete it once the first sign-in works and the
+                      password is changed.
                     type: string
                 type: object
               image:
@@ -155,26 +157,33 @@ spec:
                     type: boolean
                   networkRules:
                     description: |-
-                      NetworkRules are the rules of the network access page, applied once. Not supported yet: applying them
-                      needs the current revision of the page, which is not an operation of the closed table; a resource
-                      that sets them is refused.
+                      NetworkRules admit clients to PostgreSQL when the cluster is made, in addition to the default rules (which
+                      admit the local machine only). Each rule is 'hostssl, all databases, all users, this network, password'
+                      (scram-sha-256): a TLS connection from the network Source. Applied once, when the cluster is created (the
+                      setup request of the first server); a cluster that is already formed keeps its rules, and the network access
+                      page of the console owns them afterwards. The network must be of at least /8 (IPv4) or /32 (IPv6). The
+                      NetworkPolicy (networkPolicy.clientSelectors) is a second gate that must admit the same clients.
+                      WARNING: a listed network can reach EVERY role over TLS with a password, the administrator accounts (root_admin,
+                      k8s_operator) and the service role included: list only narrow networks of trusted pods, with no host bits, and use
+                      strong passwords. Public ranges pass the limits and should be avoided.
                     items:
                       description: NetworkRule is one rule of the network access page
                         (applied once).
                       properties:
                         description:
+                          maxLength: 200
                           type: string
                         source:
-                          description: Source is a network in CIDR form.
+                          description: Source is a network in CIDR form (at least
+                            /8 for IPv4, /32 for IPv6).
+                          maxLength: 64
+                          pattern: ^[0-9a-fA-F:.]+/[0-9]{1,3}$
                           type: string
                       required:
                       - source
                       type: object
+                    maxItems: 16
                     type: array
-                    x-kubernetes-validations:
-                    - message: 'initial.networkRules is not supported yet: set the
-                        network access in the console after the formation'
-                      rule: size(self) == 0
                   sharding:
                     default: true
                     type: boolean
@@ -1047,9 +1056,55 @@ spec:
                 properties:
                   awaitingServer:
                     type: string
+                  imageCheck:
+                    description: 'ImageCheck is the result of the image check that
+                      update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md,
+                      section 14).'
+                    properties:
+                      finishedAt:
+                        format: date-time
+                        type: string
+                      imageDigest:
+                        description: ImageDigest is the digest that was checked.
+                        type: string
+                      message:
+                        description: Message names each node that failed and why (the
+                          registry's own answer), or the nodes that passed. It holds
+                          no secret and no log line.
+                        type: string
+                      phase:
+                        enum:
+                        - Running
+                        - Passed
+                        - Failed
+                        type: string
+                      revision:
+                        description: Revision is the staged revision that was checked.
+                        format: int64
+                        type: integer
+                      startedAt:
+                        format: date-time
+                        type: string
+                    type: object
+                  imageDigest:
+                    description: |-
+                      ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
+                      meanwhile.
+                    type: string
                   phase:
                     type: string
+                  releasedRevision:
+                    description: ReleasedRevision is the controller-revision-hash
+                      of the StatefulSet template that carries the new image, as the
+                      operator read it back after it released the template.
+                    type: string
                   revision:
+                    format: int64
+                    type: integer
+                  runId:
+                    description: RunID is the id of the task cluster.upgrade.image
+                      that the operator started for this revision; it is written before
+                      anything else is done after the start.
                     format: int64
                     type: integer
                   target:
@@ -1108,11 +1163,16 @@ rules:
     resources: ["statefulsets"]
     resourceNames: ["prod"]
     verbs: ["update", "patch", "delete"]
-  # Read only: the operator deletes no pod and creates none in this version (an update run
-  # of phase 19 will need pods delete, and the chart will grant it then).
+  # Read: pods and claims. The operator creates no pod and never touches a claim (K4).
   - apiGroups: [""]
     resources: ["pods", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch"]
+  # The upgrade (docs/design/kubernetes-upgrade-image-run.md): the operator deletes the one pod that the image run of kingresd awaits, a normal delete with the UID of the pod as a
+  # precondition, and nothing else of a pod. A rule cannot name a pod by a pattern (resourceNames are whole names), so the verb is on the pods of the namespace, as the verbs on StatefulSets
+  # already are (Th10).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
@@ -1168,10 +1228,6 @@ rules:
     resources: ["secrets"]
     resourceNames: ["prod-ca-bundle","prod-operator","prod-rest-ca","prod-rest-tls"]
     verbs: ["update"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["prod-admin-bootstrap"]
-    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]

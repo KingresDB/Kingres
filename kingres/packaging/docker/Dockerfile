@@ -77,9 +77,10 @@ RUN useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/
 # build-extension.sh checks every archive again (SHA-256, commit, entries) before it extracts it.  EXT_SOURCES=download (the
 # default of a plain "docker build") downloads them here, as before.
 ARG EXT_SOURCES=download
+# KINGRES_NO_UPGRADE_HELPER=1: the image does not carry the root-owned upgrade helper of the console upgrade (it has no systemd and no package manager of its own to run; phase 19 design, section 12).
 RUN if [ "${EXT_SOURCES}" = cache ]; then export KINGRES_EXT_CACHE=/src/.kingres-ext-cache KINGRES_EXT_NO_DOWNLOAD=1; \
     elif [ "${EXT_SOURCES}" != download ]; then echo "EXT_SOURCES must be cache or download" >&2; exit 1; fi \
- && KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
+ && KINGRES_NO_UPGRADE_HELPER=1 KINGRES_EXT_BUILD_USER=kingres-ext KINGRES_EXT_OFFLINE=1 KINGRES_BUILD_AS_ROOT=1 bash /src/kingres/packaging/build/build.sh \
         --src /src --work /work --jobs "${JOBS:-$(nproc)}"
 
 # The identity the caller states (build-image.sh derives it from the same
@@ -109,6 +110,19 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
  && packages="$(sed -e 's/([^)]*)//g' -e 's/|[^,]*//g' -e 's/,/ /g' /tmp/shlibs.depends)" \
  && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ${packages} tzdata tini ca-certificates \
  && rm -rf /var/lib/apt/lists/* /tmp/shlibs.depends
+
+# The libc locale en_US.UTF-8. The Ubuntu base image has only C, C.utf8 and POSIX, so a database made with
+# lcCollate/lcCtype en_US.utf8 failed ("invalid LC_COLLATE locale name") and a database moved from a PostgreSQL that uses that locale
+# changed its sort order. The locale is compiled into its own directory (--no-archive) and the `locales` package, which is only the
+# source of the compile, is removed again: about 3 MB stay. No LANG is set; the default of a new database does not change.
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && retry apt-get -o Acquire::Retries=5 update \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends locales \
+ && localedef --no-archive -i en_US -f UTF-8 en_US.UTF-8 \
+ && apt-get purge -y locales \
+ && rm -rf /var/lib/apt/lists/* \
+ && locale -a | grep -qx en_US.utf8 \
+ && LC_ALL=en_US.utf8 locale charmap | grep -qx UTF-8
 
 # A fixed uid/gid so that bind-mounted volumes can be prepared on the host.
 RUN groupadd --gid 10001 kingres \
@@ -145,7 +159,8 @@ RUN chmod 0755 /usr/local/bin/kingres-entrypoint /usr/local/bin/kingres-healthch
 #                               the container; pg_hba.conf (managed by kingresd)
 #                               decides who may log in.
 # The instance's data and Unix sockets live in the volume
-# (/var/lib/kingres/instances/1/pgdata, /var/lib/kingres/run/1).
+# (/var/lib/kingres/instances/1/pgdata, /var/lib/kingres/run/1).  The entrypoint removes the sockets and their lock files at every start of the container
+# (the processes that wrote them are gone, and process ids start again from 1: issue 65).
 # KINGRES_PACKAGING=image says how this server is installed (design K21-C8, phase
 # 19 A2): kingresd will report it in the field that phase 19 adds; nothing reads
 # it yet. KINGRES_INTERNAL_LISTEN (the REST port plus one, 0.0.0.0:8092) is not
@@ -158,7 +173,6 @@ ENV KINGRES_LISTEN=0.0.0.0:8091 \
     KINGRES_LOG_FORMAT=json \
     KINGRES_PACKAGING=image \
     KINGRES_PG_BIN_DIR=/opt/kingres/bin \
-    KINGRES_PACKAGING=image 
     PATH=/opt/kingres/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # The labels say which major this image is.  The licence expression covers what
@@ -175,6 +189,7 @@ LABEL org.opencontainers.image.title="KingresDB" \
       org.opencontainers.image.description="KingresDB node with the management panel, on PostgreSQL ${PG_MAJOR}" \
       org.opencontainers.image.version="${VERSION}-pg${PG_MAJOR}" \
       org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="https://github.com/KingresDB/Kingres" \
       org.opencontainers.image.vendor="RooyeKhat Media Co" \
       org.opencontainers.image.licenses="AGPL-3.0-only AND PostgreSQL" \
       org.kingres.version="${VERSION}" \

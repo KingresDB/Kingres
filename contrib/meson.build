@@ -39,6 +39,7 @@ subdir('jsonb_plperl')
 subdir('jsonb_plpython')
 # KingresDB extensions; see kingres/docs/dev/core-patches.md, patch KP-0003.
 subdir('kingres_columnar')
+subdir('kingres_ldap_password')
 subdir('kingres_ledger')
 subdir('kingres_shard')
 subdir('kingres_sketch')

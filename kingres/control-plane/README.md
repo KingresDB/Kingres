@@ -1,3 +1,4 @@
+| `certificate-dns-names` | `KINGRES_CERTIFICATE_DNS_NAMES` | empty | further DNS names (comma separated, at most 8) that the PostgreSQL server certificates signed by this server's CA carry besides the server id and `localhost`; the operator and the chart set the four names of the client Service so that `sslmode=verify-full` works through it. Every server of a cluster has the same value; a request for a name that the CA's server does not have is refused |
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingresd: the KingresDB control plane
@@ -176,7 +177,7 @@ server at start. The DSN is never logged.
 | `version-check-interval` | `KINGRES_VERSION_CHECK_INTERVAL` | `1m` | how often the manager leader compares the versions of the servers (`versionMismatch`) |
 | `gather-timeout` | `KINGRES_GATHER_TIMEOUT` | `3s` | the time one server gets to answer its part of a cluster-wide read of logs, alerts or metrics |
 | `allow-remote-setup` | `KINGRES_ALLOW_REMOTE_SETUP` | `false` | `true` lets the setup operations come from non-loopback addresses while uninitialized (containers listening on `0.0.0.0`); the setup token is still required |
-| `orchestrator` | `KINGRES_ORCHESTRATOR` | `none` | `none` or `kubernetes`: whether a Kubernetes controller restarts and reschedules this server's pod. The Helm chart and the operator of phase 21 set it to `kubernetes` (not released; planned for 0.3.0); nothing else does. In this version it only names the deployment: the settings that depend on it are separate changes of the same phase |
+| `orchestrator` | `KINGRES_ORCHESTRATOR` | `none` | `none` or `kubernetes`: whether a Kubernetes controller restarts and reschedules this server's pod. The Helm chart and the operator of phase 21 set it to `kubernetes` (released in 0.3.0); nothing else does. In this version it only names the deployment: the settings that depend on it are separate changes of the same phase |
 | `peer-address-refresh` | `KINGRES_PEER_ADDRESS_REFRESH` | `0` | how often the addresses of the trusted peers are looked up again and the node rules of the instances are rewritten (reloaded, never restarted) when they changed: 5s to 1h; `0` is the default of the deployment, 5s when `orchestrator` is `kubernetes` and off otherwise. A starting server also asks its peers to refresh at once (`POST /internal/v1/peers/refresh`). A peer whose name does not resolve keeps its recorded addresses (K21-C3) |
 | `trusted-proxies` | `KINGRES_TRUSTED_PROXIES` | empty | networks (CIDR, comma separated, at most 16) whose `X-Forwarded-For` is believed: the client address of a request is then the right-most entry that is not in a listed network. Refused at the start unless `orchestrator` is `kubernetes`, and never `0.0.0.0/0` or `::/0`. It changes the address used by the sign-in and setup limits, the audit log, the session and the lock-out check; a wrong list lets a sender in a listed network choose its address (K21-C10) |
 | `-version` | | | prints version, contract revision and build commit (`-ldflags "-X main.commit=..."`, else `unknown`) |
@@ -469,10 +470,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.44.0** of the contract (267 operations, 211
+The server implements revision **0.49.0** of the contract (277 operations, 221
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **267 of 267 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **277 of 277 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -482,7 +483,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Cluster | `getCluster`, `getClusterSummary` |  |
 | Roles | `listClusterRoles`, `listRoles`, `createRole`, `getRole`, `deleteRole`, `updateRole`, `setRoleClusterRoles`, `setRoleMemberships` |  |
 | Extensions (0.35.0) | `listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`, `listDatabaseExtensions`, `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `getDatabaseExtensionCatalogue`, `planDatabaseExtensionSwitch`, `getDatabaseFeatureSet`, `getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`, `planPreloadLibraries` |  |
-| Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates` |  |
+| Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates`, `listUnmanagedDatabases`, `getDatabaseAdoption`, `adoptDatabase` |  |
 | Schemas | `listSchemas`, `getSchema`, `distributeSchema`, `undistributeSchema`, `moveSchema` |  |
 | Shards | `getBucketDistribution`, `listColocationGroups`, `listBuckets`, `previewBucketSplit`, `splitBucket` |  |
 | Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence`, `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports`, `getLedgerCheckReport` | |
@@ -498,12 +499,14 @@ state. An operation that a server does not implement answers, after authenticati
 | Servers | `listServers`, `getServer`, `addServer`, `removeServer`, `updateServer`, `renewServerCertificates`, `revokeServerCertificates`, `failoverServer`, `drainServer`, `previewServerDrain`, `getCaEscrow`, `setCaEscrow`, `rotateCaEscrow`, `getServerPackages` |  |
 | Configuration | `listConfigParameters`, `getConfigParameter`, `previewConfigChange`, `applyConfigChange`, `listConfigChanges`, `revertConfigChange`, `listConfigServers`, `getConfigSummary`, `getClusterTime`, `listTimeZones`, `restartPendingInstances` |  |
 | Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter` |  |
+| Secrets (0.43.0) | `listSecrets`, `getSecret`, `discardStagedSecret`, `confirmSecretRotated`, `rekeyServerStore` |  |
 | Network access | `getNetworkAccess`, `replaceNetworkAccess`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `deleteLdapBindSecret`, `activateLdapBindSecret`, `confirmLdapBindPasswordChanged` |  |
 | LiveTransfer (0.44.0) | `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection`, `listLiveTransfers`, `getLiveTransfer`, `startLiveTransfer`, `abandonLiveTransfer` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
 | Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
 | Warm-up (0.41.0) | `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`, `checkSetupMemory`, `setWarmupDatabase`, `putWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `getWarmupReport`, `refreshWarmupReport`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `moveWalDirectory`, `getWalDirectory`, `getHostReport`, `refreshHostReport` |  |
+| Reference (0.47.0) | `getOpenApiYaml`, `getOpenApiJson` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |
 
@@ -1195,6 +1198,8 @@ socket without `-h` because the sockets are not in PostgreSQL's default director
 `/run` is empty, the start works, and a package no longer needs `RuntimeDirectory=kingres kingres/1` for the instance
 directory.
 
+**Stale lock files (issue 65).** PostgreSQL refuses to start when the lock file of its data directory (`postmaster.pid`) or of its socket (`.s.PGSQL.<port>.lock`) names a live process, and after a hard stop of a container or a reboot that id can belong to any new process. Before it starts an instance, and before it takes `pg_ctl status` for the truth, kingresd removes such a lock only when no shared memory segment of the postmaster has a process attached (the veto) and the process is proved not to be the postmaster of the data directory the lock names (a zombie, a program that is not PostgreSQL, or a working directory with another inode; never a proof by time); a live postmaster's lock is never touched, an incomplete file is left alone, and each removal is a warning in the log. The image also removes the sockets and their locks at every start of the container (`entrypoint.sh`). See `internal/instance/stalelock.go` and the guide, "If an instance does not start after a restart".
+
 ### Task engine: crash points and guarantees
 
 A task is a list of steps. Before it calls a step the engine records the step as `running` in `kingres_cp.task`, after
@@ -1341,7 +1346,7 @@ generating a digest and starting a verification answer 422 `unsupported_operatio
 the digest list is empty and the verification fields of the status stay null; after the upgrade the same database
 works (tested). `ledger_status` supplies the table counts and the last verification. History tables of updatable
 tables are not listed as tables; the table shows `ledger.historyTable`. A verification runs `ledger_verify_recorded`
-as a task (scope `full` or since the last clean one; verification against a given digest is not supported yet).
+as a task (scope `full` or since the last clean one). Since 0.3.1 `digestId` also checks the chain against that recorded digest with `ledger_verify_digest` (see the operator guide, "Checking the chain against a digest"); a digest supplied in the request is not built.
 The records of verifications, the proofs and the link of a record to its task are in "Inclusion proofs and verification
 records" below.
 The task subject of a verification is the database name, because the verification id exists only after the run.
@@ -3973,7 +3978,7 @@ The review is in `kingres/docs/reviews/2026-11-22-control-plane-phase12.md`; its
   its primary, and the restart by hand follows it); a primary that was restarted first and then wrote columnar WAL would be ahead of a standby that cannot replay it. A conversion to columnar is therefore refused (`extension_missing`) until **every server of the cluster** has loaded the library (the leader asks each server with `extension.check`, with the library check), and says to restart the instance of the server it names.
 - **One rule for the owners of tables (P12C-04, P12C-05).** The conversion of a table or a partition and the runs of a policy both open the service connection with `kingres_timepart.trust_table_owners = on` (`trustedConn`). The owner of the table is a role of
   this cluster; the code it can cause to run while a partition is made, attached or converted (an index expression, a default, a trigger) runs as the service role for the time of the call, and the connection is closed
-  at its end. The owner needs `CREATE` on the schema of the partition. Since the second review this is open only for tables of superusers unless the cluster setting `analytics.allowNonSuperuserOwners` is on (P12D-04); the contract text says so. A refusal by PostgreSQL privileges (42501) is `conversion_refused`, not a retryable step failure.
+  at its end. The owner needs `CREATE` on the schema of the partition. Since the second review this is open only for tables of superusers unless the owner is on the list of trusted owners (`analytics.trustedOwners`, issue 57, contract 0.44.0) or the deprecated cluster setting `analytics.allowNonSuperuserOwners` is on (P12D-04); the contract text says so. A refusal by PostgreSQL privileges (42501) is `conversion_refused`, not a retryable step failure.
 - **Conversion (P12C-06, P12C-07, P12C-15).** A table that is columnar already gets new options through `columnar_set_options` (for the stripes to come; the step says so) instead of a silent no-op. The `ALTER TABLE ... SET ACCESS METHOD` and the `ANALYZE` ask for their lock
   with `lock_timeout` (200 ms since P12D-05, 3 s at first) and try again, saying "Waiting for a lock held by another session" in the detail, for ten minutes at most, then fail with the retryable `operation_in_progress`; a reader of the table is never queued behind a conversion
   that waits for a long transaction. The claim of another run of the table (55P03 of the extension) is `operation_in_progress` too, and a conversion of a partition is refused while a `partition.maintain` task of its table is unfinished.

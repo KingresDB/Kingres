@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -89,8 +91,15 @@ func TestLifecycle(t *testing.T) {
 		}
 		return v
 	}
-	if got := show(conn, "shared_preload_libraries"); got != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements" {
-		t.Errorf("shared_preload_libraries = %q", got)
+	// the list of the installation: the library of the stored LDAP bind password is in it when the installation has the file (it is optional)
+	wantList := "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements"
+	if out, err := exec.Command(filepath.Join(pgtest.BinDir(), "pg_config"), "--pkglibdir").Output(); err == nil { //nolint:gosec // the test installation
+		if _, err := os.Stat(filepath.Join(strings.TrimSpace(string(out)), instance.HookLibrary+".so")); err == nil {
+			wantList += "," + instance.HookLibrary
+		}
+	}
+	if got := show(conn, "shared_preload_libraries"); got != wantList {
+		t.Errorf("shared_preload_libraries = %q, want %q", got, wantList)
 	}
 	if got := show(conn, "password_encryption"); got != "scram-sha-256" {
 		t.Errorf("password_encryption = %q", got)

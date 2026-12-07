@@ -35,6 +35,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
@@ -71,6 +72,8 @@ type Ops struct {
 	ImportServerWait time.Duration
 	// failed remembers when a partition.maintain task of a table last failed (the back-off of a failure before any run exists).
 	failed failedTasks
+	// adoptList is the last answer of listUnmanagedDatabases (issue 59): every database in it is checked on every server, so it is kept for a short time.
+	adoptList adoptListCache
 	// Service opens service connections; Roles opens role connections.
 	Service ServiceConnector
 	Roles   RoleConnector
@@ -117,6 +120,9 @@ type Ops struct {
 	// digests of the cluster (ledger phase 7, step 5: internal/ledgerround); nil keeps the digest of this server's own chain.
 	LedgerDigest  func(ctx context.Context, db, actor string) (api.LedgerDigest, error)
 	LedgerDigests func(ctx context.Context, db string, p store.Page) (api.LedgerDigestPage, error)
+	// LedgerDigestByID reads one digest by the id the API handed out (the stored digest of the cluster when LedgerDigests is set); false when there is none. With it
+	// nil the ids are those of kingres.ledger_digest of this server's chain, as listLedgerDigests then shows them.
+	LedgerDigestByID func(ctx context.Context, db string, id int64) (api.LedgerDigest, bool, error)
 	// LedgerRetireDatabase, when set, ends the publication of the chains of a database before it is dropped: a final round, the
 	// chain-retired events and the aggregate leaf in which every member is retired (step 6). It does nothing for a database with no log.
 	LedgerRetireDatabase func(ctx context.Context, db string) error
@@ -223,7 +229,13 @@ type Ops struct {
 	revokeOverride func(ctx context.Context, db, lang string) error
 	// SecretStore is the sealed store of this server (the stored LDAP bind password, phase 16; nil: this server holds none). Alerts raises and clears alerts for the
 	// jobs and the tasks of the leader (nil: none). The rest are the leader lock of the generation numbers and the seams of the tests.
-	SecretStore           *secretstore.Store
+	SecretStore *secretstore.Store
+	// Creds is the leader's side of the shared credential store of 0.4.0 (internal/credsvc; nil: the store is not run on this server) and CredRekey asks one server to move
+	// its secrets to a new root key (this server or another one over the internal API).
+	Creds *credsvc.Service
+	// CredOwners is the registry that the owners of the secrets (phases 22, 24 and 16) register their providers in.
+	CredOwners            *credsvc.OwnerRegistry
+	CredRekey             func(ctx context.Context, server string) error
 	Alerts                partsched.Alerts
 	secretMu              sync.Mutex
 	ldap                  ldapTLS

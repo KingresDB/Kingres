@@ -1541,6 +1541,11 @@ func (e *ExcludedError) Problem() *problem.Problem {
 	case upgradeTargetRE.MatchString(e.Other):
 		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
 		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
+	case e.Kind == KindDatabaseAdopt:
+		// KX-I59-B (the adoption gives way) and KX-I59-A (another task of the same database): migration 0051, placeholder codes
+		return problem.New(problem.OperationInProgress, "The adoption waits: a task of kind "+e.Other+" is unfinished (a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of this database); start it again when that has ended.")
+	case e.Other == KindDatabaseAdopt:
+		return problem.New(problem.OperationInProgress, "The database is being adopted into the control plane; wait until the adoption has ended.")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")
 	case e.Other == "database.import":

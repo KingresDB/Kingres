@@ -442,6 +442,7 @@ func (o *Ops) readSecretServers(ctx context.Context, id string) secretServers {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				o.Log.Warn("the state of a stored password could not be read from a server", "server", m, "error", err.Error())
 				out.down[m] = err
 				return
 			}
@@ -503,7 +504,7 @@ func (o *Ops) StageLdapBindSecret(ctx context.Context, actor, id string, req api
 	}
 	var fields []problem.FieldError
 	if !req.AcknowledgeClearPassword {
-		fields = append(fields, field("/acknowledgeClearPassword", "must be true: the bind password is written in clear text in pg_hba.conf of every server, in base backups and standby copies, and in pg_hba_file_rules for a superuser", "required"))
+		fields = append(fields, field("/acknowledgeClearPassword", "must be true: the administrator has read that the bind password is sealed in the store of every server (the access file carries only a reference) and that code that runs as the server user can read it", "required"))
 	}
 	if f := validatePassword(req.Password.Reveal()); f != nil {
 		fields = append(fields, *f)
@@ -994,6 +995,7 @@ func (o *Ops) raiseChangeDue(ctx context.Context, id, server, msg string) error 
 // NoteServerGone leaves the reminder of A.5 for every stored bind password after a server was removed or left the cluster: nothing is removed from that server
 // and the password of the directory has to be changed. The reminder is not the control; it stays until the administrator confirms.
 func (o *Ops) NoteServerGone(ctx context.Context, server string) {
+	o.CredNoteServerGone(ctx, server) // the shared credential store (0.4.0): the wipe of the removed server and the reminders to rotate
 	recs, err := o.secretRecs().list(ctx)
 	if err != nil {
 		o.Log.Warn("the stored bind passwords could not be listed for the reminder of a removed server", "server", server)
@@ -1240,5 +1242,5 @@ func TaskGeneration(t task.Task) int64 {
 // heldOut is the refusal of every operation of the stored bind password while it is held out of the release (secretstore/gate.go): the existing problem code
 // unsupported_operation, 422, with the sentence of the release.
 func heldOut() error {
-	return problem.New(problem.UnsupportedOp, secretstore.HeldOutMessage)
+	return problem.New(problem.UnsupportedOp, secretstore.HeldMessage())
 }

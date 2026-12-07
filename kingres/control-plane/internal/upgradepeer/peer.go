@@ -112,8 +112,12 @@ type Space struct {
 // StatusResult is the answer of status. HelperPresent false says that the socket of the helper does not answer (none installed, or its socket unit is off): the other helper fields are
 // then empty. State is the state of RequestKey when one was asked for.
 type StatusResult struct {
-	Platform      string                 `json:"platform"`
-	FromImage     bool                   `json:"fromImage"`
+	Platform  string `json:"platform"`
+	FromImage bool   `json:"fromImage"`
+	// Orchestrator is the setting of the same name of this server (none or kubernetes). ImageRun says that this kingresd has the image run (the kind cluster.upgrade.image): a
+	// server of an older version does not report it, which reads as false.
+	Orchestrator  string                 `json:"orchestrator,omitempty"`
+	ImageRun      bool                   `json:"imageRun,omitempty"`
 	HelperPresent bool                   `json:"helperPresent"`
 	HelperVersion string                 `json:"helperVersion,omitempty"`
 	Installed     string                 `json:"installed,omitempty"`
@@ -145,6 +149,8 @@ type Agent struct {
 	// Platform is the key of the manifest for this server ("deb-amd64"); FromImage says that the server runs from the container image and has no helper.
 	Platform  string
 	FromImage bool
+	// Orchestrator is none or kubernetes (the setting of this server).
+	Orchestrator string
 	// ConfigKeys reads the keys of the configuration file of this server; nil leaves them out.
 	ConfigKeys func() []string
 	// Space reads the free space; nil leaves the numbers zero.
@@ -406,7 +412,7 @@ func (a *Agent) status(ctx context.Context, rawQuery string) (any, error) {
 	if key != "" && !requestKeyRE.MatchString(key) {
 		return nil, refuse(http.StatusBadRequest, "bad_request", "The request key is not valid.")
 	}
-	out := StatusResult{Platform: a.Platform, FromImage: a.FromImage}
+	out := StatusResult{Platform: a.Platform, FromImage: a.FromImage, Orchestrator: a.Orchestrator, ImageRun: true}
 	if a.ConfigKeys != nil {
 		out.ConfigKeys = a.ConfigKeys()
 	}

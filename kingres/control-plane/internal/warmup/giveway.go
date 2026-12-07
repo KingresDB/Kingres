@@ -37,6 +37,7 @@ var giveWayKinds = map[string]bool{
 	"cluster.upgrade": true,
 	// Phase 24: the steps of a live transfer read and write the groups and a foreign server; the failover-slot task restarts WAL receivers. Nothing is warmed meanwhile.
 	"transfer.out.prepare": true, "transfer.out.cutover": true, "transfer.out.finish": true, "transfer.abandon": true, "transfer.failoverslots.apply": true,
+	"cluster.upgrade.image": true,
 }
 
 // notMatterKinds are the kinds that are known not to matter to warming. Every kind of the contract is in this list or in giveWayKinds; the test of
@@ -46,7 +47,7 @@ var notMatterKinds = map[string]bool{
 	"ledger.verify": true, "networkAccess.apply": true, "replicate.apply": true, "certificate.renew": true, "certificate.revoke": true,
 	"config.apply": true, "ledger.key.create": true, "ledger.key.rotate": true, "ledger.key.retire": true, "ledger.key.revoke": true,
 	"ledger.key.distribute": true, "ledger.bundle.create": true, "ledger.epoch.start": true, "database.approximateAggregates": true,
-	"archive.validate": true, "extension.install": true, "extension.update": true, "extension.remove": true, "preload.check": true,
+	"archive.validate": true, "extension.install": true, "extension.update": true, "extension.remove": true, "preload.check": true, "secret.rekey": true,
 	"memory.run": true, "warmup.install": true,
 	// Phase 19: the fetch of a release only fills the store and has every server verify the files; it installs nothing.
 	"upgrade.fetch": true,
@@ -54,6 +55,8 @@ var notMatterKinds = map[string]bool{
 	"transfer.preflight": true,
 	// Phase 16: the stored LDAP bind password is a small file on each server and a rewrite of pg_hba.conf; it touches no instance and no buffer.
 	"ldapSecret.stage": true, "ldapSecret.activate": true, "ldapSecret.delete": true,
+	// Issue 59: the adoption of a database registers a row of the control plane and reads the servers; it moves no data and restarts no instance.
+	"database.adopt": true,
 }
 
 // futureKinds are the kinds that giveWayKinds names before the contract has them.

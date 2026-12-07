@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
 // the three ways an ldap rule can send a password over the connection: a stored bind password, a simple bind and an anonymous search
@@ -51,7 +53,7 @@ func TestLdapTlsFailsClosedAtRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(filepath.Join(data, "pg_hba.conf"))
-	if strings.Count(string(b), "ldapserver") != 3 || !strings.Contains(string(b), `ldapbindpasswd="the-bind-password"`) || strings.Contains(string(b), RejectTLSMarker) {
+	if strings.Contains(string(b), "the-bind-password") || strings.Count(string(b), "ldapserver") != 3 || !strings.Contains(string(b), `ldapbindpasswd="`+secretstore.HookMarker("dirpw", canon(t, "dirpw"))+`"`) || strings.Contains(string(b), RejectTLSMarker) {
 		t.Fatalf("verified TLS must write the rules:\n%s", b)
 	}
 	if got := m.PolicyRejectedRules(rules); len(got) != 0 {

@@ -29,9 +29,10 @@ describe('labels', () => {
     // 0.36.0 added ledgerPublicationAltered and ledgerPublicationUnreadable: 50.
     // 0.39.0 added upgradeAvailable, upgradeStopped, releaseKeyPending, upgradeHelperMissing and clusterMixed: 55.
     // 0.40.0 added eight of phase 16: 63.
-    // 0.41.0 added warmTableBelowTarget, warmBudgetExceeded, warmupFailing, walMoveIncomplete and walDirectoryUnrecognised: 68.
-    // 0.44.0 added the eight alerts of the outgoing live transfer (phase 24): 76, and six more of the slots and the structure: 82.
-    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(82)
+    // 0.41.0 added warmTableBelowTarget, warmBudgetExceeded, warmupFailing, walMoveIncomplete and walDirectoryUnrecognised: 68; 0.43.0 added eight alert kinds of the credential store: 76.
+    // 0.44.0 added trustedOwnerMissing: 77.
+    // 0.49.0 added the eight alerts of the outgoing live transfer (phase 24): 85, and six more of the slots and the structure: 91.
+    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(91)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
     // and ledger.upgrade: 31.
@@ -41,8 +42,11 @@ describe('labels', () => {
     // 0.38.0 added cluster.upgrade and upgrade.fetch: 53.
     // 0.40.0 added the three ldapSecret kinds: 56.
     // 0.41.0 added memory.run, memory.apply, warmup.install and wal.move: 60.
-    // 0.44.0 added the six kinds of the live transfer (phase 24): 66.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(66)
+    // 0.43.0 added secret.rekey: 61.
+    // 0.46.0 added database.adopt: 62.
+    // 0.48.0 added cluster.upgrade.image: 63.
+    // 0.49.0 added the six kinds of the live transfer (phase 24): 69.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(69)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

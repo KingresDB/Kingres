@@ -377,9 +377,9 @@ export interface MockState {
   nextAuditId: number
   alerts: Alert[]
   settings: ClusterSettings
-  /** The connections of the live transfer (0.44.0) and the next id. */
+  /** The connections of the live transfer (0.49.0) and the next id. */
   liveConnections: S['TransferConnection'][]
-  /** The live transfers (0.44.0) and the next id. */
+  /** The live transfers (0.49.0) and the next id. */
   liveTransfers: S['LiveTransfer'][]
   nextLiveTransfer: number
   nextLiveConnection: number
@@ -528,6 +528,8 @@ function seedDatabases(): DbRec[] {
     health: { underReplicatedBuckets: 0, unavailableBuckets: 0 },
     ledgerSummary: { verificationState: 'never', lastVerifiedBlockHeight: null },
     rebalanceRequired: false,
+    managed: true,
+    adoption: null,
     createdBy: 'admin',
     createdAt: ago(86400 * 40),
     ...overrides,
@@ -979,7 +981,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         automatic: { ...DEFAULT_AUTOMATIC },
       },
       features: { sharding: true, ledger: true },
-      analytics: { allowNonSuperuserOwners: false },
+      analytics: { allowNonSuperuserOwners: false, trustedOwners: [] },
       clock: { maxDifferenceMs: 1000 },
       restart: { required: false, serverIds: [] },
       dataTransfer: defaultDataTransferSettings(),

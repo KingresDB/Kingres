@@ -168,6 +168,10 @@ func (s *Store) buildDatabases(ctx context.Context, name string) ([]api.Database
 	if err != nil {
 		return nil, err
 	}
+	adopted, err := s.dbAdoptions(ctx)
+	if err != nil {
+		return nil, err
+	}
 	replicas := cat.replicaCount()
 	out := make([]api.Database, 0, len(rows))
 	for _, r := range rows {
@@ -176,6 +180,10 @@ func (s *Store) buildDatabases(ctx context.Context, name string) ([]api.Database
 		if st, ok := recorded[r.name]; ok {
 			by, at, mode := st.createdBy, st.createdAt, st.ledgerMode
 			db.CreatedBy, db.CreatedAt = &by, &at
+			db.Managed = true
+			if a, ok := adopted[r.name]; ok {
+				db.Adoption = &a
+			}
 			db.Ledger.Mode, db.Ledger.DigestIntervalSeconds = &mode, st.digest
 			db.ApproximateAggregates = &api.DatabaseApproximate{Enabled: st.approxEnabled, CountDistinct: st.approxDistinct}
 			if st.sharding && st.bucketCnt != nil && db.Sharding.BucketCount == nil {

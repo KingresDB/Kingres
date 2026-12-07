@@ -190,7 +190,7 @@ flow_wait_task() {
 # service-credentials file.
 flow_check_extensions() {
     local p="$1" e out
-    check_eq "${p}: the instance preloads kingres_shard, kingres_ledger, kingres_columnar and pg_stat_statements" "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements" \
+    check_eq "${p}: the instance preloads kingres_shard, kingres_ledger, kingres_columnar, pg_stat_statements and kingres_ldap_password" "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password" \
         "$(svc -d postgres -Atc 'show shared_preload_libraries' 2>/dev/null)"
     # kingresd makes pg_stat_statements in the databases it creates, and the library is loaded, so the view answers (this statement is in it).
     check_eq "${p}: pg_stat_statements is in the database postgres and collects statements" "t" \

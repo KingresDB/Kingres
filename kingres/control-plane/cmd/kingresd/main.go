@@ -27,11 +27,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/apidoc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
@@ -90,7 +92,7 @@ func main() {
 // ready is not nil, the listen address is sent on it once the server accepts
 // connections (used by tests).
 func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, ready chan<- string) error {
-	// Two modes are not settings: -version prints and exits; -stop-instances
+	// Three modes are not settings: -version and -print-openapi print and exit; -stop-instances
 	// stops the managed instances (used as ExecStop by the service unit).
 	var rest []string
 	stopOnly := false
@@ -98,6 +100,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		switch a {
 		case "-version", "--version":
 			fmt.Fprintf(os.Stdout, "kingresd %s (contract %s, commit %s)\n", version, contractRevision, commit)
+			return config.ErrHelp
+		case "-print-openapi", "--print-openapi":
+			// The OpenAPI document of this build, as the server serves it; the release gate compares its checksum with the attached file.
+			doc, err := apidoc.YAML()
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stdout.Write(doc); err != nil {
+				return err
+			}
 			return config.ErrHelp
 		case "-stop-instances", "--stop-instances":
 			stopOnly = true
@@ -185,6 +197,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		log.Warn("no PostgreSQL programs found (set pg-bin-dir): this server cannot create or manage a cluster")
 	}
 	internalPort := 0
+	if cfg.InternalListen == "" && binDir != "" {
+		// A server that runs alone can ignore this. Servers that will run together need it on every one of them: it is how they find each other when one joins or is
+		// added, and a join that finds nothing there fails (the REST port plus one is where the others look).
+		log.Info("the internal API is off (internal-listen is empty): this server cannot join another server, be added to a cluster or add servers; to run several servers together set internal-listen (environment KINGRES_INTERNAL_LISTEN, for example 0.0.0.0:8092, the REST port plus one) on every server and restart it")
+	}
 	if cfg.InternalListen != "" {
 		_, ip, perr := net.SplitHostPort(cfg.InternalListen)
 		if perr != nil {
@@ -199,7 +216,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	svc, err := cluster.New(cluster.Config{
 		DataDir: cfg.DataDir, BinDir: binDir, SocketDir: cfg.SocketDir, PGPort: cfg.PGPort, PGListen: cfg.PGListen,
 		ServerHost: serverHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile, Logger: log,
-		InternalPort: internalPort, Version: version, CertificateLifetime: cfg.CertificateLifetime, Fault: faultHook,
+		InternalPort: internalPort, Version: version, CertificateLifetime: cfg.CertificateLifetime, CertificateDNSNames: cfg.CertificateDNSNames, Fault: faultHook,
 	}, node)
 	if err != nil {
 		return fmt.Errorf("preparing instance management: %w", err)
@@ -210,11 +227,47 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.1): one directory outside every instance directory, the standby copy and the backup of
 	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
 	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
-	secrets, serr := secretstore.Open(filepath.Join(cfg.DataDir, "secrets"))
+	instance.SetLdapSecretDir(filepath.Join(cfg.DataDir, "secrets")) // the library of the stored bind password reads the store from here (written to every instance file)
+	// A key file that the administrator provides is given to the instances only when no running instance still has the library of an older release mapped (that
+	// library reads store.key only). While one has, only the LDAP kind is held on this server (a finding, a log line, the gate of the stored password); every other
+	// kind works with the external key, and the hold lifts itself when the instances are restarted (hookHold, design 18.1 of credential-store-040.md).
+	var hold *hookHold
+	if cfg.SecretsKeyFile != "" && svc.Manager() != nil {
+		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
+		if aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+		hm := svc.Manager()
+		hold = &hookHold{stale: hm.HookLibraryStale, applied: hm.HookKeyFileApplied, keyFile: kf, log: log}
+		sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
+		hold.Check(sctx)
+		scancel()
+		go hold.Run(ctx, time.Minute)
+	} else if cfg.SecretsKeyFile != "" {
+		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
+		if aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+		instance.SetLdapSecretKeyFile(kf)
+	}
+	secrets, serr := secretstore.OpenWith(filepath.Join(cfg.DataDir, "secrets"), secretstore.Options{KeyFile: cfg.SecretsKeyFile})
 	if serr != nil {
 		log.Error("the store of the secrets could not be opened; stored bind passwords are not available on this server", "error", serr.Error())
 	} else if err := secrets.RemoveStaleTemps(); err != nil {
 		log.Warn("stale temp files of the secret store were not removed", "error", err.Error())
+	}
+	if secrets != nil && hold != nil {
+		secrets.SetExtraFindings(hold.Findings)
+	}
+	if secrets != nil {
+		if m := svc.Manager(); m != nil {
+			// a rekey is refused, before any file is touched, while a running instance still has an older kingres_ldap_password library mapped
+			secrets.SetRekeyGuard(func() error {
+				gctx, gcancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer gcancel()
+				return m.HookLibraryStale(gctx)
+			})
+		}
 	}
 	var secretOps atomic.Pointer[ops.Ops]
 	if m := svc.Manager(); m != nil {
@@ -476,6 +529,37 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout
 		deps.PeerUptime = members.PeerUptime
 	}
+	// The shared credential store (0.4.0, ADR 0067): the receiving side of this server for the internal calls, and the leader's service. The owners of the secrets
+	// (phases 22, 24 and 16) register their providers in opsSvc.CredOwners and open their kinds with secretstore.SetKindAvailable.
+	if opsSvc != nil && svc.Enabled() && secrets != nil {
+		owners := &credsvc.OwnerRegistry{}
+		var cpeers credsvc.Peers = credsvc.NoPeers{}
+		if members != nil {
+			cpeers = membership.CredPeers{M: members}
+		}
+		local, cerr := opsSvc.StartCredStore(secrets, cpeers, owners, []string{cfg.DataDir})
+		if cerr != nil {
+			log.Warn("the store of the secrets did not start cleanly", "error", cerr.Error())
+		}
+		if members != nil {
+			members.Cred = local
+		}
+		opsSvc.CredOwners = owners
+		// kingres_secret_state, kingres_secret_uses_total and kingres_secret_push_seconds (the labels are kinds and states, never an id or a value)
+		prevMetrics := deps.ExtraMetrics
+		deps.ExtraMetrics = func(w io.Writer) {
+			if prevMetrics != nil {
+				prevMetrics(w)
+			}
+			opsSvc.Creds.Metrics(w)
+		}
+		opsSvc.CredRekey = func(ctx context.Context, server string) error {
+			if server == serverHost || members == nil {
+				return secrets.Rekey()
+			}
+			return membership.CredPeers{M: members}.Rekey(ctx, server)
+		}
+	}
 	var cfgp *configParts
 	if opsSvc != nil && svc.Enabled() {
 		cfgp = newConfigParts(svc, serverHost, log, members, opsSvc, faultHook)
@@ -528,7 +612,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// internal API, or without Unix sockets, keeps the backend that says it is not built.
 	var upg *upgradeParts
 	if opsSvc != nil && svc.Enabled() {
-		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
+		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, cfg.Orchestrator, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
 			deps.Upgrade = upg.svc
 			opsSvc.UpgradeCluster, opsSvc.UpgradeFetch = upg.cluster, upg.fetch
 		}
@@ -607,7 +691,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			opsSvc.BG = bgCtx
 			opsSvc.SetEngine(eng)
-			run := &monitor.Runner{Src: monSource{svc}, Ring: ring, Host: serverHost, Leases: func() []ha.LeaseInfo { return haReg.Leases().Info() }, DataDir: filepath.Join(cfg.DataDir, "instances"), Log: log, System: "kingres_system",
+			// the alerts of this server while its system database is a standby (the home instance was demoted): a file beside the other state
+			localAlerts, lerr := monitor.OpenLocal(filepath.Join(cfg.DataDir, "alerts-local.json"), log)
+			if lerr != nil {
+				log.Warn("the local alert store cannot be opened; alerts of a standby system database are not stored", "error", lerr)
+			}
+			monitor.SetLocal(localAlerts)
+			run := &monitor.Runner{Src: monSource{svc}, Ring: ring, Host: serverHost, Local: localAlerts, DiskFault: faultHook.MonitorDiskUsed, Leases: func() []ha.LeaseInfo { return haReg.Leases().Info() }, DataDir: filepath.Join(cfg.DataDir, "instances"), Log: log, System: "kingres_system",
 				Interval: cfg.MonitorInterval, LedgerPendingMaxAge: cfg.LedgerPendingMaxAge, RenewFraction: cfg.CertificateRenewFraction,
 				Probes: append(append(probesOf(stby), transferProbe(opsSvc, serverHost)), walProbes(walSrv, opsSvc, serverHost)...), Extra: transferMetrics(opsSvc),
 				Cert: svc.ServerCertificate, CA: func() *x509.Certificate {

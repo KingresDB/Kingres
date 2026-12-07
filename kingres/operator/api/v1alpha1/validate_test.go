@@ -54,7 +54,13 @@ func TestValidateRefusals(t *testing.T) {
 		{"tls unknown mode", func(c *KingresCluster) { c.Spec.TLS.Mode = "plain" }, "tls.mode"},
 		{"ingress incomplete", func(c *KingresCluster) { c.Spec.Services.Console.Ingress.Enabled = true }, "className"},
 		{"approval without a digest", func(c *KingresCluster) { c.Spec.Update.Approve.Revision = 1 }, "imageDigest"},
-		{"initial.networkRules", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.0.0.0/8"}} }, "initial.networkRules is not supported yet"},
+		{"initial.networkRules not a network", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "all"}} }, "CIDR"},
+		{"initial.networkRules the whole internet", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "0.0.0.0/0"}} }, "too wide"},
+		{"initial.networkRules slash 7", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.0.0.0/7"}} }, "at least /8"},
+		{"initial.networkRules IPv6 whole", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::/0"}} }, "overlaps ::/8"},
+		{"initial.networkRules mapped", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::ffff:10.0.0.0/104"}} }, "overlaps ::/8"},
+		{"initial.networkRules loopback v6", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "::1/128"}} }, "overlaps ::/8"},
+		{"initial.networkRules host bits", func(c *KingresCluster) { c.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.1.2.3/16"}} }, "host bits"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -207,5 +213,30 @@ func TestIngressAnnotationsMayNotWeakenThePreset(t *testing.T) {
 		if why := ForbiddenIngressAnnotation(k); why != "" {
 			t.Errorf("%s refused: %s", k, why)
 		}
+	}
+}
+
+// initial.networkRules are accepted for a real network, in both address families.
+func TestInitialNetworkRulesAccepted(t *testing.T) {
+	kc := valid()
+	kc.Spec.Initial.NetworkRules = []NetworkRule{{Source: "10.244.0.0/16", Description: "pods"}, {Source: "fd00:10::/48"}, {Source: "10.0.0.0/8"}}
+	if p := kc.Validate(nil); len(p) != 0 {
+		t.Fatalf("refused: %v", p)
+	}
+}
+
+// A range of the Ingress with host bits set is not refused (kingresd and nginx mask it); the condition RangesMasked says so.
+func TestIngressRangesWithHostBitsAreAcceptedAndReported(t *testing.T) {
+	kc := valid()
+	kc.Spec.Services.Console.Ingress = IngressSpec{
+		Enabled: true, ClassName: "nginx", Preset: "nginx", Host: "h.example.com", TLSSecretName: "t",
+		AllowedSourceRanges: []string{"192.0.2.7/24", "198.51.100.7"}, TrustedProxyRanges: []string{"10.42.7.9/16"},
+	}
+	if p := kc.Validate(nil); len(p) != 0 {
+		t.Fatalf("refused: %v", p)
+	}
+	got := strings.Join(kc.MaskedRanges(), "; ")
+	if got != "allowedSourceRanges 192.0.2.7/24: 192.0.2.0/24; trustedProxyRanges 10.42.7.9/16: 10.42.0.0/16" {
+		t.Errorf("%q", got)
 	}
 }

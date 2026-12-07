@@ -281,14 +281,29 @@ func TestInitClusterEndToEnd(t *testing.T) {
 	if tk == nil || tk["state"] != "done" || tk["progressPercent"] != float64(100) {
 		t.Fatalf("setupTask %v", state["setupTask"])
 	}
-	steps, _ := tk["steps"].([]any)
-	if len(steps) != 6 {
-		t.Errorf("steps %v", steps)
+	// Seven steps. The test server has no separate WAL device (no dataPaths.walDirectory), so the step "Prepare the WAL directory" is skipped on purpose
+	// (stepWalRoot: "the WAL stays in the data directory"); every other step is done.
+	wantSteps := []struct{ name, state string }{
+		{"Create the cluster certificate authority", "done"},
+		{"Prepare the WAL directory", "skipped"},
+		{"Create the PostgreSQL instance", "done"},
+		{"Create cluster roles and the administrator", "done"},
+		{"Create the system database", "done"},
+		{"Install the extensions and register the server", "done"},
+		{"Record the cluster and finish setup", "done"},
 	}
-	for _, s := range steps {
-		if s.(map[string]any)["state"] != "done" {
-			t.Errorf("step %v", s)
+	steps, _ := tk["steps"].([]any)
+	if len(steps) != len(wantSteps) {
+		t.Fatalf("steps %v, want %d", steps, len(wantSteps))
+	}
+	for i, s := range steps {
+		m, _ := s.(map[string]any)
+		if m["name"] != wantSteps[i].name || m["state"] != wantSteps[i].state {
+			t.Errorf("step %d: %v, want %q %q", i, s, wantSteps[i].name, wantSteps[i].state)
 		}
+	}
+	if d, _ := tk["detail"].(string); d != "the WAL stays in the data directory" {
+		t.Errorf("the reason of the skipped WAL step (the task detail): %q", d)
 	}
 	cl := e.expect(t, 200, "GET", "/cluster", nil)
 	if cl["name"] != "test-cluster" || cl["clusterId"] == nil {

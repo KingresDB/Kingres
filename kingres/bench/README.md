@@ -5,6 +5,8 @@
 
 The scripts of the measurements of phase 20 (Warm-up, design section 24). Phase 17 extends this folder.
 
+Phase 17 adds `rig/`, `chaos/`, `workloads/` (W1, W2a and W6 so far) and `test/`; they are described in [harness.md](harness.md). The workload runners take a connection string and an output directory and need only `psql` and `pgbench`.
+
 ## `single.sh`
 
 One PostgreSQL instance, no cluster. It runs the experiments that need nothing more:

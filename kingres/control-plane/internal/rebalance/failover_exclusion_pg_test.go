@@ -158,7 +158,7 @@ func TestAStopOfAnyInstanceOfTheServerAndAConfigRestartAreRefusedDuringAFailover
 	st := task.NewPGStore(e.sys)
 	for _, q := range []string{
 		`CREATE SCHEMA IF NOT EXISTS kingres`,
-		`CREATE TABLE kingres.node (node_id int PRIMARY KEY, host text, port int)`,
+		`CREATE TABLE kingres.node (node_id int PRIMARY KEY, host text, port int, group_id int)`,
 		`INSERT INTO kingres.node VALUES (7, 'old', 5432), (12, 'new', 5432), (8, 'other', 5432), (9, 'old', 5433)`,
 	} {
 		if _, err := e.sys.Exec(ctx, q); err != nil {

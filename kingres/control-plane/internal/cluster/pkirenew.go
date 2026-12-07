@@ -49,14 +49,23 @@ func (s *Service) CACertificate() (*x509.Certificate, error) {
 // it holds. A renewed certificate keeps the key: the certificate files, the
 // key file and the configuration of the instance stay valid as they are, so a
 // reload is enough (see "Certificates" in the README).
-func (s *Service) RenewalCSR() ([]byte, error) {
+func (s *Service) RenewalCSR() ([]byte, error) { return s.renewalCSR(false) }
+
+// RenewalCSRBase is RenewalCSR for the names of ServerNames only (see PrepareMemberNames).
+func (s *Service) RenewalCSRBase() ([]byte, error) { return s.renewalCSR(true) }
+
+func (s *Service) renewalCSR(base bool) ([]byte, error) {
 	s.memberMu.Lock()
 	defer s.memberMu.Unlock()
 	key, err := os.ReadFile(filepath.Join(s.PKIDir(), pki.ServerKeyFile)) //nolint:gosec // fixed name below the pki directory
 	if err != nil {
 		return nil, ErrNoCertificate
 	}
-	return pki.CSRFromKey(key, s.ServerNames())
+	names := s.RequestNames()
+	if base {
+		names = s.ServerNames()
+	}
+	return pki.CSRFromKey(key, names)
 }
 
 // InstallRenewed replaces this server's certificate by a renewed one after

@@ -190,7 +190,7 @@ func TestMajorOfVersionNum(t *testing.T) {
 // as out of date (EnsureConfig rewrites it): without the library columnar writes and every
 // kingres_timepart conversion are refused.
 func TestPreloadListNamesColumnar(t *testing.T) {
-	if PreloadLibraries != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements" {
+	if PreloadLibraries != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password" {
 		t.Fatalf("PreloadLibraries = %q", PreloadLibraries)
 	}
 	got, err := RenderManaged(ManagedSettings{Port: 5432})
@@ -243,7 +243,14 @@ func TestEnsureConfigBringsThePreloadUpToDate(t *testing.T) {
 	}
 	path := filepath.Join(data, "kingres-managed.conf")
 	cur, _ := os.ReadFile(path)
-	old := strings.Replace(string(cur), PreloadLibraries, "kingres_shard,kingres_ledger", 1)
+	// The list that the file carries: PreloadLibraries without the libraries that the installation of this run does not have (kingres_ldap_password is in the
+	// installations of the packages and of an LDAP build only).
+	listLine := regexp.MustCompile("shared_preload_libraries = '([^']*)'").FindStringSubmatch(string(cur))
+	if listLine == nil || !strings.HasPrefix(PreloadLibraries, strings.TrimSuffix(listLine[1], ",kingres_ldap_password")) {
+		t.Fatalf("the rendered file does not carry the list: %q", cur)
+	}
+	carried := listLine[1]
+	old := strings.Replace(string(cur), carried, "kingres_shard,kingres_ledger", 1)
 	if old == string(cur) {
 		t.Fatal("the rendered file does not carry the list")
 	}
@@ -255,7 +262,7 @@ func TestEnsureConfigBringsThePreloadUpToDate(t *testing.T) {
 		t.Fatalf("EnsureConfig = %v, %v", changed, err)
 	}
 	got, _ := os.ReadFile(path)
-	if !strings.Contains(string(got), "shared_preload_libraries = '"+PreloadLibraries+"'") || !strings.Contains(string(got), "work_mem = '8MB'") {
+	if !strings.Contains(string(got), "shared_preload_libraries = '"+carried+"'") || !strings.Contains(string(got), "work_mem = '8MB'") {
 		t.Errorf("the file after EnsureConfig:\n%s", got)
 	}
 	if changed, err := m.EnsureConfig(1); err != nil || changed {
@@ -294,8 +301,10 @@ func fakeInstallationLibs(t *testing.T, withColumnar, withStatements bool) (bin 
 		}
 	}
 	if withStatements {
-		if err := os.WriteFile(filepath.Join(lib, "pg_stat_statements.so"), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
+		for _, f := range []string{"pg_stat_statements.so", HookLibrary + ".so"} {
+			if err := os.WriteFile(filepath.Join(lib, f), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	script := "#!/bin/sh\necho " + lib + "\n"
@@ -493,8 +502,10 @@ func TestStatStatementsIsLeftOutWhenTheInstallationLacksIt(t *testing.T) {
 	// the package is repaired
 	lib, _ := os.ReadFile(filepath.Join(bin, "pg_config"))
 	libDir := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(lib)), "#!/bin/sh\necho "))
-	if err := os.WriteFile(filepath.Join(libDir, "pg_stat_statements.so"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"pg_stat_statements.so", HookLibrary + ".so"} {
+		if err := os.WriteFile(filepath.Join(libDir, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if changed, err := m2.EnsureConfig(1); err != nil || !changed {
 		t.Fatalf("EnsureConfig after the library came back: %v %v", changed, err)

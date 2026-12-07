@@ -67,6 +67,7 @@
 #include "node_admin.h"
 #include "fanout.h"
 #include "node_conn.h"
+#include "ser_guard.h"
 #include "remote_scan.h"
 
 /* Layout of CustomScan.custom_private. */
@@ -581,6 +582,7 @@ fetch_remote(KsRemoteScanState *s)
 	kc = kingres_shard_get_conn(s->host, s->port, false, NULL);
 	if (s->is_write)
 		kingres_shard_note_remote_write(kc);
+	kingres_shard_ser_note_conn(kc);
 	kingres_shard_begin_xact(kc);
 	fresh = (kc->nstatements == 0);
 

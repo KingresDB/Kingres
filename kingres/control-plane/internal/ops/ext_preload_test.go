@@ -62,7 +62,7 @@ func TestPreloadUpdateOrdersByRankAndKeepsTheHeadFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := in.(preloadParams)
-	if strings.Join(p.Effective, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,fxlib,fxlib2" || strings.Join(p.Extra, ",") != "fxlib,fxlib2" || p.Direction != "add" || p.Restart {
+	if strings.Join(p.Effective, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password,fxlib,fxlib2" || strings.Join(p.Extra, ",") != "fxlib,fxlib2" || p.Direction != "add" || p.Restart {
 		t.Fatalf("params %+v", p)
 	}
 	if len(p.Order) != 0 {
@@ -119,7 +119,7 @@ func TestPreloadUpdateTask(t *testing.T) {
 		t.Errorf("recorded %v", c.store.libs)
 	}
 	for _, id := range []string{"a", "b"} {
-		if strings.Join(c.cp.states[id].Preload, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,fxlib,fxlib2" {
+		if strings.Join(c.cp.states[id].Preload, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password,fxlib,fxlib2" {
 			t.Errorf("server %s runs %v", id, c.cp.states[id].Preload)
 		}
 	}
@@ -131,7 +131,7 @@ func TestPreloadUpdateTask(t *testing.T) {
 func TestPreloadRemovalRestartsPrimariesFirst(t *testing.T) {
 	c := preloadCluster(t, "a", "b")
 	c.store.libs = []string{"fxlib", "fxlib2"}
-	c.cp.states["a"].Preload = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib", "fxlib2"}
+	c.cp.states["a"].Preload = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password", "fxlib", "fxlib2"}
 	in, err := c.preloadIn(t, []string{"fxlib"}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestPreloadWithoutRestartLeavesTheInstancesAlone(t *testing.T) {
 		}
 	}
 	// The configured list is the new one on every server; the running one is not.
-	if strings.Join(c.cp.states["b"].PreloadConfigured, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,fxlib,fxlib2" || len(c.cp.states["b"].Preload) != 5 {
+	if strings.Join(c.cp.states["b"].PreloadConfigured, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password,fxlib,fxlib2" || len(c.cp.states["b"].Preload) != 6 {
 		t.Errorf("b %v / %v", c.cp.states["b"].PreloadConfigured, c.cp.states["b"].Preload)
 	}
 }
@@ -349,19 +349,19 @@ func TestPreloadStepsAreExcludedWhileAnotherRuns(t *testing.T) {
 func TestGetPreloadLibraries(t *testing.T) {
 	c := preloadCluster(t, "a", "b")
 	c.cp.states["b"].PreloadPending = true
-	c.cp.states["b"].PreloadConfigured = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "fxlib", "fxlib2"}
+	c.cp.states["b"].PreloadConfigured = []string{"kingres_shard", "kingres_ledger", "kingres_columnar", "pg_stat_statements", "kingres_ldap_password", "fxlib", "fxlib2"}
 	out, err := c.leader().GetPreloadLibraries(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(out.Fixed, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements" || strings.Join(out.Extra, ",") != "fxlib" || strings.Join(out.Effective, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,fxlib" {
+	if strings.Join(out.Fixed, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password" || strings.Join(out.Extra, ",") != "fxlib" || strings.Join(out.Effective, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password,fxlib" {
 		t.Fatalf("lists %+v", out)
 	}
 	by := map[string]api.PreloadServerState{}
 	for _, s := range out.Servers {
 		by[s.ServerID] = s
 	}
-	if s := by["a"]; s.Differs || s.PendingRestart || len(s.Running) != 5 {
+	if s := by["a"]; s.Differs || s.PendingRestart || len(s.Running) != 6 {
 		t.Errorf("a %+v", s)
 	}
 	if s := by["b"]; !s.Differs || !s.PendingRestart {
@@ -423,7 +423,7 @@ func TestPlanPreloadLibraries(t *testing.T) {
 	}
 	if p.Direction != "add" || strings.Join(p.Added, ",") != "fxlib2" || len(p.Removed) != 0 || !p.Allowed || len(p.Blockers) != 0 || p.RestartPlan == nil ||
 		p.RestartPlan.Direction != "add" || len(p.RestartPlan.Steps) != 4 || p.RestartPlan.Steps[0].Role != "standby" ||
-		strings.Join(p.Effective, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,fxlib,fxlib2" {
+		strings.Join(p.Effective, ",") != "kingres_shard,kingres_ledger,kingres_columnar,pg_stat_statements,kingres_ldap_password,fxlib,fxlib2" {
 		t.Fatalf("add %+v", p)
 	}
 	// Removing: primaries first.

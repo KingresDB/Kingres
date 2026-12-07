@@ -98,7 +98,7 @@ func (o *Ops) checkLdapRules(ctx context.Context, next, cur []api.NetworkAccessR
 			continue
 		}
 		if !secretstore.StoredPasswordAvailable() {
-			fields = append(fields, field(fmt.Sprintf("/rules/%d/options/bindPasswordRef", i), secretstore.HeldOutMessage, "unsupported"))
+			fields = append(fields, field(fmt.Sprintf("/rules/%d/options/bindPasswordRef", i), secretstore.HeldMessage(), "unsupported"))
 			continue
 		}
 		path := fmt.Sprintf("/rules/%d/options", i)
@@ -122,7 +122,7 @@ func (o *Ops) checkLdapRules(ctx context.Context, next, cur []api.NetworkAccessR
 				return wrap(err)
 			}
 			if !used {
-				fields = append(fields, field(path+"/acknowledgeClearPassword", "must be true: the bind password is written in clear text in pg_hba.conf of every server, in base backups and standby copies, and in pg_hba_file_rules for a superuser", "required"))
+				fields = append(fields, field(path+"/acknowledgeClearPassword", "must be true: the administrator has read that the bind password is sealed in the store of every server (the access file carries only a reference) and that code that runs as the server user can read it", "required"))
 			}
 		}
 	}

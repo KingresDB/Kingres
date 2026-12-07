@@ -24,6 +24,7 @@ const (
 	StepRestorePoint     = "Take a restore point"
 	StepRoutingOff       = "Switch the routing settings off"
 	StepInstall          = "Install on server "
+	StepAwaitImage       = "Await image on server "
 	StepWait             = "Wait for server "
 	StepMigrate          = "Migrate the system database"
 	StepExtensions       = "Update the extensions"
@@ -41,6 +42,9 @@ const (
 // StepNames is the frozen step list for an input, in order: Preflight, one "Receive and verify" for every server, the restore point, the routing settings off, an
 // "Install" and a "Wait" for every server in the order of the input, and then the tail.
 func StepNames(in Input) []string {
+	if in.IsImage() {
+		return stepNamesImage(in)
+	}
 	names := []string{StepPreflight}
 	for _, s := range in.Servers {
 		names = append(names, StepReceive+s.ID)
@@ -52,9 +56,23 @@ func StepNames(in Input) []string {
 	return append(names, StepMigrate, StepExtensions, StepRoutingBack, StepVisibility, StepPrimaries, StepFinalCheck, StepCleanStore)
 }
 
+// stepNamesImage is the frozen step list of an image run (testdata/steps-image.golden): no receive, and an await where the package run installs.
+func stepNamesImage(in Input) []string {
+	names := []string{StepPreflight, StepRestorePoint, StepRoutingOff}
+	for _, s := range in.Servers {
+		names = append(names, StepAwaitImage+s.ID, StepWait+s.ID)
+	}
+	return append(names, StepMigrate, StepExtensions, StepRoutingBack, StepVisibility, StepPrimaries, StepFinalCheck, StepCleanStore)
+}
+
 // Definition builds the definition of the task kind. The steps depend on the input only (the same input gives the same list), as the engine requires of a Dynamic
 // definition.
-func Definition(d Deps) task.Definition {
+func Definition(d Deps) task.Definition { return definition(d, Kind) }
+
+// DefinitionImage is the definition of the kind KindImage: the same steps and rules, the list of stepNamesImage.
+func DefinitionImage(d Deps) task.Definition { return definition(d, KindImage) }
+
+func definition(d Deps, kind string) task.Definition {
 	if d.Timing == (Timing{}) {
 		d.Timing = DefaultTiming()
 	}
@@ -62,11 +80,14 @@ func Definition(d Deps) task.Definition {
 		d.Clock = RealClock()
 	}
 	return task.Definition{
-		Kind: Kind,
+		Kind: kind,
 		Dynamic: func(raw json.RawMessage) ([]task.Step, error) {
 			in, err := ParseInput(raw)
 			if err != nil {
 				return nil, err
+			}
+			if in.IsImage() != (kind == KindImage) {
+				return nil, fmt.Errorf("the input of a run of kind %s has the variant %q", kind, in.Variant)
 			}
 			return (&run{d: d, in: in}).steps(), nil
 		},
@@ -156,15 +177,21 @@ func (r *run) steps() []task.Step {
 		out = append(out, task.Step{Name: name, Run: f})
 	}
 	add(StepPreflight, r.preflight)
-	for _, s := range r.in.Servers {
-		s := s
-		add(StepReceive+s.ID, func(ctx context.Context, env *task.Env) error { return r.receive(ctx, env, s) })
+	if !r.in.IsImage() {
+		for _, s := range r.in.Servers {
+			s := s
+			add(StepReceive+s.ID, func(ctx context.Context, env *task.Env) error { return r.receive(ctx, env, s) })
+		}
 	}
 	add(StepRestorePoint, func(ctx context.Context, env *task.Env) error { return r.d.Cluster.RestorePoint(ctx) })
 	add(StepRoutingOff, func(ctx context.Context, env *task.Env) error { return r.d.Cluster.SwitchRoutingOff(ctx, r.in) })
 	for i, s := range r.in.Servers {
 		i, s := i, s
-		add(StepInstall+s.ID, func(ctx context.Context, env *task.Env) error { return r.install(ctx, env, i, s) })
+		if r.in.IsImage() {
+			add(StepAwaitImage+s.ID, func(ctx context.Context, env *task.Env) error { return r.awaitImage(ctx, env, i, s) })
+		} else {
+			add(StepInstall+s.ID, func(ctx context.Context, env *task.Env) error { return r.install(ctx, env, i, s) })
+		}
 		add(StepWait+s.ID, func(ctx context.Context, env *task.Env) error { return r.wait(ctx, env, s) })
 	}
 	add(StepMigrate, r.migrate)
@@ -454,6 +481,17 @@ func (r *run) leaderOrder(ctx context.Context, env *task.Env, position int, s Se
 	}
 	later := false
 	for j := position + 1; j < len(r.in.Servers); j++ {
+		if r.in.IsImage() {
+			// an image run has no install key: a server is done when its own kingresd reports the target
+			h, err := r.d.Cluster.Observe(ctx, r.in.Servers[j])
+			if err != nil {
+				return fmt.Errorf("asking server %s for its version: %w", r.in.Servers[j].ID, err)
+			}
+			if !(h.Reachable && h.VersionIsTarget) {
+				later = true
+			}
+			continue
+		}
 		st, err := r.d.Cluster.InstallStatus(ctx, r.in.Servers[j], RequestKey(env.Task.ID, j, r.in.Servers[j].ID))
 		if err != nil {
 			return fmt.Errorf("asking server %s about its install: %w", r.in.Servers[j].ID, err)

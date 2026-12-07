@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 )
 
 // dbSetting is a row of kingres_cp.database_setting: what the control plane
@@ -54,6 +56,40 @@ func (s *Store) dbSettings(ctx context.Context) (map[string]dbSetting, error) {
 	for _, d := range list {
 		d.createdAt = d.createdAt.UTC()
 		out[d.name] = d
+	}
+	return out, nil
+}
+
+// dbAdoptions reads how the databases that were adopted came under the control plane (kingres_cp.database_adoption, migration 0051), by
+// database name. A system schema without the table (an older one) gives an empty map.
+func (s *Store) dbAdoptions(ctx context.Context) (map[string]api.DatabaseAdoptionRecord, error) {
+	out := map[string]api.DatabaseAdoptionRecord{}
+	p, err := s.pool(ctx, "")
+	if err != nil {
+		return out, err
+	}
+	ok, err := s.regclassExists(ctx, p, "kingres_cp.database_adoption")
+	if err != nil || !ok {
+		return out, err
+	}
+	rows, err := p.Query(ctx, `SELECT database_name, adopted_at, adopted_by, task_id FROM kingres_cp.database_adoption`)
+	if err != nil {
+		return out, s.wrap("reading kingres_cp.database_adoption", err)
+	}
+	type rec struct {
+		name string
+		r    api.DatabaseAdoptionRecord
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (rec, error) {
+		var x rec
+		return x, r.Scan(&x.name, &x.r.AdoptedAt, &x.r.AdoptedBy, &x.r.TaskID)
+	})
+	if err != nil {
+		return out, s.wrap("reading kingres_cp.database_adoption", err)
+	}
+	for _, x := range list {
+		x.r.AdoptedAt = x.r.AdoptedAt.UTC()
+		out[x.name] = x.r
 	}
 	return out, nil
 }

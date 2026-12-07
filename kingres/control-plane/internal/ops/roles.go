@@ -592,6 +592,10 @@ func (o *Ops) UpdateRole(ctx context.Context, actor, role string, req api.RoleUp
 
 // DeleteRole drops a role.
 func (o *Ops) DeleteRole(ctx context.Context, actor, role string) error {
+	// A listed role leaves the list first, as its own audited step (issue 57): a failure of the drop leaves a role that is no longer trusted, never a trusted name without a role.
+	if err := o.dropTrustedEntryFirst(ctx, role); err != nil {
+		return err
+	}
 	if err := o.deleteRole(ctx, actor, role); err != nil {
 		return err
 	}

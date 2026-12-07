@@ -98,24 +98,6 @@ func (r *Reconciler) ensureAuthSecrets(ctx context.Context, kc *v1.KingresCluste
 	return nil
 }
 
-// dropBootstrapSecret removes the first administrator's Secret at the end of the
-// formation when the operator made it (design 13.3); one that the user made stays
-// until the user deletes it.
-func (r *Reconciler) dropBootstrapSecret(ctx context.Context, kc *v1.KingresCluster) error {
-	var s corev1.Secret
-	err := r.Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: builder.SecretPrefix(kc) + "-admin-bootstrap"}, &s)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if s.Annotations[MadeByAnnotation] != "true" {
-		return nil
-	}
-	return client.IgnoreNotFound(r.Delete(ctx, &s))
-}
-
 // ErrSecretMissing is returned when a Secret that the operator must not make again
 // (the cluster is formed) is gone.
 type ErrSecretMissing struct{ Name, Hint string }
@@ -129,4 +111,18 @@ func secretHint(name string) string {
 		return "put back the password of the account k8s_operator (key password), or reset that account in the console with the password of a new Secret of this name"
 	}
 	return "put back the formation key (key key): a server that is added later derives its setup token from it"
+}
+
+// formedMessage is the message of the Formed condition. The Secret of the first
+// administrator is kept after the formation (the operator never deletes it): when the
+// operator made it, the message says where the password is and that the person should
+// change it and delete the Secret. A Secret that the user made is the user's.
+func (r *Reconciler) formedMessage(ctx context.Context, kc *v1.KingresCluster) string {
+	const base = "the cluster is formed"
+	name := builder.SecretPrefix(kc) + "-admin-bootstrap"
+	var s corev1.Secret
+	if err := r.Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: name}, &s); err != nil || s.Annotations[MadeByAnnotation] != "true" {
+		return base
+	}
+	return base + "; the first administrator's password is in the Secret " + name + " (made by the operator and kept): sign in, change the password, then delete the Secret"
 }

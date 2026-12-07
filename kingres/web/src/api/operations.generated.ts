@@ -16,6 +16,7 @@ export const operations = {
   activateLdapBindSecret: { role: 'kingres_admin', method: 'POST', path: '/settings/ldap-bind-secrets/{secretId}/activation' },
   addServer: { role: 'kingres_admin', method: 'POST', path: '/servers' },
   addUpgradeKey: { role: 'kingres_admin', method: 'POST', path: '/upgrade/keys' },
+  adoptDatabase: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/adopt' },
   adoptWarmPolicy: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy/adopt' },
   alterTableDistribution: { role: 'kingres_admin', method: 'PATCH', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/distribution' },
   anchorLedgerNow: { role: 'kingres_ops', method: 'POST', path: '/databases/{databaseName}/ledger/anchors' },
@@ -34,6 +35,7 @@ export const operations = {
   computeMemoryAdvice: { role: 'kingres_ops', method: 'POST', path: '/warmup/advice' },
   configureApproximateAggregates: { role: 'kingres_admin', method: 'PUT', path: '/databases/{databaseName}/approximate-aggregates' },
   confirmLdapBindPasswordChanged: { role: 'kingres_admin', method: 'POST', path: '/settings/ldap-bind-secrets/{secretId}/directory-confirmation' },
+  confirmSecretRotated: { role: 'kingres_admin', method: 'POST', path: '/secrets/{secretId}/rotation-confirmation' },
   createDatabase: { role: 'kingres_admin', method: 'POST', path: '/databases' },
   createDataUpload: { role: 'kingres_admin', method: 'POST', path: '/data-uploads' },
   createGrant: { role: 'kingres_admin', method: 'POST', path: '/grants' },
@@ -58,6 +60,7 @@ export const operations = {
   deleteUpgradeUpload: { role: 'kingres_admin', method: 'DELETE', path: '/upgrade/uploads/{uploadId}' },
   deleteWarmPolicy: { role: 'kingres_admin', method: 'DELETE', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/warm-policy' },
   detachTablePartition: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partitions/{partitionName}/detach' },
+  discardStagedSecret: { role: 'kingres_admin', method: 'DELETE', path: '/secrets/{secretId}/staged' },
   distributeSchema: { role: 'kingres_admin', method: 'PUT', path: '/databases/{databaseName}/schemas/{schemaName}/distribution' },
   distributeTable: { role: 'kingres_admin', method: 'PUT', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/distribution' },
   downloadDataExport: { role: 'kingres_admin', method: 'GET', path: '/data-exports/{exportId}/content' },
@@ -83,6 +86,7 @@ export const operations = {
   getConfigParameter: { role: 'kingres_readonly', method: 'GET', path: '/config/parameters/{name}' },
   getConfigSummary: { role: 'kingres_readonly', method: 'GET', path: '/config/summary' },
   getDatabase: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}' },
+  getDatabaseAdoption: { role: 'kingres_admin', method: 'GET', path: '/databases/{databaseName}/adoption' },
   getDatabaseCreateOptions: { role: 'kingres_readonly', method: 'GET', path: '/database-create-options' },
   getDatabaseExtensionCatalogue: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/extensions/catalogue' },
   getDatabaseFeatureSet: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/features' },
@@ -109,6 +113,8 @@ export const operations = {
   getLiveTransfer: { role: 'kingres_ops', method: 'GET', path: '/live-transfers/{transferId}' },
   getNetworkAccess: { role: 'kingres_admin', method: 'GET', path: '/settings/network-access' },
   getNodeState: { role: 'none', method: 'GET', path: '/setup/state' },
+  getOpenApiJson: { role: 'kingres_stats', method: 'GET', path: '/openapi.json' },
+  getOpenApiYaml: { role: 'kingres_stats', method: 'GET', path: '/openapi.yaml' },
   getPartitionPolicy: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partition-policy' },
   getPartitionPolicyRun: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partition-policy/runs/{runId}' },
   getPreloadLibraries: { role: 'kingres_readonly', method: 'GET', path: '/cluster/preload' },
@@ -118,6 +124,7 @@ export const operations = {
   getReplicationTopology: { role: 'kingres_readonly', method: 'GET', path: '/replication/topology' },
   getRole: { role: 'kingres_admin', method: 'GET', path: '/roles/{roleName}' },
   getSchema: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}' },
+  getSecret: { role: 'kingres_ops', method: 'GET', path: '/secrets/{secretId}' },
   getServer: { role: 'kingres_readonly', method: 'GET', path: '/servers/{serverId}' },
   getServerPackages: { role: 'kingres_readonly', method: 'GET', path: '/servers/packages' },
   getSession: { role: 'kingres_stats', method: 'GET', path: '/auth/session' },
@@ -175,6 +182,7 @@ export const operations = {
   listRelatedTables: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/related-tables' },
   listRoles: { role: 'kingres_admin', method: 'GET', path: '/roles' },
   listSchemas: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas' },
+  listSecrets: { role: 'kingres_ops', method: 'GET', path: '/secrets' },
   listServerGroups: { role: 'kingres_readonly', method: 'GET', path: '/server-groups' },
   listServers: { role: 'kingres_readonly', method: 'GET', path: '/servers' },
   listTablePartitions: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/partitions' },
@@ -184,6 +192,7 @@ export const operations = {
   listThisServerLogs: { role: 'kingres_ops', method: 'GET', path: '/this-server/logs' },
   listTimeZones: { role: 'kingres_readonly', method: 'GET', path: '/config/time-zones' },
   listTransferConnections: { role: 'kingres_ops', method: 'GET', path: '/transfer-connections' },
+  listUnmanagedDatabases: { role: 'kingres_admin', method: 'GET', path: '/unmanaged-databases' },
   listUpgradeKeys: { role: 'kingres_readonly', method: 'GET', path: '/upgrade/keys' },
   listUpgradeReleases: { role: 'kingres_readonly', method: 'GET', path: '/upgrade/releases' },
   listWarmTables: { role: 'kingres_readonly', method: 'GET', path: '/warmup/tables' },
@@ -211,6 +220,7 @@ export const operations = {
   refreshHostReport: { role: 'kingres_ops', method: 'POST', path: '/warmup/hosts' },
   refreshWarmupReport: { role: 'kingres_ops', method: 'POST', path: '/warmup/report' },
   registerLedgerClientKey: { role: 'kingres_admin', method: 'POST', path: '/databases/{databaseName}/ledger/client-keys' },
+  rekeyServerStore: { role: 'kingres_admin', method: 'POST', path: '/servers/{serverId}/secret-store/rekey' },
   removeDatabaseExtension: { role: 'kingres_admin', method: 'DELETE', path: '/databases/{databaseName}/extensions/{extensionName}' },
   removeServer: { role: 'kingres_ops', method: 'DELETE', path: '/servers/{serverId}' },
   renewServerCertificates: { role: 'kingres_admin', method: 'POST', path: '/servers/{serverId}/certificates/renewals' },
@@ -283,4 +293,4 @@ export const operations = {
 export type OperationId = keyof typeof operations
 
 /** The closed list of audit actions (components/schemas/AuditAction). */
-export const auditActions = ['login', 'logout', 'loginFailed', 'setupTokenRejected', 'initCluster', 'joinCluster', 'updateThisServerSettings', 'restartThisServerInstance', 'stopThisServerInstance', 'startThisServerInstance', 'leaveCluster', 'addServer', 'updateServer', 'removeServer', 'failoverServer', 'abandonMapGroupBootstrap', 'releaseMapGroupHold', 'autoFailover', 'createServerGroup', 'createTransferConnection', 'updateTransferConnection', 'deleteTransferConnection', 'testTransferConnection', 'startLiveTransfer', 'abandonLiveTransfer', 'deleteServerGroup', 'createDatabase', 'updateDatabase', 'dropDatabase', 'distributeTable', 'enableTableLedger', 'restorePreferredPrimaries', 'startRebalance', 'stopRebalance', 'cancelTask', 'resumeTask', 'createRole', 'updateRole', 'deleteRole', 'setRoleMemberships', 'setRoleClusterRoles', 'createGrant', 'revokeGrants', 'applyGrantTemplate', 'replaceNetworkAccess', 'updateClusterSettings', 'generateLedgerDigest', 'startLedgerVerification', 'updateLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'runLedgerPublicationAudit', 'executeQuery', 'acknowledgeAlert', 'renewServerCertificates', 'revokeServerCertificates', 'certificateRenewed', 'certificateRenewalFailed', 'cancelStatement', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'applyConfigChange', 'revertConfigChange', 'restartPendingInstances', 'resetAutoFailoverCounter', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'updateLedgerSettings', 'createLedgerSigningKey', 'retireLedgerSigningKey', 'revokeLedgerSigningKey', 'createLedgerAnchorTarget', 'updateLedgerAnchorTarget', 'deleteLedgerAnchorTarget', 'testLedgerAnchorTarget', 'anchorLedgerNow', 'retryLedgerAnchor', 'createLedgerBundle', 'registerLedgerClientKey', 'revokeLedgerClientKey', 'setTableSignaturePolicy', 'upgradeLedgerExtension', 'acknowledgeLedgerDivergence', 'previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'attachTablePartition', 'detachTablePartition', 'dropTablePartition', 'drainServer', 'splitBucket', 'previewBucketSplit', 'distributeSchema', 'undistributeSchema', 'moveSchema', 'liveTransfer.slotDropped', 'liveTransfer.broken', 'liveTransfer.cleanup', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'deletePartitionPolicy', 'runPartitionPolicy', 'exportTable', 'importTable', 'createDataUpload', 'deleteDataUpload', 'downloadDataExport', 'deleteDataExport', 'exportDatabase', 'validateDatabaseArchive', 'importDatabase', 'dataTransfer.completed', 'dataTransfer.purged', 'setCaEscrow', 'rotateCaEscrow', 'installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries', 'planPreloadLibraries', 'language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'getUpgradePreflight', 'updateUpgradeSettings', 'checkUpgrade', 'fetchUpgradeRelease', 'startUpgrade', 'pauseUpgrade', 'resumeUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'restoreUpgradePrimaries', 'addUpgradeKey', 'retireUpgradeKey', 'createUpgradeUpload', 'deleteUpgradeUpload', 'updateWarmupSettings', 'setServerWarmupSettings', 'setWarmupDatabase', 'putWarmPolicy', 'deleteWarmPolicy', 'adoptWarmPolicy', 'startWarmupRun', 'pauseWarmupRun', 'resumeWarmupRun', 'applyMemoryAdvice', 'revertStagedMemory', 'pauseAllWarming', 'moveWalDirectory', 'refreshWarmupReport', 'refreshHostReport', 'stopAutoPrewarm', 'warmupKeeperPass', 'walMoveLocalRecovery', 'warmupExtensionInstalled', 'warmupExtensionRemoved'] as const
+export const auditActions = ['login', 'logout', 'loginFailed', 'setupTokenRejected', 'initCluster', 'joinCluster', 'updateThisServerSettings', 'restartThisServerInstance', 'stopThisServerInstance', 'startThisServerInstance', 'leaveCluster', 'addServer', 'updateServer', 'removeServer', 'failoverServer', 'abandonMapGroupBootstrap', 'releaseMapGroupHold', 'autoFailover', 'createServerGroup', 'createTransferConnection', 'updateTransferConnection', 'deleteTransferConnection', 'testTransferConnection', 'startLiveTransfer', 'abandonLiveTransfer', 'deleteServerGroup', 'createDatabase', 'updateDatabase', 'dropDatabase', 'adoptDatabase', 'distributeTable', 'enableTableLedger', 'restorePreferredPrimaries', 'startRebalance', 'stopRebalance', 'cancelTask', 'resumeTask', 'createRole', 'updateRole', 'deleteRole', 'setRoleMemberships', 'setRoleClusterRoles', 'createGrant', 'revokeGrants', 'applyGrantTemplate', 'replaceNetworkAccess', 'updateClusterSettings', 'generateLedgerDigest', 'startLedgerVerification', 'updateLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'runLedgerPublicationAudit', 'executeQuery', 'acknowledgeAlert', 'renewServerCertificates', 'revokeServerCertificates', 'certificateRenewed', 'certificateRenewalFailed', 'cancelStatement', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'applyConfigChange', 'revertConfigChange', 'restartPendingInstances', 'resetAutoFailoverCounter', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'updateLedgerSettings', 'createLedgerSigningKey', 'retireLedgerSigningKey', 'revokeLedgerSigningKey', 'createLedgerAnchorTarget', 'updateLedgerAnchorTarget', 'deleteLedgerAnchorTarget', 'testLedgerAnchorTarget', 'anchorLedgerNow', 'retryLedgerAnchor', 'createLedgerBundle', 'registerLedgerClientKey', 'revokeLedgerClientKey', 'setTableSignaturePolicy', 'upgradeLedgerExtension', 'acknowledgeLedgerDivergence', 'previewTableChange', 'undistributeTable', 'alterTableDistribution', 'createTablePartition', 'attachTablePartition', 'detachTablePartition', 'dropTablePartition', 'drainServer', 'splitBucket', 'previewBucketSplit', 'distributeSchema', 'undistributeSchema', 'moveSchema', 'liveTransfer.slotDropped', 'liveTransfer.broken', 'liveTransfer.cleanup', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'deletePartitionPolicy', 'runPartitionPolicy', 'exportTable', 'importTable', 'createDataUpload', 'deleteDataUpload', 'downloadDataExport', 'deleteDataExport', 'exportDatabase', 'validateDatabaseArchive', 'importDatabase', 'dataTransfer.completed', 'dataTransfer.purged', 'setCaEscrow', 'rotateCaEscrow', 'installDatabaseExtension', 'updateDatabaseExtension', 'removeDatabaseExtension', 'planDatabaseExtensionSwitch', 'setPreloadLibraries', 'checkPreloadLibraries', 'planPreloadLibraries', 'language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'discardStagedSecret', 'confirmSecretRotated', 'rekeyServerStore', 'secret.stage', 'secret.activate', 'secret.discard', 'secret.delete', 'secret.rekey', 'secret.use', 'secret.unreadable', 'secret.bindingMismatch', 'secret.pushRefused', 'getUpgradePreflight', 'updateUpgradeSettings', 'checkUpgrade', 'fetchUpgradeRelease', 'startUpgrade', 'pauseUpgrade', 'resumeUpgrade', 'cancelUpgrade', 'declareUpgradeConsistent', 'restoreUpgradePrimaries', 'addUpgradeKey', 'retireUpgradeKey', 'createUpgradeUpload', 'deleteUpgradeUpload', 'updateWarmupSettings', 'setServerWarmupSettings', 'setWarmupDatabase', 'putWarmPolicy', 'deleteWarmPolicy', 'adoptWarmPolicy', 'startWarmupRun', 'pauseWarmupRun', 'resumeWarmupRun', 'applyMemoryAdvice', 'revertStagedMemory', 'pauseAllWarming', 'moveWalDirectory', 'refreshWarmupReport', 'refreshHostReport', 'stopAutoPrewarm', 'warmupKeeperPass', 'walMoveLocalRecovery', 'warmupExtensionInstalled', 'warmupExtensionRemoved'] as const

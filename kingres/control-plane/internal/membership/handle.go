@@ -16,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peers"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
@@ -185,13 +186,30 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
 		}
 		return m.Ops.HostFactsLocal(ctx), nil
+	case "POST /member/check":
+		return answerMemberCheck(ctx, body, m.IsMember)
 	case "POST /secret/state", "POST /secret/fetch", "POST /secret/install", "POST /secret/promote", "POST /secret/delete":
 		return r.handleSecretCall(ctx, key, body)
+	case "POST /secrets/put", "POST /secrets/promote", "POST /secrets/discard", "POST /secrets/delete", "POST /secrets/forget", "POST /secrets/wipe", "POST /secrets/report", "POST /secrets/rekey":
+		return r.handleCredCall(ctx, key, body)
 	case "POST /preload/instances":
 		if m.Ops == nil {
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
 		}
 		res, err := m.Ops.PreloadInstancesLocal(ctx)
+		if err != nil {
+			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+		}
+		return res, nil
+	case "POST /database/inspect":
+		req, err := decode[ops.DatabaseInspectRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		res, err := m.Ops.InspectDatabaseLocal(ctx, req)
 		if err != nil {
 			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
 		}
@@ -269,7 +287,11 @@ func (r *Receiver) Bootstrap(ctx context.Context, key string, req *http.Request,
 			if m.Svc.SetupBusy(ctx) && !m.Svc.Joining() {
 				return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "operation_in_progress", Message: "A setup task is running on this server."}
 			}
-			return prepareAnswer(m)
+			req, derr := decode[wire.PrepareRequest](body)
+			if derr != nil {
+				return nil, derr
+			}
+			return prepareAnswer(m, req.ServerNamesOnly)
 		}
 		in, err := decode[wire.InstallRequest](body)
 		if err != nil {
@@ -287,8 +309,8 @@ func (r *Receiver) Bootstrap(ctx context.Context, key string, req *http.Request,
 
 var errTokenGone = errors.New("token no longer valid")
 
-func prepareAnswer(m *Manager) (any, error) {
-	res, err := m.Svc.PrepareMember(m.Version)
+func prepareAnswer(m *Manager, namesOnly bool) (any, error) {
+	res, err := m.Svc.PrepareMemberForLeader(m.Version, namesOnly)
 	if err != nil {
 		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "node_state_invalid", Message: err.Error()}
 	}
@@ -335,4 +357,17 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 		return nil, toCallError(err)
 	}
 	return res, nil
+}
+
+// answerMemberCheck answers POST /member/check on the leader from its list of members (isMember). A list that cannot be read is 503, never an answer.
+func answerMemberCheck(ctx context.Context, body []byte, isMember func(context.Context, string) (bool, error)) (any, error) {
+	req, err := decode[MemberCheck](body)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := isMember(ctx, req.ID)
+	if err != nil {
+		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Whether the server is a member cannot be checked now."}
+	}
+	return MemberCheckAnswer{Member: ok}, nil
 }

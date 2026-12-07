@@ -239,6 +239,37 @@ func writePkgs(t *testing.T, dir string) []string {
 }
 
 // The manifest is made from the files and the hand written part, is listed in the signed sums, and verifies against them.
+// A signed list of image digests is not the sums of a release: manifest-verify refuses it even when it also lists the manifest and the packages, which would otherwise pass.
+func TestManifestVerifyRefusesAListOfImageDigests(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.json")
+	if err := os.WriteFile(in, []byte(mIn), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkgs := writePkgs(t, dir)
+	out := filepath.Join(dir, upgrade.ManifestName("0.3.0"))
+	args := append([]string{"manifest", "--in", in, "--out", out, "--version", "0.3.0", "--sysdb-version", "61", "--internal-version", "1", "--preload-changes", "false"}, pkgs...)
+	if c, _, e := do(t, args...); c != 0 {
+		t.Fatal(e)
+	}
+	sums := filepath.Join(dir, "SHA256SUMS")
+	if c, _, e := do(t, append([]string{"sums", "--out", sums}, append(append([]string{}, pkgs...), out)...)...); c != 0 {
+		t.Fatal(e)
+	}
+	if c, o, e := do(t, "manifest-verify", "--manifest", out, "--sums", sums); c != 0 || !strings.Contains(o, "manifest OK") {
+		t.Fatalf("normal sums: %d %s %s", c, o, e)
+	}
+	normal, _ := os.ReadFile(sums)
+	mk := sha256.Sum256([]byte(release.ImageDigestsMarkerText))
+	list := filepath.Join(dir, "kingres-image-digests")
+	if err := os.WriteFile(list, append([]byte(hex.EncodeToString(mk[:])+"  "+release.ImageDigestsMarker+"\n"), normal...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, e := do(t, "manifest-verify", "--manifest", out, "--sums", list); c == 0 || !strings.Contains(e, "registry digests") {
+		t.Errorf("a digest list was taken for the sums: %d %s", c, e)
+	}
+}
+
 func TestManifestBuildAndVerify(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.json")
