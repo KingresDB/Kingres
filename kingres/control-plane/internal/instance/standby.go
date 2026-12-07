@@ -250,6 +250,19 @@ func (m *Manager) SyncAccess(ctx context.Context, from, to int, osUser string) (
 	if _, err := m.Managed(to); err != nil {
 		return false, err
 	}
+	changed, err := m.syncAccessLocked(from, to, osUser, src, dst)
+	if err != nil || !changed {
+		return false, err
+	}
+	// The reload is made after the lock is let go: the files are on disk, and the reload of another writer reads them as they are then.
+	if up, _ := m.Running(ctx, to); up {
+		return true, m.Reload(ctx, to)
+	}
+	return true, nil
+}
+
+// syncAccessLocked is the read, compare and write of SyncAccess, under the lock of the rules of dst.
+func (m *Manager) syncAccessLocked(from, to int, osUser, src, dst string) (bool, error) {
 	defer hbaLock(dst)()
 	q, err := hbaName(osUser)
 	if err != nil {
@@ -297,11 +310,6 @@ func (m *Manager) SyncAccess(ctx context.Context, from, to int, osUser string) (
 			return false, err
 		}
 		changed = true
-	}
-	if changed {
-		if up, _ := m.Running(ctx, to); up {
-			return true, m.Reload(ctx, to)
-		}
 	}
 	return changed, nil
 }
