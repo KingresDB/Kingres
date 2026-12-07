@@ -34,6 +34,8 @@ type World struct {
 	// (NewSampler). A cluster test on a machine without the budget file system
 	// passes a healthy fake.
 	Sampler func(root string) bench.Sampler
+	// Smoke tells SmokeSystems where the bench scripts are.
+	Smoke SmokeConfig
 }
 
 var _ chaos.World = (*World)(nil)
