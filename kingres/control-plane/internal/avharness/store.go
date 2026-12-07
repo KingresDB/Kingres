@@ -122,6 +122,13 @@ func (l *Layout) Take(g int) (int64, error) {
 	return l.pools[g][i], nil
 }
 
+// Reset makes every key available again (the table of the keys was emptied).
+func (l *Layout) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.next = map[int]int{}
+}
+
 // Group returns the group of a key handed out earlier, or false.
 func (l *Layout) Group(k int64) (int, bool) {
 	for g, p := range l.pools {

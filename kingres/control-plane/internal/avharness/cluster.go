@@ -192,9 +192,10 @@ func InstancePID(n *clustertest.Node) int {
 // Available says whether the environment can run a cluster (KINGRESD_BIN and KINGRES_PG_BIN are set).
 func Available() bool { return clustertest.Available() && pgtest.Available() }
 
-// ResetTable empties the distributed table. A scenario numbers its transactions from 1 and a cluster is shared by the
-// scenarios of a package, so rows left by an earlier scenario would be read as values no transaction of this one wrote
-// (unknown values, aborted and future reads in the final read).
+// ResetTable empties the distributed table and makes every key of the layout available again. A scenario numbers its
+// transactions from 1 and the scenarios of a package share one cluster, so rows left by an earlier scenario would be
+// read as values no transaction of this one wrote (unknown values, aborted and future reads in the final read), and
+// the keys taken by earlier scenarios would run out (a run of three rounds of the tests ended with key errors only).
 func (h *Cluster) ResetTable(ctx context.Context) error {
 	var last error
 	for try := 0; try < 10; try++ {
@@ -203,6 +204,7 @@ func (h *Cluster) ResetTable(ctx context.Context) error {
 			time.Sleep(time.Second)
 			continue
 		}
+		h.Layout.Reset()
 		return nil
 	}
 	return last
