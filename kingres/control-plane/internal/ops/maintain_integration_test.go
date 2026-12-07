@@ -143,10 +143,9 @@ func TestIntegrationPartitionPolicyResource(t *testing.T) {
 	bad("a grid that does not exist", api.PartitionPolicyRequest{PartitionEvery: "PT7H"}, problem.ValidationFailed, "/partitionEvery")
 	bad("a time zone that does not exist", api.PartitionPolicyRequest{PartitionEvery: "P1D", Timezone: "Mars/Olympus"}, problem.ValidationFailed, "/timezone")
 	bad("a retention action that is not one", api.PartitionPolicyRequest{PartitionEvery: "P1D", RetentionAction: "archive"}, problem.ValidationFailed, "/retentionAction")
-	// a table that cannot have a policy
-	execAll(t, c, `CREATE TABLE public.plain (x int)`, `CREATE TABLE public.byname (k text) PARTITION BY LIST (k)`, `CREATE TABLE public.withdef (d date NOT NULL) PARTITION BY RANGE (d)`,
-		`CREATE TABLE public.withdef_d PARTITION OF public.withdef DEFAULT`)
-	for _, tb := range []string{"plain", "byname", "withdef"} {
+	// a table that cannot have a policy (a table with a DEFAULT partition can since issue 58: partition_default_integration_test.go)
+	execAll(t, c, `CREATE TABLE public.plain (x int)`, `CREATE TABLE public.byname (k text) PARTITION BY LIST (k)`)
+	for _, tb := range []string{"plain", "byname"} {
 		_, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", tb, api.PartitionPolicyRequest{PartitionEvery: "P1D"})
 		wantCode(t, err, problem.PartitionPolicyConflict)
 	}

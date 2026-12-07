@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 )
@@ -17,6 +18,10 @@ import (
 func TestIntegrationPartitionPolicyDefaultPartition(t *testing.T) {
 	o, c, _, _ := policyOps(t)
 	ctx := context.Background()
+	// a read never installs the extension (the policy put does): install it before the test asks whether it has the gate
+	if err := o.ensureExtensions(ctx, "postgres", []string{ExtTimepart}, false); err != nil {
+		t.Fatal(err)
+	}
 	if scalar(t, c, `to_regprocedure('kingres.timepart__default_state(oid,text,text,boolean)') IS NOT NULL`) != "true" {
 		t.Skip("the kingres_timepart of this installation has no default-partition gate (an older version)")
 	}
@@ -34,7 +39,7 @@ func TestIntegrationPartitionPolicyDefaultPartition(t *testing.T) {
 	if got.DefaultPartition == nil || got.DefaultPartition.Name != "evd_default" {
 		t.Fatalf("defaultPartition %+v", got.DefaultPartition)
 	}
-	at := asOf
+	at := asOf.Add(5 * time.Hour) // not on the grid: the cell that starts at the horizon is then within it, and is the one that the run skips
 	plan, err := o.PlanPartitionPolicy(ctx, "postgres", "public", "evd", api.PlanPartitionPolicyRequest{AsOf: &at})
 	if err != nil {
 		t.Fatal(err)
