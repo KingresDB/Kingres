@@ -215,3 +215,31 @@ func TestBeginRotationRefusesAGenerationThatIsNotTheNext(t *testing.T) {
 		t.Fatalf("a run that was overtaken made a second password for generation 2: %v", err)
 	}
 }
+
+// A rotation that was begun and never committed leaves a reserved secret; the removal of the transfer takes it too (review L5b).
+func TestRemoveDeletesTheReservedSecretOfARotationThatWasNeverCommitted(t *testing.T) {
+	ctx := context.Background()
+	v, link, pend := rotatingVault(t)
+	if _, err := v.Ensure(ctx, rotParams(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.BeginRotation(ctx, rotParams(2), 2); err != nil {
+		t.Fatal(err)
+	}
+	nid, _, _ := link.Next(ctx, 42)
+	if nid == "" {
+		t.Fatal("no reservation")
+	}
+	if err := v.Remove(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, _ := link.Next(ctx, 42); again != "" {
+		t.Errorf("the reservation %q is still named", again)
+	}
+	if pend.ids[nid] {
+		t.Errorf("the reserved secret is still on the pending list")
+	}
+	if _, err := v.open(nid, rotParams(2)); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Errorf("the reserved secret is still stored: %v", err)
+	}
+}

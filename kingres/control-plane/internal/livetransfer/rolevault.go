@@ -343,6 +343,21 @@ func (v *RoleVault) Remove(ctx context.Context, transferID int64) error {
 	if _, err := v.Store.Delete(dctx, v.actor(), id); err != nil && !errors.Is(err, credsvc.ErrNotFound) && !errors.Is(err, credsvc.ErrDeleted) {
 		return err
 	}
+	// A rotation that was begun and never committed (the transfer ended first) has a reserved secret that no pass would ever use: it goes with the rest.
+	if v.Rot != nil {
+		if nid, _, err := v.Rot.Next(ctx, transferID); err == nil && nid != "" {
+			if err := v.Rot.ClearNext(ctx, transferID, nid); err != nil {
+				return err
+			}
+			if _, err := v.Store.Delete(dctx, v.actor(), nid); err != nil && !errors.Is(err, credsvc.ErrNotFound) && !errors.Is(err, credsvc.ErrDeleted) {
+				if v.Pending != nil {
+					_ = v.Pending.Mark(ctx, nid, secretstore.KindTransferRole)
+				}
+			} else if v.Pending != nil {
+				_ = v.Pending.Clear(context.WithoutCancel(ctx), nid)
+			}
+		}
+	}
 	return v.Link.Set(ctx, transferID, "")
 }
 
