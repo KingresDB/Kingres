@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package clustertest_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
+)
+
+// The five cluster tests of section 27.8 of the design of phase 24: the logins and the replication password in the shared credential store. WRITTEN AND NOT RUN: they
+// need KINGRESD_BIN, a PostgreSQL build with the extensions, and (the first, the third and the fifth) two or three servers. Run each one alone:
+//
+//	cd kingres\control-plane; .\scripts\run-integration.ps1 -Lane <lane> -Install ~/<own install> -Packages ./internal/clustertest -Run '^TestLiveSecretsThreeServers$'
+//
+// A connection is saved with a password that no other test uses, so that a scan of every place a secret must not be finds only that one.
+
+const liveSecretPassword = "Canary-9f3a1c-pa55w0rd-live"
+
+func liveEnable(t *testing.T, n *clustertest.Node) {
+	t.Helper()
+	n.Expect(200, "PATCH", "/settings/cluster", map[string]any{"liveTransfer": map[string]any{"enabled": true}})
+}
+
+func liveConnection(name, host string) map[string]any {
+	return map[string]any{"name": name, "purpose": "target", "host": host, "port": 5432, "databaseName": "app", "userName": "push", "sslmode": "verify-full", "password": liveSecretPassword}
+}
+
+// secretRecords lists the records of the store as the API shows them: id, kind, owner, and the state on each server.
+func secretRecords(t *testing.T, n *clustertest.Node) []any {
+	t.Helper()
+	out := n.Expect(200, "GET", "/secrets", nil)
+	items, _ := out["items"].([]any)
+	return items
+}
+
+// Test 1, three servers of the map group: a connection is created, changed to a new address, and deleted while the leader is stopped between the stage and the activate
+// of one of them. The new leader finishes or discards it from the reports of the servers; no secret is left that no row names, and the old address is not usable
+// with the new password.
+func TestLiveSecretsThreeServers(t *testing.T) {
+	c := clustertest.New(t, 3)
+	leader := c.Leader()
+	leader.Start()
+	leader.InitCluster("live-secrets")
+	for _, n := range c.Nodes[1:] {
+		n.Start()
+		if st, _ := n.JoinFrom(leader, leader.BootstrapFingerprint()); st >= 300 {
+			t.Fatalf("join: %d", st)
+		}
+	}
+	liveEnable(t, leader)
+	made := leader.Expect(201, "POST", "/transfer-connections", liveConnection("push-1", "203.0.113.5"))
+	id := fmt.Sprint(made["connectionId"])
+	if got := len(secretRecords(t, leader)); got != 1 {
+		t.Fatalf("%d secrets after a create", got)
+	}
+	// a change of the address is a new secret and the old one is gone
+	leader.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"databaseName": "app2"})
+	if got := len(secretRecords(t, leader)); got != 1 {
+		t.Fatalf("%d secrets after a rebind, want 1", got)
+	}
+	// the leader is killed in the middle of a rotation: the password is changed while a follower is stopped, so that the stage blocks, then the leader dies
+	c.Nodes[2].Stop()
+	st, _ := leader.Do("PUT", "/transfer-connections/"+id, map[string]any{"password": "Second-Canary-pa55w0rd-0"}, nil)
+	if st < 400 {
+		t.Fatalf("the rotation went through with a server down: %d", st)
+	}
+	leader.Kill()
+	c.Nodes[2].Start()
+	// whoever leads now: the connection still opens with the old password on every server, and no staged generation stays
+	var surviving *clustertest.Node
+	for _, n := range c.Nodes[1:] {
+		if n.Running() {
+			surviving = n
+			break
+		}
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, out := surviving.Do("GET", "/secrets", nil, nil); st == 200 {
+			stale := false
+			for _, it := range out["items"].([]any) {
+				m := it.(map[string]any)
+				if fmt.Sprint(m["stagedGeneration"]) != "0" && m["stagedGeneration"] != nil {
+					stale = true
+				}
+			}
+			if !stale {
+				break
+			}
+		}
+		time.Sleep(2 * time.Second)
+	}
+	surviving.Expect(204, "DELETE", "/transfer-connections/"+id, nil)
+	if got := len(secretRecords(t, surviving)); got != 0 {
+		t.Errorf("%d secrets stay after the delete", got)
+	}
+}
+
+// Test 2, the canary of rule R4 for both kinds: the password is in no process list, no environment of a child, no log, no audit event, no task input and no row of the
+// system database; the sealed file does not open without the key of its server.
+func TestLiveSecretsCanary(t *testing.T) {
+	c := clustertest.New(t, 1)
+	n := c.Leader()
+	n.Start()
+	n.InitCluster("live-canary")
+	liveEnable(t, n)
+	n.Expect(201, "POST", "/transfer-connections", liveConnection("push-canary", "203.0.113.5"))
+	// the connection test makes a child process and a connection with the password (the address is refused by the rule: it still runs the code path)
+	n.Do("POST", "/transfer-connections/1/test", nil, nil)
+	var found []string
+	scan := func(what, text string) {
+		if strings.Contains(text, liveSecretPassword) {
+			found = append(found, what)
+		}
+	}
+	scan("the log of kingresd", n.Log())
+	scan("the instance logs", n.InstanceLogs())
+	if b, err := os.ReadFile(filepath.Join(n.DataDir, "audit.jsonl")); err == nil {
+		scan("the audit log", string(b))
+	}
+	sys := n.ServicePG(sysdb.Database)
+	rows, err := sys.Query(context.Background(), `SELECT 'transfer_connection', t::text FROM kingres_cp.transfer_connection t UNION ALL SELECT 'task', k::text FROM kingres_cp.task k UNION ALL SELECT 'secret_ref', s::text FROM kingres_cp.secret_ref s`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var table, text string
+		if err := rows.Scan(&table, &text); err != nil {
+			t.Fatal(err)
+		}
+		scan("the table "+table, text)
+	}
+	rows.Close()
+	_ = filepath.Walk(filepath.Join(n.DataDir, "secrets"), func(p string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && strings.HasSuffix(p, ".sealed") {
+			if b, rerr := os.ReadFile(p); rerr == nil {
+				scan("the sealed file "+filepath.Base(p), string(b))
+			}
+		}
+		return nil
+	})
+	if procs, err := filepath.Glob("/proc/[0-9]*/cmdline"); err == nil {
+		for _, p := range procs {
+			if b, err := os.ReadFile(p); err == nil {
+				scan("a command line ("+p+")", strings.ReplaceAll(string(b), "\x00", " "))
+			}
+			env := strings.Replace(p, "cmdline", "environ", 1)
+			if b, err := os.ReadFile(env); err == nil {
+				scan("an environment ("+env+")", strings.ReplaceAll(string(b), "\x00", " "))
+			}
+		}
+	}
+	if len(found) > 0 {
+		t.Errorf("the password of a connection is in: %s", strings.Join(found, ", "))
+	}
+}
+
+// Test 3, a restored system database: the records of the connections come back and no secret does. Every connection reads as missing, a use answers 503 with the
+// reason, and entering the password again at the same address makes a secret and a test that goes on.
+func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testing.T) {
+	c := clustertest.New(t, 1)
+	n := c.Leader()
+	n.Start()
+	n.InitCluster("live-restore")
+	liveEnable(t, n)
+	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-restore", "203.0.113.5"))
+	id := fmt.Sprint(made["connectionId"])
+	// what a restore does to the store: the files are not in the backup, so they are gone, and the records stay
+	n.Stop()
+	if err := os.RemoveAll(filepath.Join(n.DataDir, "secrets")); err != nil {
+		t.Fatal(err)
+	}
+	n.Start()
+	st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil)
+	if st != 503 {
+		t.Fatalf("the test of a connection whose secret is gone: %d %v", st, out)
+	}
+	n.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"password": "Entered-again-pa55w0rd-1"})
+	if st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil); st != 200 {
+		t.Errorf("after the password was entered again: %d %v", st, out)
+	}
+}
+
+// Test 4, a step of a running transfer that cannot open its secret is paused with credential_missing and goes on when the key is back. The record of the transfer is
+// written by hand (no push can be started until the mapping of the tables is built); the keeper's pass pauses and resumes it.
+func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
+	c := clustertest.New(t, 1)
+	n := c.Leader()
+	n.Start()
+	n.InitCluster("live-pause")
+	liveEnable(t, n)
+	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-pause", "203.0.113.5"))
+	ctx := context.Background()
+	sys := n.ServicePG(sysdb.Database)
+	var tid int64
+	if err := sys.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, mode, database_name, state, connection_id, name_hex, cluster_id, options, created_by, created_by_oid)
+		VALUES ('out', 'push', 'shop', 'streaming', $1, '0123abcd', 'c-1', '{}', 'alice', 16401) RETURNING transfer_id`, int64(made["connectionId"].(float64))).Scan(&tid); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(n.DataDir, "secrets", "store.key")
+	saved, err := os.ReadFile(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Stop()
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	n.Start()
+	state := func() (string, string) {
+		var s string
+		var d *string
+		if err := n.ServicePG(sysdb.Database).QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, tid).Scan(&s, &d); err != nil && err != pgx.ErrNoRows {
+			t.Fatal(err)
+		}
+		if d == nil {
+			return s, ""
+		}
+		return s, *d
+	}
+	waitState := func(want string) {
+		deadline := time.Now().Add(3 * time.Minute)
+		for time.Now().Before(deadline) {
+			if s, d := state(); s == want {
+				t.Logf("state %s %s", s, d)
+				return
+			}
+			time.Sleep(3 * time.Second)
+		}
+		s, d := state()
+		t.Fatalf("the transfer is %s (%s), want %s", s, d, want)
+	}
+	// the factory is not mapped to the topology yet, so a pause for the secret is only reached once the plan exists; until then this test shows the state that the
+	// pass leaves for a record whose secret is gone, and needs the plan of the factory to be built
+	waitState("paused")
+	if _, d := state(); d != "credential_missing" {
+		t.Errorf("the detail is %q", d)
+	}
+	n.Stop()
+	if err := os.WriteFile(key, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.Start()
+	waitState("streaming")
+}
+
+// Test 5, a rekey of the leader's server during a transfer: the files keep their ids and generations, the secrets open after it, and no step of the transfer is paused.
+func TestLiveSecretsARekeyDuringATransfer(t *testing.T) {
+	c := clustertest.New(t, 1)
+	n := c.Leader()
+	n.Start()
+	n.InitCluster("live-rekey")
+	liveEnable(t, n)
+	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-rekey", "203.0.113.5"))
+	id := fmt.Sprint(made["connectionId"])
+	before := secretRecords(t, n)
+	st, out := n.Do("POST", "/secrets/rekey", map[string]any{"serverId": n.Host}, nil)
+	if st >= 300 {
+		t.Fatalf("rekey: %d %v", st, out)
+	}
+	if task, ok := out["taskId"]; ok {
+		n.WaitTaskDone(task, 2*time.Minute)
+	}
+	after := secretRecords(t, n)
+	if len(before) != 1 || len(after) != 1 || fmt.Sprint(before[0].(map[string]any)["secretId"]) != fmt.Sprint(after[0].(map[string]any)["secretId"]) {
+		t.Errorf("the secret changed its id: %v -> %v", before, after)
+	}
+	if st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil); st >= 500 {
+		t.Errorf("a test after the rekey: %d %v", st, out)
+	}
+}

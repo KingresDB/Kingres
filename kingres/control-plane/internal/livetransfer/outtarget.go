@@ -199,3 +199,10 @@ func DropTable(schema, table string) (Stmt, error) {
 	}
 	return Stmt{SQL: "DROP TABLE " + q.String()}, nil
 }
+
+// TargetError is every error of the adapter of the other server: a code (the SQLSTATE of a statement that failed, or one of the codes of a connection test) and nothing
+// else. The text of the other server is never kept, shown or logged (rule R4, DXR-03 of phase 14).
+type TargetError struct{ Code string }
+
+// Error implements error.
+func (e *TargetError) Error() string { return "the target answered with the code " + e.Code }

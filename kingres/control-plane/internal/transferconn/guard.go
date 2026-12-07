@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"net"
 	"net/netip"
 	"strconv"
@@ -292,3 +293,31 @@ func (c Checked) HostAddr() string {
 type DialError struct{}
 
 func (*DialError) Error() string { return "the connection to the other server could not be made" }
+
+// ClusterAddrs lists the addresses of the servers of this cluster for the address rule: a server that is an address is taken as it is, a name is resolved, and a name that
+// does not resolve adds nothing. servers is the catalog; a catalog that cannot be read is an error, and the rule refuses.
+func ClusterAddrs(ctx context.Context, servers func(ctx context.Context) ([]api.Server, error)) ([]netip.Addr, error) {
+	list, err := servers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, sv := range list {
+		for _, h := range []string{sv.ID, sv.Hostname, sv.Address} {
+			if host, _, err := net.SplitHostPort(h); err == nil {
+				h = host
+			}
+			if h == "" {
+				continue
+			}
+			if a, err := netip.ParseAddr(h); err == nil {
+				out = append(out, a)
+				continue
+			}
+			if as, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h); err == nil {
+				out = append(out, as...)
+			}
+		}
+	}
+	return out, nil
+}

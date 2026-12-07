@@ -397,3 +397,55 @@ func TestRecordsJournalKeepsTheOrderPlanMakeMark(t *testing.T) {
 		t.Errorf("%s %s %v", st, d, err)
 	}
 }
+
+// A secret that cannot be used pauses a transfer that is being made or streams, remembers where it was, and the pass takes it back; an abandon is never paused, and
+// a transfer that was paused for another reason is not taken back by the pass.
+func TestACredentialPauseAndItsResume(t *testing.T) {
+	ctx := context.Background()
+	conn := sysConn(t)
+	p := livetransfer.RecordsCredentialPauses{Records: recordsOn(conn)}
+	var streaming, abandoning, byHand int64
+	for _, c := range []struct {
+		state string
+		id    *int64
+		db    string
+	}{{"streaming", &streaming, "a"}, {"abandoning", &abandoning, "b"}, {"streaming", &byHand, "c"}} {
+		if err := conn.QueryRow(ctx, insertTransfer, "out", c.db, c.state).Scan(c.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := p.Pause(ctx, abandoning, "credential_missing"); err != nil || ok {
+		t.Errorf("an abandon was paused: %v %v", ok, err)
+	}
+	if ok, err := p.Pause(ctx, streaming, "credential_missing"); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	var state, detail string
+	var from string
+	if err := conn.QueryRow(ctx, `SELECT state, state_detail, progress->>'pausedFrom' FROM kingres_cp.live_transfer WHERE transfer_id = $1`, streaming).Scan(&state, &detail, &from); err != nil || state != "paused" || detail != "credential_missing" || from != "streaming" {
+		t.Fatalf("%s %s %s %v", state, detail, from, err)
+	}
+	// paused by hand (no pausedFrom, another detail): not ours
+	if _, err := conn.Exec(ctx, `UPDATE kingres_cp.live_transfer SET state = 'paused', state_detail = 'by_hand' WHERE transfer_id = $1`, byHand); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := p.Paused(ctx)
+	if err != nil || len(ids) != 1 || ids[0] != streaming {
+		t.Fatalf("%v %v", ids, err)
+	}
+	got, err := livetransfer.ResumeOpened(ctx, p, func(context.Context, int64) error { return errors.New("still closed") })
+	if err != nil || len(got) != 0 {
+		t.Fatalf("%v %v", got, err)
+	}
+	got, err = livetransfer.ResumeOpened(ctx, p, func(context.Context, int64) error { return nil })
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+	var d *string
+	if err := conn.QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, streaming).Scan(&state, &d); err != nil || state != "streaming" || d != nil {
+		t.Errorf("%s %v %v", state, d, err)
+	}
+	if ok, _ := p.Resume(ctx, byHand); ok {
+		t.Error("a transfer that was paused for another reason was taken back")
+	}
+}

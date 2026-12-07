@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -61,15 +62,22 @@ const liveKeeperEvery = 30 * time.Second
 func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, log *slog.Logger) (transferconn.SecretStore, error) {
 	records := livetransfer.Records{Run: o.SystemTx}
 	secrets := wireLiveSecrets(o, records)
-	conns, _ := wireLiveSweepers(o, secrets, records, log)
+	conns, vault := wireLiveSweepers(o, secrets, records, log)
 	readers := &liveReaders{
 		topology: cachedTopology(pg.ReplicationTopology, 5*time.Second),
 		standbys: reg.Standbys().List,
 		dial:     pg.ConnectGroupPrimary,
 		unsealed: func(ctx context.Context) ([]string, error) { return secrets.NotReady(ctx) },
 	}
-	factory := liveFactory{records: records}
-	driver := &livetransfer.RunDriver{Factory: factory, Hooks: liveHooks{records: records}}
+	factory := liveFactory{records: records, read: readLiveRecord(records), conns: conns, vault: vaultOrNil(vault), world: noLiveWorld{},
+		guard:    &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }},
+		settings: livetransfer.KeeperRecords{Records: records}.Settings}
+	pauses := livetransfer.RecordsCredentialPauses{Records: records}
+	driver := &livetransfer.RunDriver{Factory: factory, Hooks: liveHooks{records: records}, OnCredential: func(ctx context.Context, id int64, detail string) {
+		if _, err := pauses.Pause(ctx, id, detail); err != nil {
+			log.Warn("a transfer could not be paused for its secret", "transfer", id, "error", err)
+		}
+	}}
 	o.LiveDriver = driver
 	o.LiveRecover = livetransfer.RunRecover(factory)
 
@@ -91,6 +99,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
 		Run: func(ctx context.Context, _ scheduler.Term) error {
 			sweepLiveSecrets(ctx, o, conns, records, log)
+			resumeLiveTransfers(ctx, pauses, factory, log)
 			res, err := keeper.Pass(ctx)
 			if err != nil {
 				log.Warn("a pass of the keeper of the live transfer failed", "error", err)
@@ -161,16 +170,6 @@ func (a liveAlerts) Open(ctx context.Context, kinds []string) ([]livetransfer.Op
 		out[i] = livetransfer.OpenAlert{Kind: o.Kind, Subject: o.Subject}
 	}
 	return out, nil
-}
-
-// liveFactory builds the OutRun of a transfer. The records, the groups, the journal and the credential store exist (the password of the connection is read with
-// transferconn.Service.Use and the password of the replication role with livetransfer.RoleVault, both from the shared store, so a new leader can go on); what is
-// still not written is the mapping of the record to the run (the tables with their kinds, the endpoints of each group, the structure of the normaliser, the adapters of
-// the source and the target). Until it is, the steps of a push say so.
-type liveFactory struct{ records livetransfer.Records }
-
-func (liveFactory) Open(context.Context, int64) (*livetransfer.OutRun, error) {
-	return nil, problem.New(problem.UnsupportedOp, "The steps of a push are not built yet: the mapping of a transfer to its groups and its target is still to be written.")
 }
 
 // liveHooks are the steps that are not an OutRun call. The checks and the writing of the access rules are not built (the rules reach every instance of every
@@ -285,5 +284,33 @@ func sweepLiveSecrets(ctx context.Context, o *ops.Ops, conns *transferconn.Servi
 	}
 	if removed > 0 || len(failed) > 0 {
 		log.Info("the sweep of the secrets of the live transfer", "removed", removed, "left", len(failed))
+	}
+}
+
+// vaultOrNil keeps a nil vault a nil interface (a typed nil in an interface is not nil).
+func vaultOrNil(v *livetransfer.RoleVault) liveRoleVault {
+	if v == nil {
+		return nil
+	}
+	return v
+}
+
+// resumeLiveTransfers takes back the transfers that a secret paused and whose secrets open again (the key is back, or the login was entered again).
+func resumeLiveTransfers(ctx context.Context, p livetransfer.CredentialPauses, f liveFactory, log *slog.Logger) {
+	ids, err := livetransfer.ResumeOpened(ctx, p, func(ctx context.Context, id int64) error {
+		run, err := f.Open(ctx, id)
+		if run != nil {
+			if c, ok := run.Target.(liveTargetCloser); ok {
+				c.Close(ctx)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		log.Warn("the transfers that a secret paused could not be looked at", "error", err)
+		return
+	}
+	if len(ids) > 0 {
+		log.Info("transfers that a secret paused go on", "transfers", ids)
 	}
 }

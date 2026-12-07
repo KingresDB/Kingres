@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -58,29 +57,7 @@ func (s *Server) liveHandlers() map[string]handlerFunc {
 // clusterAddrs lists the addresses of the servers of this cluster for the address rule: a server that is an address is taken as it is, a
 // name is resolved, and a name that does not resolve adds nothing. A catalog that cannot be read is an error, and the rule refuses.
 func (s *Server) clusterAddrs(ctx context.Context) ([]netip.Addr, error) {
-	servers, err := s.deps.Store.Servers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []netip.Addr
-	for _, sv := range servers {
-		for _, h := range []string{sv.ID, sv.Hostname, sv.Address} {
-			if host, _, err := net.SplitHostPort(h); err == nil {
-				h = host
-			}
-			if h == "" {
-				continue
-			}
-			if a, err := netip.ParseAddr(h); err == nil {
-				out = append(out, a)
-				continue
-			}
-			if as, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h); err == nil {
-				out = append(out, as...)
-			}
-		}
-	}
-	return out, nil
+	return transferconn.ClusterAddrs(ctx, s.deps.Store.Servers)
 }
 
 // liveConnections is the service of the records of the connections on the system database of this cluster. The credential store is the

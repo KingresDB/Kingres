@@ -48,6 +48,9 @@ type RunDriver struct {
 	// liveTransfer.cutoverWaitMinutes); Sleep replaces the sleep (tests).
 	Poll, Wait time.Duration
 	Sleep      func(ctx context.Context, d time.Duration) error
+	// OnCredential is told when a step could not use a secret (credential_missing or binding_mismatch), so that the transfer is paused with that detail; the step
+	// still fails with the error (nil: nobody is told).
+	OnCredential func(ctx context.Context, transferID int64, detail string)
 }
 
 var _ Driver = (*RunDriver)(nil)
@@ -102,6 +105,9 @@ func (d *RunDriver) onRun(ctx context.Context, step StepID, in TaskInput) error 
 	}
 	run, err := d.Factory.Open(ctx, in.TransferID)
 	if err != nil {
+		if detail := CredentialDetail(err); detail != "" && d.OnCredential != nil {
+			d.OnCredential(ctx, in.TransferID, detail)
+		}
 		return err
 	}
 	switch step {

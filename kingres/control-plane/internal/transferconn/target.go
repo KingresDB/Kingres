@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package transferconn
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
+)
+
+// Open makes one connection to the other server of a connection with its secrets: the address rule first, the TLS settings of the connection, the password only
+// through SCRAM (require_auth, V-S4 of the credential store), and the dial of the guard, so that the connection goes to the address that was checked. The error is a
+// *livetransfer.TargetError with a code and nothing else. The caller closes the connection.
+func (g *Guard) Open(ctx context.Context, c Connection, s Secrets, timeout time.Duration, params map[string]string) (*pgx.Conn, error) {
+	if _, err := g.Check(ctx, c.Host); err != nil {
+		if _, ok := IsRefused(err); ok {
+			return nil, &livetransfer.TargetError{Code: CodeAddressRefused}
+		}
+		return nil, &livetransfer.TargetError{Code: CodeUnreachable}
+	}
+	tcfg, err := tlsConfig(c, s)
+	if err != nil {
+		return nil, &livetransfer.TargetError{Code: CodeTLSFailed}
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	// the host, the user and the database are given to the config as fields, never in a string that could be printed; the string holds no password (G2)
+	dsn, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "x"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(c.Port)}, pgconninfo.Pair{Key: "dbname", Value: "x"}, pgconninfo.Pair{Key: "user", Value: "x"})
+	if err != nil {
+		return nil, &livetransfer.TargetError{Code: CodeUnreachable}
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, &livetransfer.TargetError{Code: CodeUnreachable}
+	}
+	cfg.Host, cfg.Port, cfg.Database, cfg.User = c.Host, uint16(c.Port), c.Database, c.User
+	if pw := s[SecretPassword]; len(pw) > 0 {
+		cfg.Password = string(pw)
+		cfg.RequireAuth = "scram-sha-256"
+	}
+	cfg.TLSConfig = tcfg
+	cfg.Fallbacks = nil
+	cfg.DialFunc = g.DialContext
+	cfg.ConnectTimeout = timeout
+	cfg.RuntimeParams = map[string]string{}
+	for k, v := range params {
+		cfg.RuntimeParams[k] = v
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, &livetransfer.TargetError{Code: classifyError(err)}
+	}
+	return conn, nil
+}
+
+func targetErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return &livetransfer.TargetError{Code: pe.Code}
+	}
+	var te *livetransfer.TargetError
+	if errors.As(err, &te) {
+		return te
+	}
+	return &livetransfer.TargetError{Code: classifyError(err)}
+}
+
+// Target is the adapter of the other server of a push (livetransfer.Target): the saved connection, its secrets and the guard. The statements of the transfer run on one
+// session that is opened at the first use; **a statement that carries the replication password never does: ExecSecret opens a connection of its own for it, runs the
+// session settings and the statement on that same connection, and closes it before it returns** (G5 of the credential store design; L2 of the review). Every error is a
+// code. Close ends the session.
+type Target struct {
+	Guard   *Guard
+	Conn    Connection
+	Secrets Secrets
+	Timeout time.Duration
+
+	mu   sync.Mutex
+	conn *pgx.Conn
+}
+
+var _ livetransfer.Target = (*Target)(nil)
+
+// session returns the open session, making it when there is none.
+func (t *Target) session(ctx context.Context) (*pgx.Conn, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conn != nil && !t.conn.IsClosed() {
+		return t.conn, nil
+	}
+	c, err := t.Guard.Open(ctx, t.Conn, t.Secrets, t.Timeout, map[string]string{"application_name": "kingres-transfer"})
+	if err != nil {
+		return nil, err
+	}
+	t.conn = c
+	return c, nil
+}
+
+// Close ends the session; a Target that was never used closes nothing.
+func (t *Target) Close(ctx context.Context) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conn != nil {
+		_ = t.conn.Close(ctx)
+		t.conn = nil
+	}
+}
+
+// Exec implements livetransfer.Target.
+func (t *Target) Exec(ctx context.Context, st livetransfer.Stmt) error {
+	c, err := t.session(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = c.Exec(ctx, st.SQL, st.Args...)
+	return targetErr(err)
+}
+
+// ExecSecret implements livetransfer.Target: a connection of its own, never the session and never a pool, closed before it returns.
+func (t *Target) ExecSecret(ctx context.Context, session []livetransfer.Stmt, st livetransfer.Stmt) error {
+	c, err := t.Guard.Open(ctx, t.Conn, t.Secrets, t.Timeout, map[string]string{"application_name": "kingres-transfer-secret"})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	for _, s := range session {
+		if _, err := c.Exec(ctx, s.SQL, s.Args...); err != nil {
+			return targetErr(err)
+		}
+	}
+	_, err = c.Exec(ctx, st.SQL, st.Args...)
+	return targetErr(err)
+}
+
+// QueryOID implements livetransfer.Target.
+func (t *Target) QueryOID(ctx context.Context, st livetransfer.Stmt) (uint32, error) {
+	c, err := t.session(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var oid int64
+	err = c.QueryRow(ctx, st.SQL, st.Args...).Scan(&oid)
+	return uint32(oid), targetErr(err)
+}
+
+// QueryText implements livetransfer.Target.
+func (t *Target) QueryText(ctx context.Context, st livetransfer.Stmt) (string, error) {
+	c, err := t.session(ctx)
+	if err != nil {
+		return "", err
+	}
+	var s *string
+	err = c.QueryRow(ctx, st.SQL, st.Args...).Scan(&s)
+	if err != nil || s == nil {
+		return "", targetErr(err)
+	}
+	return *s, nil
+}
+
+// TableStates implements livetransfer.Target.
+func (t *Target) TableStates(ctx context.Context) ([]livetransfer.TableState, error) {
+	c, err := t.session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := c.Query(ctx, `SELECT n.nspname, c.relname, r.srsubstate::text FROM pg_subscription_rel r
+		JOIN pg_class c ON c.oid = r.srrelid JOIN pg_namespace n ON n.oid = c.relnamespace`)
+	if err != nil {
+		return nil, targetErr(err)
+	}
+	defer rows.Close()
+	var out []livetransfer.TableState
+	for rows.Next() {
+		var s, n, st string
+		if err := rows.Scan(&s, &n, &st); err != nil {
+			return nil, targetErr(err)
+		}
+		if st == "" {
+			continue
+		}
+		out = append(out, livetransfer.TableState{Group: 0, Schema: s, Name: n, State: st[0]})
+	}
+	return out, targetErr(rows.Err())
+}
+
+// Count implements livetransfer.Target.
+func (t *Target) Count(ctx context.Context, tb livetransfer.Table) (int64, error) {
+	c, err := t.session(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	err = c.QueryRow(ctx, fmt.Sprintf("SELECT count(*) FROM %s.%s", pgx.Identifier{tb.Schema}.Sanitize(), pgx.Identifier{tb.Name}.Sanitize())).Scan(&n)
+	return n, targetErr(err)
+}
+
+// Exists implements livetransfer.Target: a subscription by name, or a table by schema-qualified name with its comment (the marker).
+func (t *Target) Exists(ctx context.Context, kind, name string) (bool, string, error) {
+	c, err := t.session(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	switch kind {
+	case livetransfer.KindSubscription:
+		var n int
+		err := c.QueryRow(ctx, "SELECT count(*) FROM pg_subscription WHERE subname = $1", name).Scan(&n)
+		return n > 0, "", targetErr(err)
+	case livetransfer.KindTable:
+		var found bool
+		var comment *string
+		if err := c.QueryRow(ctx, "SELECT to_regclass($1) IS NOT NULL, obj_description(to_regclass($1), 'pg_class')", name).Scan(&found, &comment); err != nil {
+			return false, "", targetErr(err)
+		}
+		if comment == nil {
+			return found, "", nil
+		}
+		return found, *comment, nil
+	}
+	return false, "", nil
+}

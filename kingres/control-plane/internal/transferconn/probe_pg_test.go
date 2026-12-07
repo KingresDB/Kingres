@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -87,7 +88,7 @@ func TestProbeAgainstARealServer(t *testing.T) {
 	admin = in.Connect(t, "postgres")
 	for _, q := range []string{
 		"CREATE ROLE p_src LOGIN REPLICATION PASSWORD 'src-pass'", "CREATE ROLE p_plain LOGIN PASSWORD 'plain-pass'",
-		"CREATE ROLE p_tgt LOGIN PASSWORD 'tgt-pass'", "GRANT pg_create_subscription TO p_tgt", "GRANT CREATE ON DATABASE postgres TO p_tgt",
+		"CREATE ROLE p_tgt LOGIN PASSWORD 'tgt-pass'", "ALTER ROLE p_tgt SET log_statement = 'all'", "GRANT pg_create_subscription TO p_tgt", "GRANT CREATE ON DATABASE postgres TO p_tgt",
 	} {
 		if _, err := admin.Exec(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -144,11 +145,42 @@ func TestProbeAgainstARealServer(t *testing.T) {
 			t.Errorf("%s: version %d, %d checks", c.name, r.Version, len(r.Checks))
 		}
 		if c.code == CodeOK && c.c.Purpose == PurposeTarget {
-			// what the target's own settings would do with a statement is read: the default level of log_min_error_statement writes a failed statement
-			if r.Superuser || !strings.Contains(strings.Join(r.Logging, ","), "log_min_error_statement=error") {
+			// what the target's own settings would do with a statement is read (here the setting of the role; the managed instance already sets the others to panic)
+			if r.Superuser || !strings.Contains(strings.Join(r.Logging, ","), "log_statement=all") {
 				t.Errorf("%s: superuser %v, logging %v", c.name, r.Superuser, r.Logging)
 			}
 		}
+	}
+	// The adapter of the target: the statement with the password runs on a connection of its own that is closed before the call returns, the session is another
+	// connection, and an error is a code and nothing of the text of the server.
+	tgt := &Target{Guard: g, Conn: conn(PurposeTarget, "p_tgt", SSLVerifyFull, "127.0.0.1"), Secrets: sec("tgt-pass", true), Timeout: 10 * time.Second}
+	defer tgt.Close(ctx)
+	if err := tgt.ExecSecret(ctx, []livetransfer.Stmt{{SQL: "SET application_name = 'x-secret-session'"}}, livetransfer.Stmt{SQL: "SELECT 1"}); err != nil {
+		t.Fatalf("ExecSecret: %v", err)
+	}
+	if app, err := tgt.QueryText(ctx, livetransfer.Stmt{SQL: "SHOW application_name"}); err != nil || app != "kingres-transfer" {
+		t.Errorf("the settings of the secret statement reached the session: %q %v", app, err)
+	}
+	for i := 0; ; i++ {
+		var n int
+		if err := admin.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE application_name IN ('kingres-transfer-secret', 'x-secret-session')").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+		if i > 40 {
+			t.Fatalf("%d connections of the secret statement are still open after the call", n)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	err := tgt.ExecSecret(ctx, nil, livetransfer.Stmt{SQL: `SELECT * FROM "table-topsecret-leak"`})
+	var te *livetransfer.TargetError
+	if !errors.As(err, &te) || te.Code != "42P01" || strings.Contains(err.Error(), "topsecret") {
+		t.Errorf("the error of a failed statement: %v", err)
+	}
+	if _, err := (&Target{Guard: &Guard{LocalAddrs: func() ([]netip.Addr, error) { return nil, nil }}, Conn: conn(PurposeTarget, "p_tgt", SSLVerifyFull, "127.0.0.1"), Secrets: sec("tgt-pass", true)}).QueryText(ctx, livetransfer.Stmt{SQL: "SELECT 1"}); !errors.As(err, &te) || te.Code != CodeAddressRefused {
+		t.Errorf("the address rule: %v", err)
 	}
 	// A server that nobody listens on.
 	dead := conn(PurposeSource, "p_src", SSLVerifyFull, "127.0.0.1")
