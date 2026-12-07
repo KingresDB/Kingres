@@ -54,6 +54,9 @@ func (c *Cluster) RunScenario(t testing.TB, sc Scenario) Result {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
+	if err := c.ResetTable(context.Background()); err != nil {
+		t.Fatalf("emptying the table before the scenario: %v", err)
+	}
 	rec := NewRecorder(f)
 	if sc.QuietWithin == 0 {
 		sc.QuietWithin = 3 * time.Minute

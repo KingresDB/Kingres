@@ -147,17 +147,19 @@ func TestNegativeControlHeldInDoubt(t *testing.T) {
 
 // Nodes and processes are killed, paused and cut off while the workload runs; whatever the build does about
 // fractures, nothing may be lost, resurrected, duplicated or torn, and every prepared transaction must be resolved.
+// The run must outlast the schedule (it stops when the workload ends): the kill of an instance is healed only after
+// kingresd was bounced, which takes about a minute, so a run of 50 s cut the schedule off after two of its five nemeses.
 func TestNemesesKillPausePartition(t *testing.T) {
 	c := cluster(t, "plain", Spec{Nodes: 3})
 	sched := &Schedule{Nemeses: []Nemesis{
 		c.KillKingresd(1), c.KillInstance(2), c.PauseInstance(1), c.PauseKingresd(2), c.ControlPartition(2),
 	}, Delay: 3 * time.Second, For: 6 * time.Second, Every: 4 * time.Second, Sequential: true}
 	r := c.RunScenario(t, Scenario{Name: "nemeses-basic", Schedule: sched, Config: Config{
-		Writers: 4, Readers: 4, Run: 50 * time.Second, WriteInterval: 10 * time.Millisecond, ReadInterval: 5 * time.Millisecond, RetireEvery: 6, Seed: 3, OpTimeout: 20 * time.Second,
+		Writers: 4, Readers: 4, Run: 150 * time.Second, WriteInterval: 10 * time.Millisecond, ReadInterval: 5 * time.Millisecond, RetireEvery: 6, Seed: 3, OpTimeout: 20 * time.Second,
 	}})
 	classicOnly(t, r)
-	if r.Report.Stats.NemesisEvents < 10 {
-		t.Errorf("only %d nemesis events", r.Report.Stats.NemesisEvents)
+	if want := 2 * len(sched.Nemeses); r.Report.Stats.NemesisEvents < want {
+		t.Errorf("only %d nemesis events, want a start and a stop of each of the %d nemeses", r.Report.Stats.NemesisEvents, len(sched.Nemeses))
 	}
 }
 
