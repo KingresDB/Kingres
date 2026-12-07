@@ -474,12 +474,20 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	var bkp *backupParts
 	var bsvc *service.Service
 	credSource := &repocreds.Lazy{}
+	kf := ""
 	if cfg.SecretsKeyFile != "" {
-		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
-		if aerr != nil {
+		var aerr error
+		if kf, aerr = filepath.Abs(cfg.SecretsKeyFile); aerr != nil {
 			kf = cfg.SecretsKeyFile
 		}
-		archive.SetSecretsKeyFile(kf) // the archive helper is a process of its own and finds the key of the store of the secrets from its state file
+	}
+	// the archive helper is a process of its own and finds the key of the store of the secrets from its state file (also when there is none: a key file that was taken away
+	// must not stay in an older state file); the state files that were written before are rewritten now (review M2 of 2026-12-08)
+	archive.SetSecretsKeyFile(kf)
+	if n, rerr := archive.RefreshStateFiles(cfg.DataDir); rerr != nil {
+		log.Warn("the state files of the archive helper could not all be refreshed", "error", rerr.Error())
+	} else if n > 0 {
+		log.Info("the state files of the archive helper now name the key file of the store of the secrets", "files", n)
 	}
 	if svc.Enabled() && svc.Manager() != nil {
 		bs := newBackupService(svc, node, cfg.DataDir, binDir, credSource)

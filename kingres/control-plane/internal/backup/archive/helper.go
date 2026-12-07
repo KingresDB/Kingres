@@ -148,7 +148,7 @@ func ReadState(path string) (State, error) {
 // WriteState writes a state file with a rename.
 func WriteState(path string, st State) error {
 	st.Format = 1
-	if st.SecretsKeyFile == "" {
+	if secretsKeyFileSet || st.SecretsKeyFile == "" {
 		st.SecretsKeyFile = secretsKeyFile
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -178,8 +178,48 @@ func WriteState(path string, st State) error {
 // secretsKeyFile is the key file of an external key provider that kingresd gives every state file it writes (SetSecretsKeyFile).
 var secretsKeyFile string
 
+// secretsKeyFileSet is true once kingresd has said which key file it uses (also none): from then on every state file it writes carries that path, so a key file that was moved or
+// taken away is not kept by an older state file (review M2 of 2026-12-08).
+var secretsKeyFileSet bool
+
 // SetSecretsKeyFile sets the path that WriteState records in the state files, so that the helper, which is a process of its own, finds the key of the store of the secrets.
-func SetSecretsKeyFile(path string) { secretsKeyFile = path }
+func SetSecretsKeyFile(path string) { secretsKeyFile, secretsKeyFileSet = path, true }
+
+// RefreshStateFiles rewrites the state files of the instances and of the restores of this server whose key file is not the one kingresd uses now (SetSecretsKeyFile), so that
+// the helper, which reads nothing but its state file, finds the key of the store of the secrets after the setting secrets-key-file was set, changed or removed. It is called at
+// the start of kingresd, before any backup task runs. It returns the number of files that it rewrote; a file that cannot be read or written is named in the error and the
+// others are still done.
+func RefreshStateFiles(dataDir string) (int, error) {
+	if !secretsKeyFileSet {
+		return 0, nil
+	}
+	var bad []string
+	n := 0
+	for _, restore := range []bool{false, true} {
+		dir := filepath.Dir(StatePath(dataDir, restore, 0))
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		for _, p := range files {
+			st, err := ReadState(p)
+			if err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			if st.SecretsKeyFile == secretsKeyFile {
+				continue
+			}
+			st.SecretsKeyFile = secretsKeyFile
+			if err := WriteState(p, st); err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			n++
+		}
+	}
+	if len(bad) > 0 {
+		return n, fmt.Errorf("state files that could not be refreshed: %s", strings.Join(bad, "; "))
+	}
+	return n, nil
+}
 
 // SecretsDir is the directory of the store of the secrets of the server whose data directory is dataDir.
 func SecretsDir(dataDir string) string { return filepath.Join(dataDir, "secrets") }
@@ -233,17 +273,23 @@ func (st State) OpenWith(dataDir, privateKeyFile string) (Archive, repo.Store, e
 		priv = k
 	}
 	var src repocreds.Source
+	var openErr error
 	if st.Repository.Kind == "s3" || (st.Repository.Encryption != "" && st.Repository.Encryption != "none") {
 		if dataDir == "" {
 			dataDir = DefaultDataDir
 		}
-		if s, err := secretstore.OpenWith(SecretsDir(dataDir), secretstore.Options{KeyFile: st.SecretsKeyFile}); err == nil {
+		if s, err := secretstore.OpenWith(SecretsDir(dataDir), secretstore.Options{KeyFile: st.SecretsKeyFile}); err != nil {
+			openErr = err // no secret is in it: it names the key file and what is wrong with it
+		} else {
 			src = repocreds.StoreSource{Store: s}
 		}
 	}
 	d, err := storeopen.Open(storeopen.Params{Kind: st.Repository.Kind, Directory: st.Repository.Path, Base: st.Repository.Base, S3: st.Repository.S3, RepositoryID: st.Repository.RepositoryID,
 		Encryption: st.Repository.Encryption, PrivateKey: priv, Creds: src, Refs: st.Repository.Refs, Parallelism: st.PushParallelism})
 	if err != nil {
+		if openErr != nil && errors.Is(err, repocreds.ErrMissing) {
+			return Archive{}, nil, fmt.Errorf("%w (the store of the secrets could not be opened: %v)", err, openErr)
+		}
 		return Archive{}, nil, err
 	}
 	return Archive{Store: d, Lineage: st.Lineage, Compression: st.Compression, Level: st.CompressionLvl}, d, nil
