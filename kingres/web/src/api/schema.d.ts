@@ -15628,8 +15628,6 @@ export interface components {
         BackupCredentialsState: {
             /** Format: int64 */
             generation: number;
-            /** @description Deprecated and never filled: the shared credential store keeps no fingerprint of a key. */
-            fingerprint?: string;
             changedBy?: string;
             /** Format: date-time */
             changedAt?: string;

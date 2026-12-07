@@ -21875,7 +21875,6 @@ components:
       required: [generation, servers]
       properties:
         generation: { type: integer, format: int64 }
-        fingerprint: { type: string, description: 'Deprecated and never filled: the shared credential store keeps no fingerprint of a key.' }
         changedBy: { type: string }
         changedAt: { type: string, format: date-time }
         servers:

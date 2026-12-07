@@ -154,7 +154,7 @@ func TestNoResponseSchemaHasASecretMember(t *testing.T) {
 			}
 		}
 	}
-	// BackupRepository.credentials (phase 22, 0.49.0) is the state of the keys of a repository (the generation, a short salted fingerprint and, per server, ok, missing or older): no key and no secret.
+	// BackupRepository.credentials (phase 22, 0.49.0) is the state of the keys of a repository (the generation and, per server, ok, missing or older): no key and no secret.
 	allowedSecretNamedMembers := map[string]bool{"BackupRepository.credentials": true}
 	var bad []string
 	for name := range reach {
@@ -163,6 +163,22 @@ func TestNoResponseSchemaHasASecretMember(t *testing.T) {
 		for p := range props {
 			if forbidden.MatchString(p) && !allowedSecretNamedMembers[name+"."+p] {
 				bad = append(bad, name+"."+p)
+			}
+		}
+	}
+	// The members that hold a number derived from a secret (a fingerprint, a verifier, a salt, a digest or a hash) are refused in the answers about keys and stored secrets (R-M1 of the
+	// credential store design): a short hash of a human-chosen secret is an offline oracle for guesses. The signing and release keys, whose fingerprints are public, are other schemas.
+	derived := regexp.MustCompile(`(?i)(fingerprint|verifier|salt|digest|hash|checksum|kcv)`)
+	keyFamily := regexp.MustCompile(`^(Backup(Credentials|Repository|Key|Recovery)|StoredSecret|Secret)`)
+	for name := range reach {
+		if !keyFamily.MatchString(name) {
+			continue
+		}
+		sch, _ := schemas[name].(map[string]any)
+		props, _ := sch["properties"].(map[string]any)
+		for p := range props {
+			if derived.MatchString(p) {
+				bad = append(bad, name+"."+p+" (a member that may hold a number derived from a secret)")
 			}
 		}
 	}

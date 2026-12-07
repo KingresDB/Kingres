@@ -576,7 +576,6 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
           const generation = (r.credentials?.generation ?? 0) + 1
           r.credentials = {
             generation,
-            fingerprint: 'a1b2c3d4e5f60708',
             changedBy: 'admin',
             changedAt: T0,
             servers: [
