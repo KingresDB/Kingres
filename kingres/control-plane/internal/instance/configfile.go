@@ -150,6 +150,9 @@ func (m *Manager) EnsureConfig(id int) (bool, error) {
 	m.markColumnarPreload(id, string(cur)) // before the list is chosen: a file that names the library is the proof that the instance had it
 	want := m.preloadListFor(id)
 	if strings.Contains(string(cur), "include_if_exists '"+ConfigFileName+"'") && !preloadDiffers(string(cur), want) && !keyFileLineDiffers(string(cur), want) {
+		// The file is current. A kingresd that stopped between the render and the reload of an earlier call left a running instance that never saw the line (it
+		// shows no pending_restart): when the running value is not the wanted one, reload now. A reload is harmless when the instance already knows.
+		m.reloadIfKeyFileDiffers(id, want)
 		return changed, nil
 	}
 	if preloadDiffers(string(cur), want) {
@@ -173,7 +176,29 @@ func (m *Manager) EnsureConfig(id int) (bool, error) {
 			m.log.Warn("reloading an instance after its preload list changed failed", "instance", id, "error", err)
 		}
 	}
+	m.recheckHook()
 	return true, nil
+}
+
+// reloadIfKeyFileDiffers reloads a running instance whose postmaster has another value of kingres_ldap_password.key_file than the one wanted (the line in the file
+// is already right), so that the setting shows pending_restart. Nothing happens without a reader, without a wanted line, or when the question fails.
+func (m *Manager) reloadIfKeyFileDiffers(id int, want string) {
+	if m.hookKeyFile == nil || wantedKeyFileLine(want) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if up, err := m.Running(ctx, id); err != nil || !up {
+		return
+	}
+	if v, err := m.hookKeyFile(ctx, id); err != nil || v == LdapSecretKeyFile() {
+		return
+	}
+	if err := m.Reload(ctx, id); err != nil {
+		m.log.Warn("reloading an instance for its key file failed", "instance", id, "error", err)
+		return
+	}
+	m.recheckHook()
 }
 
 var preloadLineRE = regexp.MustCompile(`(?m)^shared_preload_libraries = '([^'

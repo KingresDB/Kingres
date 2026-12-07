@@ -55,36 +55,6 @@ func TestHookStaleness(t *testing.T) {
 	}
 }
 
-func TestKeyFileApplied(t *testing.T) {
-	data := t.TempDir()
-	line := HookLibrary + ".key_file = '/k'"
-	if !keyFileApplied(data, line) {
-		t.Error("an instance that is not running counts as applied")
-	}
-	start := time.Now().Add(-time.Hour).Truncate(time.Second)
-	_ = os.WriteFile(filepath.Join(data, "postmaster.pid"), []byte(fmt.Sprintf("4242\n%s\n%d\n", data, start.Unix())), 0o600)
-	conf := filepath.Join(data, "kingres-managed.conf")
-	if keyFileApplied(data, line) {
-		t.Error("no managed file: not applied")
-	}
-	_ = os.WriteFile(conf, []byte("port = 5432\n"), 0o600)
-	if keyFileApplied(data, line) {
-		t.Error("a managed file without the setting: not applied")
-	}
-	_ = os.WriteFile(conf, []byte("kingres_ldap_password.key_file = '/k'\n"), 0o600)
-	_ = os.Chtimes(conf, start.Add(time.Minute), start.Add(time.Minute))
-	if keyFileApplied(data, line) {
-		t.Error("written after the postmaster started: not applied")
-	}
-	_ = os.Chtimes(conf, start.Add(-time.Minute), start.Add(-time.Minute))
-	if keyFileApplied(data, HookLibrary+".key_file = '/other'") || keyFileApplied(data, "") {
-		t.Error("another path, or no key file wanted: not applied")
-	}
-	if !keyFileApplied(data, line) {
-		t.Error("written before the postmaster started: applied")
-	}
-}
-
 // The renderer writes the key file line only while the library is in the preload list and a key file is configured; EnsureConfig compares exactly that line, so a key
 // file that is set, changed or removed brings the file up to date even when the preload list is current. Nothing but a path is in the line.
 func TestKeyFileLineFollowsTheConfiguredKeyFile(t *testing.T) {
@@ -113,8 +83,8 @@ func TestKeyFileLineFollowsTheConfiguredKeyFile(t *testing.T) {
 	if !keyFileLineDiffers("port = 1\n"+want+"\n", withLib) {
 		t.Error("key file removed: the old line must go")
 	}
-	if keyFileLineDiffers("port = 1\n"+want+"\n", "kingres_shard") == false && false {
-		t.Error("unreachable")
+	if !keyFileLineDiffers("port = 1\n"+want+"\n", "kingres_shard") {
+		t.Error("library not preloaded but a line present: the line must go")
 	}
 }
 

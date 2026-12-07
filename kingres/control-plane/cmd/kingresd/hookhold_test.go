@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -61,41 +63,58 @@ func TestHookHoldClosesOnlyTheLdapKindAndLiftsItself(t *testing.T) {
 	}
 }
 
-// A key file that is set (or changed) while instances run: the first check holds the gate until every instance runs with it, and after that an unrelated render
-// of a managed file (a later file time) does not close it again.
-func TestHookHoldFirstCheckWaitsForAppliedAndLaterChecksDoNot(t *testing.T) {
+// The answer is asked on every check, not only while held: the first check with no instance running opens the gate, an instance then starts from the old
+// file (EnsureConfig renders the new line, a reload cannot apply a postmaster setting), and the next check - the tick, or the recheck after the render or the start -
+// must close it. It opens again when the instance runs with the key file, and an unrelated rewrite of a managed file does not matter while the answer is right.
+func TestHookHoldAsksOnEveryCheckNotOnlyWhileHeld(t *testing.T) {
 	defer secretstore.ClearLdapHold()
 	defer instance.SetLdapSecretKeyFile("")
-	applied := false
+	applied := true // the first check: nothing runs, nothing to apply
+	calls := 0
 	h := &hookHold{keyFile: "/run/k", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stale:   func(context.Context) error { return nil },
-		applied: func(context.Context) bool { return applied }}
+		applied: func(context.Context) bool { calls++; return applied }}
 	ctx := context.Background()
-	if !h.Check(ctx) || secretstore.StoredPasswordAvailable() {
-		t.Fatal("first check with an instance that does not run with the key file must hold")
+	if h.Check(ctx) || !secretstore.StoredPasswordAvailable() {
+		t.Fatal("no instance runs: open")
 	}
-	applied = true
+	applied = false // an instance started from the old file
+	if !h.Check(ctx) || secretstore.StoredPasswordAvailable() {
+		t.Fatal("an instance that runs without the current key file must close an open gate (H1)")
+	}
+	applied = true // restarted with the key file
 	if h.Check(ctx) || !secretstore.StoredPasswordAvailable() {
 		t.Fatal("must open when applied")
 	}
-	applied = false // an unrelated render touched the file: the open gate stays open
-	if h.Check(ctx) || !secretstore.StoredPasswordAvailable() {
-		t.Fatal("an open gate is not closed by a later file time")
+	if calls != 3 {
+		t.Fatalf("applied asked %d times in 3 checks", calls)
 	}
 }
 
-// The key file path goes to the log only as a path; nothing of a key.
-func TestHookHoldLogNamesNoKey(t *testing.T) {
+// The log names the held state and the path of the key file, and never a byte of the key: the key file of the test holds a marker that must not appear.
+func TestHookHoldLogNamesThePathAndNoKey(t *testing.T) {
 	defer secretstore.ClearLdapHold()
 	defer instance.SetLdapSecretKeyFile("")
+	const marker = "KEYMATERIAL-MUST-NOT-APPEAR-0123456789"
+	kf := filepath.Join(t.TempDir(), "store.key")
+	if err := os.WriteFile(kf, []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var buf bytes.Buffer
-	h := &hookHold{keyFile: "/run/k", log: slog.New(slog.NewTextHandler(&buf, nil)),
+	h := &hookHold{keyFile: kf, log: slog.New(slog.NewTextHandler(&buf, nil)),
 		stale: func(context.Context) error {
 			return errors.New("instance 1 still runs an older kingres_ldap_password library")
 		},
-		applied: func(context.Context) bool { return true }}
+		applied: func(context.Context) bool { return false }}
 	h.Check(context.Background())
-	if !strings.Contains(buf.String(), "held") || strings.Contains(buf.String(), "/run/k") {
-		t.Fatal(buf.String())
+	out := buf.String() + secretstore.HeldMessage()
+	for _, f := range h.Findings() {
+		out += f.Detail
+	}
+	if !strings.Contains(buf.String(), "held") || !strings.Contains(buf.String(), "secretsKeyFile") || !strings.Contains(buf.String(), filepath.Base(kf)) {
+		t.Fatalf("the log must name the held state and the path of the key file: %s", buf.String())
+	}
+	if strings.Contains(out, marker) {
+		t.Fatalf("key material in a log, a finding or a message: %s", out)
 	}
 }

@@ -76,7 +76,11 @@ func (m *Manager) HookLibraryStale(ctx context.Context) error {
 		if !libraryIn(m.fixedPreloadFor(id), HookLibrary) {
 			continue
 		}
-		if up, _ := m.Running(ctx, id); !up {
+		up, rerr := m.Running(ctx, id)
+		if rerr != nil {
+			return fmt.Errorf("instance %d: whether it runs cannot be told (%v), so the library it has mapped cannot be checked", id, rerr)
+		}
+		if !up {
 			continue
 		}
 		data, err := m.DataDir(id)
@@ -90,41 +94,72 @@ func (m *Manager) HookLibraryStale(ctx context.Context) error {
 	return nil
 }
 
-// keyFileApplied tells whether the postmaster of the instance with data directory data runs with the setting kingres_ldap_password.key_file as the renderer writes
-// it now (line, from wantedKeyFileLine): the managed file carries exactly that line and was written before the postmaster started. A file that names another path
-// (the key file was changed) is not applied. An instance that is not running counts as applied (it reads the file when it starts).
-func keyFileApplied(data, line string) bool {
-	pb, err := os.ReadFile(filepath.Join(data, "postmaster.pid")) //nolint:gosec // path below the manager root
-	if err != nil {
-		return true
-	}
-	lines := strings.Split(string(pb), "\n")
-	if len(lines) < 3 {
-		return true
-	}
-	start, err := strconv.ParseInt(strings.TrimSpace(lines[2]), 10, 64)
-	if err != nil {
-		return true
-	}
-	conf := filepath.Join(data, "kingres-managed.conf")
-	cb, err := os.ReadFile(conf) //nolint:gosec // path below the manager root
-	if err != nil || line == "" || keyFileLine(string(cb)) != line {
-		return false
-	}
-	fi, err := os.Stat(conf)
-	return err == nil && fi.ModTime().Unix() <= start
+// HookKeyFileSetting is the name of the setting that gives the library its key file.
+const HookKeyFileSetting = HookLibrary + ".key_file"
+
+// SetHookKeyFileReader installs the question "what value does the running postmaster of instance id have for kingres_ldap_password.key_file". The answer is the
+// value the postmaster uses (a PGC_POSTMASTER setting changes only at a restart), not the file on disk: a rendered file says what the NEXT start will use. An error
+// or an empty answer means "cannot tell" and counts as not applied. kingresd installs it with a service connection (a read of pg_settings); without it every
+// running instance counts as not applied (fail closed).
+func (m *Manager) SetHookKeyFileReader(f func(ctx context.Context, id int) (string, error)) {
+	m.hookKeyFile = f
 }
 
-// HookKeyFileApplied is true when every running local instance that has the library runs with kingres_ldap_password.key_file (see keyFileApplied).
+// SetHookRecheck installs a call that runs, in a goroutine of its own, after EnsureConfig changed a managed file or reloaded an instance because of it, and after
+// an instance was started: the points where the answer of HookKeyFileApplied can change between two ticks of the hold. It must be safe to run at any time.
+func (m *Manager) SetHookRecheck(f func()) { m.hookRecheck = f }
+
+func (m *Manager) recheckHook() {
+	if f := m.hookRecheck; f != nil {
+		go f()
+	}
+}
+
+// keyFileInFile tells whether the managed file of the instance with data directory data carries exactly the line. It is what an instance that is not running
+// reads when it starts.
+func keyFileInFile(data, line string) bool {
+	cb, err := os.ReadFile(filepath.Join(data, "kingres-managed.conf")) //nolint:gosec // path below the manager root
+	return err == nil && line != "" && keyFileLine(string(cb)) == line
+}
+
+// HookKeyFileApplied is true when every local instance that has the library is, or will be at its next start, on the current kingres_ldap_password.key_file.
+// It is evaluated afresh on every call (no memory of an earlier answer, no file time):
+//
+//   - a running instance is asked for the value its postmaster uses (SetHookKeyFileReader) and it must equal the key file of kingresd; an instance that cannot
+//     be asked (no reader, a failed connection or query, an unknown setting) is NOT applied;
+//   - a state that cannot be read (Running fails) is NOT applied;
+//   - an instance that is not running cannot use a stored password. It counts as applied only when its managed file already carries the current line, which is
+//     what its next start reads; a file without the current line keeps the gate closed until EnsureConfig has rendered it, so an instance that is started from
+//     an old file is never seen as applied;
+//   - a wanted line that cannot be built (no key file, a path with a newline) is NOT applied.
 func (m *Manager) HookKeyFileApplied(ctx context.Context) bool {
 	for _, id := range m.IDs() {
-		if !libraryIn(m.fixedPreloadFor(id), HookLibrary) {
+		preload := m.fixedPreloadFor(id)
+		if !libraryIn(preload, HookLibrary) {
 			continue
 		}
-		if up, _ := m.Running(ctx, id); !up {
+		line := wantedKeyFileLine(preload)
+		if line == "" {
+			return false
+		}
+		data, err := m.DataDir(id)
+		if err != nil {
+			return false
+		}
+		up, err := m.Running(ctx, id)
+		if err != nil {
+			return false
+		}
+		if !up {
+			if !keyFileInFile(data, line) {
+				return false
+			}
 			continue
 		}
-		if data, err := m.DataDir(id); err == nil && !keyFileApplied(data, wantedKeyFileLine(m.fixedPreloadFor(id))) {
+		if m.hookKeyFile == nil {
+			return false
+		}
+		if v, err := m.hookKeyFile(ctx, id); err != nil || v == "" || v != LdapSecretKeyFile() {
 			return false
 		}
 	}

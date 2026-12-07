@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
@@ -21,7 +22,8 @@ import (
 // that names the cause) while
 //
 //	stale      a running instance still has an older kingres_ldap_password library mapped, or
-//	unapplied  a running instance was started before its managed file named the current key file (set, or changed to another path)
+//	unapplied  a running instance does not use the current key file (the postmaster is asked for its value of kingres_ldap_password.key_file), or one that
+//	           is not running has a managed file without the current line, or the state cannot be told
 //
 // and opens by itself when neither holds, with no restart of kingresd.
 type hookHold struct {
@@ -30,10 +32,9 @@ type hookHold struct {
 	keyFile string                          // the absolute path of secrets-key-file
 	log     *slog.Logger
 
-	mu      sync.Mutex
-	held    bool
-	checked bool // the first check has run
-	reason  string
+	mu     sync.Mutex
+	held   bool
+	reason string
 }
 
 // Check runs the check once and changes the state; it returns whether the LDAP kind is held.
@@ -44,15 +45,14 @@ func (h *hookHold) Check(ctx context.Context) bool {
 	// an older library drops the unknown setting with a warning at a reload, and stays held below). The hold is only about the gate of the stored password.
 	instance.SetLdapSecretKeyFile(h.keyFile)
 	reason := ""
-	defer func() { h.checked = true }()
 	if err := h.stale(ctx); err != nil {
 		reason = err.Error()
-	} else if (h.held || !h.checked) && !h.applied(ctx) {
+	} else if !h.applied(ctx) { // asked on every call: the running instance itself says which value it uses (design 18.2), nothing is remembered
 		reason = "an instance runs without the current secrets-key-file: restart it (the managed file already names the key file)"
 	}
 	if reason != "" {
 		if !h.held || h.reason != reason {
-			h.log.Error("the stored LDAP bind password is held on this server", "reason", reason)
+			h.log.Error("the stored LDAP bind password is held on this server", "reason", reason, "secretsKeyFile", h.keyFile)
 		}
 		h.held, h.reason = true, reason
 		secretstore.SetLdapHold(reason)
@@ -88,4 +88,23 @@ func (h *hookHold) Run(ctx context.Context, every time.Duration) {
 			h.Check(ctx)
 		}
 	}
+}
+
+// runningKeyFile asks the running instance id for the value its postmaster uses for kingres_ldap_password.key_file (a PGC_POSTMASTER setting: the value of the
+// last start, not of the file on disk, so a reload that only recorded a new line shows the old value here and a pending restart). The library's own definition is
+// meant: a placeholder that an older library leaves for an unknown name is not an answer. Not running, no connection, no such setting: an error, which the gate
+// counts as not applied.
+func runningKeyFile(ctx context.Context, svc *cluster.Service, m *instance.Manager, id int) (string, error) {
+	mk, err := m.Managed(id)
+	if err != nil {
+		return "", err
+	}
+	c, err := svc.ServiceConnAt(ctx, id, mk.Port, "postgres")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var v string
+	err = c.QueryRow(ctx, `SELECT setting FROM pg_catalog.pg_settings WHERE name = $1 AND short_desc <> 'GUC_CUSTOM_PLACEHOLDER'`, instance.HookKeyFileSetting).Scan(&v)
+	return v, err
 }
