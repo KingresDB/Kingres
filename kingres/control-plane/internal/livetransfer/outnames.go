@@ -164,3 +164,24 @@ func GroupOfSlotName(slot string) (int, bool) {
 	g, err := strconv.Atoi(m[1])
 	return g, err == nil
 }
+
+var roleNameRe = regexp.MustCompile(`^kingres_xfer_[0-9]{1,18}(_r[0-9]{1,4})?$`)
+
+// RoleNameGen is the replication role of one generation of the password (design section 27.12, R1): generation 1 is RoleName, generation n from 2 is
+// kingres_xfer_<id>_r<n>.
+func RoleNameGen(id int64, gen int) (string, error) {
+	base, err := RoleName(id)
+	if err != nil {
+		return "", err
+	}
+	if gen <= 1 {
+		return base, nil
+	}
+	if gen > 9999 {
+		return "", fmt.Errorf("%w: the generation of the role is too large", ErrName)
+	}
+	return base + "_r" + strconv.Itoa(gen), nil
+}
+
+// ValidRoleName says whether a name is the name of a role of a transfer (any generation); nothing else is ever put into a statement as a role of a transfer.
+func ValidRoleName(name string) bool { return roleNameRe.MatchString(name) }

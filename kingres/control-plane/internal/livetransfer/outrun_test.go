@@ -89,13 +89,18 @@ type fakeTarget struct {
 	states []TableState
 	counts map[string]int64
 	marker string
-	secret int // the statements that carried the password, each on a session of its own
+	secret int    // the statements that carried the password, each on a session of its own
+	failOn string // a substring of the statement that fails
+	qerr   error  // the error of QueryText
 }
 
 func (t *fakeTarget) Exec(_ context.Context, st Stmt) error {
 	*t.log = append(*t.log, "tgt: "+st.SQL)
 	if t.down {
 		return errors.New("down")
+	}
+	if t.failOn != "" && strings.Contains(st.SQL, t.failOn) {
+		return errors.New("failed")
 	}
 	return nil
 }
@@ -109,7 +114,7 @@ func (t *fakeTarget) ExecSecret(ctx context.Context, session []Stmt, st Stmt) er
 	return t.Exec(ctx, st)
 }
 func (t *fakeTarget) QueryOID(context.Context, Stmt) (uint32, error)    { return 16400, nil }
-func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error)   { return t.marker, nil }
+func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error)   { return t.marker, t.qerr }
 func (t *fakeTarget) TableStates(context.Context) ([]TableState, error) { return t.states, nil }
 func (t *fakeTarget) Count(_ context.Context, tb Table) (int64, error)  { return t.counts[tb.Name], nil }
 

@@ -206,3 +206,24 @@ type TargetError struct{ Code string }
 
 // Error implements error.
 func (e *TargetError) Error() string { return "the target answered with the code " + e.Code }
+
+// AlterSubscriptionConnection moves one subscription to another role and password: ALTER SUBSCRIPTION ... CONNECTION. The statement carries the password, so it is
+// run with Target.ExecSecret like CREATE SUBSCRIPTION.
+func AlterSubscriptionConnection(s SubscriptionSpec) (Stmt, error) {
+	name, err := SubscriptionName(s.Identity, s.Group)
+	if err != nil {
+		return Stmt{}, err
+	}
+	if !ValidRoleName(s.Role) {
+		return Stmt{}, fmt.Errorf("%w: not a role of a transfer", ErrPlan)
+	}
+	ci, err := SubscriptionConnInfo(s)
+	if err != nil {
+		return Stmt{}, err
+	}
+	lci, err := sqlx.QuoteLiteral(ci)
+	if err != nil {
+		return Stmt{}, err
+	}
+	return Stmt{SQL: fmt.Sprintf("ALTER SUBSCRIPTION %s CONNECTION %s", sqlx.MustIdent(name), strings.TrimSpace(lci))}, nil
+}

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
 // The steps of an outgoing push (design sections 10 and 12): prepare, observe, cut, compare and the teardown that both finish and
@@ -115,6 +117,11 @@ type OutRun struct {
 	Adopt       map[string]bool
 	MaxRetained int64
 
+	// RoleGen is the generation of the replication password that the record holds now (0 or 1: the role of the first generation). Rotation makes the run rotate it.
+	RoleGen      int
+	Rotation     Rotator
+	MakeVerifier func(password string) (string, error)
+
 	Journal Journal
 	Source  Source
 	Target  Target
@@ -192,13 +199,13 @@ func (r *OutRun) PrepareRoles(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	role, _ := RoleName(r.Identity.ID)
+	role, _ := RoleNameGen(r.Identity.ID, r.RoleGen)
 	for _, g := range r.Groups {
 		ts := placed[g.Group]
 		if len(ts) == 0 {
 			continue
 		}
-		roleStmts, err := CreateRole(RoleSpec{ID: r.Identity.ID, Database: r.Database, SCRAMVerifier: r.Verifier, ConnLimit: limit, ValidUntil: r.ValidUntil, Tables: ts})
+		roleStmts, err := CreateRole(RoleSpec{ID: r.Identity.ID, Role: role, Database: r.Database, SCRAMVerifier: r.Verifier, ConnLimit: limit, ValidUntil: r.ValidUntil, Tables: ts})
 		if err != nil {
 			return err
 		}
@@ -289,7 +296,7 @@ func (r *OutRun) subscribe(ctx context.Context, have map[string]Object, g GroupP
 	if err != nil {
 		return err
 	}
-	role, _ := RoleName(r.Identity.ID)
+	role, _ := RoleNameGen(r.Identity.ID, r.RoleGen)
 	spec := SubscriptionSpec{Identity: r.Identity, Group: g.Group, Endpoints: g.Endpoints, Database: r.Database, Role: role, Password: r.Password,
 		RootCert: r.RootCert, Major: r.TargetMajor, Failover: r.Failover}
 	create, err := CreateSubscription(spec)
@@ -495,9 +502,21 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 			}
 		}
 	}
-	dis, err := DisableRole(r.Identity.ID)
-	if err != nil {
-		return rem, err
+	roles := r.liveRoles(objs)
+	var dis []Stmt
+	if len(roles) == 1 && roles[0] == r.baseRole() {
+		dis, err = DisableRole(r.Identity.ID)
+		if err != nil {
+			return rem, err
+		}
+	} else {
+		for _, role := range roles {
+			st, err := DisableRoleNamed(r.Identity.ID, role)
+			if err != nil {
+				return rem, err
+			}
+			dis = append(dis, st...)
+		}
 	}
 	for _, g := range r.Groups {
 		for _, st := range dis {
@@ -599,7 +618,7 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 				objs2 = append(objs2, o)
 			}
 		}
-		drops, err := DropObjects(r.Identity.ID, r.Database)
+		drops, err := r.dropStatements(roles)
 		if err != nil {
 			return rem, err
 		}
@@ -613,6 +632,13 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 		}
 		for _, o := range objs2 {
 			_ = r.Journal.Mark(ctx, o, ObjDropped)
+		}
+		if len(rem.Slots) == 0 && !(len(roles) == 1 && roles[0] == r.baseRole()) {
+			for _, o := range objs {
+				if o.Side == SideSource && o.Kind == KindRole && o.State != ObjDropped {
+					_ = r.Journal.Mark(ctx, o, ObjDropped)
+				}
+			}
 		}
 	}
 	if rem.Empty() && !opt.Sweep {
@@ -663,4 +689,55 @@ func (r *OutRun) makeTargetTables(ctx context.Context, have map[string]Object) e
 		}
 	}
 	return nil
+}
+
+func (r *OutRun) baseRole() string { n, _ := RoleName(r.Identity.ID); return n }
+
+// liveRoles are the roles of the transfer that a teardown has to disable and drop: every role that the journal names and that is not dropped, and the role of the
+// current generation and the next one (a rotation that was begun and not recorded yet), which a crash may have made before the journal said so. A transfer that was
+// never rotated has the base role only.
+func (r *OutRun) liveRoles(objs []Object) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(n string) {
+		if n != "" && ValidRoleName(n) && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	for _, o := range objs {
+		if o.Side == SideSource && o.Kind == KindRole && o.State != ObjDropped {
+			add(o.Name)
+		}
+	}
+	cur, _ := RoleNameGen(r.Identity.ID, r.RoleGen)
+	if r.RoleGen > 1 {
+		add(cur)
+	}
+	if len(out) == 0 {
+		add(r.baseRole())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// dropStatements remove the publication and the roles at the end of a teardown. A transfer with its base role only drops it as it always did; a rotated one drops
+// every role by a statement that does nothing for a role that is gone.
+func (r *OutRun) dropStatements(roles []string) ([]Stmt, error) {
+	if len(roles) == 1 && roles[0] == r.baseRole() {
+		return DropObjects(r.Identity.ID, r.Database)
+	}
+	pub, err := PublicationName(r.Identity.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := []Stmt{{SQL: "DROP PUBLICATION IF EXISTS " + sqlx.MustIdent(pub).String()}}
+	for _, role := range roles {
+		st, err := DropRoleSafe(r.Identity.ID, role, r.Database)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st...)
+	}
+	return out, nil
 }

@@ -102,7 +102,9 @@ var scramRe = regexp.MustCompile(`^SCRAM-SHA-256\$[0-9]{1,6}:[A-Za-z0-9+/=]+\$[A
 
 // RoleSpec is the replication role of a transfer on one group's primary.
 type RoleSpec struct {
-	ID            int64
+	ID int64
+	// Role is the name of the role; empty is RoleName(ID) (generation 1). A name that is not a role of a transfer is refused.
+	Role          string
 	Database      string
 	SCRAMVerifier string    // only the verifier of the password ever goes into a statement
 	ConnLimit     int       // see ConnectionLimit
@@ -127,6 +129,12 @@ func CreateRole(s RoleSpec) ([]Stmt, error) {
 	role, err := RoleName(s.ID)
 	if err != nil {
 		return nil, err
+	}
+	if s.Role != "" {
+		if !ValidRoleName(s.Role) || !strings.HasPrefix(s.Role, role) {
+			return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
+		}
+		role = s.Role
 	}
 	if !scramRe.MatchString(s.SCRAMVerifier) {
 		return nil, fmt.Errorf("%w: the password is not a SCRAM verifier", ErrPlan)
@@ -264,4 +272,49 @@ func DropObjects(id int64, database string) ([]Stmt, error) {
 		{SQL: fmt.Sprintf("DROP OWNED BY %s", r)},
 		{SQL: fmt.Sprintf("DROP ROLE IF EXISTS %s", r)},
 	}, nil
+}
+
+// DisableRoleNamed is DisableRole for one named role of the transfer (any generation).
+func DisableRoleNamed(id int64, role string) ([]Stmt, error) {
+	base, err := RoleName(id)
+	if err != nil {
+		return nil, err
+	}
+	if !ValidRoleName(role) || !strings.HasPrefix(role, base) {
+		return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
+	}
+	return []Stmt{
+		{SQL: fmt.Sprintf("DO $kr$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN ALTER ROLE %s NOLOGIN; END IF; END $kr$", mustLit(role), sqlx.MustIdent(role))},
+		{SQL: "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", Args: []any{role}},
+	}, nil
+}
+
+// DropRoleSafe removes one named role of the transfer and what it holds, and does nothing when the role is not there (a rotation that dropped it already, or a
+// role that was never made): the revoke and the drop of a role that does not exist are errors, and an abandon must not stop at one.
+func DropRoleSafe(id int64, role, database string) ([]Stmt, error) {
+	base, err := RoleName(id)
+	if err != nil {
+		return nil, err
+	}
+	if !ValidRoleName(role) || !strings.HasPrefix(role, base) {
+		return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
+	}
+	db, err := sqlx.NewIdent(database)
+	if err != nil {
+		return nil, err
+	}
+	if strings.Contains(database, "$kr$") {
+		return nil, fmt.Errorf("%w: the database name cannot be written", ErrPlan)
+	}
+	r := sqlx.MustIdent(role)
+	return []Stmt{{SQL: fmt.Sprintf("DO $kr$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN REVOKE ALL ON DATABASE %s FROM %s; DROP OWNED BY %s; DROP ROLE %s; END IF; END $kr$",
+		mustLit(role), db, r, r, r)}}, nil
+}
+
+func mustLit(s string) string {
+	l, err := sqlx.QuoteLiteral(s)
+	if err != nil {
+		panic(err) // the names that reach here are checked by ValidRoleName
+	}
+	return strings.TrimSpace(l)
 }
