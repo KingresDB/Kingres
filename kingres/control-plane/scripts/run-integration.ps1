@@ -89,8 +89,8 @@ try {
         & go build -o (Join-Path $stage "kingres-watchdog") ./cmd/kingres-watchdog
         if ($LASTEXITCODE -ne 0) { throw "go build kingres-watchdog failed" }
     }
-    # The archive helper of backup and restore (phase 22); the cluster tests name it through KINGRES_BACKUP_HELPER.
-    & go build -o (Join-Path $stage "kingres-backup") ./cmd/kingres-backup
+    # The archive helper of backup and restore (phase 22); the cluster tests name it through KINGRES_BACKUP_HELPER. The cluster tests share one repository directory outside the data directories, so the helper is a test build like kingresd (tag kingres_testhooks, it reads KINGRES_TEST_BACKUP_BASE).
+    & go build -tags kingres_testhooks -o (Join-Path $stage "kingres-backup") ./cmd/kingres-backup
     if ($LASTEXITCODE -ne 0) { throw "go build kingres-backup failed" }
     # The helper of the upgrade as a test binary: the real helper code with a stand-in package manager (cluster tests of phase 19).
     Push-Location (Join-Path (Split-Path $module -Parent) 'verifier')
