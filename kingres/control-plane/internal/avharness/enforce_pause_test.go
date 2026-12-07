@@ -98,10 +98,22 @@ func shimCluster(t *testing.T) *Cluster {
 	return c
 }
 
-// noFracture fails the test on any violation, a fracture included, whatever KINGRES_AV_EXPECT says.
+// noFracture fails the test on any violation, a fracture included, whatever KINGRES_AV_EXPECT says. Unlike classicOnly it
+// accepts more than one final read: under enforce the first final read after a pause can be refused (a young or paused group), and
+// Final retries until one succeeds.
 func noFracture(t *testing.T, r Result) {
 	t.Helper()
-	classicOnly(t, r)
+	for _, a := range r.Report.Violations {
+		if a.Kind != KFractured {
+			t.Errorf("violation %s: %s (history %s)", a.Kind, a.Detail, r.History)
+		}
+	}
+	if r.Quiet != nil {
+		t.Errorf("the cluster did not become quiet: %v", r.Quiet)
+	}
+	if r.Report.Stats.WritesOK == 0 || r.Report.Stats.ReadsOK == 0 || r.Report.Stats.FinalReads < 1 {
+		t.Errorf("the run did too little: %+v", r.Report.Stats)
+	}
 	if n := r.Report.Count(KFractured); n != 0 {
 		t.Errorf("%d fractured reads with atomic visibility enforced (history %s)", n, r.History)
 	}
