@@ -117,6 +117,8 @@ The design is [design/kubernetes-upgrade-image-run.md](../design/kubernetes-upgr
 
 **Not proved.** The whole flow is tested with fakes of `kingresd` and of Kubernetes (unit tests of the operator, of the run, of the preflight and of the image check), not on a cluster (and the image check pods and `verify-full` from an application pod were not run on kind either): the kind test `deploy/test/upgrade/test-operator-upgrade.sh` (the refusals, the approval, a pod deleted once and only once with the operator killed after each deletion, a pod deleted by hand, an image that cannot be pulled) is written and has not been run, on either PostgreSQL major. The operator's Role gains the verb `delete` on `pods` (a Role cannot name a pod by a pattern).
 
+**If the upgrade fails, roll forward.** There is no operator rollback and no restore of the cluster as the exit of a failed image upgrade (a restore of a cluster is not available in a container). Fix the image or the cause and approve the upgrade again for the same target.
+
 ## The CA key
 
 The first server holds the key of the certificate authority of the cluster. With the escrow on (the default; `initial.caKeyEscrow`), a sealed copy goes to the servers that can become the manager leader, but only once a standby of the map group is ready; until then the status of the operator says so. With the escrow off, copy `pki/ca.key` and `pki/revoked.json` off the cluster. Without the key a cluster cannot add a server or renew a certificate, and its internal TLS stops at the first expiry.

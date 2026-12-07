@@ -70,6 +70,8 @@ The Helm chart and the operator are new, and **upgrades on Kubernetes are manual
 
 From 0.4.0 (the image run of the upgrade; decided by the owner on 2026-12-06, written on the branch `031-k8s-upgrade`; not in 0.3.0), a cluster of the operator is upgraded by changing `spec.version` and `spec.image.digest` and approving the staged revision: see "Upgrade by the operator" in the [Kubernetes guide](kubernetes.md). The step into 0.4.0 is still the manual procedure.
 
+**A failed image upgrade is rolled forward.** There is no cluster restore and no operator rollback as its exit: fix the image or the cause and run the image upgrade again for the same target (a restore of a cluster is not available in a container, and a restore is refused beside an unfinished image run). A failed upgrade by package still has the restore of the cluster from a backup taken before it as its exit.
+
 ### What cannot be undone or needs care
 
 - **There is no rollback** of the package, of the system database migrations or of an extension update. Restore from the backup.
