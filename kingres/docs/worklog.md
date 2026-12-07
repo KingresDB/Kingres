@@ -6,6 +6,19 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-08 (evening): phase 24, sequences, enum types and domains are carried
+
+### What was done
+
+- Owner decision (design 27.16): a push that refuses every table with a serial key is too narrow. `dumpnorm` describes sequences, types and domains and finds the names a statement refers to; `SupportOf` picks the enum types, domains and sequences that the tables use; they are made before the tables with the marker (one command each), dropped by the teardown after the tables, and a table that is made again makes its owned sequences again.
+- The values: `OutRun.SyncSequences` reads every group, takes the largest value plus 1000 increments, never lowers; the sequences are found on the target (serial, identity, nextval defaults). The keeper sets them every 5 minutes while a transfer streams and the steps `cutover.sequences` and `finish.sequences` do it in the tasks. The report says where (note `sequence_values`); the dependency query has a `carried` column; the baseline has an entry for the support objects; migration 0053 (placeholder) allows the journal kinds.
+- Mutant checks of the value step (no margin, smallest instead of largest, lowering, partial reading, is_called false, missing step, no due check, foreign object dropped) are all killed. The test of `cmd/kingresd` that failed once in the first full run of round 2 could not be named (not reproduced in 5 full runs); recorded as an unidentified flake.
+
+### Not run
+
+- No PostgreSQL run: the new DDL on a real target, `TableSequencesSQL`, the dependency query (`typcategory`, `pg_depend` on types), the marker reads (`to_regtype`), the check of migration 0053 and the keeper query are owed to the first PostgreSQL run.
+
+---
 ## 2026-12-08 (later): phase 24, the fixes of the second review
 
 ### What was done
