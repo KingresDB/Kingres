@@ -82,7 +82,7 @@ PG_FUNCTION_INFO_V1(kingres_internal_av_last_overrun_age_ms);
 PG_FUNCTION_INFO_V1(kingres_internal_av_last_prepare_us);
 PG_FUNCTION_INFO_V1(kingres_internal_av_horizon);
 
-extern void kingres_shard_av_watch_main(Datum main_arg);
+PGDLLEXPORT void kingres_shard_av_watch_main(Datum main_arg);
 
 int			kingres_shard_av_mode = KS_AV_OFF;
 int			kingres_shard_av_scope = KS_AV_SCOPE_AUTOCOMMIT;

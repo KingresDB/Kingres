@@ -55,6 +55,10 @@ sub av_wait_ready
 	{
 		$n->poll_query_until('postgres', q{SELECT group_ready AND cluster_ready AND ready_age_ms > 250 AND NOT young AND NOT clock_anomaly FROM kingres.av_node_status()})
 		  or BAIL_OUT('a node did not become ready: ' . $n->name);
+		# the watcher of atomic visibility runs (its entry point was once missing from the exported symbols of the library: the worker died at every start and the nodes still looked ready)
+		# (the worker has no database connection, so pg_stat_activity does not list it: the log of the node must not show it exiting)
+		BAIL_OUT('the watcher of atomic visibility exits at start on ' . $n->name)
+		  if PostgreSQL::Test::Utils::slurp_file($n->logfile) =~ /atomic visibility watcher" \(PID \d+\) exited with exit code/;
 	}
 }
 

@@ -40,6 +40,7 @@ use lib $FindBin::RealBin;
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
+use IPC::Run;
 use KingresShardTest qw(make_cluster run_sql prepared_count wait_for_fault_file start_psql finish_psql);
 use AvTest qw(av_configure av_enable);
 
@@ -66,11 +67,13 @@ sub bucket_of_group
 	my ($g) = @_;
 	return $n1->safe_psql('postgres', "SELECT min(bucket) FROM kingres.bucket_map WHERE colocation_id = $COLOC AND group_id = $g");
 }
-# the group with the most (or the fewest) buckets, so that a series of moves never runs a group empty
+# the remote group (not the origin group 0: the held statement holds locks on the partitions of the origin, which would keep a switch there from ever committing) with the most (or the fewest) buckets
 sub extreme_group
 {
 	my ($dir) = @_;
-	return $n1->safe_psql('postgres', "SELECT group_id FROM kingres.bucket_map WHERE colocation_id = $COLOC GROUP BY group_id ORDER BY count(*) $dir, group_id LIMIT 1");
+	# on equal counts the two ends must still be two different groups: the tie goes opposite ways
+	my $tie = $dir eq 'DESC' ? 'ASC' : 'DESC';
+	return $n1->safe_psql('postgres', "SELECT group_id FROM kingres.bucket_map WHERE colocation_id = $COLOC AND group_id <> 0 GROUP BY group_id ORDER BY count(*) $dir, group_id $tie LIMIT 1");
 }
 sub move_bucket { my ($b, $to) = @_; $n1->safe_psql('postgres', "SELECT kingres.move_bucket($COLOC, $b, $to)"); }
 sub set_group
@@ -105,13 +108,20 @@ sub held
 	my ($point, $stmt, $during, $tag) = @_;
 	my $gate = "$tmp/gate_avq_$tag";
 	append_to_file($gate, 'x');
-	my $s = start_psql($n1, "\\set VERBOSITY verbose\nSET kingres_shard.fault_injection = '$point:wait:$gate'; $stmt");
+	# the statement runs alone, as an autocommit statement (a multi-statement string is a transaction block, which the scope 'autocommit' does not cover), with the fault point as a
+	# connection option and the verbose error output (SQLSTATE and the code in the text)
+	my ($out, $err) = ('', '');
+	my $s;
+	{
+		local $ENV{PGOPTIONS} = "-c kingres_shard.fault_injection=$point:wait:$gate";
+		$s = { h => IPC::Run::start([ 'psql', '-X', '-At', '-v', 'VERBOSITY=verbose', '-h', $n1->host, '-p', $n1->port, '-d', 'postgres', '-c', $stmt ], '>', \$out, '2>', \$err), out => \$out, err => \$err };
+	}
 	ok(wait_for_fault_file("$gate.reached", 60), "the statement waits at $point ($tag)");
 	$during->();
 	unlink $gate;
 	return finish_psql($s);
 }
-sub clean { my ($out) = @_; $out =~ s/^SET\n//; chomp $out; return $out; }
+sub clean { my ($out) = @_; chomp $out; return $out; }
 # the statement was planned before the move, so it must be refused (strict); anything but the true answer or a retryable error is the gap
 sub judge_refused
 {
@@ -182,13 +192,16 @@ for my $mv ('one move', 'away and back', 'two moves that cancel on one node')
 	append_to_file($mgate, 'x');
 	my $mv = start_psql($n1, "SET kingres_shard.fault_injection = 'after_commit\@switch:wait:$mgate'; SELECT kingres.move_bucket($COLOC, $b, $small);");
 	ok(wait_for_fault_file("$mgate.reached", 120), 'F: the switch is held after the commit of the coordinator');
+	my $committed = 0;
 	my ($out, $err) = held('av_acquire_gap', $closed, sub {
 		for my $n ($n2, $n3)
 		{
 			my @gids = split /\n/, $n->safe_psql('postgres', q{SELECT gid FROM pg_prepared_xacts WHERE gid LIKE 'kingres\_%'});
 			$n->safe_psql('postgres', "COMMIT PREPARED '$_'") for @gids;
+			$committed += @gids;
 		}
 	}, 'f_skew');
+	cmp_ok($committed, '>', 0, 'F: the skew was real: the switch was prepared at the nodes when the statement had its snapshots');
 	$outcome{'F skew'} = judge_either('F: the switch commits at the nodes after the helper snapshots', $out, $err);
 	unlink $mgate;
 	my ($mo, $me) = finish_psql($mv);
