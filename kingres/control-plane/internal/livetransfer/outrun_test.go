@@ -84,14 +84,16 @@ func (s *fakeSource) RestorePoint(context.Context, string) (map[int]LSN, error) 
 func (s *fakeSource) Count(_ context.Context, t Table) (int64, error)           { return s.counts[t.Name], nil }
 
 type fakeTarget struct {
-	log    *[]string
-	down   bool
-	states []TableState
-	counts map[string]int64
-	marker string
-	secret int    // the statements that carried the password, each on a session of its own
-	failOn string // a substring of the statement that fails
-	qerr   error  // the error of QueryText
+	log           *[]string
+	down          bool
+	states        []TableState
+	counts        map[string]int64
+	marker        string
+	secret        int     // the statements that carried the password, each on a session of its own
+	failOn        string  // a substring of the statement that fails
+	qerr          error   // the error of QueryText
+	existsComment *string // the comment that Exists reports for a table that was made (nil: the marker)
+	queryText     *string // the answer of QueryText (nil: the marker)
 }
 
 func (t *fakeTarget) Exec(_ context.Context, st Stmt) error {
@@ -113,8 +115,13 @@ func (t *fakeTarget) ExecSecret(ctx context.Context, session []Stmt, st Stmt) er
 	}
 	return t.Exec(ctx, st)
 }
-func (t *fakeTarget) QueryOID(context.Context, Stmt) (uint32, error)  { return 16400, nil }
-func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error) { return t.marker, t.qerr }
+func (t *fakeTarget) QueryOID(context.Context, Stmt) (uint32, error) { return 16400, nil }
+func (t *fakeTarget) QueryText(context.Context, Stmt) (string, error) {
+	if t.queryText != nil {
+		return *t.queryText, t.qerr
+	}
+	return t.marker, t.qerr
+}
 func (t *fakeTarget) TableStates(context.Context, Identity) ([]TableState, error) {
 	return t.states, nil
 }
@@ -492,6 +499,9 @@ func (t *fakeTarget) Exists(_ context.Context, kind, name string) (bool, string,
 		case KindTable:
 			_, tb := splitTable(name)
 			if strings.Contains(l, "CREATE TABLE "+tb) {
+				if t.existsComment != nil {
+					return true, *t.existsComment, nil
+				}
 				return true, t.marker, nil
 			}
 		}
@@ -554,5 +564,60 @@ func TestTeardownDropsARoleThatARotationRecordedAfterTheListing(t *testing.T) {
 	all := strings.Join(*log, "\n")
 	if index(*log, `ALTER ROLE "kingres_xfer_7_r2" NOLOGIN`) < 0 || index(*log, `DROP ROLE "kingres_xfer_7_r2"`) < 0 {
 		t.Fatalf("the late role was left:\n%s", all)
+	}
+}
+
+// A step that makes the tables on the target is not one transaction: a run that stopped after the CREATE finds its own table and makes it again; a table that is not
+// the transfer's stops the step (review M4).
+func TestMakingTheTablesOnTheTargetCanBeRunAgainAfterAHalfMadeTable(t *testing.T) {
+	r, _, _, tg, log := newRun()
+	mk, _ := Marker(testIdent)
+	tg.marker = mk
+	if err := r.PrepareRoles(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrepareSource(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	tg.failOn = "COMMENT ON TABLE"
+	if err := r.PreparePush(context.Background()); err == nil {
+		t.Fatal("the marker statement was meant to fail")
+	}
+	tg.failOn = ""
+	before := len(*log)
+	if err := r.PreparePush(context.Background()); err != nil {
+		t.Fatalf("the retry stopped: %v", err)
+	}
+	after := (*log)[before:]
+	if index(after, "DROP TABLE") < 0 || index(after, "CREATE TABLE") < 0 || index(after, "CREATE SUBSCRIPTION") < 0 {
+		t.Fatalf("the half-made table was not made again: %v", after)
+	}
+
+	// a table with no comment and no row is the same half-made table
+	r2, _, _, tg2, log2 := newRun()
+	_ = r2.PrepareRoles(context.Background())
+	_ = r2.PrepareSource(context.Background())
+	empty, none := "true", ""
+	tg2.failOn = "COMMENT ON TABLE"
+	_ = r2.PreparePush(context.Background())
+	tg2.failOn, tg2.existsComment, tg2.queryText = "", &none, &empty
+	b2 := len(*log2)
+	if err := r2.PreparePush(context.Background()); err != nil || index((*log2)[b2:], "DROP TABLE") < 0 {
+		t.Fatalf("an unmarked empty table was not taken back: %v\n%s", err, strings.Join(*log2, "\n"))
+	}
+
+	// a table that holds rows, or is marked by someone else, is never dropped
+	for name, c := range map[string]struct{ comment, rows string }{"rows": {"", "false"}, "other marker": {"kingres-transfer:other:1:ffffffff", "true"}} {
+		r3, _, _, tg3, log3 := newRun()
+		_ = r3.PrepareRoles(context.Background())
+		_ = r3.PrepareSource(context.Background())
+		tg3.failOn = "COMMENT ON TABLE"
+		_ = r3.PreparePush(context.Background())
+		cm, rows := c.comment, c.rows
+		tg3.failOn, tg3.existsComment, tg3.queryText = "", &cm, &rows
+		b3 := len(*log3)
+		if err := r3.PreparePush(context.Background()); err == nil || index((*log3)[b3:], "DROP TABLE") >= 0 {
+			t.Errorf("%s: a table that is not ours was dropped or accepted: %v", name, err)
+		}
 	}
 }

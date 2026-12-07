@@ -697,6 +697,30 @@ func (r *OutRun) makeTargetTables(ctx context.Context, have map[string]Object) e
 		o := Object{Side: SideTarget, Kind: KindTable, Name: name, Group: -1}
 		t := t
 		if err := r.make(ctx, have, o, func() error {
+			// A step that is run again finds what the earlier run made of this table (the statements are not one transaction): the table that carries this transfer's
+			// marker, or one that has no comment and no row (the run stopped between the CREATE and the marker, and the preflight refused every table that existed), is
+			// removed and made again. No subscription exists yet (they come after every table), so nothing was copied into it. Anything else is not ours and stops the step.
+			if found, comment, err := r.Target.Exists(ctx, KindTable, name); err != nil {
+				return err
+			} else if found {
+				ours := r.Identity.OwnsMarker(comment)
+				if !ours && comment == "" {
+					if q, err := sqlx.QualifiedIdent(t.Schema, t.Name); err == nil {
+						empty, err := r.Target.QueryText(ctx, Stmt{SQL: "SELECT (NOT EXISTS (SELECT 1 FROM " + q.String() + "))::text"})
+						ours = err == nil && empty == "true"
+					}
+				}
+				if !ours {
+					return fmt.Errorf("%w: the table %s exists on the target and is not this transfer's", ErrPlan, name)
+				}
+				dt, err := DropTable(t.Schema, t.Name)
+				if err != nil {
+					return err
+				}
+				if err := r.Target.Exec(ctx, dt); err != nil {
+					return err
+				}
+			}
 			stmts, err := r.Structure(t)
 			if err != nil {
 				return err
