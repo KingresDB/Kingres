@@ -8,8 +8,8 @@
 # clean ubuntu:24.04 container that runs systemd, a cluster is made through the API and filled with data, the NEW package is installed over it with apt (the service is
 # restarted by the package, as in the guide), and the test checks that
 #   - the data, the sign-in and the API are as before;
-#   - the new library of the preload list (kingres_ldap_password) is in the installation, is in the preload list of the instance after the restart and is loaded
-#     (SHOW shared_preload_libraries on the running instance);
+#   - the new library of the preload list (kingres_ldap_password) is in the installation, is in the file of the preload list once kingresd is back, and is loaded
+#     (SHOW shared_preload_libraries on the running instance) after the restart of the instances that the guide asks for;
 #   - nothing is wrong in the alerts of the cluster that the upgrade could have caused (no versionMismatch, no preloadDiffers once the restart is done);
 #   - the order of the guide is possible: the same steps work with the service stopped first.
 #
@@ -83,7 +83,7 @@ had_lib="$(x test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so && ech
 note "the old package has the hook library: ${had_lib}"
 old_preload="$(sh_ 'grep -h "^shared_preload_libraries" /var/lib/kingres/instances/1/pgdata/kingres-managed.conf')"
 note "the old preload line: ${old_preload}"
-pm_before="$(x head -1 /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
+pm_before="$(x sed -n 3p /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
 
 note "install the new package (${new_version}) over it with apt: the package restarts the service"
 check "apt-get install of the new package over the old one" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/new.deb
@@ -95,14 +95,24 @@ flow_login || exit 1
 flow_check_api "after the upgrade"
 flow_check_data "after the upgrade"
 check "the new library is in the installation" x test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so
-new_pm="$(x head -1 /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
-check "the instance was restarted by the upgrade (a new postmaster)" test "${pm_before}" != "${new_pm}"
+new_pm="$(x sed -n 3p /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
+check "the instance was restarted by the upgrade (a new postmaster: line 3 of postmaster.pid, the start time, differs)" test -n "${new_pm}" -a "${pm_before}" != "${new_pm}"
 check "the preload list of the instance has the library after the restart (file)" sh_ 'grep -h "^shared_preload_libraries" /var/lib/kingres/instances/1/pgdata/kingres-managed.conf | grep -q kingres_ldap_password'
-check "the running instance has it in its preload list (SHOW)" sh_ 'PGPASSWORD="$(cat /var/lib/kingres/service-credentials)" kingres-psql -X -h 127.0.0.1 -p 5432 -U kingresd -d postgres -Atc "show shared_preload_libraries" | grep -q kingres_ldap_password'
-alerts="$(api_body "$(api GET /alerts?state=open\&limit=200)")"
+# The guide says it: kingresd renders the new list when it is back, and an instance takes it up at its next restart (the package restarted the service before the file was
+# brought up to date). So the library is NOT necessarily loaded yet; the restart that the guide asks for loads it.
+x systemctl restart kingres
+wait_ready
+wait_for "database is back after the restart of the instances" 120 db_up
+check "the running instance has the library in its preload list after the restart the guide asks for (SHOW)" sh_ 'PGPASSWORD="$(cat /var/lib/kingres/service-credentials)" kingres-psql -X -h 127.0.0.1 -p 5432 -U kingresd -d postgres -Atc "show shared_preload_libraries" | grep -q kingres_ldap_password'
+flow_login || exit 1
+alerts_out="$(api GET /alerts?state=open\&limit=200)"
+check_eq "the list of open alerts answers 200" 200 "$(api_code "${alerts_out}")"
+alerts="$(api_body "${alerts_out}")"
 case "${alerts}" in *versionMismatch*) fail "an alert versionMismatch is open after the upgrade" ;; *) pass "no alert versionMismatch after the upgrade" ;; esac
 case "${alerts}" in *preloadDiffers*) fail "an alert preloadDiffers is open after the upgrade" ;; *) pass "no alert preloadDiffers after the upgrade" ;; esac
-check "check_cluster is clean" sh_ 'PGPASSWORD="$(cat /var/lib/kingres/service-credentials)" kingres-psql -X -h 127.0.0.1 -p 5432 -U kingresd -d kingres_system -Atc "select count(*) from kingres.check_cluster() where severity <> '"'"'info'"'"'" | grep -qx 0 || true'
+# a one-node install reports node_unreachable for its own host name (the catalog holds the host name, which the instance does not listen on); that is the setup, not the
+# upgrade, so it is the one finding that is let through; any other finding is a failure, and so is a query that does not run (the output must be the number 0)
+check "check_cluster has no finding except node_unreachable of the one node" sh_ 'PGPASSWORD="$(cat /var/lib/kingres/service-credentials)" kingres-psql -X -h 127.0.0.1 -p 5432 -U kingresd -d kingres_system -Atc "select count(*) from kingres.check_cluster() where check_name <> '"'"'node_unreachable'"'"'" | grep -qx 0'
 
 note "stop the service first, then install the same package again (the order of the guide)"
 x systemctl stop kingres

@@ -17,33 +17,33 @@ The bases are PostgreSQL 18.7 (`kingres-18`, upstream tag `REL_18_7`) and Postgr
 
 ## Download a release
 
-The current release is KingresDB 0.3.0 (2026-12-05). Install 0.3.0, not 0.1.0, 0.1.1, 0.2.0, 0.2.1, 0.2.2 or 0.2.3: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing), and 0.2.1 those that the `[0.2.2]` section lists (a change to the settings of a server lost when two writers change them at once, the failed build of the image on a clean cache), and 0.2.2 the one that the `[0.2.3]` section lists (adding a server after a failover failed with `KS001`), and 0.2.3 those that the `[0.3.0]` section lists (a new standby that stayed in the state `creating` after a cut-off copy, and a failover that paused for a connection and waited for an operator); they are superseded. Each major has its own release page on GitHub:
+The current release is KingresDB 0.3.1 (2026-12-07). Install 0.3.1, not 0.1.0, 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3 or 0.3.0: 0.1.0 has a wrong answer of the pushdown of some outer joins (fixed in 0.1.1 and, with a more general rule, in 0.2.0), and 0.2.0 has the faults that the `[0.2.1]` section of [../../CHANGELOG.md](../../CHANGELOG.md) lists as fixed (the preload list of a standby that is copied, the administration grant of a role, pg_cron missing), and 0.2.1 those that the `[0.2.2]` section lists (a change to the settings of a server lost when two writers change them at once, the failed build of the image on a clean cache), and 0.2.2 the one that the `[0.2.3]` section lists (adding a server after a failover failed with `KS001`), and 0.2.3 those that the `[0.3.0]` section lists (a new standby that stayed in the state `creating` after a cut-off copy, and a failover that paused for a connection and waited for an operator), and 0.3.0 those that the `[0.3.1]` section lists (the stored LDAP bind password, the alerts of a server whose home instance is a standby, the lease watchdog after a restart, the stale lock file after a hard stop, a partitioning policy that left a hole, the missing `en_US.UTF-8` locale of the image, and the network access rules of a new cluster on Kubernetes); they are superseded. Each major has its own release page on GitHub:
 
 | | Release page | Tag |
 |---|---|---|
-| PostgreSQL 18 | [kingres-0.3.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.0-pg18) | `kingres-0.3.0-pg18` |
-| PostgreSQL 19 | [kingres-0.3.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.0-pg19) | `kingres-0.3.0-pg19` |
+| PostgreSQL 18 | [kingres-0.3.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.1-pg18) | `kingres-0.3.1-pg18` |
+| PostgreSQL 19 | [kingres-0.3.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.1-pg19) | `kingres-0.3.1-pg19` |
 
-Each page carries the Debian package (`kingres_0.3.0+pg<N>-1_amd64.deb`), the RPM package of each target (`kingres-pg<N>-0.3.0-1.el9.x86_64.rpm`, `.el10`, `.fc44` and `.fc45`), the image archive (`kingres-0.3.0-pg<N>-image.tar.gz`, for `docker load`), the manifest `kingres-upgrade-0.3.0.json` that the upgrade from the console reads, and `kingres-SHA256SUMS` with its signed note `kingres-SHA256SUMS.note`. The sums name the files of both majors by their plain names, without a folder. The release pages of 0.1.1 ([kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18), [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)) and of 0.1.0 ([kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18), [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19)) are marked as superseded; 0.1.0 and 0.1.1 have no RPM. The files of the standalone verifier were not published again: they stay on the page of `kingres-0.1.0-pg18` (the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier named `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`).
+Each page carries the Debian package (`kingres_0.3.1+pg<N>-1_amd64.deb`), the RPM package of each target (`kingres-pg<N>-0.3.1-1.el9.x86_64.rpm`, `.el10`, `.fc44` and `.fc45`), the image archive (`kingres-0.3.1-pg<N>-image.tar.gz`, for `docker load`), the manifest `kingres-upgrade-0.3.1.json` that the upgrade from the console reads, and `kingres-SHA256SUMS` with its signed note `kingres-SHA256SUMS.note`. The sums name the files of both majors by their plain names, without a folder. The release pages of 0.1.1 ([kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18), [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)) and of 0.1.0 ([kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18), [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19)) are marked as superseded; 0.1.0 and 0.1.1 have no RPM. The files of the standalone verifier were not published again: they stay on the page of `kingres-0.1.0-pg18` (the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier named `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`).
 
 Check the files before you install anything. Put the downloaded files into one folder, and let `sha256sum` skip the files of the other major:
 
 ```
-mkdir kingres-0.3.0 && cd kingres-0.3.0
+mkdir kingres-0.3.1 && cd kingres-0.3.1
 # download kingres-SHA256SUMS and kingres-SHA256SUMS.note here, and the .deb, the RPM or the image archive of your major
 sha256sum -c --ignore-missing kingres-SHA256SUMS      # every line that is checked must read OK
-sudo apt install ./kingres_0.3.0+pg18-1_amd64.deb
-# or: gunzip -c kingres-0.3.0-pg18-image.tar.gz | docker load
+sudo apt install ./kingres_0.3.1+pg18-1_amd64.deb
+# or: gunzip -c kingres-0.3.1-pg18-image.tar.gz | docker load
 ```
 
 `kingres-SHA256SUMS` protects against a damaged download. Its note is signed with the release key, which protects against a release page that someone else controls, if you check the note with a verifier you trust and the key from the documentation:
 
 ```
 kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
-    --key <release key> --binary kingres_0.3.0+pg18-1_amd64.deb
+    --key <release key> --binary kingres_0.3.1+pg18-1_amd64.deb
 ```
 
-Use a `kingres-verify` built from the source of `kingres-18` at or after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3 or 0.3.0. The packages and images themselves are not signed, and there is no apt or dnf repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed; those of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3 and 0.3.0 are.
+Use a `kingres-verify` built from the source of `kingres-18` at or after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.3.0 or 0.3.1. The packages and images themselves are not signed, and there is no apt or dnf repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed; those of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.3.0 and 0.3.1 are.
 
 The verifier files are signed. Check them with a verifier you already trust (a build of your own, or one from an earlier release) and with the release key printed in [../../verifier/README.md](../../verifier/README.md) and on the wiki page of the verifier, not with a key from the place you downloaded the files:
 
@@ -131,30 +131,30 @@ The image is `kingres/kingres:<version>-pg18` or `kingres/kingres:<version>-pg19
 **Pull it** (the first way):
 
 ```
-docker pull kingres/kingres:0.3.0-pg18
+docker pull kingres/kingres:0.3.1-pg18
 docker run -d --name kingres --stop-timeout 120 \
   -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 \
-  -v kingres-data:/var/lib/kingres kingres/kingres:0.3.0-pg18
+  -v kingres-data:/var/lib/kingres kingres/kingres:0.3.1-pg18
 docker exec kingres cat /var/lib/kingres/setup-token
 ```
 
 **Check what you pulled.** Each image on Docker Hub is the image of the release archive, and its label `org.opencontainers.image.revision` is the commit of the tag of the release. Compare it with the tag on the release page:
 
 ```
-docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' kingres/kingres:0.3.0-pg18
-# the commit of the tag kingres-0.3.0-pg18 for 0.3.0-pg18 and of kingres-0.3.0-pg19 for 0.3.0-pg19
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' kingres/kingres:0.3.1-pg18
+# the commit of the tag kingres-0.3.1-pg18 for 0.3.1-pg18 and of kingres-0.3.1-pg19 for 0.3.1-pg19
 # (for the history: 0.1.1-pg18 gives b70e7d0c90ac8bb31585ac248a848b55a93ae4f2 and 0.1.1-pg19 gives c796d5f43f1b6151e97fbcd4223fda8e7ef96b4f)
 ```
 
 The label shows which source the image was built from; it is not a signature (the images are not signed, and a registry tag can be moved). To check the bytes, use the archive of the release page and the signed `kingres-SHA256SUMS` ([above](#download-a-release)).
 
-**Offline, or to check the archive first.** Load the image archive of a release ([above](#download-a-release)); the image is then `kingres:0.3.0-pg18`:
+**Offline, or to check the archive first.** Load the image archive of a release ([above](#download-a-release)); the image is then `kingres:0.3.1-pg18`:
 
 ```
-gunzip -c kingres-0.3.0-pg18-image.tar.gz | docker load
+gunzip -c kingres-0.3.1-pg18-image.tar.gz | docker load
 docker run -d --name kingres --stop-timeout 120 \
   -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 \
-  -v kingres-data:/var/lib/kingres kingres:0.3.0-pg18
+  -v kingres-data:/var/lib/kingres kingres:0.3.1-pg18
 docker exec kingres cat /var/lib/kingres/setup-token
 ```
 
@@ -177,15 +177,15 @@ The commands above are for a Linux shell. On Windows (Docker Desktop) three thin
   ```
 
   PowerShell and CMD do not rewrite arguments and need no change.
-- **Loading the image.** In PowerShell or CMD, `docker load` reads the compressed archive itself; there is no `gunzip`: `docker load -i kingres-0.3.0-pg18-image.tar.gz`.
+- **Loading the image.** In PowerShell or CMD, `docker load` reads the compressed archive itself; there is no `gunzip`: `docker load -i kingres-0.3.1-pg18-image.tar.gz`.
 - **Line continuation.** The backslash at the end of a line is bash only. In PowerShell put the command on one line, or end each line with a backtick. The ports stay bound to `127.0.0.1`:
 
   ```
-  docker run -d --name kingres --stop-timeout 120 -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 -v kingres-data:/var/lib/kingres kingres/kingres:0.3.0-pg18
+  docker run -d --name kingres --stop-timeout 120 -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 -v kingres-data:/var/lib/kingres kingres/kingres:0.3.1-pg18
 
   docker run -d --name kingres --stop-timeout 120 `
     -p 127.0.0.1:8091:8091 -p 127.0.0.1:5432:5432 `
-    -v kingres-data:/var/lib/kingres kingres/kingres:0.3.0-pg18
+    -v kingres-data:/var/lib/kingres kingres/kingres:0.3.1-pg18
 
   docker exec kingres cat /var/lib/kingres/setup-token
   ```
@@ -241,7 +241,7 @@ FATAL: lock file "postmaster.pid" already exists
 
 **One data volume, one container.** A data volume (or data directory) must never be shared by two containers or hosts that run PostgreSQL: a process id written in another process id namespace names an unrelated process here, and the shared memory of the other container cannot be seen. PostgreSQL does not protect that case either. Run one instance per volume.
 
-**Recovery on 0.3.0 and earlier.** Make sure that no process of the instance runs, move the stale files away (do not delete them until the instance is up), and start again:
+**Recovery on 0.3.0 and earlier (0.3.1 does it for you).** Make sure that no process of the instance runs, move the stale files away (do not delete them until the instance is up), and start again:
 
 - **Image.** Stop the container (`docker stop <container>`; a stopped container runs nothing). Move the files with a throwaway container on the same volume, the same image and the service user:
 

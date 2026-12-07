@@ -219,9 +219,10 @@ func TestLedgerUpgradeAcrossTwoGroupsAndTheKeysThatNeedIt(t *testing.T) {
 	if got := sqlCount(t, leader, "old_db", "SELECT count(*)::int FROM kingres.ledger_client_key"); got != 0 {
 		t.Errorf("%d keys on the group that is on 0.3 after the refusal", got)
 	}
-	// a database whose both groups are on 0.2 answers 422 to the list
-	if st, e := follower.Do("GET", base, nil, nil); st != 422 || e["code"] != "unsupported_operation" {
-		t.Errorf("the list on a group of 0.2: %d %v", st, e)
+	// the list is a leader-bound read since 0.3.1 (a follower forwards it): asked on the follower, whose group is on 0.2, it is answered from the group of the
+	// leader, which is on 0.3 and holds no key after the refusal; the answer of a group on 0.2 (422) is covered by the unit tests of internal/ops
+	if st, e := follower.Do("GET", base, nil, nil); st != 200 || fmt.Sprint(e["items"]) != "[]" {
+		t.Errorf("the list asked on the follower whose group is on 0.2: %d %v", st, e)
 	}
 	// a ledger table on the group that is on 0.3: the group on 0.2 refuses the policy, and nothing changes on the first
 	ledgerTable(t, leader, "old_db", "lt", 1)
