@@ -929,7 +929,8 @@ const entries: Record<ProblemCode, Entry> = {
   target_unreachable: {
     tone: 'warning',
     heading: 'The target does not answer',
-    message: 'The other server could not be reached, so the password was not rotated and nothing was changed. Try again when it is up.',
+    message:
+      'The other server could not be reached, so the password was not rotated and nothing was changed. Try again when it is up.',
   },
   chain_not_diverged: {
     tone: 'info',
