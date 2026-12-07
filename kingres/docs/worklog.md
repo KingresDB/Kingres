@@ -8,6 +8,38 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-07 (branch p8-ext, second entry): the first runs of the tests of B12, B13, L3, L5 and the pause nemesis, and the full suites
+
+### What was done
+
+Runs on PG18 and PG19 in private installs. **B13: no gap** (design 21, row B13): `t/378` ran three times on each major and every
+statement that was planned before a move is refused with KS001, the switch-commit skew gives the true answer; the mutant without the
+epoch term gives a short answer (549 of 600) in the away-and-back case, so the epoch is the protection there. **A real defect was found by the
+first run**: the entry point of the atomic visibility watcher (`kingres_shard_av_watch_main`) was declared `extern` and was not in
+the exported symbols of the library, so the worker died at every start with "could not find function" and the nodes still looked ready;
+now `PGDLLEXPORT`, and `AvTest::av_wait_ready` fails when a node log shows it (mutant: the declaration put back fails `t/378`). The tests
+of B12, B13, L3 and L5 had slips of their own (a `psql -c` string with a backslash command, a multi-statement string that is a
+transaction block and so not covered by the scope autocommit, an extreme group that was the origin group, a fixture whose cost never
+chooses the repartitioned join, a setting name, an answer without a newline, partial aggregation off) and were repaired. The pause tests of
+the harness passed on both majors after one slip (the check demanded exactly one final read; Final retries until one succeeds); the mutant m20
+(`CLOCK_MONOTONIC` instead of `CLOCK_BOOTTIME`) fails `TestEnforceVMPauseClockAnomaly`.
+
+### How it was verified
+
+pg_regress: kingres_shard 27 of 27, kingres_ledger 19 of 19, on both majors. TAP: kingres_ledger 42 files, 2670 tests; kingres_shard 288 files in four chunks,
+all passing after three slips of the old tests on this branch were repaired (`t/309` and `t/314` named the version 0.10 and the extension version is a placeholder
+on this branch; `t/085` expected `false` from a promoted lagging standby, which now writes more WAL after promotion, so `KS006` is accepted too; no product change). `t/108`
+ended once with exit code 29 under load on both majors and passed alone and three times more (not explained: the log of the failed run was not kept). Go: the 19 touched
+packages with the PostgreSQL tests on both majors (1616 passed, 0 failed, 9 skipped), `go vet ./...` and the Windows tests; the cluster test of the ledger witnesses
+(`TestLedgerWitnessesCosignARealPublicationAndTheVerifierAppliesThePolicy`) on both majors. The old cluster tests of the harness `TestNemesesKillPausePartition` and
+`TestInDoubtAtEveryFaultPoint` fail on the build of the merge base as well, and `TestNegativeControlHeldInDoubt` fails when it is the second test of one process on that build too (not caused by this branch).
+
+### What is still open
+
+Nothing of the list of 2026-12-06 except the numbering (the placeholders 0.90 and KS023 to KS025) and the merge after phase 23; the cause of the old harness tests above.
+
+---
+
 ## 2026-12-07 (branch p8-ext): the cases marked "not tested" now have tests (written, not run)
 
 Light work only (the 0.3.1 gate holds the heavy slots), so every test below is written and checked for syntax, and none was run.
