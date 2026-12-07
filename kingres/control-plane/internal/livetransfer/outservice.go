@@ -72,4 +72,6 @@ type OutService interface {
 	Start(ctx context.Context, by Actor, req StartRequest) (Summary, error)
 	// Abandon moves the transfer to the state abandoning; the keeper removes what it made.
 	Abandon(ctx context.Context, id int64, req AbandonRequest) (Summary, error)
+	// RotateSecret moves the transfer to the next generation of its replication role and password (ErrNotRotatable, ErrTargetUnreachable).
+	RotateSecret(ctx context.Context, id int64) (Summary, error)
 }

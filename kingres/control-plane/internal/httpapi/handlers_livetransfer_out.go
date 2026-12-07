@@ -22,10 +22,11 @@ import (
 
 func (s *Server) liveOutHandlers() map[string]handlerFunc {
 	return map[string]handlerFunc{
-		"listLiveTransfers":   s.listLiveTransfers,
-		"getLiveTransfer":     s.getLiveTransfer,
-		"startLiveTransfer":   s.startLiveTransfer,
-		"abandonLiveTransfer": s.abandonLiveTransfer,
+		"listLiveTransfers":        s.listLiveTransfers,
+		"getLiveTransfer":          s.getLiveTransfer,
+		"startLiveTransfer":        s.startLiveTransfer,
+		"abandonLiveTransfer":      s.abandonLiveTransfer,
+		"rotateLiveTransferSecret": s.rotateLiveTransferSecret,
 	}
 }
 
@@ -72,6 +73,12 @@ func liveOutErr(err error) error {
 		return problem.New(problem.PreflightStale, "The facts changed since the report was read.")
 	case errors.Is(err, livetransfer.ErrNoConnection):
 		return problem.Validation("The connection is not valid.", problem.FieldError{Field: "/connectionId", Message: "there is no such connection of purpose target", Code: "not_found"})
+	case errors.Is(err, livetransfer.ErrNotRotatable):
+		return problem.New(problem.Conflict, "The transfer is not copying or streaming, so its password is not rotated now.")
+	case errors.Is(err, livetransfer.ErrRotationStale):
+		return problem.New(problem.Conflict, "The password was rotated by another call; read the transfer and ask again if you still want a new one.")
+	case errors.Is(err, livetransfer.ErrTargetUnreachable):
+		return problem.New(problem.TargetUnreachable, "The target does not answer; nothing was changed.")
 	case errors.Is(err, livetransfer.ErrUnavailable):
 		return problem.New(problem.ServiceUnavailable, "This server cannot run a live transfer.")
 	}
@@ -179,6 +186,23 @@ func (s *Server) abandonLiveTransfer(c *call, w http.ResponseWriter, r *http.Req
 	}
 	c.addDetails(map[string]any{"transferId": id, "removeTargetTables": req.RemoveTargetTables, "dropUntrackedSlots": req.DropUntrackedSlots})
 	t, err := s.deps.LiveOut.Abandon(r.Context(), id, livetransfer.AbandonRequest{RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots})
+	if err != nil {
+		return liveOutErr(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, transferOf(t))
+	return nil
+}
+
+func (s *Server) rotateLiveTransferSecret(c *call, w http.ResponseWriter, r *http.Request) error {
+	id, err := transferID(r)
+	if err != nil {
+		return err
+	}
+	if s.deps.LiveOut == nil {
+		return problem.New(problem.NotFound, "There is no such transfer.")
+	}
+	c.addDetails(map[string]any{"transferId": id})
+	t, err := s.deps.LiveOut.RotateSecret(r.Context(), id)
 	if err != nil {
 		return liveOutErr(err)
 	}

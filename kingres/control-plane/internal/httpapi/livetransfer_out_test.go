@@ -19,6 +19,8 @@ type fakeOut struct {
 	get     error
 	abandon error
 	gotAb   livetransfer.AbandonRequest
+	rotate  error
+	rotated int64
 }
 
 func (f *fakeOut) List(context.Context) ([]livetransfer.Summary, error) { return f.list, nil }
@@ -157,5 +159,59 @@ func TestLiveOutErrMapping(t *testing.T) {
 		if !strings.Contains(string(b), code) {
 			t.Errorf("%v: %s", e, b)
 		}
+	}
+}
+
+func (f *fakeOut) RotateSecret(_ context.Context, id int64) (livetransfer.Summary, error) {
+	f.rotated = id
+	if f.rotate != nil {
+		return livetransfer.Summary{}, f.rotate
+	}
+	return f.list[0], nil
+}
+
+func TestRotateLiveTransferSecret(t *testing.T) {
+	f := &fakeOut{list: []livetransfer.Summary{sample()}}
+	e := newEnv(t, func(d *Deps) { d.LiveOut = f })
+	e.initialize()
+	setTransfer(e, true)
+	admin := e.token(auth.RoleAdmin)
+	path := "/api/v1/live-transfers/9/secret-rotations"
+	w := e.do(req{method: "POST", path: path, bearer: admin, tls: true})
+	if w.Code != 200 || f.rotated != 9 || !strings.Contains(w.Body.String(), `"state":"copying"`) || strings.Contains(w.Body.String(), "password") {
+		t.Fatalf("rotate: %d %s", w.Code, w.Body.String())
+	}
+	cases := []struct {
+		err  error
+		code int
+		prob string
+	}{
+		{livetransfer.ErrNotFound, 404, "not_found"},
+		{livetransfer.ErrNotRotatable, 409, "conflict"},
+		{livetransfer.ErrRotationStale, 409, "conflict"},
+		{livetransfer.ErrTargetUnreachable, 409, "target_unreachable"},
+	}
+	for _, c := range cases {
+		f.rotate = c.err
+		w = e.do(req{method: "POST", path: path, bearer: admin, tls: true})
+		if w.Code != c.code || !strings.Contains(w.Body.String(), c.prob) {
+			t.Errorf("%v: %d %s", c.err, w.Code, w.Body.String())
+		}
+	}
+	// only an administrator, and not over plain HTTP
+	if w = e.do(req{method: "POST", path: path, bearer: e.token(auth.RoleOps), tls: true}); w.Code != 403 {
+		t.Errorf("viewer: %d", w.Code)
+	}
+	if w = e.do(req{method: "POST", path: "/api/v1/live-transfers/0/secret-rotations", bearer: admin, tls: true}); w.Code != 404 {
+		t.Errorf("id 0: %d", w.Code)
+	}
+}
+
+func TestRotateWithoutAServiceIsNotFound(t *testing.T) {
+	e := newEnv(t)
+	e.initialize()
+	setTransfer(e, true)
+	if w := e.do(req{method: "POST", path: "/api/v1/live-transfers/9/secret-rotations", bearer: e.token(auth.RoleAdmin), tls: true}); w.Code != 404 {
+		t.Errorf("%d", w.Code)
 	}
 }

@@ -182,6 +182,7 @@ func TestLiveTransferOutgoingCommands(t *testing.T) {
 			"POST", "/api/v1/live-transfers",
 			`{"databaseName":"app","mode":"push","connectionId":4,"acknowledge":["trusted_target","columnar_order"],"adoptTables":["public.a","public.b"],"preflightDigest":"abc"}`},
 		{"abandon", []string{"live-transfer", "abandon", "9", "--yes"}, "POST", "/api/v1/live-transfers/9/abandon", ""},
+		{"rotate-secret", []string{"live-transfer", "rotate-secret", "9"}, "POST", "/api/v1/live-transfers/9/secret-rotations", ""},
 		{"abandon with tables", []string{"live-transfer", "abandon", "9", "--yes", "--remove-target-tables", "--drop-untracked-slots", "pg_1_sync_2_3"}, "POST", "/api/v1/live-transfers/9/abandon",
 			`{"removeTargetTables":true,"dropUntrackedSlots":["pg_1_sync_2_3"]}`},
 	}

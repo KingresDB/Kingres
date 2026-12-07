@@ -1824,6 +1824,36 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /live-transfers/{transferId}/secret-rotations:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    post:
+      operationId: rotateLiveTransferSecret
+      summary: Rotate the replication password of a live transfer
+      description: |
+        Added in 0.49.0. Moves the transfer to the next generation of its replication role and password: the role of the next generation is made on every group with the same
+        rights, every subscription on the target is moved to it, the record is switched, and only then the old role is disabled and dropped, so a step that fails leaves every
+        subscription on a role that still works. The server does the same once by itself when the first copy is over; this operation is for an administrator who wants a new
+        password at another time. It is idempotent and goes on from the record after a crash. The new password is never returned. Answers 200 with the transfer when the rotation is done.
+        409 `conflict`: the transfer is not copying or streaming (before that no subscription exists, after that nothing streams), or another run rotated it first. 409 `target_unreachable`:
+        the target does not answer; nothing was changed. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The transfer, with the new password in place.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /database-create-options:
     get:
       operationId: getDatabaseCreateOptions
@@ -9445,7 +9475,7 @@ components:
 
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
 
-        Added in 0.49.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) and `preflight_stale` (the facts changed since the digest of the preflight was read); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+        Added in 0.49.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
 
         Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
 
@@ -9603,6 +9633,7 @@ components:
         - connection_in_use
         - preflight_failed
         - preflight_stale
+        - target_unreachable
         - transfer_connection_failed
         - secret_generation_mismatch
         - secret_in_use
@@ -16736,6 +16767,7 @@ components:
         - testTransferConnection
         - startLiveTransfer
         - abandonLiveTransfer
+        - rotateLiveTransferSecret
         - deleteServerGroup
         - createDatabase
         - updateDatabase

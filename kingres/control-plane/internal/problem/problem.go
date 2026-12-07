@@ -164,6 +164,7 @@ const (
 	TransferConnectionFailed  Code = "transfer_connection_failed"
 	PreflightFailed           Code = "preflight_failed"
 	PreflightStale            Code = "preflight_stale"
+	TargetUnreachable         Code = "target_unreachable"
 	// Contract 0.41.0 (phase 20: Warm-up).
 	WarmupDisabled                Code = "warmup_disabled"
 	WarmupSettingConflict         Code = "warmup_setting_conflict"
@@ -394,6 +395,7 @@ var specs = map[Code]struct {
 	TransferConnectionFailed:        {422, "The connection to the other server failed", "transfer-connection-failed"},
 	PreflightFailed:                 {422, "The preflight found a blocker", "preflight-failed"},
 	PreflightStale:                  {409, "The preflight is out of date", "preflight-stale"},
+	TargetUnreachable:               {409, "The target does not answer", "target-unreachable"},
 	WarmupDisabled:                  {409, "Warm-up is switched off", "warmup-disabled"},
 	WarmupSettingConflict:           {422, "The settings disagree", "warmup-setting-conflict"},
 	WarmBudgetExceeded:              {409, "The warm tables do not fit the budget", "warm-budget-exceeded"},

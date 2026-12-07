@@ -926,6 +926,11 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'The preflight is out of date',
     message: 'The cluster or the target changed since the report was read. Read the report again.',
   },
+  target_unreachable: {
+    tone: 'warning',
+    heading: 'The target does not answer',
+    message: 'The other server could not be reached, so the password was not rotated and nothing was changed. Try again when it is up.',
+  },
   chain_not_diverged: {
     tone: 'info',
     heading: 'This chain has not diverged',

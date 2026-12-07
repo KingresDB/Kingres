@@ -114,5 +114,9 @@ func init() {
 			Confirm: "abandon the transfer %s",
 			Flags: []FlagSpec{bf("remove-target-tables", "removeTargetTables", "bool", "also drop the tables on the target that carry this transfer's marker"),
 				bf("drop-untracked-slots", "dropUntrackedSlots", "list", "slots of the form of a tablesync slot that no record claims, to be dropped, comma separated")}},
+		Spec{Name: "live-transfer rotate-secret", Short: "give a live transfer a new replication password now", Op: "rotateLiveTransferSecret", Args: []ArgSpec{transferArg},
+			Long: "The role of the next generation is made on every group, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves\n" +
+				"every subscription on a role that still works. The server also does this once by itself when the first copy is over. Only a transfer that is copying or streaming can be rotated; a\n" +
+				"target that does not answer refuses it (target_unreachable) and nothing is changed. The new password is never shown."},
 	)
 }
