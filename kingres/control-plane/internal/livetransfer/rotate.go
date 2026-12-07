@@ -174,3 +174,68 @@ func roleGenOf(name string) int {
 	}
 	return n
 }
+
+// CopyFinished says whether the initial copy is over: the target lists the tables and every table that every group is expected to publish is ready. An empty
+// reading is not ready (the position of a slot, or the absence of a row, is never the proof, rule R6).
+func (r *OutRun) CopyFinished(ctx context.Context) (bool, error) {
+	states, err := r.Target.TableStates(ctx)
+	if err != nil {
+		return false, err
+	}
+	if len(states) == 0 {
+		return false, nil
+	}
+	exp, err := r.expected()
+	if err != nil {
+		return false, err
+	}
+	return len(LevelAtCut(map[int]LSN{}, nil, exp, states).Reasons) == 0, nil
+}
+
+// RotateFinishedCopies is the automatic rotation of design section 27.6: for every transfer that is copying or streaming and has not been rotated, it looks at the
+// target and, when the copy is over, rotates once and records it. A transfer whose secrets do not open, or whose target does not answer, is left for the next pass;
+// the first error is returned with the ids that were rotated. It changes no state of a transfer.
+func RotateFinishedCopies(ctx context.Context, rows []TransferRow, recs RotationRecords, f RunFactory) ([]int64, error) {
+	var done []int64
+	var first error
+	for _, t := range rows {
+		if t.State != StateCopying && t.State != StateStreaming {
+			continue
+		}
+		st, err := recs.State(ctx, t.ID)
+		if err != nil {
+			first = firstErr(first, err)
+			continue
+		}
+		if st.RotatedAfterCopy {
+			continue
+		}
+		run, err := f.Open(ctx, t.ID)
+		if err != nil {
+			first = firstErr(first, err)
+			continue
+		}
+		ok, err := run.CopyFinished(ctx)
+		if err == nil && ok {
+			err = run.Rotate(ctx)
+			if err == nil {
+				err = recs.MarkRotated(ctx, t.ID)
+			}
+			if err == nil {
+				done = append(done, t.ID)
+			}
+		}
+		if c, ok := run.Target.(interface{ Close(context.Context) }); ok {
+			c.Close(ctx)
+		}
+		first = firstErr(first, err)
+	}
+	return done, first
+}
+
+func firstErr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}

@@ -241,3 +241,22 @@ func MarkRotatedAfterCopy(ctx context.Context, r Records, id int64) error {
 		return err
 	})
 }
+
+// RotationRecords is the record side of the automatic rotation.
+type RotationRecords interface {
+	State(ctx context.Context, transferID int64) (RotationState, error)
+	MarkRotated(ctx context.Context, transferID int64) error
+}
+
+// RecordsRotation is RotationRecords over the system database.
+type RecordsRotation struct{ Records Records }
+
+// State implements RotationRecords.
+func (r RecordsRotation) State(ctx context.Context, id int64) (RotationState, error) {
+	return ReadRotationState(ctx, r.Records, id)
+}
+
+// MarkRotated implements RotationRecords.
+func (r RecordsRotation) MarkRotated(ctx context.Context, id int64) error {
+	return MarkRotatedAfterCopy(ctx, r.Records, id)
+}
