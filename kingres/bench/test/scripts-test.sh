@@ -86,7 +86,7 @@ done
 for f in "${bench}"/chaos/*.sh; do
   grep -q 'guard_destructive' "${f}" || bad "$(basename "${f}") does not call the guard"
 done
-for f in "${bench}"/rig/*.sh "${bench}"/chaos/*.sh "${bench}"/test/*.sh; do
+for f in "${bench}"/campaign.sh "${bench}"/rig/*.sh "${bench}"/chaos/*.sh "${bench}"/test/*.sh; do
   grep -q 'SPDX-License-Identifier: AGPL-3.0-only' "${f}" || bad "$(basename "${f}") has no licence header"
   grep -q 'Copyright (c) 2026, RooyeKhat Media Co' "${f}" || bad "$(basename "${f}") has no copyright line"
   bash -n "${f}" || bad "$(basename "${f}") does not parse"
@@ -95,6 +95,19 @@ for f in "${bench}"/rig/*.sh "${bench}"/chaos/*.sh; do
   [ "$(basename "${f}")" = common.sh ] && continue
   grep -q '^set -euo pipefail' "${f}" || bad "$(basename "${f}") lacks strict mode"
 done
+
+# campaign.sh: the plan prints, the dry run prints the commands and changes nothing, the refusals refuse.
+camp_env="KINGRES_BENCH_CAMPAIGN_DIR=${scratch}/camp"
+plan="$(env "${camp_env}" bash "${bench}/campaign.sh" plan)"
+case "${plan}" in *"selftest    campaign.sh selftest 18"*"within one heavy slot"*) ;; *) bad "campaign.sh plan prints no plan" ;; esac
+dry="$(env "${camp_env}" bash "${bench}/campaign.sh" --dry-run chaos 18 2)"
+case "${dry}" in *"chaos-run -major 18"*"-seed 4101"*"-seed 4102"*) ;; *) bad "campaign.sh dry run of chaos shows no distinct seeds: ${dry}" ;; esac
+[ ! -e "${scratch}/camp" ] || bad "campaign.sh --dry-run created the campaign directory"
+for c in "selftest 20" "chaos 18 0" "chaos 18 13" "chaos 18 x" "nope"; do
+  # shellcheck disable=SC2086
+  if env "${camp_env}" bash "${bench}/campaign.sh" --dry-run ${c} >/dev/null 2>&1; then bad "campaign.sh accepted: ${c}"; fi
+done
+if env KINGRES_BENCH_CAMPAIGN_DIR=/tmp/x bash "${bench}/campaign.sh" --dry-run plan >/dev/null 2>&1; then bad "campaign.sh accepted a campaign directory below /tmp"; fi
 
 # clean.sh: refuses without the marker, is a dry run without --yes.
 mkdir -p "${scratch}/root/tmp"

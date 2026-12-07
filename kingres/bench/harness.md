@@ -13,9 +13,12 @@ What is built so far, and what is not:
 | Fault catalogue, schedule generator, live budget class, scheduler | `control-plane/internal/chaos` | built, unit-tested with fakes |
 | History reader and the checker for C1 to C5 and H-mono | `control-plane/internal/chaos` | built, tested with model-generated controls |
 | `kingres-bench` (the commands below that read and print) | `control-plane/cmd/kingres-bench` | built |
-| Scripts of the rig, the Tier 0 budget file system and the nemeses | `rig/`, `chaos/`, `test/` | written; checked with `bash -n` and by `test/scripts-test.sh` (dry runs only); `shellcheck` was not available; never run for real |
-| The driver that runs loads, the monitors and the real nemeses | | not built |
-| The scripts of the workloads and of the systems S1 to S5 | | not built |
+| Scripts of the rig, the Tier 0 budget file system and the nemeses | `rig/`, `chaos/`, `test/` | written; clean under `shellcheck` (checked by `test/scripts-test.sh`, which also compares the dry runs with a golden file); never run for real |
+| The entry script of the correctness campaign of 0.4.0 (design section 22) | `campaign.sh` | built: `plan`, `preflight` and `offline` run; `trial`, `selftest` and `chaos` exit 3 until the cluster glue exists |
+| The simulated chain, `chaos-run -dry-run` and `selftest -dry-run` | `control-plane/internal/chaos/dryrun.go`, `cmd/kingres-bench` | built and tested on any platform; starts nothing |
+| The Go client driver (register workload), H-mono | `control-plane/internal/chaos/driver.go` | built; the other chaos workloads are not built |
+| The monitors and the real nemeses on a cluster, the real `selftest` and `chaos-run` (G1 to G4 of the design) | | not built |
+| The scripts of the systems S1 to S5 and of the workloads other than W1, W2a and W6 | | not built |
 
 ## Building the tool
 
@@ -42,7 +45,9 @@ Exit codes: 0 success, 1 a finding (a violation, a refusal), 2 a usage error or 
 | `compare A.json B.json [-vary build\|pg_major\|setting\|system] [-noise F]` | Compares two run descriptors. It prints `not comparable: <component>` and no figure when the setups differ. Without `-noise` the verdict is "not qualified". |
 | `report -campaign FILE -runs DIR [-publish] [-out DIR]` | Writes `summary.json` and `summary.md` from the `run.json` files below `DIR`. With `-publish` it refuses a descriptor with a missing field, a Tier 0 run and a client-bound run. |
 | `gate -common pg-common.conf -instances FILE.json [-allow FILE.json] [-clients N]` | The settings gate (H4), judged offline from what the collector read. Exit 1 when a difference is not allowed with a reason. Without arguments it needs a rig. |
-| `describe`, `run`, `campaign`, `aa`, `selftest`, `clean`, `chaos-run`, `chaos-replay` | Need a rig. They exit with code 3. |
+| `chaos-run -dry-run -seed N [-minutes M] [-scale S] [-mutant] [-history F] [-schedule F]` | Runs the whole chain (schedule generator, scheduler, open-loop clients, history, checker) against a simulated store with a fast clock; starts nothing. Prints one JSON line; exit 1 when the checker reports a violation. `-mutant` makes the store serve old values, which the checker must report. |
+| `selftest -dry-run [-seed N]` | One clean and one mutant dry run; exit 0 only if the clean one has no violation and the mutant is reported. |
+| `describe`, `run`, `campaign`, `aa`, `clean`, `chaos-replay`, and `selftest` and `chaos-run` without `-dry-run` | Need a rig. They exit with code 3. |
 
 ### The campaign file
 
