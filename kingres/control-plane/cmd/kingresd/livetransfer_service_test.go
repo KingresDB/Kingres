@@ -84,6 +84,9 @@ func (w *fakeStartWorld) Cluster(context.Context, string) (liveCluster, error) {
 func (w *fakeStartWorld) Pinned(context.Context, string, livePin) (liveCluster, error) {
 	return w.c, nil
 }
+func (w *fakeStartWorld) Observe(c context.Context, d string, l liveCluster) (liveBaseline, error) {
+	return w.Baseline(c, d, l)
+}
 func (w *fakeStartWorld) Baseline(context.Context, string, liveCluster) (liveBaseline, error) {
 	return w.base, nil
 }

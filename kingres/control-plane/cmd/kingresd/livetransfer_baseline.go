@@ -31,9 +31,22 @@ type liveBaseline struct {
 	Endpoints map[string][]string `json:"endpoints"`
 }
 
-// Baseline reads the baseline of a cluster reading. A table whose statements cannot be made is an error: a transfer is never started on a structure that the push
-// cannot give the target.
+// Baseline reads the baseline of a cluster reading for the start. A table whose statements cannot be made is an error: a transfer is never started on a structure
+// that the push cannot give the target.
 func (w clusterWorld) Baseline(ctx context.Context, db string, c liveCluster) (liveBaseline, error) {
+	return w.baselineOf(ctx, db, c, false)
+}
+
+// Observe reads the baseline of now, for the readers and the recheck: a pinned table that is no longer in the schema, or whose statements cannot be made any more,
+// is recorded as unreadable, which differs from the baseline and so is a change (review N3), not an error that ends the pass.
+func (w clusterWorld) Observe(ctx context.Context, db string, c liveCluster) (liveBaseline, error) {
+	return w.baselineOf(ctx, db, c, true)
+}
+
+// unreadableStructure is the digest of a table whose statements cannot be made.
+const unreadableStructure = "unreadable"
+
+func (w clusterWorld) baselineOf(ctx context.Context, db string, c liveCluster, lenient bool) (liveBaseline, error) {
 	b := liveBaseline{Structure: map[string]string{}, Endpoints: map[string][]string{}}
 	pre, post, err := w.structure(ctx, db)
 	if err != nil {
@@ -46,14 +59,17 @@ func (w clusterWorld) Baseline(ctx context.Context, db string, c liveCluster) (l
 	for _, t := range c.Tables {
 		ss, err := stmts(t)
 		if err != nil {
-			return b, err
+			if !lenient {
+				return b, err
+			}
+			b.Structure[t.Schema+"."+t.Name] = unreadableStructure
+			continue
 		}
 		b.Structure[t.Schema+"."+t.Name] = digestStmts(ss)
 	}
 	b.Endpoints = endpointsOf(c.Groups)
 	return b, nil
 }
-
 func digestStmts(ss []livetransfer.Stmt) string {
 	h := sha256.New()
 	for _, s := range ss {
@@ -131,7 +147,7 @@ type baselineReader struct {
 	read  func(ctx context.Context, id int64) (db string, pin *livePin, base *liveBaseline, err error)
 	world interface {
 		Pinned(ctx context.Context, db string, p livePin) (liveCluster, error)
-		Baseline(ctx context.Context, db string, c liveCluster) (liveBaseline, error)
+		Observe(ctx context.Context, db string, c liveCluster) (liveBaseline, error)
 	}
 	ttl time.Duration
 	now func() time.Time
@@ -143,9 +159,11 @@ type baselineReader struct {
 type baselineEntry struct {
 	at  time.Time
 	now liveBaseline
+	err error
 }
 
-// Compare returns the stored baseline and the one of now; ok is false when the transfer has no baseline.
+// Compare returns the stored baseline and the one of now; ok is false when the transfer has no baseline. A reading is kept for ttl, and a reading that failed is
+// kept as a failure for failBackoff, so that a dump that waits behind a lock, or a group without a primary, is not tried again at every pass (review N5).
 func (r *baselineReader) Compare(ctx context.Context, id int64) (stored, now liveBaseline, ok bool, err error) {
 	db, pin, base, err := r.read(ctx, id)
 	if err != nil || base == nil || pin == nil {
@@ -156,27 +174,40 @@ func (r *baselineReader) Compare(ctx context.Context, id int64) (stored, now liv
 		clock = time.Now
 	}
 	r.mu.Lock()
-	if e, hit := r.cache[id]; hit && clock().Sub(e.at) < r.ttl {
-		r.mu.Unlock()
-		return *base, e.now, true, nil
+	if e, hit := r.cache[id]; hit {
+		if e.err != nil && clock().Sub(e.at) < failBackoff {
+			r.mu.Unlock()
+			return liveBaseline{}, liveBaseline{}, false, e.err
+		}
+		if e.err == nil && clock().Sub(e.at) < r.ttl {
+			r.mu.Unlock()
+			return *base, e.now, true, nil
+		}
 	}
 	r.mu.Unlock()
-	c, err := r.world.Pinned(ctx, db, *pin)
-	if err != nil {
-		return liveBaseline{}, liveBaseline{}, false, err
-	}
-	cur, err := r.world.Baseline(ctx, db, c)
-	if err != nil {
-		return liveBaseline{}, liveBaseline{}, false, err
-	}
+	cur, err := r.readNow(ctx, db, *pin)
 	r.mu.Lock()
 	if r.cache == nil {
 		r.cache = map[int64]baselineEntry{}
 	}
-	r.cache[id] = baselineEntry{at: clock(), now: cur}
+	r.cache[id] = baselineEntry{at: clock(), now: cur, err: err}
 	r.mu.Unlock()
+	if err != nil {
+		return liveBaseline{}, liveBaseline{}, false, err
+	}
 	return *base, cur, true, nil
 }
+
+func (r *baselineReader) readNow(ctx context.Context, db string, pin livePin) (liveBaseline, error) {
+	c, err := r.world.Pinned(ctx, db, pin)
+	if err != nil {
+		return liveBaseline{}, err
+	}
+	return r.world.Observe(ctx, db, c)
+}
+
+// failBackoff is how long a failed reading of the baseline is not tried again.
+const failBackoff = 10 * time.Minute
 
 // readBaseline reads the database, the pin and the baseline of a transfer from its record.
 func readBaseline(records livetransfer.Records) func(ctx context.Context, id int64) (string, *livePin, *liveBaseline, error) {

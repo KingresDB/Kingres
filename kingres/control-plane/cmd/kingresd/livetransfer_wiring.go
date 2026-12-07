@@ -418,8 +418,8 @@ func rotateLiveCopies(ctx context.Context, s livetransfer.KeeperStore, f liveFac
 	}
 }
 
-// liveBaselineTTL is how long the structure and the instances of the cluster are read once for a transfer (design section 27.14, S6).
-const liveBaselineTTL = 2 * time.Minute
+// liveBaselineTTL is how long the structure and the instances of the cluster are read once for a transfer (design section 27.15, N5): the reading runs the dump of the schema.
+const liveBaselineTTL = time.Hour
 
 // streamLiveCopies is the observer of design section 12 (R6): a transfer that is copying and whose copy is over (every table of every subscription is ready on the target)
 // moves to streaming by a conditional write. A failure is logged and tried again at the next pass.

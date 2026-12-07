@@ -65,6 +65,7 @@ type liveStartWorld interface {
 	Cluster(ctx context.Context, db string) (liveCluster, error)
 	Pinned(ctx context.Context, db string, p livePin) (liveCluster, error)
 	Baseline(ctx context.Context, db string, c liveCluster) (liveBaseline, error)
+	Observe(ctx context.Context, db string, c liveCluster) (liveBaseline, error)
 }
 
 // liveOutService implements livetransfer.OutService.
@@ -275,7 +276,7 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	now, err := s.world.Baseline(ctx, rc.Database, c)
+	now, err := s.world.Observe(ctx, rc.Database, c)
 	if err != nil {
 		return err
 	}

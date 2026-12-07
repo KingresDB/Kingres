@@ -53,6 +53,7 @@ type kGroups struct {
 	dropped  []livetransfer.SlotRef
 	failDrop bool
 	failSlot bool
+	failRead map[int64]bool // transfers whose structure and hint readings fail
 }
 
 func (g *kGroups) Slots(context.Context) ([]livetransfer.SlotInfo, error) {
@@ -66,9 +67,17 @@ func (g *kGroups) Headroom(context.Context) ([]livetransfer.HeadroomFacts, error
 }
 func (g *kGroups) Lag(_ context.Context, id int64) (map[int]float64, error) { return g.lag[id], nil }
 func (g *kGroups) StructureChanged(_ context.Context, id int64) ([]livetransfer.TableRef, error) {
+	if g.failRead[id] {
+		return nil, errors.New("pg_dump waits")
+	}
 	return g.changed[id], nil
 }
-func (g *kGroups) HintStale(_ context.Context, id int64) (bool, error) { return g.hint[id], nil }
+func (g *kGroups) HintStale(_ context.Context, id int64) (bool, error) {
+	if g.failRead[id] {
+		return false, errors.New("no primary")
+	}
+	return g.hint[id], nil
+}
 func (g *kGroups) DropSlot(_ context.Context, server, name string) error {
 	if g.failDrop {
 		return errors.New("cannot drop")
@@ -486,5 +495,30 @@ func TestTheMetricsAreAbsentBeforeTheFirstPassAndAFailedPassIsCounted(t *testing
 	r.k.Metrics.WriteText(&out)
 	if !strings.Contains(out.String(), "kingres_live_transfer_errors_total 1") {
 		t.Errorf("%s", out.String())
+	}
+}
+
+// A structure or hint reading that fails for one transfer is not measured for it and costs the other transfers nothing: the retention cap of the second still
+// drops its slot and the alerts of the pass are still set (review N3).
+func TestAFailingStructureReadingOfOneTransferDoesNotEndThePass(t *testing.T) {
+	r := newKeeper()
+	r.streaming(1, 2, "kingres_xfer_1_g2")
+	r.streaming(2, 2, "kingres_xfer_2_g2")
+	r.store.set.MaxRetainedWalBytes = 1000
+	r.grp.slots = []livetransfer.SlotInfo{
+		{Server: "s1", Name: "kingres_xfer_1_g2", Group: 2, Logical: true, Active: true},
+		{Server: "s1", Name: "kingres_xfer_2_g2", Group: 2, Logical: true, Active: true, RetainedBytes: 5000},
+	}
+	r.grp.failRead = map[int64]bool{1: true}
+	r.grp.changed[2] = []livetransfer.TableRef{{Schema: "public", Name: "t"}}
+	res, err := r.k.Pass(context.Background())
+	if err != nil {
+		t.Fatalf("one transfer's reading ended the pass: %v", err)
+	}
+	if len(res.Dropped) != 1 || r.store.broken[2] == "" {
+		t.Errorf("the second transfer was not looked after: %+v %v", res, r.store.broken)
+	}
+	if _, ok := r.sink.open["liveTransferStructureChanged|transfer:2|tableschema:public|tablename:t"]; !ok {
+		t.Errorf("alerts %v", r.sink.open)
 	}
 }

@@ -67,7 +67,7 @@ type countingWorld struct {
 func (w *countingWorld) Pinned(context.Context, string, livePin) (liveCluster, error) {
 	return liveCluster{}, w.err
 }
-func (w *countingWorld) Baseline(context.Context, string, liveCluster) (liveBaseline, error) {
+func (w *countingWorld) Observe(context.Context, string, liveCluster) (liveBaseline, error) {
 	w.reads++
 	return w.base, nil
 }
@@ -192,4 +192,59 @@ func (t *execTx) Exec(_ context.Context, sql string, a ...any) (pgconn.CommandTa
 	*t.sql = append(*t.sql, sql)
 	*t.args = append(*t.args, a)
 	return pgconn.NewCommandTag("DELETE 0"), nil
+}
+
+// A pinned table that is no longer in the schema is a change, not an error; at the start it is an error (review N3).
+func TestAPinnedTableThatIsGoneIsAChangeWhenObservedAndAnErrorAtTheStart(t *testing.T) {
+	w := clusterWorld{structure: func(context.Context, string) (string, string, error) { return "", "", nil }}
+	c := liveCluster{Tables: []livetransfer.Table{{Schema: "public", Name: "gone", Kind: livetransfer.KindHash}}, Groups: []livetransfer.GroupPlan{{Group: 0}}}
+	if _, err := w.Baseline(context.Background(), "app", c); err == nil {
+		t.Error("the start accepted a table that is not in the schema")
+	}
+	now, err := w.Observe(context.Background(), "app", c)
+	if err != nil || now.Structure["public.gone"] != unreadableStructure {
+		t.Fatalf("%v %v", now, err)
+	}
+	stored := liveBaseline{Structure: map[string]string{"public.gone": "abc"}}
+	if got := stored.changedTables(now); !reflect.DeepEqual(got, []string{"public.gone"}) {
+		t.Errorf("%v", got)
+	}
+}
+
+type pinCounting struct {
+	pins int
+	err  error
+}
+
+func (w *pinCounting) Pinned(context.Context, string, livePin) (liveCluster, error) {
+	w.pins++
+	return liveCluster{}, w.err
+}
+func (w *pinCounting) Observe(context.Context, string, liveCluster) (liveBaseline, error) {
+	return liveBaseline{}, nil
+}
+
+// A reading that failed is not tried again at every pass (review N5).
+func TestAFailedReadingOfTheBaselineIsNotTriedAgainBeforeTheBackoff(t *testing.T) {
+	w := &pinCounting{err: errors.New("no primary")}
+	clock := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	stored := liveBaseline{}
+	r := &baselineReader{read: func(context.Context, int64) (string, *livePin, *liveBaseline, error) {
+		return "app", &livePin{}, &stored, nil
+	},
+		world: w, ttl: time.Hour, now: func() time.Time { return clock }}
+	for i := 0; i < 5; i++ {
+		clock = clock.Add(30 * time.Second)
+		if _, _, _, err := r.Compare(context.Background(), 1); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	if w.pins != 1 {
+		t.Errorf("the failing reading was tried %d times in 2.5 minutes", w.pins)
+	}
+	clock = clock.Add(failBackoff)
+	_, _, _, _ = r.Compare(context.Background(), 1)
+	if w.pins != 2 {
+		t.Errorf("not tried again after the backoff: %d", w.pins)
+	}
 }

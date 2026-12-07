@@ -295,13 +295,15 @@ func (k *Keeper) pass(ctx context.Context) (PassResult, error) {
 		} else {
 			facts.LagSeconds = lag
 		}
+		// A reading of the structure or of the instances that fails is not measured, for this transfer only (review N3): it counts as an error, and the pass goes on
+		// with the other transfers and ends with the alerts, so that one dropped table or one dump that waits behind a lock never stops the care of the rest.
 		if ch, err := k.Groups.StructureChanged(ctx, t.ID); err != nil {
-			return res, fmt.Errorf("the structure of transfer %d: %w", t.ID, err)
+			k.Metrics.errors.Add(1)
 		} else {
 			facts.StructureChanged = ch
 		}
 		if h, err := k.Groups.HintStale(ctx, t.ID); err != nil {
-			return res, fmt.Errorf("the connection hint of transfer %d: %w", t.ID, err)
+			k.Metrics.errors.Add(1)
 		} else {
 			facts.ConnectionHintStale = h
 		}
