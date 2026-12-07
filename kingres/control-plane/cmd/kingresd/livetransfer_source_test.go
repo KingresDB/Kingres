@@ -27,6 +27,7 @@ type fakeGroups struct {
 	opened int
 	open   int
 	down   map[int]bool
+	byQuery map[string][][]string // a substring of the query to its answer, before the answer of the group
 }
 
 func (f *fakeLiveSQL) Exec(_ context.Context, sql string, args ...any) error {
@@ -37,6 +38,11 @@ func (f *fakeLiveSQL) Rows(_ context.Context, sql string, args ...any) ([][]stri
 	f.db.log = append(f.db.log, sql)
 	if err := f.db.fail[f.g]; err != nil {
 		return nil, err
+	}
+	for k, v := range f.db.byQuery {
+		if strings.Contains(sql, k) {
+			return v, nil
+		}
 	}
 	return f.db.rows[f.g], nil
 }

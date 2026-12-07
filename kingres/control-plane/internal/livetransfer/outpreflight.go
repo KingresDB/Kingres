@@ -47,6 +47,7 @@ const (
 	ItemTruncateNotCarried = "truncate_not_carried"
 	ItemLedgerAsData       = "ledger_as_data"
 	ItemNotCarried         = "not_carried"
+	ItemWALNotMeasured     = "wal_headroom_not_measured"
 )
 
 // Item is one line of the report.
@@ -192,6 +193,7 @@ func PreflightOut(in OutInput, acks []string) Report {
 	if perr != nil {
 		add(Item{ID: ItemSlots, Severity: Blocker, Detail: "the tables cannot be placed on the groups"})
 	}
+	var unmeasured []string
 	groups := append([]GroupFacts(nil), in.Groups...)
 	sort.Slice(groups, func(i, j int) bool { return groups[i].Group < groups[j].Group })
 	for _, g := range groups {
@@ -202,6 +204,9 @@ func PreflightOut(in OutInput, acks []string) Report {
 		if perr != nil || len(placed[g.Group]) == 0 {
 			continue // a group that publishes nothing needs no slot and holds no WAL for this transfer
 		}
+		if g.WALDeviceBytes == 0 {
+			unmeasured = append(unmeasured, subj)
+		}
 		if g.MaxSlots-g.UsedSlots < need || g.MaxWALSenders-g.UsedWALSenders < need {
 			add(Item{ID: ItemSlots, Severity: Blocker, Subject: subj,
 				Detail: fmt.Sprintf("needs %d slots and %d senders, free %d and %d", need, need, g.MaxSlots-g.UsedSlots, g.MaxWALSenders-g.UsedWALSenders)})
@@ -211,6 +216,10 @@ func PreflightOut(in OutInput, acks []string) Report {
 			add(Item{ID: ItemWALHeadroom, Severity: Blocker, Subject: subj,
 				Detail: fmt.Sprintf("the slots may hold %d bytes each (%d slots); free %d, reserved %d", in.MaxRetainedWALBytes, need, g.WALFreeBytes, reserve)})
 		}
+	}
+
+	if len(unmeasured) > 0 {
+		add(Item{ID: ItemWALNotMeasured, Severity: Note, Subject: strings.Join(unmeasured, ", "), Detail: "the free space of the WAL volume is not measured; the cap of liveTransfer.maxRetainedWalBytes is what ends a slot that holds too much"})
 	}
 
 	leaves := append([]LeafFacts(nil), in.Leaves...)

@@ -237,3 +237,22 @@ func TestPreflightOutNamesTheLoggersThatCannotBeSwitchedOff(t *testing.T) {
 	}
 	t.Error("the acknowledgement is not asked")
 }
+
+func TestPreflightOutSaysWhenTheWALVolumeIsNotMeasured(t *testing.T) {
+	r := PreflightOut(goodInput(), nil)
+	if ids(r, Note)[ItemWALNotMeasured] != 0 {
+		t.Fatalf("a measured volume is reported as not measured: %+v", r.Items)
+	}
+	in := goodInput()
+	in.Groups[1].WALDeviceBytes = 0
+	r = PreflightOut(in, []string{ItemTrustedTarget})
+	var subj string
+	for _, it := range r.Items {
+		if it.ID == ItemWALNotMeasured {
+			subj = it.Subject
+		}
+	}
+	if subj != "group 1" || !r.CanStart {
+		t.Fatalf("subject %q, canStart %v: %+v", subj, r.CanStart, r.Items)
+	}
+}
