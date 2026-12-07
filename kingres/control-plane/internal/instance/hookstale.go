@@ -90,9 +90,10 @@ func (m *Manager) HookLibraryStale(ctx context.Context) error {
 	return nil
 }
 
-// keyFileApplied tells whether the postmaster of the instance with data directory data runs with the setting kingres_ldap_password.key_file: the managed file names
-// it and was written before the postmaster started. An instance that is not running counts as applied (it reads the file when it starts).
-func keyFileApplied(data string) bool {
+// keyFileApplied tells whether the postmaster of the instance with data directory data runs with the setting kingres_ldap_password.key_file as the renderer writes
+// it now (line, from wantedKeyFileLine): the managed file carries exactly that line and was written before the postmaster started. A file that names another path
+// (the key file was changed) is not applied. An instance that is not running counts as applied (it reads the file when it starts).
+func keyFileApplied(data, line string) bool {
 	pb, err := os.ReadFile(filepath.Join(data, "postmaster.pid")) //nolint:gosec // path below the manager root
 	if err != nil {
 		return true
@@ -107,7 +108,7 @@ func keyFileApplied(data string) bool {
 	}
 	conf := filepath.Join(data, "kingres-managed.conf")
 	cb, err := os.ReadFile(conf) //nolint:gosec // path below the manager root
-	if err != nil || !strings.Contains(string(cb), HookLibrary+".key_file") {
+	if err != nil || line == "" || keyFileLine(string(cb)) != line {
 		return false
 	}
 	fi, err := os.Stat(conf)
@@ -123,7 +124,7 @@ func (m *Manager) HookKeyFileApplied(ctx context.Context) bool {
 		if up, _ := m.Running(ctx, id); !up {
 			continue
 		}
-		if data, err := m.DataDir(id); err == nil && !keyFileApplied(data) {
+		if data, err := m.DataDir(id); err == nil && !keyFileApplied(data, wantedKeyFileLine(m.fixedPreloadFor(id))) {
 			return false
 		}
 	}

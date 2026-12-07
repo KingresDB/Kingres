@@ -149,7 +149,7 @@ func (m *Manager) EnsureConfig(id int) (bool, error) {
 	// restart, even after a crash, would take the server down.
 	m.markColumnarPreload(id, string(cur)) // before the list is chosen: a file that names the library is the proof that the instance had it
 	want := m.preloadListFor(id)
-	if strings.Contains(string(cur), "include_if_exists '"+ConfigFileName+"'") && !preloadDiffers(string(cur), want) {
+	if strings.Contains(string(cur), "include_if_exists '"+ConfigFileName+"'") && !preloadDiffers(string(cur), want) && !keyFileLineDiffers(string(cur), want) {
 		return changed, nil
 	}
 	if preloadDiffers(string(cur), want) {
@@ -190,6 +190,36 @@ func preloadOf(managed string) string {
 
 // preloadOutOfDate says whether kingres-managed.conf carries a preload list other than PreloadLibraries.
 func preloadOutOfDate(managed string) bool { return preloadDiffers(managed, PreloadLibraries) }
+
+// keyFileLine returns the line of kingres-managed.conf that sets kingres_ldap_password.key_file ("" when there is none). The line holds a path, never a key.
+func keyFileLine(managed string) string {
+	for _, ln := range strings.Split(managed, "\n") {
+		if strings.HasPrefix(ln, HookLibrary+".key_file = ") {
+			return ln
+		}
+	}
+	return ""
+}
+
+// wantedKeyFileLine is the line the renderer writes for the key file of the administrator (secrets-key-file); "" when none is configured or the library is not
+// in the preload list want.
+func wantedKeyFileLine(want string) string {
+	kf := LdapSecretKeyFile()
+	if kf == "" || !libraryIn(want, HookLibrary) {
+		return ""
+	}
+	q, err := confValue(kf)
+	if err != nil {
+		return ""
+	}
+	return HookLibrary + ".key_file = " + q
+}
+
+// keyFileLineDiffers says whether kingres-managed.conf names another key file than the one the renderer writes now (a key file set, changed or removed in the
+// configuration of kingresd). Without it an instance whose file is otherwise current keeps the old line until some other setting changes.
+func keyFileLineDiffers(managed, want string) bool {
+	return keyFileLine(managed) != wantedKeyFileLine(want)
+}
 
 // preloadDiffers says whether kingres-managed.conf carries a preload list, and another one than want.
 func preloadDiffers(managed, want string) bool {

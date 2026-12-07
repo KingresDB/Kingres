@@ -8,6 +8,14 @@ in [dev/documentation.md](dev/documentation.md).
 
 ---
 
+## 2026-12-07 (branch 040-ldap-hook-v2): a new or changed secrets-key-file needs `kingresd` once and each instance once
+
+- **What was done.** Design section 18.2 of credential-store-040.md. `EnsureConfig` renders the managed file again when its `kingres_ldap_password.key_file` line differs from the one the renderer writes now (set, changed, removed); `hookHold` gives the key file to the renderer in every state and holds only the gate of the stored LDAP bind password; `HookKeyFileApplied` compares the whole line (the path). Guides (upgrade, credential store) and the CHANGELOG entry state the new sequence. No C, REST or CLI change.
+- **How it was verified.** Go unit tests of `internal/instance` and `cmd/kingresd` on Linux (WSL) and Windows; three mutants (comparison removed from `EnsureConfig`, key file withheld while stale, only the name of the setting compared) each fail a test.
+- **Still open (heavy, owed).** A real run on PG18 and PG19: set the key file, restart `kingresd` once and each instance once, log in with a stored LDAP password; `TestStoredLdapBindPasswordRotation*` on a lane of its own.
+
+---
+
 ## 2026-12-06 (branch 040-ldap-hook-v2): the hook library reads what the credential store writes; the rekey refusals are lifted
 
 - **What was done.** Design [section 18 of credential-store-040.md](design/credential-store-040.md) and a note in ADR 0067. The library `kingres_ldap_password` reads the key ring (`KSK2`), an external key file (new setting `kingres_ldap_password.key_file`, written by `kingresd` from `secrets-key-file`, read at the start of the instance), the v2 file of the kind `ldap.bind`, and still the raw key and the file of 0.3.x; a login that meets a rekey half way reads again (three tries, 20 ms apart). The ring and the v2 plaintext are read by a strict reader over stack buffers, not by the server's JSON parser, so no key or password is left in freed heap. In Go `ErrRekeyLDAP`, `ErrLDAPKeyFormat` and their checks are removed (`Rekey`, an external key file, and `Stage`/`Install` under a ring or an external key work); the module version is 0.2.
