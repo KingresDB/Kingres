@@ -34,6 +34,33 @@ type Service struct {
 	// Check tries a new login on the other server before it replaces the old one (design 8.1 step 2 of the credential store: the connection test); nil: none.
 	// A login that it refuses is not stored.
 	Check func(ctx context.Context, c Connection, s Secrets) error
+	// Pending is the list of secret ids that may exist without a row that names them (see SecretPending); the zero value keeps none.
+	Pending livetransfer.SecretPending
+	// Warn is told, by id only, of a secret that could not be removed and stays on the list for the sweep (nil: nobody).
+	Warn func(msg, secretID string)
+}
+
+func (s *Service) warn(msg, id string) {
+	if s.Warn != nil {
+		s.Warn(msg, id)
+	}
+}
+
+// retire removes a secret that no row names and takes it off the list; a removal that fails is told by id and left on the list for the sweep.
+func (s *Service) retire(ctx context.Context, id string) {
+	ctx = context.WithoutCancel(ctx)
+	if err := s.Store.Remove(ctx, id); err != nil {
+		s.warn("a secret that no row names could not be removed; it stays on the list for the sweep", id)
+		return
+	}
+	if err := s.Pending.Clear(ctx, id); err != nil {
+		s.warn("a removed secret could not be taken off the list", id)
+	}
+}
+
+// Sweep removes the secrets that were entered before a write and that no row names, when they are older than d (design section 27.2).
+func (s *Service) Sweep(ctx context.Context, d time.Duration) (removed int, failed []string, err error) {
+	return livetransfer.SweepSecrets(ctx, s.Pending, d, func(ctx context.Context, e livetransfer.PendingSecret) error { return s.Store.Remove(ctx, e.ID) })
 }
 
 const connColumns = `connection_id, name, purpose, single_use, host, port, database_name, user_name, sslmode, has_password, has_client_cert,
@@ -88,10 +115,16 @@ func (s *Service) Create(ctx context.Context, by Actor, in Input) (Connection, e
 	if err := s.needReady(ctx); err != nil {
 		return Connection{}, err
 	}
+	secretID, err := secretstore.NewID()
+	if err != nil {
+		return Connection{}, err
+	}
+	// The id is on the list, committed, before the secret is written: whatever happens next, a secret that no row names is found by the sweep.
+	if err := s.Pending.Mark(ctx, secretID, secretstore.KindTransferConnection); err != nil {
+		return Connection{}, err
+	}
 	var out Connection
-	var written Written
-	err := s.Records.Run(ctx, func(tx pgx.Tx) error {
-		written = Written{}
+	err = s.Records.Run(ctx, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `INSERT INTO kingres_cp.transfer_connection
 			(name, purpose, single_use, host, port, database_name, user_name, sslmode, ca_digest, has_password, has_client_cert, created_by, created_by_oid)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10, $11, $12, $13) RETURNING `+connColumns,
@@ -101,8 +134,7 @@ func (s *Service) Create(ctx context.Context, by Actor, in Input) (Connection, e
 		if e != nil {
 			return e
 		}
-		w, e := s.Store.Write(ctx, Write{Owner: c.ID, Binding: BindingOf(c), Secrets: in.Secrets, Actor: by.Name})
-		written = w
+		w, e := s.Store.Write(ctx, Write{ID: secretID, Owner: c.ID, Binding: BindingOf(c), Secrets: in.Secrets, Actor: by.Name})
 		if e != nil {
 			return StoreProblem(e)
 		}
@@ -111,14 +143,15 @@ func (s *Service) Create(ctx context.Context, by Actor, in Input) (Connection, e
 		return e
 	})
 	if err != nil {
-		if written.ID != "" {
-			_ = s.Store.Remove(context.WithoutCancel(ctx), written.ID)
-		}
+		s.retire(ctx, secretID)
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) && pe.Code == "23505" {
 			return Connection{}, problem.New(problem.AlreadyExists, "A connection of this name exists.")
 		}
 		return Connection{}, err
+	}
+	if err := s.Pending.Clear(ctx, secretID); err != nil {
+		s.warn("a secret that a row names could not be taken off the list; the sweep takes it off", secretID)
 	}
 	return out, nil
 }
@@ -214,6 +247,67 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 	if errs := in.Validate(false); len(errs) > 0 {
 		return Connection{}, nil, problem.Validation("The connection is not valid.", errs...)
 	}
+	// A change of the binding needs a new secret, whose id is on the list (committed) before it is written. Whether it is one is read before the row is locked and read
+	// again under the lock; when the row changed in between, the attempt is made again.
+	for attempt := 0; ; attempt++ {
+		pre, err := s.Get(ctx, id)
+		if err != nil {
+			return Connection{}, nil, err
+		}
+		reserved := ""
+		if next, _ := nextOf(pre, in); !sameBinding(BindingOf(pre), BindingOf(next)) {
+			if reserved, err = secretstore.NewID(); err != nil {
+				return Connection{}, nil, err
+			}
+			if err := s.Pending.Mark(ctx, reserved, secretstore.KindTransferConnection); err != nil {
+				return Connection{}, nil, err
+			}
+		}
+		out, changed, err := s.update(ctx, id, in, reserved)
+		if errors.Is(err, errUpdateRetry) && attempt < 3 {
+			if reserved != "" {
+				_ = s.Pending.Clear(ctx, reserved)
+			}
+			continue
+		}
+		if errors.Is(err, errUpdateRetry) {
+			return Connection{}, nil, problem.New(problem.Conflict, "The connection was changed by another request. Read it again and retry.")
+		}
+		return out, changed, err
+	}
+}
+
+var errUpdateRetry = errors.New("transferconn: the row changed between the two readings")
+
+// nextOf is the connection as the row will say it after the update, and whether the login goes to another place (the host, the port or the user changes).
+func nextOf(cur Connection, in Input) (next Connection, moved bool) {
+	moved = (in.Host != "" && in.Host != cur.Host) || (in.Port != 0 && in.Port != cur.Port) || (in.User != "" && in.User != cur.User)
+	next = cur
+	if in.Host != "" {
+		next.Host = in.Host
+	}
+	if in.Port != 0 {
+		next.Port = in.Port
+	}
+	if in.Database != "" {
+		next.Database = in.Database
+	}
+	if in.User != "" {
+		next.User = in.User
+	}
+	if in.SSLMode != "" {
+		next.SSLMode = in.SSLMode
+	}
+	if root := in.Secrets[SecretRootCertificate]; len(root) > 0 {
+		next.RootCertificateDigest = RootDigest(root)
+	} else if moved {
+		next.RootCertificateDigest = "" // a login that goes elsewhere takes no pinned certificate of the old place with it
+	}
+	return next, moved
+}
+
+// update is one attempt of Update. reserved is the id of the new secret when the binding changes (and empty when it does not).
+func (s *Service) update(ctx context.Context, id int64, in Input, reserved string) (Connection, Changed, error) {
 	var out Connection
 	var changed Changed
 	var restore func()
@@ -248,29 +342,12 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 			}
 		}
 		// What the row will say after the update, and so what the secret is bound to.
-		next := cur.Connection
-		if in.Host != "" {
-			next.Host = in.Host
-		}
-		if in.Port != 0 {
-			next.Port = in.Port
-		}
-		if in.Database != "" {
-			next.Database = in.Database
-		}
-		if in.User != "" {
-			next.User = in.User
-		}
-		if in.SSLMode != "" {
-			next.SSLMode = in.SSLMode
-		}
-		if root := in.Secrets[SecretRootCertificate]; len(root) > 0 {
-			next.RootCertificateDigest = RootDigest(root)
-		} else if moved {
-			next.RootCertificateDigest = "" // a login that goes elsewhere takes no pinned certificate of the old place with it
-		}
+		next, _ := nextOf(cur.Connection, in)
 		curBinding, nextBinding := BindingOf(cur.Connection), BindingOf(next)
 		rebind := !sameBinding(curBinding, nextBinding)
+		if rebind != (reserved != "") {
+			return errUpdateRetry
+		}
 		given := len(in.Secrets) > 0
 		merged := Secrets(nil)
 		var written Written
@@ -320,16 +397,14 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 				}
 			}
 			w := Write{Owner: cur.ID, Binding: nextBinding, Secrets: merged, Actor: in.Actor}
-			if !rebind {
-				w.ID = cur.secretID
+			w.ID = cur.secretID
+			if rebind {
+				w.ID, newID = reserved, reserved
 			}
 			if given && s.Check != nil {
 				w.Check = func(ctx context.Context, sec Secrets) error { return s.Check(ctx, next, sec) }
 			}
 			written, err = s.Store.Write(ctx, w)
-			if rebind && written.ID != "" {
-				newID = written.ID
-			}
 			if err != nil {
 				return StoreProblem(err)
 			}
@@ -367,12 +442,21 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 			restore() // the row was not written (or not committed): the old login stays
 		}
 		if newID != "" {
-			_ = s.Store.Remove(context.WithoutCancel(ctx), newID) // the new secret has no row
+			s.retire(ctx, newID) // the new secret has no row
 		}
 		return Connection{}, nil, err
 	}
+	if newID != "" {
+		if err := s.Pending.Clear(ctx, newID); err != nil {
+			s.warn("a secret that a row names could not be taken off the list; the sweep takes it off", newID)
+		}
+	}
 	if oldID != "" && oldID != newID {
-		_ = s.Store.Remove(context.WithoutCancel(ctx), oldID) // the row names the new secret now
+		// the row names the new secret now: the old one goes, and is on the list until it is gone
+		if err := s.Pending.Mark(ctx, oldID, secretstore.KindTransferConnection); err != nil {
+			s.warn("an old secret could not be put on the list before its removal", oldID)
+		}
+		s.retire(ctx, oldID)
 	}
 	return out, changed, nil
 }

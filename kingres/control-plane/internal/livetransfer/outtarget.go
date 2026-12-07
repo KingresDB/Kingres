@@ -126,6 +126,8 @@ func SessionHardening(superuser bool) []Stmt {
 		{SQL: "SET track_activities = off"},
 		{SQL: "SET log_parameter_max_length_on_error = 0"},
 		{SQL: "SET pg_stat_statements.track = 'none'"},
+		{SQL: "SET log_transaction_sample_rate = 0"},
+		{SQL: "SET log_min_duration_sample = -1"},
 	}
 }
 

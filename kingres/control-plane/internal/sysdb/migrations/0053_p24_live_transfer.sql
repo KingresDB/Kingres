@@ -159,3 +159,12 @@ CREATE TABLE kingres_cp.live_transfer_access_revision (
     revision bigint  NOT NULL DEFAULT 0 CHECK (revision >= 0)
 );
 INSERT INTO kingres_cp.live_transfer_access_revision DEFAULT VALUES;
+
+-- The ids of secrets of the credential store that are about to be written for a connection or a transfer role and that no row names yet. An id is entered (and committed)
+-- before the secret is written and leaves the table when the row names it and the write is done, or when the secret is removed again; a crash, a failed commit or a
+-- failed removal leaves the id here, and the sweep of the keeper removes the secret when no row names it after the delay. No value is in it.
+CREATE TABLE kingres_cp.live_transfer_secret_pending (
+    secret_id  text PRIMARY KEY,
+    kind       text NOT NULL CHECK (kind IN ('transfer.connection', 'transfer.role')),
+    created_at timestamptz NOT NULL DEFAULT now()
+);

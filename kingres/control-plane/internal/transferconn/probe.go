@@ -8,7 +8,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +52,10 @@ type ProbeResult struct {
 	Code    string
 	Version int
 	Checks  []Check
+	// Superuser and Logging are read of a target: whether the login can set the session settings that keep a statement out of the log, and what in the target's own
+	// settings would write or show the statement anyway (names and values of settings only; "ext:" marks a logger of an extension that a login cannot switch off).
+	Superuser bool
+	Logging   []string
 }
 
 // Names of the checks, in order.
@@ -232,7 +238,9 @@ func (g *Guard) Probe(ctx context.Context, c Connection, s Secrets, timeout time
 	if err := conn.QueryRow(ctx, `SELECT r.rolsuper, r.rolreplication, has_database_privilege(current_database(), 'CREATE') FROM pg_roles r WHERE r.rolname = current_user`).Scan(&super, &repl, &create); err != nil {
 		return fail(CodeRoleLacks)
 	}
+	res.Superuser = super
 	if c.Purpose == PurposeTarget {
+		res.Logging = loggingFindings(ctx, conn)
 		// The predefined role exists from PostgreSQL 16, which the version check has made sure of.
 		if err := conn.QueryRow(ctx, `SELECT pg_has_role(current_user, 'pg_create_subscription', 'MEMBER')`).Scan(&subscribe); err != nil {
 			return fail(CodeRoleLacks)
@@ -254,4 +262,57 @@ func (g *Guard) Probe(ctx context.Context, c Connection, s Secrets, timeout time
 	}
 	res.Code = CodeOK
 	return res
+}
+
+// ProbeCheck is the check of a changed login (Service.Check): the connection test of the guard is made with the new secrets, in the time given, and anything but "ok"
+// refuses the change. The answer of the other server is a code in the result and never reaches the error.
+func ProbeCheck(g *Guard, timeout time.Duration) func(ctx context.Context, c Connection, s Secrets) error {
+	return func(ctx context.Context, c Connection, s Secrets) error {
+		if res := g.Probe(ctx, c, s, timeout); res.Code != CodeOK {
+			return fmt.Errorf("%w", ErrCheckFailed)
+		}
+		return nil
+	}
+}
+
+// loggingFindings reads what the target would do with the text of a statement whatever the login does: the settings that log or show statements, and the extensions
+// that log on their own. A setting that cannot be read is not reported (the list says what was read, not that nothing else exists).
+func loggingFindings(ctx context.Context, conn *pgx.Conn) []string {
+	var out []string
+	show := func(name string) (string, bool) {
+		var v string
+		if err := conn.QueryRow(ctx, "SELECT current_setting($1, true)", name).Scan(&v); err != nil || v == "" {
+			return "", false
+		}
+		return v, true
+	}
+	if v, ok := show("log_statement"); ok && v != "none" {
+		out = append(out, "log_statement="+v)
+	}
+	if v, ok := show("log_min_error_statement"); ok && v != "panic" && v != "fatal" {
+		out = append(out, "log_min_error_statement="+v)
+	}
+	if v, ok := show("log_min_duration_statement"); ok && v != "-1" {
+		out = append(out, "log_min_duration_statement="+v)
+	}
+	if v, ok := show("log_transaction_sample_rate"); ok && v != "0" {
+		out = append(out, "log_transaction_sample_rate="+v)
+	}
+	if libs, ok := show("shared_preload_libraries"); ok {
+		l := strings.ToLower(libs)
+		if strings.Contains(l, "pg_stat_statements") {
+			out = append(out, "pg_stat_statements")
+		}
+		for _, ext := range []string{"pgaudit", "pgauditlogtofile", "auditlog", "pg_audit"} {
+			if strings.Contains(l, ext) {
+				name := "ext:" + ext
+				if v, ok := show("pgaudit.log"); ok && ext == "pgaudit" {
+					name += ".log=" + v
+				}
+				out = append(out, name)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }

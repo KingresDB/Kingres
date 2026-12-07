@@ -19,6 +19,8 @@ import (
 type MemStore struct {
 	// Down lists the servers that are not ready (nil: all are).
 	Down []string
+	// RemoveErr, when set, is what Remove answers (the secret stays).
+	RemoveErr error
 	// OnWrite runs inside Write, before anything is stored (the race tests hold a writer there).
 	OnWrite func(w Write)
 
@@ -101,6 +103,9 @@ func (m *MemStore) Read(_ context.Context, id string, b secretstore.ConnectionBi
 func (m *MemStore) Remove(_ context.Context, id string) error {
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
+	if m.RemoveErr != nil {
+		return m.RemoveErr
+	}
 	delete(m.Data, id)
 	delete(m.Bound, id)
 	delete(m.Owners, id)

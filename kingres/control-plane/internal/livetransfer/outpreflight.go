@@ -258,6 +258,12 @@ func PreflightOut(in OutInput, acks []string) Report {
 		if len(in.Target.Logging) > 0 {
 			detail += " (read: " + joinSorted(in.Target.Logging) + ")"
 		}
+		for _, l := range in.Target.Logging {
+			if strings.HasPrefix(l, "ext:") {
+				detail += "; an extension that logs by itself (marked ext:) cannot be switched off by a login and writes the statement whatever the settings say"
+				break
+			}
+		}
 		add(Item{ID: ItemTargetMayLogSecret, Severity: Acknowledge, Subject: "target", Given: given[ItemTargetMayLogSecret], Detail: detail})
 	}
 

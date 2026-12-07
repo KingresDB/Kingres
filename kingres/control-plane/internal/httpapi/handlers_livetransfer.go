@@ -94,11 +94,14 @@ func (s *Server) liveConnections() (*transferconn.Service, error) {
 	if s.deps.LiveSecrets != nil {
 		store = s.deps.LiveSecrets
 	}
-	return &transferconn.Service{
-		Records: livetransfer.Records{Run: o.SystemTx},
-		Store:   store,
-		Guard:   &transferconn.Guard{ClusterAddrs: s.clusterAddrs},
-	}, nil
+	return connectionService(livetransfer.Records{Run: o.SystemTx}, store, s.clusterAddrs), nil
+}
+
+// connectionService builds the service of the connections: the records, the credential store and the guard of the address rule, and the check that tries a changed
+// login on the other server before it replaces a working one (design 8.1 step 2 of the credential store).
+func connectionService(records livetransfer.Records, store transferconn.SecretStore, addrs func(context.Context) ([]netip.Addr, error)) *transferconn.Service {
+	guard := &transferconn.Guard{ClusterAddrs: addrs}
+	return &transferconn.Service{Records: records, Store: store, Guard: guard, Pending: livetransfer.SecretPending{Records: records}, Check: transferconn.ProbeCheck(guard, 10*time.Second)}
 }
 
 func connectionID(r *http.Request) (int64, error) {

@@ -43,6 +43,8 @@ func (p RoleParams) Binding() secretstore.RoleBinding {
 type RoleLink interface {
 	// Get returns the id of the secret of a transfer, empty for none.
 	Get(ctx context.Context, transferID int64) (string, error)
+	// Reserve names the id in the record only when the record names none, and says whether it did: the first of two writers wins and the other reads the winner's.
+	Reserve(ctx context.Context, transferID int64, secretID string) (bool, error)
 	// Set records the id (empty clears it).
 	Set(ctx context.Context, transferID int64, secretID string) error
 	// Referencing lists the transfers whose record names the secret.
@@ -62,6 +64,17 @@ func (l RecordsRoleLink) Get(ctx context.Context, id int64) (string, error) {
 		return "", err
 	}
 	return *s, err
+}
+
+// Reserve implements RoleLink.
+func (l RecordsRoleLink) Reserve(ctx context.Context, id int64, secretID string) (bool, error) {
+	var won bool
+	err := l.Records.Run(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET role_secret_id = $2, updated_at = now() WHERE transfer_id = $1 AND role_secret_id IS NULL`, id, secretID)
+		won = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return won, err
 }
 
 // Set implements RoleLink.
@@ -161,6 +174,8 @@ type RoleVault struct {
 	Local RoleOpener
 	// Actor names the writer in the audit of the store (default "system").
 	Actor string
+	// Leak is told of a secret that could not be taken away again after a failed write (nil: nobody): the owner puts its id on the list that the sweep reads.
+	Leak func(ctx context.Context, id string)
 }
 
 func (v *RoleVault) actor() string {
@@ -180,8 +195,10 @@ func NewRolePassword() (string, error) {
 }
 
 // Ensure returns the password of the transfer's role: the stored one when the record names a secret and it opens for these parameters (a step that runs again after a
-// crash puts the same password into the same subscriptions), or a new one that is sealed first and named in the record afterwards. A secret that is named and does not
-// open is an error (the caller pauses the transfer or rotates), never a silent second password.
+// crash puts the same password into the same subscriptions), or a new one. The id of the new secret is **named in the record first** (committed, and only if the record
+// names none), and the secret is staged and activated under that id afterwards: a crash between the two leaves a record whose secret is not there, which reads as
+// credential_missing and never as a second password, and no secret exists that no record names. Two writers at once: the one that names its id wins, the other reads the
+// winner's secret and stages nothing. A secret that is named and does not open is an error, never a silent second password.
 func (v *RoleVault) Ensure(ctx context.Context, p RoleParams) (string, error) {
 	id, err := v.Link.Get(ctx, p.TransferID)
 	if err != nil {
@@ -194,28 +211,48 @@ func (v *RoleVault) Ensure(ctx context.Context, p RoleParams) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	newID, err := secretstore.NewID()
+	if err != nil {
+		return "", err
+	}
+	won, err := v.Link.Reserve(ctx, p.TransferID, newID)
+	if err != nil {
+		return "", err
+	}
+	if !won {
+		winner, err := v.Link.Get(ctx, p.TransferID)
+		if err != nil {
+			return "", err
+		}
+		if winner == "" {
+			return "", ClassifyCredential(ErrRoleSecretMissing)
+		}
+		return v.open(winner, p)
+	}
 	b := p.Binding()
 	ctx = context.WithValue(ctx, roleOwnerKey{}, roleOwnerState{transfer: p.TransferID, binding: &b})
-	st, err := v.Store.Stage(ctx, credsvc.StageRequest{Kind: secretstore.KindTransferRole, Owner: credsvc.OwnerRef{Kind: RoleOwnerKind, ID: strconv.FormatInt(p.TransferID, 10)},
+	st, err := v.Store.Stage(ctx, credsvc.StageRequest{ID: newID, Kind: secretstore.KindTransferRole, Owner: credsvc.OwnerRef{Kind: RoleOwnerKind, ID: strconv.FormatInt(p.TransferID, 10)},
 		Binding: b, Fields: secretstore.Fields{secretstore.FieldPassword: secretstore.SecretString(pass)}, Actor: v.actor()})
+	if err == nil {
+		_, err = v.Store.Activate(ctx, v.actor(), newID, st.Record.StagedGen)
+	}
 	if err != nil {
-		v.drop(ctx, st.Record.ID)
-		return "", err
-	}
-	if _, err := v.Store.Activate(ctx, v.actor(), st.Record.ID, st.Record.StagedGen); err != nil {
-		v.drop(ctx, st.Record.ID)
-		return "", err
-	}
-	if err := v.Link.Set(ctx, p.TransferID, st.Record.ID); err != nil {
-		v.drop(ctx, st.Record.ID)
+		// nothing was used: give the reservation back so that the next step can try again, and take away what was staged (best effort; the record names an id that is
+		// gone, which reads as credential_missing, if even that fails)
+		v.drop(ctx, newID)
+		_ = v.Link.Set(context.WithoutCancel(ctx), p.TransferID, "")
 		return "", err
 	}
 	return pass, nil
 }
 
 func (v *RoleVault) drop(ctx context.Context, id string) {
-	if id != "" {
-		_, _ = v.Store.Delete(context.WithoutCancel(ctx), v.actor(), id)
+	if id == "" {
+		return
+	}
+	_, err := v.Store.Delete(context.WithoutCancel(ctx), v.actor(), id)
+	if err != nil && !errors.Is(err, credsvc.ErrNotFound) && !errors.Is(err, credsvc.ErrDeleted) && v.Leak != nil {
+		v.Leak(context.WithoutCancel(ctx), id)
 	}
 }
 

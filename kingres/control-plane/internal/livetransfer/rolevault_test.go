@@ -25,6 +25,16 @@ func (l *memLink) Get(_ context.Context, id int64) (string, error) {
 	return l.m[id], nil
 }
 
+func (l *memLink) Reserve(_ context.Context, id int64, s string) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.m[id] != "" {
+		return false, nil
+	}
+	l.m[id] = s
+	return true, nil
+}
+
 func (l *memLink) Set(_ context.Context, id int64, s string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -164,13 +174,13 @@ func TestRoleVaultRemove(t *testing.T) {
 	}
 }
 
-// When the record cannot be written the secret is not left in the store.
-func TestRoleVaultDropsASecretThatNoRecordNames(t *testing.T) {
+// When the record cannot be written first, no secret is made at all.
+func TestRoleVaultMakesNoSecretWhenTheRecordCannotNameIt(t *testing.T) {
 	ctx := context.Background()
 	v, _, _, recs := roleVault(t)
 	v.Link = failingLink{v.Link}
 	if _, err := v.Ensure(ctx, roleParams()); err == nil {
-		t.Fatal("the write of the record failed and Ensure did not")
+		t.Fatal("the record could not be written and Ensure did not fail")
 	}
 	list, _ := recs.List(ctx)
 	for _, r := range list {
@@ -182,8 +192,8 @@ func TestRoleVaultDropsASecretThatNoRecordNames(t *testing.T) {
 
 type failingLink struct{ RoleLink }
 
-func (failingLink) Set(context.Context, int64, string) error {
-	return errors.New("the system database is gone")
+func (failingLink) Reserve(context.Context, int64, string) (bool, error) {
+	return false, errors.New("the system database is gone")
 }
 
 func TestNewRolePasswordIsLongAndDifferent(t *testing.T) {
@@ -221,5 +231,80 @@ func TestAStepThatCannotUseItsSecretNamesTheReason(t *testing.T) {
 	plain := errors.New("the target refused")
 	if ClassifyCredential(plain) != plain || CredentialDetail(plain) != "" || ClassifyCredential(nil) != nil {
 		t.Error("an error that is not about a secret was changed")
+	}
+}
+
+// Two writers at once make one secret and one password: the second reads the winner's, and the store holds one record.
+func TestTwoEnsuresAtOnceMakeOneSecret(t *testing.T) {
+	ctx := context.Background()
+	v, link, _, recs := roleVault(t)
+	p := roleParams()
+	const n = 6
+	out := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); out[i], errs[i] = v.Ensure(ctx, p) }()
+	}
+	wg.Wait()
+	winners := ""
+	for i := range out {
+		if errs[i] == nil {
+			if winners != "" && out[i] != winners {
+				t.Errorf("two passwords: %q %q", winners, out[i])
+			}
+			winners = out[i]
+		} else if CredentialDetail(errs[i]) != "credential_missing" {
+			t.Errorf("a loser that is not waiting for the winner: %v", errs[i])
+		}
+	}
+	if winners == "" {
+		t.Fatal("nobody got a password")
+	}
+	list, _ := recs.List(ctx)
+	live := 0
+	for _, r := range list {
+		if !r.Deleted {
+			live++
+		}
+	}
+	id, _ := link.Get(ctx, 42)
+	if live != 1 || id == "" {
+		t.Errorf("%d live secrets, the record names %q", live, id)
+	}
+}
+
+// A crash after the id is named and before the secret exists reads as credential_missing, and there is no second password and no secret that no record names.
+func TestACrashBetweenTheNameAndTheSecretReadsAsMissing(t *testing.T) {
+	ctx := context.Background()
+	v, link, _, recs := roleVault(t)
+	if won, _ := link.Reserve(ctx, 42, "s-000000000000000000000001"); !won {
+		t.Fatal("the reservation")
+	}
+	_, err := v.Ensure(ctx, roleParams())
+	if CredentialDetail(err) != "credential_missing" {
+		t.Errorf("%v", err)
+	}
+	if list, _ := recs.List(ctx); len(list) != 0 {
+		t.Errorf("a secret was made over a reservation: %+v", list)
+	}
+}
+
+// A failed stage gives the reservation back, so the next step can try again.
+func TestAFailedStageGivesTheReservationBack(t *testing.T) {
+	ctx := context.Background()
+	v, link, _, _ := roleVault(t)
+	restore := secretstore.SetKindAvailable(secretstore.KindTransferRole, false)
+	_, err := v.Ensure(ctx, roleParams())
+	restore()
+	if err == nil {
+		t.Fatal("the kind is closed and Ensure went on")
+	}
+	if id, _ := link.Get(ctx, 42); id != "" {
+		t.Errorf("the record still names %q", id)
+	}
+	if _, err := v.Ensure(ctx, roleParams()); err != nil {
+		t.Errorf("the next step cannot try again: %v", err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -60,6 +61,7 @@ const liveKeeperEvery = 30 * time.Second
 func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, log *slog.Logger) (transferconn.SecretStore, error) {
 	records := livetransfer.Records{Run: o.SystemTx}
 	secrets := wireLiveSecrets(o, records)
+	conns, _ := wireLiveSweepers(o, secrets, records, log)
 	readers := &liveReaders{
 		topology: cachedTopology(pg.ReplicationTopology, 5*time.Second),
 		standbys: reg.Standbys().List,
@@ -88,6 +90,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
 		Run: func(ctx context.Context, _ scheduler.Term) error {
+			sweepLiveSecrets(ctx, o, conns, records, log)
 			res, err := keeper.Pass(ctx)
 			if err != nil {
 				log.Warn("a pass of the keeper of the live transfer failed", "error", err)
@@ -240,4 +243,47 @@ func parseCuts(raw []byte) (map[int]livetransfer.LSN, error) {
 		return nil, errors.New("the transfer has no cut position")
 	}
 	return out, nil
+}
+
+// liveSecretSweepAge is how long a secret stays on the list before the sweep removes it when no row names it: longer than any write of a login or a password takes.
+const liveSecretSweepAge = 10 * time.Minute
+
+// wireLiveSweepers builds the service of the connections and the vault of the roles with the list of pending secret ids, so that a write that did not end leaves
+// nothing that nobody finds. The service is the one the sweep uses; the REST operations build their own over the same store and the same list.
+func wireLiveSweepers(o *ops.Ops, secrets transferconn.SecretStore, records livetransfer.Records, log *slog.Logger) (*transferconn.Service, *livetransfer.RoleVault) {
+	pending := livetransfer.SecretPending{Records: records}
+	conns := &transferconn.Service{Records: records, Store: secrets, Pending: pending, Warn: func(msg, id string) { log.Warn(msg, "secret", id) }}
+	if o.Creds == nil {
+		return conns, nil
+	}
+	vault := &livetransfer.RoleVault{Link: livetransfer.RecordsRoleLink{Records: records}, Store: o.Creds, Local: o.Creds.Local,
+		Leak: func(ctx context.Context, id string) {
+			if err := pending.Mark(ctx, id, secretstore.KindTransferRole); err != nil {
+				log.Warn("a role secret that could not be removed could not be put on the list", "secret", id)
+			}
+		}}
+	return conns, vault
+}
+
+// sweepLiveSecrets removes the secrets that were put on the list and that no row names (the keeper's pass calls it); what cannot be removed stays for the next pass.
+func sweepLiveSecrets(ctx context.Context, o *ops.Ops, conns *transferconn.Service, records livetransfer.Records, log *slog.Logger) {
+	if conns == nil || o.Creds == nil {
+		return
+	}
+	removed, failed, err := livetransfer.SweepSecrets(ctx, conns.Pending, liveSecretSweepAge, func(ctx context.Context, e livetransfer.PendingSecret) error {
+		if e.Kind == secretstore.KindTransferRole {
+			if _, err := o.Creds.Delete(ctx, "system", e.ID); err != nil && !errors.Is(err, credsvc.ErrNotFound) && !errors.Is(err, credsvc.ErrDeleted) {
+				return err
+			}
+			return nil
+		}
+		return conns.Store.Remove(ctx, e.ID)
+	})
+	if err != nil {
+		log.Warn("the sweep of the secrets of the live transfer failed", "error", err)
+		return
+	}
+	if removed > 0 || len(failed) > 0 {
+		log.Info("the sweep of the secrets of the live transfer", "removed", removed, "left", len(failed))
+	}
 }

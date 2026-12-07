@@ -45,10 +45,11 @@ func pair(t *testing.T, store transferconn.SecretStore, wrap func(livetransfer.R
 			}
 			return tx.Commit(ctx)
 		}}
+		raw := rs
 		if wrap != nil {
 			rs = wrap(rs)
 		}
-		return &transferconn.Service{Records: rs, Store: store, Guard: &transferconn.Guard{
+		return &transferconn.Service{Records: rs, Store: store, Pending: livetransfer.SecretPending{Records: raw}, Guard: &transferconn.Guard{
 			Resolve:      func(context.Context, string) ([]netip.Addr, error) { return nil, errors.New("none") },
 			ClusterAddrs: func(context.Context) ([]netip.Addr, error) { return nil, nil },
 			LocalAddrs:   func() ([]netip.Addr, error) { return nil, nil },
@@ -258,5 +259,105 @@ func TestATestWritesOnlyIntoTheRowItRead(t *testing.T) {
 	}
 	if got, _ := a.Get(ctx, c2.ID); got.LastTestCode == nil || *got.LastTestCode != transferconn.CodeUnreachable {
 		t.Errorf("%+v", got.LastTestCode)
+	}
+}
+
+func pendingCount(t *testing.T, a *transferconn.Service) int {
+	t.Helper()
+	l, err := a.Pending.Older(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(l)
+}
+
+// A create whose commit fails leaves nothing: the secret is removed and the list is empty. When the removal fails too, the secret stays on the list and the sweep
+// removes it; a secret that a row names is never removed by the sweep.
+func TestAFailedCreateLeavesNoSecretThatNobodyFinds(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(true)
+	failing := true
+	a, _ := pair(t, m, func(rs livetransfer.Records) livetransfer.Records {
+		return livetransfer.Records{Run: func(ctx context.Context, f func(tx pgx.Tx) error) error {
+			return rs.Run(ctx, func(tx pgx.Tx) error {
+				if err := f(tx); err != nil {
+					return err
+				}
+				if failing {
+					return errors.New("the commit failed")
+				}
+				return nil
+			})
+		}}
+	})
+	if _, err := a.Create(ctx, alice, input("lost")); err == nil {
+		t.Fatal("the create did not fail")
+	}
+	if len(m.Data) != 0 || pendingCount(t, a) != 0 {
+		t.Fatalf("%d secrets, %d on the list", len(m.Data), pendingCount(t, a))
+	}
+	// the removal fails as well: the id stays on the list
+	m.RemoveErr = errors.New("the store is down")
+	var told []string
+	a.Warn = func(msg, id string) { told = append(told, id) }
+	if _, err := a.Create(ctx, alice, input("lost2")); err == nil {
+		t.Fatal("the create did not fail")
+	}
+	if len(m.Data) != 1 || pendingCount(t, a) != 1 || len(told) != 1 {
+		t.Fatalf("%d secrets, %d on the list, told %v", len(m.Data), pendingCount(t, a), told)
+	}
+	for id := range m.Data {
+		if told[0] != id {
+			t.Errorf("told of %q, the secret is %q", told[0], id)
+		}
+	}
+	m.RemoveErr = nil
+	removed, failed, err := a.Sweep(ctx, 0)
+	if err != nil || removed != 1 || len(failed) != 0 || len(m.Data) != 0 || pendingCount(t, a) != 0 {
+		t.Errorf("sweep: %d %v %v; %d secrets, %d on the list", removed, failed, err, len(m.Data), pendingCount(t, a))
+	}
+	// the list keeps no secret that a row names
+	failing = false
+	c, err := a.Create(ctx, alice, input("kept"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sid string
+	if c.ID == 0 || len(m.Data) != 1 {
+		t.Fatalf("%+v", c)
+	}
+	for id := range m.Data {
+		sid = id
+	}
+	if err := a.Pending.Mark(ctx, sid, "transfer.connection"); err != nil {
+		t.Fatal(err)
+	}
+	if removed, _, _ := a.Sweep(ctx, 0); removed != 0 || len(m.Data) != 1 || pendingCount(t, a) != 0 {
+		t.Errorf("the sweep touched a secret that a row names: removed %d, %d secrets, %d on the list", removed, len(m.Data), pendingCount(t, a))
+	}
+}
+
+// A change of the binding whose old secret cannot be removed leaves the old id on the list; the sweep removes it and the new secret stays.
+func TestARebindWhoseOldSecretStaysIsSweptLater(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(true)
+	a, _ := pair(t, m, nil)
+	c, err := a.Create(ctx, alice, input("rebind"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.RemoveErr = errors.New("the store is down")
+	if _, _, err := a.Update(ctx, c.ID, transferconn.Input{Database: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Data) != 2 || pendingCount(t, a) != 1 {
+		t.Fatalf("%d secrets, %d on the list", len(m.Data), pendingCount(t, a))
+	}
+	m.RemoveErr = nil
+	if removed, _, err := a.Sweep(ctx, 0); err != nil || removed != 1 || len(m.Data) != 1 {
+		t.Fatalf("%d %v, %d secrets", removed, err, len(m.Data))
+	}
+	if _, sec, err := a.Use(ctx, c.ID); err != nil || string(sec[transferconn.SecretPassword]) != "pa55-word-pa55" {
+		t.Errorf("the connection lost its login: %v", err)
 	}
 }

@@ -4,16 +4,22 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
@@ -132,5 +138,22 @@ func TestEveryLiveTransferOperationGoesToTheLeader(t *testing.T) {
 		if !forwardsToLeader(op) {
 			t.Errorf("%s is not forwarded to the leader", op.ID)
 		}
+	}
+}
+
+// The service of the connections is built with the check of a changed login: without it a wrong new password would replace a working one. The check refuses what the
+// guard refuses (a loopback address needs no connection to be refused) and says nothing of the other server.
+func TestTheConnectionsAreBuiltWithTheCheckOfAChangedLogin(t *testing.T) {
+	svc := connectionService(livetransfer.Records{Run: func(context.Context, func(tx pgx.Tx) error) error { return nil }}, transferconn.NoStore{}, func(context.Context) ([]netip.Addr, error) { return nil, nil })
+	if svc.Pending.Records.Run == nil {
+		t.Fatal("a write of a login is not put on the list of secrets that no row names yet")
+	}
+	if svc.Check == nil {
+		t.Fatal("a changed login is not tried before it replaces the old one")
+	}
+	err := svc.Check(context.Background(), transferconn.Connection{Purpose: transferconn.PurposeTarget, Host: "127.0.0.1", Port: 5432, Database: "app", User: "u", SSLMode: transferconn.SSLVerifyFull},
+		transferconn.Secrets{transferconn.SecretPassword: []byte("secret-pass-1")})
+	if !errors.Is(err, transferconn.ErrCheckFailed) || strings.Contains(err.Error(), "secret-pass") {
+		t.Errorf("%v", err)
 	}
 }

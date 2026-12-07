@@ -143,6 +143,12 @@ func TestProbeAgainstARealServer(t *testing.T) {
 		if c.code == CodeOK && (r.Version < 180000 || len(r.Checks) < 7) {
 			t.Errorf("%s: version %d, %d checks", c.name, r.Version, len(r.Checks))
 		}
+		if c.code == CodeOK && c.c.Purpose == PurposeTarget {
+			// what the target's own settings would do with a statement is read: the default level of log_min_error_statement writes a failed statement
+			if r.Superuser || !strings.Contains(strings.Join(r.Logging, ","), "log_min_error_statement=error") {
+				t.Errorf("%s: superuser %v, logging %v", c.name, r.Superuser, r.Logging)
+			}
+		}
 	}
 	// A server that nobody listens on.
 	dead := conn(PurposeSource, "p_src", SSLVerifyFull, "127.0.0.1")

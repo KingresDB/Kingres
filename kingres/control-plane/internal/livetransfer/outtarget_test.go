@@ -115,7 +115,7 @@ func TestSessionHardeningOnlyForSuperuser(t *testing.T) {
 	}
 	h := SessionHardening(true)
 	want := []string{"SET log_statement = 'none'", "SET log_min_duration_statement = -1", "SET log_min_error_statement = 'panic'", "SET track_activities = off",
-		"SET log_parameter_max_length_on_error = 0", "SET pg_stat_statements.track = 'none'"}
+		"SET log_parameter_max_length_on_error = 0", "SET pg_stat_statements.track = 'none'", "SET log_transaction_sample_rate = 0", "SET log_min_duration_sample = -1"}
 	if len(h) != len(want) {
 		t.Fatalf("%+v", h)
 	}

@@ -52,7 +52,7 @@ func newService(t *testing.T, store transferconn.SecretStore) (*transferconn.Ser
 		}
 		return tx.Commit(ctx)
 	}}
-	return &transferconn.Service{Records: rs, Store: store, Guard: guard}, conn
+	return &transferconn.Service{Records: rs, Store: store, Guard: guard, Pending: livetransfer.SecretPending{Records: rs}}, conn
 }
 
 var alice = transferconn.Actor{Name: "alice", OID: 16401}

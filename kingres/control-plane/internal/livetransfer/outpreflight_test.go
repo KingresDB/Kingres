@@ -220,3 +220,20 @@ func TestPreflightOutAsksForTheLogAcknowledgementOfALoginThatIsNotASuperuser(t *
 		t.Error("the trusted target was not given")
 	}
 }
+
+// A logger of an extension is named in the acknowledgement: it cannot be switched off by a login and writes the statement whatever the settings say.
+func TestPreflightOutNamesTheLoggersThatCannotBeSwitchedOff(t *testing.T) {
+	in := goodInput()
+	in.Target.Superuser = false
+	in.Target.Logging = []string{"ext:pgaudit.log=all", "log_statement=ddl"}
+	r := PreflightOut(in, []string{ItemTrustedTarget})
+	for _, it := range r.Items {
+		if it.ID == ItemTargetMayLogSecret {
+			if !strings.Contains(it.Detail, "ext:pgaudit.log=all") || !strings.Contains(it.Detail, "cannot be switched off by a login") {
+				t.Errorf("%s", it.Detail)
+			}
+			return
+		}
+	}
+	t.Error("the acknowledgement is not asked")
+}
