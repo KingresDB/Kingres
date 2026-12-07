@@ -99,7 +99,8 @@ func TestCredStoreAnswersMatchTheContract(t *testing.T) {
 }
 
 // T14: no response schema of the contract has a member whose name says it holds a secret. The members of the secrets store and of the stored LDAP bind password
-// are the ones that matter, and the whole contract is walked so that no other operation can grow one. There is no exception today.
+// are the ones that matter, and the whole contract is walked so that no other operation can grow one. The one exception is allowedSecretNamedMembers: a member named like a secret that holds
+// no secret.
 func TestNoResponseSchemaHasASecretMember(t *testing.T) {
 	chk := contracttest.NewChecker(t)
 	raw, err := chk.Doc().JSON()
@@ -153,12 +154,14 @@ func TestNoResponseSchemaHasASecretMember(t *testing.T) {
 			}
 		}
 	}
+	// BackupRepository.credentials (phase 22, 0.49.0) is the state of the keys of a repository (the generation, a short salted fingerprint and, per server, ok, missing or older): no key and no secret.
+	allowedSecretNamedMembers := map[string]bool{"BackupRepository.credentials": true}
 	var bad []string
 	for name := range reach {
 		sch, _ := schemas[name].(map[string]any)
 		props, _ := sch["properties"].(map[string]any)
 		for p := range props {
-			if forbidden.MatchString(p) {
+			if forbidden.MatchString(p) && !allowedSecretNamedMembers[name+"."+p] {
 				bad = append(bad, name+"."+p)
 			}
 		}

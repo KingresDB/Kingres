@@ -46,7 +46,7 @@ func (e *Engine) connect(ctx context.Context, inst engine.InstanceRef) (*pgx.Con
 		db = "postgres"
 	}
 	dsn, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: inst.Host}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(inst.Port)},
-		pgconninfo.Pair{Key: "dbname", Value: db}, pgconninfo.Pair{Key: "user", Value: inst.User}, pgconninfo.Pair{Key: "password", Value: inst.Password.Value()},
+		pgconninfo.Pair{Key: "dbname", Value: db}, pgconninfo.Pair{Key: "user", Value: inst.User},
 		pgconninfo.Pair{Key: "sslmode", Value: "disable"}, pgconninfo.Pair{Key: "connect_timeout", Value: "10"}, pgconninfo.Pair{Key: "application_name", Value: "kingres-backup"})
 	if err != nil {
 		return nil, err
@@ -55,6 +55,7 @@ func (e *Engine) connect(ctx context.Context, inst engine.InstanceRef) (*pgx.Con
 	if err != nil {
 		return nil, fmt.Errorf("the connection to %s: %v", inst, err) // a parse error can quote the string: leave the cause out
 	}
+	cfg.Password = inst.Password.Value() // set on the struct and not formatted into the string (credential store, G2)
 	return pgx.ConnectConfig(ctx, cfg)
 }
 
