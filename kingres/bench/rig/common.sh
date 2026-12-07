@@ -13,6 +13,7 @@
 DRY_RUN=0
 MARKER_FILE="${KINGRES_BENCH_HOST_MARKER:-/etc/kingres-bench-host}"
 RIG_ENV="${KINGRES_BENCH_RIG_ENV:-/etc/kingres-bench/rig.env}"
+# shellcheck disable=SC2034 # read by the nemesis scripts that source this file
 CHAOS_COMMENT="kingres-chaos"
 
 die() {
@@ -56,9 +57,11 @@ deadman() {
   if [ "${KINGRES_BENCH_DEADMAN:-}" != setsid ] && command -v systemd-run >/dev/null 2>&1; then
     run systemd-run --on-active="${secs}" --unit="kingres-chaos-heal-$$" "$@"
   else
+    # shellcheck disable=SC2016 # the inner shell expands them, not this one
     run setsid bash -c 'sleep "$1"; shift; exec "$@"' _ "${secs}" "$@"
   fi
 }
 
 # SELF is the absolute path of the script that sourced this file; the dead-man timer runs it again with "heal".
+# shellcheck disable=SC2034 # read by the scripts that source this file
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"

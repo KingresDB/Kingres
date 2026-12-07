@@ -44,8 +44,11 @@ actual="${scratch}/actual.txt"
     (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) 2>&1 || echo "(exit $?)"
   done
 } > "${actual}"
-# The launcher's CPU set depends on the machine; mask it.
-sed -i -E -e "s/taskset -c 0-[0-9]+/taskset -c 0-N/" -e "s#[^ ]*/chaos/#chaos/#" "${actual}"
+# The launcher's CPU set depends on the machine; mask it. The absolute path of the scripts is removed by string replacement, not a pattern, so that a
+# checkout whose path holds a space gives the same output.
+sed -i -E -e "s/taskset -c 0-[0-9]+/taskset -c 0-N/" "${actual}"
+content="$(cat "${actual}")"
+printf '%s\n' "${content//"${bench}/"/}" > "${actual}"
 
 if [ "${1:-}" = "--update" ]; then
   cp "${actual}" "${golden}"
@@ -113,6 +116,15 @@ if bash "${bench}/rig/launch.sh" --root "${scratch}/root" --timeout 5 -- true >/
 # describe.sh changes nothing and prints key=value lines.
 desc="$(bash "${bench}/rig/describe.sh")"
 case "${desc}" in *kernel=*) ;; *) bad "describe.sh printed no kernel line" ;; esac
+
+# Every script is clean under shellcheck, including the workload runners and the entry script. The check is skipped, and says so, where shellcheck is not
+# installed.
+if command -v shellcheck >/dev/null 2>&1; then
+  mapfile -t all_scripts < <(cd "${bench}" && find . -name '*.sh' | sort)
+  (cd "${bench}" && shellcheck -x -P SCRIPTDIR -S style "${all_scripts[@]}") || bad "shellcheck reports findings"
+else
+  echo "scripts-test: shellcheck is not installed, that check is skipped" >&2
+fi
 
 if [ "${fail}" -ne 0 ]; then
   echo "scripts-test: FAILED" >&2

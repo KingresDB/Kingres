@@ -26,7 +26,7 @@ set -- ${args[@]+"${args[@]}"}
 
 # Usage: partition.sh [--dry-run] apply|heal HOST PEER_ADDR [PEER_ADDR...] [--heal-after SEC]
 action="${1:-}"; host="${2:-}"
-[ -n "${action}" ] && [ -n "${host}" ] || die "usage: partition.sh [--dry-run] apply|heal HOST PEER_ADDR..."
+{ [ -n "${action}" ] && [ -n "${host}" ]; } || die "usage: partition.sh [--dry-run] apply|heal HOST PEER_ADDR..."
 shift 2
 guard_destructive "${host}"
 heal_after=120
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ "${#peers[@]}" -gt 0 ] || die "at least one peer is required"
+{ [ "${#peers[@]}" -gt 0 ]; } || die "at least one peer is required"
 heal() {
   for p in "${peers[@]}"; do
     # -D fails if the rule is absent; heal is idempotent, so that is not an error.

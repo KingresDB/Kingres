@@ -35,13 +35,13 @@ action="${1:-}"
 root="${2:-}"
 file="${3:-}"
 size="${4:-${MAX_BYTES}}"
-[ -n "${action}" ] && [ -n "${root}" ] || die "usage: budget-fs.sh [--dry-run] create|mount|umount|status ROOT FILE [SIZE_BYTES]"
+{ [ -n "${action}" ] && [ -n "${root}" ]; } || die "usage: budget-fs.sh [--dry-run] create|mount|umount|status ROOT FILE [SIZE_BYTES]"
 case "${size}" in
   '' | *[!0-9]*) die "SIZE_BYTES must be a number" ;;
 esac
-[ "${size}" -gt 0 ] && [ "${size}" -le "${MAX_BYTES}" ] || die "SIZE_BYTES ${size} is outside 1..${MAX_BYTES}"
+{ [ "${size}" -gt 0 ] && [ "${size}" -le "${MAX_BYTES}" ]; } || die "SIZE_BYTES ${size} is outside 1..${MAX_BYTES}"
 case "${root}" in /?*) ;; *) die "ROOT must be an absolute path" ;; esac
-[ "${root}" != "/" ] || die "ROOT may not be /"
+{ [ "${root}" != "/" ]; } || die "ROOT may not be /"
 
 free_kb() { df -Pk "$1" | awk 'NR==2 {print $4}'; }
 

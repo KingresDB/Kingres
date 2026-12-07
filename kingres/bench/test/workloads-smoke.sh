@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
-[ -n "${CONNSTR}" ] && [ -n "${WORK}" ] || { echo "usage: $0 --connstr STR --work DIR [--seconds N]" >&2; exit 2; }
+{ [ -n "${CONNSTR}" ] && [ -n "${WORK}" ]; } || { echo "usage: $0 --connstr STR --work DIR [--seconds N]" >&2; exit 2; }
 out="${WORK}/smoke"
 rm -rf -- "${out:?}"
 mkdir -p "${out}"
@@ -36,12 +36,12 @@ bad() { echo "FAIL: $*" >&2; fail=1; }
 figure() { awk -F'\t' -v n="$2" '$1 == n { print $2 }' "${out}/$1/summary.tsv"; }
 
 bash "${wl}/w01-single-key/run.sh" --connstr "${CONNSTR}" --out "${out}/w1" --seconds "${SECS}" --rows 20000 --mix 90/10 >/dev/null 2>"${out}/w1.err" || bad "W1: $(tail -2 "${out}/w1.err")"
-[ "$(figure w1 failed)" = "0" ] || bad "W1 had failed transactions"
-[ -n "$(figure w1 tps)" ] && [ -n "$(figure w1 latency_p99)" ] || bad "W1 produced no tps or p99"
+{ [ "$(figure w1 failed)" = "0" ]; } || bad "W1 had failed transactions"
+{ [ -n "$(figure w1 tps)" ] && [ -n "$(figure w1 latency_p99)" ]; } || bad "W1 produced no tps or p99"
 grep -q '^SCRIPTS_HASH=[0-9a-f]\{64\}$' "${out}/w1/run.env" || bad "W1 run.env has no script hash"
 
 bash "${wl}/w02a-routed-tpcb/run.sh" --connstr "${CONNSTR}" --out "${out}/w2a" --seconds "${SECS}" --scale 2 >/dev/null 2>"${out}/w2a.err" || bad "W2a: $(tail -2 "${out}/w2a.err")"
-[ "$(figure w2a failed)" = "0" ] || bad "W2a had failed transactions"
+{ [ "$(figure w2a failed)" = "0" ]; } || bad "W2a had failed transactions"
 
 bash "${wl}/w06-bulk-load/run.sh" --connstr "${CONNSTR}" --out "${out}/w6" --seconds "${SECS}" --rows 20000 --streams 4 >/dev/null 2>"${out}/w6.err" || bad "W6: $(tail -2 "${out}/w6.err")"
 for n in copy_1_stream_rows_per_s copy_n_streams_rows_per_s multirow_rows_per_s insert_select_rows_per_s; do

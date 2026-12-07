@@ -26,7 +26,7 @@ set -- ${args[@]+"${args[@]}"}
 
 # Usage: ballast.sh [--dry-run] apply|heal HOST DIR
 action="${1:-}"; host="${2:-}"; dir="${3:-}"
-[ -n "${action}" ] && [ -n "${host}" ] && [ -n "${dir}" ] || die "usage: ballast.sh [--dry-run] apply|heal HOST DIR"
+{ [ -n "${action}" ] && [ -n "${host}" ] && [ -n "${dir}" ]; } || die "usage: ballast.sh [--dry-run] apply|heal HOST DIR"
 guard_destructive "${host}"
 ballast="${dir}/chaos-ballast-${CHAOS_COMMENT}"
 case "${action}" in

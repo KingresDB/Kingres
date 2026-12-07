@@ -30,9 +30,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "${root}" ] && [ -n "${timeout_s}" ] && [ "${#cmd[@]}" -gt 0 ] || die "usage: launch.sh [--dry-run] --root DIR --timeout SECONDS -- COMMAND [ARGS...]"
+{ [ -n "${root}" ] && [ -n "${timeout_s}" ] && [ "${#cmd[@]}" -gt 0 ]; } || die "usage: launch.sh [--dry-run] --root DIR --timeout SECONDS -- COMMAND [ARGS...]"
 case "${timeout_s}" in '' | *[!0-9]*) die "--timeout must be a number of seconds" ;; esac
-[ "${timeout_s}" -gt 0 ] || die "every command runs under a timeout"
+{ [ "${timeout_s}" -gt 0 ]; } || die "every command runs under a timeout"
 if [ "${DRY_RUN}" -eq 0 ]; then
   [ -e "${root}/.kingres-bench-root" ] || die "${root} carries no harness marker: refused"
 fi

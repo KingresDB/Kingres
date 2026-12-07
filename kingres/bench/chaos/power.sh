@@ -26,7 +26,7 @@ set -- ${args[@]+"${args[@]}"}
 
 # Usage: power.sh [--dry-run] off|reboot HOST
 action="${1:-}"; host="${2:-}"
-[ -n "${action}" ] && [ -n "${host}" ] || die "usage: power.sh [--dry-run] off|reboot HOST"
+{ [ -n "${action}" ] && [ -n "${host}" ]; } || die "usage: power.sh [--dry-run] off|reboot HOST"
 guard_destructive "${host}"
 case "${action}" in
   off) run bash -c 'echo o > /proc/sysrq-trigger' ;;

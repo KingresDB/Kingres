@@ -26,11 +26,11 @@ set -- ${args[@]+"${args[@]}"}
 
 # Usage: netem.sh [--dry-run] apply|heal HOST IFACE [DELAY_MS JITTER_MS LOSS_PERCENT] [--heal-after SEC]
 action="${1:-}"; host="${2:-}"; iface="${3:-}"
-[ -n "${action}" ] && [ -n "${host}" ] && [ -n "${iface}" ] || die "usage: netem.sh [--dry-run] apply|heal HOST IFACE [DELAY_MS JITTER_MS LOSS_PERCENT]"
+{ [ -n "${action}" ] && [ -n "${host}" ] && [ -n "${iface}" ]; } || die "usage: netem.sh [--dry-run] apply|heal HOST IFACE [DELAY_MS JITTER_MS LOSS_PERCENT]"
 guard_destructive "${host}"
 delay="${4:-100}"; jitter="${5:-30}"; loss="${6:-2}"
 for v in "${delay}" "${jitter}" "${loss}"; do case "${v}" in '' | *[!0-9]*) die "delay, jitter and loss are whole numbers" ;; esac; done
-[ "${iface}" != "lo" ] || die "the loopback interface is never touched"
+{ [ "${iface}" != "lo" ]; } || die "the loopback interface is never touched"
 case "${action}" in
   apply)
     deadman 150 "${SELF}" heal "${host}" "${iface}"

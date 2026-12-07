@@ -90,6 +90,7 @@ check_rows() {
   echo "rows affected ${1}: ${3} for ${2} transactions" >&2
 }
 
+# shellcheck disable=SC2034 # the variables are read by the runners that source this file
 # parse_common sets CONNSTR OUT CLIENTS SECONDS RATE MODE SCALE ROWS DISTRIBUTED from the options all runners share.
 parse_common() {
   CLIENTS=4 SECONDS_RUN=10 RATE="" MODE=prepared SCALE=1 ROWS=100000 DISTRIBUTED=0 OUT="" CONNSTR="" SAMPLING=""
