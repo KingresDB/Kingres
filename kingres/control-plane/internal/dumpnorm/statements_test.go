@@ -30,7 +30,7 @@ CREATE SEQUENCE public.s;
 		{"alter table add constraint", "public.orders", ""},
 		{"alter table owner to", "public.orders", ""},
 		{"create table", "My Schema.T 1", ""},
-		{"create", "", ""},
+		{"create sequence", "", ""},
 	}
 	if len(got) != len(ws) {
 		t.Fatalf("got %d statements: %+v", len(got), got)
@@ -57,5 +57,54 @@ func TestStatementsDoNotTakeAColumnNamedPartitionForAParent(t *testing.T) {
 	}
 	if got[0].Parent != "" || got[1].Parent != "public.t" {
 		t.Errorf("parents %q %q", got[0].Parent, got[1].Parent)
+	}
+}
+
+func TestStatementsSequencesAndTypes(t *testing.T) {
+	src := `CREATE SEQUENCE public.t_id_seq AS integer START WITH 1;
+ALTER SEQUENCE public.t_id_seq OWNED BY public.t.id;
+CREATE TYPE app.mood AS ENUM ('sad', 'ok');
+CREATE TYPE app.pair AS (a int, b int);
+CREATE DOMAIN "My App".posint AS integer CONSTRAINT c CHECK ((VALUE > 0));
+ALTER SEQUENCE public.t_id_seq OWNER TO bob;
+`
+	got, err := Statements(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type want struct{ verb, name, table string }
+	ws := []want{
+		{"create sequence", "public.t_id_seq", ""},
+		{"alter sequence owned by", "public.t_id_seq", "public.t"},
+		{"create type enum", "app.mood", ""},
+		{"create type", "app.pair", ""},
+		{"create domain", "My App.posint", ""},
+		{"alter sequence", "public.t_id_seq", ""},
+	}
+	if len(got) != len(ws) {
+		t.Fatalf("got %d statements: %+v", len(got), got)
+	}
+	for i, w := range ws {
+		if got[i].Verb != w.verb || got[i].Name != w.name || got[i].Table != w.table {
+			t.Errorf("statement %d: got %q %q %q, want %+v", i, got[i].Verb, got[i].Name, got[i].Table, w)
+		}
+	}
+}
+
+func TestReferences(t *testing.T) {
+	r := References(`ALTER TABLE ONLY public.t ALTER COLUMN id SET DEFAULT nextval('public.t_id_seq'::regclass)`)
+	for _, n := range []string{"public.t", "public.t_id_seq"} {
+		if !r[n] {
+			t.Errorf("%s is not found in %v", n, r)
+		}
+	}
+	r = References(`CREATE TABLE app.items (id bigint, m app.mood, d "My App".posint DEFAULT nextval('"My App"."S 1"'::regclass))`)
+	for _, n := range []string{"app.items", "app.mood", "My App.posint", "My App.S 1"} {
+		if !r[n] {
+			t.Errorf("%s is not found in %v", n, r)
+		}
+	}
+	if r["mood.x"] {
+		t.Error("an invented pair")
 	}
 }
