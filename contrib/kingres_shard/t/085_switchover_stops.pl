@@ -185,7 +185,9 @@ foreach my $mode ('immediate', 'kill9')
 	judge($prefix, "the standby that kept streaming", $sa, $old, 130, 't');
 	promote_standby($sb);
 	is($sb->safe_psql('postgres', 'SELECT count(*) FROM public.t1'), '100', "[$prefix] the lagging standby indeed lacks the rows");
-	is(verify($sb, $x, $state), 'f', "[$prefix] and still says no after it was promoted");
+	# not proven: false while the node has not reached the record, or KS006 (the promoted node writes its own WAL, hint-bit page images of pg_proc among it, and the amount grows
+	# with the number of functions of the extensions, so the position can lie inside WAL of the new timeline: no record starts there); never true
+	like(verify($sb, $x, $state), qr/^(f|KS006)$/, "[$prefix] and still says no (or that it cannot be proven) after it was promoted");
 }
 
 # --- 8. a cascading standby ------------------------------------------------------------------
