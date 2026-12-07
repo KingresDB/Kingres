@@ -502,7 +502,7 @@ var upgradeRefusedKinds = map[string]bool{"rebalance": true, "bucket.split": tru
 	"server.add": true, "server.remove": true, "server.leave": true, "server.failover": true, "replication.restorePreferredPrimaries": true, "config.restart": true,
 	"config.apply": true, "preload.update": true, "preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true,
 	"ledger.upgrade": true, "upgrade.fetch": true,
-	"database.clone": true, "database.reopen": true, "database.snapshot.create": true, "database.snapshot.revert": true, "database.snapshot.delete": true,
+	"database.clone": true, "database.snapshot.create": true, "database.snapshot.revert": true, "database.snapshot.delete": true,
 	"table.snapshot.create": true, "table.snapshot.revert": true, "table.snapshot.delete": true, "backup.verify": true, "backup.enable": true,
 	"backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true, "backup.restore.cleanup": true, "backup.restore.table": true, "backup.restore.database": true}
 

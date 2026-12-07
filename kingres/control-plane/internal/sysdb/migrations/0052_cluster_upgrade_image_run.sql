@@ -30,7 +30,7 @@ BEGIN
     ELSIF NEW.kind IN ('rebalance', 'bucket.split', 'schema.distribute', 'schema.move', 'schema.undistribute', 'table.distribute', 'table.undistribute',
                        'table.alter', 'table.partition', 'table.setStorage', 'partition.maintain', 'database.approximateAggregates', 'table.export', 'table.import',
                        'database.export', 'database.import', 'database.create', 'server.add', 'config.restart', 'preload.update', 'preload.check', 'extension.install',
-                       'extension.update', 'extension.remove', 'ledger.upgrade', 'database.clone', 'database.reopen', 'backup.restore.table', 'backup.restore.database',
+                       'extension.update', 'extension.remove', 'ledger.upgrade', 'database.clone', 'backup.restore.table', 'backup.restore.database',
                        'backup.verify', 'backup.enable')
                    OR NEW.kind LIKE 'database.snapshot.%' OR NEW.kind LIKE 'table.snapshot.%' THEN
         PERFORM kingres_cp.lock_operations();

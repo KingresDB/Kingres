@@ -270,9 +270,9 @@ func TestABackupIsRefusedWhileTheClusterIsMixed(t *testing.T) {
 // KX010 (migration 0052): the kinds of phases 22 and 23 that are not on the allow-list of phase 19 are refused while the cluster is mixed, with the target as the detail; the
 // cluster, instance and rollback restores (the exit) and the tasks that change no data are not (M1 of the audit).
 func TestTheNewKindsAreRefusedWhileTheClusterIsMixed(t *testing.T) {
-	refused := []string{"database.clone", "database.reopen", "database.snapshot.create", "database.snapshot.revert", "database.snapshot.delete", "table.snapshot.create",
+	refused := []string{"database.clone", "database.snapshot.create", "database.snapshot.revert", "database.snapshot.delete", "table.snapshot.create",
 		"table.snapshot.revert", "table.snapshot.delete", "backup.restore.table", "backup.restore.database", "backup.verify", "backup.enable"}
-	allowed := []string{"backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback", "backup.disable", "backup.expire", "backup.repository.probe"}
+	allowed := []string{"database.reopen", "backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback", "backup.disable", "backup.expire", "backup.repository.probe"}
 	for want, kinds := range map[bool][]string{true: refused, false: allowed} {
 		for _, kind := range kinds {
 			st := NewMemStore()

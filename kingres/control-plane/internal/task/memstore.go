@@ -463,7 +463,7 @@ var upgradeRefused = map[string]bool{"rebalance": true, "bucket.split": true, "s
 	"table.undistribute": true, "table.alter": true, "table.partition": true, "table.setStorage": true, "partition.maintain": true, "database.approximateAggregates": true,
 	"table.export": true, "table.import": true, "database.export": true, "database.import": true, "database.create": true, "server.add": true, "config.restart": true, "preload.update": true,
 	"preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true, "ledger.upgrade": true,
-	"database.clone": true, "database.reopen": true, "backup.restore.table": true, "backup.restore.database": true, "backup.verify": true, "backup.enable": true}
+	"database.clone": true, "backup.restore.table": true, "backup.restore.database": true, "backup.verify": true, "backup.enable": true}
 
 // upgradeExcludedLocked is the rule of the trigger of migration 0048 for a task that is created or resumed: while the state is mixed, a task of a kind of upgradeRefused is
 // refused (KX010), and a cluster.upgrade whose input names another version than the target is refused (KX011). The detail is the target version, as in the database.
