@@ -155,6 +155,29 @@ const (
 	ArchiveStatementRefused      Code = "archive_statement_refused"
 	LedgerRestartNotAcknowledged Code = "ledger_restart_not_acknowledged"
 
+	// The codes of backup and restore (contract 0.49.0, phase 22).
+	BackupDisabled                    Code = "backup_disabled"
+	BackupSettingConflict             Code = "backup_setting_conflict"
+	RepositoryBelongsToAnotherCluster Code = "repository_belongs_to_another_cluster"
+	RepositoryUnreachable             Code = "repository_unreachable"
+	RepositoryOnDataDisk              Code = "repository_on_data_disk"
+	ScheduleIntervalTooShort          Code = "schedule_interval_too_short"
+	WalDeviceChoiceRequired           Code = "wal_device_choice_required"
+	WalDeviceTooSmall                 Code = "wal_device_too_small"
+	TargetNotAllowed                  Code = "target_not_allowed"
+	ArchiveGap                        Code = "archive_gap"
+	TopologyChanged                   Code = "topology_changed"
+	PlanStale                         Code = "plan_stale"
+	RestoreInProgress                 Code = "restore_in_progress"
+	NewNameExists                     Code = "new_name_exists"
+	ScratchNoRoom                     Code = "scratch_no_room"
+	RestorePromoted                   Code = "restore_promoted"
+	OlderGeneration                   Code = "older_generation"
+	CredentialsMissing                Code = "credentials_missing"
+	KeyCheckFailed                    Code = "key_check_failed"
+	KeySheetUnchecked                 Code = "key_sheet_unchecked"
+	RepositoryFull                    Code = "repository_full"
+	EngineMajorMismatch               Code = "engine_major_mismatch"
 	// Contract 0.41.0 (phase 20: Warm-up).
 	WarmupDisabled                Code = "warmup_disabled"
 	WarmupSettingConflict         Code = "warmup_setting_conflict"
@@ -377,47 +400,71 @@ var specs = map[Code]struct {
 	ArchiveIncompatible:             {422, "The archive does not fit this cluster", "archive-incompatible"},
 	ArchiveStatementRefused:         {422, "The archive has a statement that is not allowed", "archive-statement-refused"},
 	LedgerRestartNotAcknowledged:    {422, "The import restarts the ledger chains", "ledger-restart-not-acknowledged"},
-	WarmupDisabled:                  {409, "Warm-up is switched off", "warmup-disabled"},
-	WarmupSettingConflict:           {422, "The settings disagree", "warmup-setting-conflict"},
-	WarmBudgetExceeded:              {409, "The warm tables do not fit the budget", "warm-budget-exceeded"},
-	TableNotWarmable:                {409, "The table cannot be warmed", "table-not-warmable"},
-	NewestNotSupported:              {409, "The table has no single range key", "newest-not-supported"},
-	PolicyBindingOK:                 {409, "There is nothing to adopt", "policy-binding-ok"},
-	AdoptStale:                      {409, "The table at the name changed", "adopt-stale"},
-	TableNotFound:                   {409, "The table is missing", "table-not-found"},
-	RevisionConflict:                {409, "The revision is not the stored one", "revision-conflict"},
-	WarmupRunInProgress:             {409, "A warm-up run is in progress", "warmup-run-in-progress"},
-	WarmupRunFinished:               {409, "The warm-up run is finished", "warmup-run-finished"},
-	WarmupNoTarget:                  {409, "There is nothing to warm", "warmup-no-target"},
-	ExtensionUntrusted:              {409, "The extension fails the trust check", "extension-untrusted"},
-	WarmupBusy:                      {503, "Warm-up is busy", "warmup-busy"},
-	AdviceStale:                     {409, "The advice is stale", "advice-stale"},
-	AdviceCannotFit:                 {409, "The advice cannot fit a server", "advice-cannot-fit"},
-	MemoryLoweringNotAcknowledged:   {409, "The lowering of the memory is not acknowledged", "memory-lowering-not-acknowledged"},
-	MemoryOverridePresent:           {409, "A memory setting is overridden", "memory-override-present"},
-	MemorySharesPresent:             {409, "The instances have memory shares", "memory-shares-present"},
-	MemoryChangeStaged:              {409, "A memory change is staged", "memory-change-staged"},
-	NothingStaged:                   {409, "Nothing is staged", "nothing-staged"},
-	PreloadWorkerSlots:              {409, "The worker slots do not fit", "preload-worker-slots"},
-	WalDirectoryUnusable:            {409, "The WAL directory cannot be used", "wal-directory-unusable"},
-	WalMoveSystemDatabase:           {409, "The server holds the system database", "wal-move-system-database"},
-	WalMoveSwitchoverRequired:       {409, "A switchover is required first", "wal-move-switchover-required"},
-	WalMoveInProgress:               {409, "The WAL of the instance is being moved", "wal-move-in-progress"},
-	WarmupDatabaseOff:               {409, "Warm-up is off for the database", "warmup-database-off"},
-	MemoryCeilingExceeded:           {409, "The memory ceiling would be exceeded", "memory-ceiling-exceeded"},
-	MemoryOvercommitted:             {409, "The memory would be overcommitted", "memory-overcommitted"},
-	AutoPrewarmNotAvailable:         {409, "The automatic prewarm is not available", "autoprewarm-not-available"},
-	ClusterUpgradeInProgress:        {409, "The cluster is being upgraded", "cluster-upgrade-in-progress"},
-	UpgradeInProgress:               {409, "An upgrade is unfinished", "upgrade-in-progress"},
-	UpgradeBlocked:                  {409, "The preflight blocks the upgrade", "upgrade-blocked"},
-	UpgradeCheckUnavailable:         {409, "The check for a release is unavailable", "upgrade-check-unavailable"},
-	UpgradeFetchUnavailable:         {409, "The release cannot be fetched", "upgrade-fetch-unavailable"},
-	UpgradeNotConsistent:            {409, "The servers do not run one version", "upgrade-not-consistent"},
-	KeyWithdrawn:                    {409, "The release key was withdrawn", "key-withdrawn"},
-	StatementInvalid:                {422, "The statement is not valid", "statement-invalid"},
-	UseCancelUpgrade:                {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
-	UpgradeUploadOrder:              {409, "The sums and the note come first", "upgrade-upload-order"},
-	AdoptionRefused:                 {409, "The database cannot be adopted", "adoption-refused"},
+
+	// backup and restore (contract 0.49.0)
+	BackupDisabled:                    {409, "Backup is switched off", "backup-disabled"},
+	BackupSettingConflict:             {409, "The stored backup settings are not valid", "backup-setting-conflict"},
+	RepositoryBelongsToAnotherCluster: {409, "The repository belongs to another cluster", "repository-belongs-to-another-cluster"},
+	RepositoryUnreachable:             {409, "The repository cannot be reached", "repository-unreachable"},
+	RepositoryOnDataDisk:              {409, "The repository is on the disk of the instances", "repository-on-data-disk"},
+	ScheduleIntervalTooShort:          {422, "The schedule runs too often", "schedule-interval-too-short"},
+	WalDeviceChoiceRequired:           {409, "A choice is needed for the shared WAL device", "wal-device-choice-required"},
+	WalDeviceTooSmall:                 {409, "The shared WAL device is too small", "wal-device-too-small"},
+	TargetNotAllowed:                  {422, "The restore cannot go to that target", "target-not-allowed"},
+	ArchiveGap:                        {409, "The archive has a gap", "archive-gap"},
+	TopologyChanged:                   {409, "The cluster is not the one of the restore point", "topology-changed"},
+	PlanStale:                         {409, "The plan is stale", "plan-stale"},
+	RestoreInProgress:                 {409, "A restore is under way", "restore-in-progress"},
+	NewNameExists:                     {409, "The new name is taken", "new-name-exists"},
+	ScratchNoRoom:                     {409, "There is no room for the scratch restore", "scratch-no-room"},
+	RestorePromoted:                   {409, "The restored instance was promoted", "restore-promoted"},
+	OlderGeneration:                   {409, "A server holds newer keys", "older-generation"},
+	CredentialsMissing:                {409, "A server holds no keys of the repository", "credentials-missing"},
+	KeyCheckFailed:                    {422, "The key does not open the repository", "key-check-failed"},
+	KeySheetUnchecked:                 {409, "The recovery sheet was never checked", "key-sheet-unchecked"},
+	RepositoryFull:                    {409, "The repository is full", "repository-full"},
+	EngineMajorMismatch:               {409, "The backup is of another PostgreSQL major", "engine-major-mismatch"},
+	WarmupDisabled:                    {409, "Warm-up is switched off", "warmup-disabled"},
+	WarmupSettingConflict:             {422, "The settings disagree", "warmup-setting-conflict"},
+	WarmBudgetExceeded:                {409, "The warm tables do not fit the budget", "warm-budget-exceeded"},
+	TableNotWarmable:                  {409, "The table cannot be warmed", "table-not-warmable"},
+	NewestNotSupported:                {409, "The table has no single range key", "newest-not-supported"},
+	PolicyBindingOK:                   {409, "There is nothing to adopt", "policy-binding-ok"},
+	AdoptStale:                        {409, "The table at the name changed", "adopt-stale"},
+	TableNotFound:                     {409, "The table is missing", "table-not-found"},
+	RevisionConflict:                  {409, "The revision is not the stored one", "revision-conflict"},
+	WarmupRunInProgress:               {409, "A warm-up run is in progress", "warmup-run-in-progress"},
+	WarmupRunFinished:                 {409, "The warm-up run is finished", "warmup-run-finished"},
+	WarmupNoTarget:                    {409, "There is nothing to warm", "warmup-no-target"},
+	ExtensionUntrusted:                {409, "The extension fails the trust check", "extension-untrusted"},
+	WarmupBusy:                        {503, "Warm-up is busy", "warmup-busy"},
+	AdviceStale:                       {409, "The advice is stale", "advice-stale"},
+	AdviceCannotFit:                   {409, "The advice cannot fit a server", "advice-cannot-fit"},
+	MemoryLoweringNotAcknowledged:     {409, "The lowering of the memory is not acknowledged", "memory-lowering-not-acknowledged"},
+	MemoryOverridePresent:             {409, "A memory setting is overridden", "memory-override-present"},
+	MemorySharesPresent:               {409, "The instances have memory shares", "memory-shares-present"},
+	MemoryChangeStaged:                {409, "A memory change is staged", "memory-change-staged"},
+	NothingStaged:                     {409, "Nothing is staged", "nothing-staged"},
+	PreloadWorkerSlots:                {409, "The worker slots do not fit", "preload-worker-slots"},
+	WalDirectoryUnusable:              {409, "The WAL directory cannot be used", "wal-directory-unusable"},
+	WalMoveSystemDatabase:             {409, "The server holds the system database", "wal-move-system-database"},
+	WalMoveSwitchoverRequired:         {409, "A switchover is required first", "wal-move-switchover-required"},
+	WalMoveInProgress:                 {409, "The WAL of the instance is being moved", "wal-move-in-progress"},
+	WarmupDatabaseOff:                 {409, "Warm-up is off for the database", "warmup-database-off"},
+	MemoryCeilingExceeded:             {409, "The memory ceiling would be exceeded", "memory-ceiling-exceeded"},
+	MemoryOvercommitted:               {409, "The memory would be overcommitted", "memory-overcommitted"},
+	AutoPrewarmNotAvailable:           {409, "The automatic prewarm is not available", "autoprewarm-not-available"},
+	ClusterUpgradeInProgress:          {409, "The cluster is being upgraded", "cluster-upgrade-in-progress"},
+	UpgradeInProgress:                 {409, "An upgrade is unfinished", "upgrade-in-progress"},
+	UpgradeBlocked:                    {409, "The preflight blocks the upgrade", "upgrade-blocked"},
+	UpgradeCheckUnavailable:           {409, "The check for a release is unavailable", "upgrade-check-unavailable"},
+	UpgradeFetchUnavailable:           {409, "The release cannot be fetched", "upgrade-fetch-unavailable"},
+	UpgradeNotConsistent:              {409, "The servers do not run one version", "upgrade-not-consistent"},
+	KeyWithdrawn:                      {409, "The release key was withdrawn", "key-withdrawn"},
+	StatementInvalid:                  {422, "The statement is not valid", "statement-invalid"},
+	UseCancelUpgrade:                  {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
+	UpgradeUploadOrder:                {409, "The sums and the note come first", "upgrade-upload-order"},
+	AdoptionRefused:                   {409, "The database cannot be adopted", "adoption-refused"},
 }
 
 // New returns a Problem for the code with the standard status, title and

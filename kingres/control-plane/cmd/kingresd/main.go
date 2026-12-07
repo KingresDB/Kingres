@@ -30,6 +30,9 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/apidoc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
@@ -121,9 +124,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	args, bx, err := splitBackupExit(args)
+	if err != nil {
+		return err
+	}
 	cfg, err := config.Load(args, env, stderr)
 	if err != nil {
 		return err
+	}
+	if bx.kind != "" {
+		return backupExit(cfg, bx, os.Stdout)
 	}
 	// the version that this server reports: the one of the build, and in the build of the cluster tests the one that a test gives it to stand for a server that was upgraded
 	version := effectiveVersion(version, cfg)
@@ -449,8 +459,31 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if proxy != nil {
 		deps.Proxy = proxy
 	}
+	var bkp *backupParts
+	if svc.Enabled() && svc.Manager() != nil {
+		bs := newBackupService(svc, node, cfg.DataDir, binDir)
+		if opsSvc != nil {
+			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
+			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
+			bs.RestorePeers, bs.ServerID = bkp.dispatcher, serverHost
+			bs.ClusterName = func() string { return node.Snapshot().ClusterName }
+			bkp.pusher = bkp.settingsPusher(cfg.DataDir, log)
+			bs.OnSettings = func(ctx context.Context, _ backupsettings.Settings) { bkp.pusher.Changed(ctx) }
+			bkp.service = bs
+			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine)
+			svc.Manager().SetBeforeStart(bkp.switcher.Provision)
+		}
+		deps.Backup = bs
+	}
 	if opsSvc != nil {
 		deps.ExtraMetrics = partitionMetrics(opsSvc)
+		if bkp != nil {
+			leaderLines := deps.ExtraMetrics
+			deps.ExtraMetrics = func(w io.Writer) {
+				leaderLines(w)
+				bkp.writeMetrics(w, svc, cfg.DataDir, serverHost)
+			}
+		}
 	}
 	if svc.Enabled() {
 		lso := localsettings.Options{
@@ -525,6 +558,12 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if walSrv != nil && stby != nil {
 			opsSvc.WalSync = walMoveSync{self: serverHost, agent: stby.agent, client: members.Client}
 		}
+		if bkp != nil {
+			members.BackupJoin = bkp.joinHook(svc, cfg.DataDir)
+			opsSvc.WalAllowance = ops.SumWalAllowances(bkp.walAllowance) // phase 24 adds its term here, beside backup's
+			members.WalAllowance = opsSvc.WalAllowanceFunc
+			bkp.wireStandbys(stby.leader, opsSvc.Engine)
+		}
 		deps.Members = members
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout
 		deps.PeerUptime = members.PeerUptime
@@ -564,6 +603,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if opsSvc != nil && svc.Enabled() {
 		cfgp = newConfigParts(svc, serverHost, log, members, opsSvc, faultHook)
 		deps.Config = cfgp.leader
+	}
+	if bkp != nil && members != nil {
+		bkp.connect(members.Client.Do)
 	}
 	var rbs *rebalance.Service
 	if opsSvc != nil && svc.Enabled() {
@@ -642,8 +684,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// Background work has one owner (this function) that waits for it.
 	var wg sync.WaitGroup
 	bgCtx, cancelBG := context.WithCancel(ctx)
+	if bkp != nil {
+		bkp.setBackground(bgCtx)
+	}
 	wg.Add(1)
 	go func() { defer wg.Done(); sessions.Run(bgCtx, time.Minute) }()
+	if svc.Enabled() {
+		startArchiveMonitor(bgCtx, &wg, svc, cfg.DataDir, serverHost, auditFn(sink, log), log, archiveReportSender(members, leaders, serverHost))
+	}
 	var engineOnce sync.Once
 	var engSwap *swapDB
 	startEngine := func(dsn string) error {
@@ -672,6 +720,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			if cfgp != nil {
 				defs = append(defs, cfgp.leader.Definitions()...)
 			}
+			if bkp != nil {
+				defs = append(defs, bkp.definitions()...)
+			}
 			if rbs != nil {
 				defs = append(defs, rbs.Definitions()...)
 			}
@@ -682,7 +733,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				defs = append(defs, lgs.svc.Definitions()...)
 			}
 			eng, err = task.NewEngine(task.NewPGStore(engSwap), defs, task.Options{
-				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps)})
+				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps),
+				SubmitGuard: restoreSubmitGuard(cfg.DataDir), TaskGate: restoreTaskGate(cfg.DataDir)})
 			if err != nil {
 				return
 			}
@@ -734,6 +786,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			if fos != nil && foDeps.mf != nil {
 				auto := newAutoFailover(foDeps.mf, fos, rbs, leaders, serverHost, cfg.HA.FailureTimeout, log)
+				if ap, ok := auto.P.(*autoPorts); ok {
+					ap.restoreMarker = func() (restorestate.Marker, bool, error) { return restorestate.ReadMarker(cfg.DataDir) }
+				}
 				wg.Add(1)
 				go func() { defer wg.Done(); auto.Run(bgCtx) }()
 				pr := newPauseRetry(foDeps.mf, fos, leaders, serverHost, log)
@@ -848,10 +903,23 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if cfgp != nil {
 		cfgp.start(hd, haCalls)
 	}
+	if bkp != nil {
+		bkp.register(haCalls)
+		if members != nil {
+			bkp.wireCluster(svc, &foPeers{self: serverHost, calls: haCalls, client: members.Client}, serverHost)
+		}
+		haCalls.Register(archmon.CallReport, newArchiveReceiver(svc).HandleCall)
+		isLeader := func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost }
+		bkp.startResumer(bgCtx, &wg, isLeader)
+		bkp.startScheduler(bgCtx, &wg, isLeader, log)
+	}
 	if err := startHA(hd); err != nil {
 		cancelBG()
 		wg.Wait()
 		return fmt.Errorf("starting high availability: %w", err)
+	}
+	if bkp != nil {
+		bkp.continueRestore(bgCtx, &wg, log)
 	}
 	if hd.MapFailover != nil {
 		hd.MapFailover.ResumeOnStart()

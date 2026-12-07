@@ -34,8 +34,12 @@ var giveWayKinds = map[string]bool{
 	"instance.stop": true, "instance.restart": true, "instance.start": true, "wal.move": true, "memory.apply": true,
 	"ledger.upgrade": true,
 	// Phase 19: a mixed cluster is never warmed (the kind is in the contract since 0.39.0).
-	"cluster.upgrade": true,
+	"cluster.upgrade":       true,
 	"cluster.upgrade.image": true,
+	// Phase 22: a restore that puts data into the cluster, replaces an instance or the whole cluster, or rolls one back, changes what the buffers should hold
+	// and competes for the same I/O; warming waits for it (the restore of an instance or a cluster also stops instances).
+	"backup.restore.table": true, "backup.restore.database": true, "backup.restore.instance": true, "backup.restore.cluster": true,
+	"backup.restore.rollback": true,
 }
 
 // notMatterKinds are the kinds that are known not to matter to warming. Every kind of the contract is in this list or in giveWayKinds; the test of
@@ -53,6 +57,11 @@ var notMatterKinds = map[string]bool{
 	"ldapSecret.stage": true, "ldapSecret.activate": true, "ldapSecret.delete": true,
 	// Issue 59: the adoption of a database registers a row of the control plane and reads the servers; it moves no data and restarts no instance.
 	"database.adopt": true,
+	// Phase 22: the kinds below read the cluster or write the repository and the catalogue of backups; none of them stops an instance or changes a table.
+	// The restore point holds writes for a moment and the verification restores into a scratch instance of its own.
+	"backup.run": true, "backup.expire": true, "backup.repository.probe": true, "backup.verify": true, "backup.restorepoint": true,
+	"backup.catalog.rebuild": true, "backup.enable": true, "backup.disable": true, "backup.restore.cleanup": true,
+	"backup.repository.credentials": true,
 }
 
 // futureKinds are the kinds that giveWayKinds names before the contract has them.

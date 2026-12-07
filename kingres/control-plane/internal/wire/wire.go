@@ -113,6 +113,9 @@ type CreateInstanceRequest struct {
 	// a mixed-version pair does not see them.
 	WalDirectory string `json:"walDirectory,omitempty"`
 	ClusterID    string `json:"clusterId,omitempty"`
+	// WalAllowanceBytes is the WAL allowance of other features (backup, live transfer) for the instance this call creates, read by the leader: the size check of the WAL root
+	// at the join adds it to the size of the instance. Omitted when none.
+	WalAllowanceBytes int64 `json:"walAllowanceBytes,omitempty"`
 }
 
 // TrustRequest sets the other servers an instance trusts and its managed

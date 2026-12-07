@@ -470,14 +470,15 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.47.0** of the contract (267 operations, 215
+The server implements revision **0.49.0** of the contract (308 operations, 246
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **267 of 267 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **308 of 308 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
 | Alerts | `listAlerts`, `acknowledgeAlert` |  |
+| Backup | `getBackupOverview`, `getBackupSettings`, `updateBackupSettings`, `listBackupRepositories`, `createBackupRepository`, `getBackupRepository`, `getBackupArchive`, `listBackupLineages`, `listBackups`, `getBackup`, `probeBackupRepository`, `expireBackups`, `startBackupRun`, `verifyBackup`, `listBackupSchedules`, `createBackupSchedule`, `getBackupSchedule`, `updateBackupSchedule`, `deleteBackupSchedule`, `listBackupRuns`, `getBackupRun`, `createRestorePoint`, `listRestorePoints`, `getRestorePoint`, `rebuildBackupCatalog`, `enableBackup`, `disableBackup`, `planRestore`, `startRestore`, `listRestores`, `getRestore`, `resumeRestore`, `rollbackRestore`, `takeOverRestore`, `cleanupRestore`, `setBackupRepositoryCredentials`, `checkBackupKey`, `getBackupRetention`, `setBackupRetention`, `getServerBackupSettings`, `setServerBackupSettings` |  |
 | Audit | `listAuditEvents` |  |
 | Auth | `login`, `logout`, `getSession` |  |
 | Cluster | `getCluster`, `getClusterSummary` |  |

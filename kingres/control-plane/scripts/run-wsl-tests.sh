@@ -174,10 +174,14 @@ export KINGRES_PG_BIN="$INSTALL/bin"
 export KINGRESD_BIN="$BIN/kingresd"
 export KINGRES_VERIFY_BIN="$BIN/kingres-verify"
 [ -x "$BIN/kingres-watchdog" ] && export KINGRES_WATCHDOG_BIN="$BIN/kingres-watchdog"
+[ -x "$BIN/kingres-backup" ] && export KINGRES_BACKUP_HELPER="$BIN/kingres-backup"
 # The helper of the upgrade as a test binary (kingres/verifier/cmd/kingres-upgrade-helper-teststub), for the cluster tests of phase 19.
 [ -x "$BIN/kingres-upgrade-helper-teststub" ] && export KINGRES_UPGRADE_STUB="$BIN/kingres-upgrade-helper-teststub"
 [ -x "$BIN/kingres-release-tool" ] && export KINGRES_RELEASE_TOOL="$BIN/kingres-release-tool"
 export KINGRES_TEST_ROOT="$ROOT"
+# The one directory below which the test builds of kingresd and kingres-backup also accept a repository (every server of a test cluster has a data directory of its own).
+export KINGRES_TEST_BACKUP_BASE="$ROOT/backup-repos"
+mkdir -p "$KINGRES_TEST_BACKUP_BASE"
 export KINGRES_TEST_PORT_BASE=$((PORT_LO + SLICE_N * SLICE_SIZE))
 export KINGRES_TEST_PORT_END=$((PORT_LO + SLICE_N * SLICE_SIZE + SLICE_SIZE - 1))
 export KINGRES_TEST_STANDBY_PORT_BASE=$((STANDBY_LO + SLICE_N * STANDBY_SIZE))

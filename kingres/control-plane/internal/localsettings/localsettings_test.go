@@ -284,6 +284,7 @@ func TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile(t *testing.T) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.s.ListenAddresses = "127.0.0.1"
+		f.s.Backup = &instance.BackupBlock{Instance: 1, Helper: "/opt/kingres/bin/kingres-backup", KeepDays: 14}
 		f.s.Extra = map[string]string{"work_mem": "4MB", "set_by_another": "1"}
 	}
 	m, _ := newManager(t, fi, t.TempDir())
@@ -297,6 +298,9 @@ func TestAQuotaChangeKeepsWhatAnotherWriterSetMeanwhile(t *testing.T) {
 	}
 	if fi.s.ListenAddresses != "127.0.0.1" {
 		t.Fatal("a field that another writer set was dropped")
+	}
+	if fi.s.Backup == nil {
+		t.Fatal("the backup block that another writer set was dropped")
 	}
 	if fi.s.Extra["set_by_another"] != "1" || fi.s.Extra["work_mem"] != "4MB" {
 		t.Fatalf("a setting of another writer was dropped: %v", fi.s.Extra)

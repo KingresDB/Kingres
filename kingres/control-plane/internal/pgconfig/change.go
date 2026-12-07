@@ -274,7 +274,7 @@ func (l *Leader) Preview(ctx context.Context, req api.ConfigChangeRequest) (api.
 		identity[i] = i
 	}
 	out.Warnings = append(out.Warnings, reservedWarnings(sn, after, ck.changes, identity)...)
-	out.Warnings = append(out.Warnings, walDeviceWarnings(ctx, l.WalDevice, sn, after, ck.changes, identity)...)
+	out.Warnings = append(out.Warnings, walDeviceWarnings(ctx, l.WalDevice, l.allowance(ctx), sn, after, ck.changes, identity)...)
 	restart := map[string]bool{}
 	for _, name := range changedNames(ck.changes) {
 		meta, known := sn.metaBy[name]

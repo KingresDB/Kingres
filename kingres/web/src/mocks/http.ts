@@ -12,6 +12,7 @@ import type { AuditAction, Problem, ProblemCode, Task } from '@/api/types'
 import { syncLedgerAlerts } from './ledger-view'
 import { createMockState, mockConfig, tickTasks, tickHa, findTask, type MockState } from './state'
 import { resetTransferSwitches } from './transfer-data'
+import { resetBackupMock } from './backup'
 
 let state: MockState = createMockState()
 
@@ -37,6 +38,7 @@ export function resetMockState(options: { uninitialized?: boolean } = {}): MockS
   mockConfig.incompleteLedger = false
   mockConfig.ledgerStatusCoverage = 'local'
   mockConfig.clientAddress = '203.0.113.7'
+  resetBackupMock()
   mockConfig.workbenchBusy = false
   mockConfig.leaderLost = false
   mockConfig.leaseAbsent = false
@@ -144,6 +146,28 @@ const STATUS: Record<ProblemCode, number> = {
   extension_has_dependents: 409,
   feature_locked: 409,
   preload_rolled_back: 409,
+  backup_disabled: 409,
+  backup_setting_conflict: 422,
+  repository_belongs_to_another_cluster: 409,
+  repository_unreachable: 409,
+  repository_on_data_disk: 409,
+  schedule_interval_too_short: 422,
+  wal_device_choice_required: 409,
+  wal_device_too_small: 409,
+  target_not_allowed: 422,
+  archive_gap: 409,
+  topology_changed: 409,
+  plan_stale: 409,
+  restore_in_progress: 409,
+  new_name_exists: 409,
+  scratch_no_room: 409,
+  restore_promoted: 409,
+  older_generation: 409,
+  credentials_missing: 409,
+  key_check_failed: 422,
+  key_sheet_unchecked: 409,
+  repository_full: 409,
+  engine_major_mismatch: 409,
   warmup_disabled: 409,
   warmup_setting_conflict: 422,
   warm_budget_exceeded: 409,

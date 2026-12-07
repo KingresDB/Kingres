@@ -89,6 +89,9 @@ func (m *MemStore) Create(_ context.Context, t Task) (Task, error) {
 	if x := m.excludedLocked(t.Kind); x != nil {
 		return Task{}, x
 	}
+	if x := m.backupExcludedLocked(t); x != nil {
+		return Task{}, x
+	}
 	if x := m.upgradeExcludedLocked(t); x != nil {
 		return Task{}, x
 	}

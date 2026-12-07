@@ -1,0 +1,172 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+<script setup lang="ts">
+// The backups (contract 0.49.0): each one with its chain (an incremental backup names its parent), its state and its size, a run dialog, and "verify now", which is the
+// only way a verification starts (decision B-i: the product never starts a test restore itself). A backup counts as good only after one.
+import { ref } from 'vue'
+import SafeName from '@/components/SafeName.vue'
+import TableWrap from '@/components/TableWrap.vue'
+import QueryBoundary from '@/components/QueryBoundary.vue'
+import GateButton from '@/components/GateButton.vue'
+import FormField from '@/components/FormField.vue'
+import TaskActionDialog from '@/components/TaskActionDialog.vue'
+import { endpoints } from '@/api/endpoints'
+import { keys, useBackupList } from '@/api/queries'
+import type { components } from '@/api/schema'
+import { formatBytes } from '@/lib/format'
+
+type B = components['schemas']['Backup']
+type Level = components['schemas']['BackupVerifyRequest']['level']
+const backups = useBackupList()
+const running = ref(false)
+const verifying = ref<B | null>(null)
+const run = ref({ kind: 'incremental' as 'full' | 'incremental', fallbackToFull: true })
+const level = ref<Level>('restore')
+
+const LEVELS: { id: Level; text: string }[] = [
+  {
+    id: 'repository',
+    text: 'Repository only: every stored file against its digest, the chain and the WAL it needs',
+  },
+  {
+    id: 'restore',
+    text: 'And a restore into a scratch place, recovery to the end of the backup and a query in every database',
+  },
+  { id: 'full', text: 'And pg_verifybackup of the combined directory' },
+]
+const tone = (s: string): string =>
+  s === 'verified' || s === 'complete'
+    ? 'tone-ok'
+    : s === 'running' || s === 'verifying'
+      ? 'tone-info'
+      : 'tone-danger'
+</script>
+
+<template>
+  <div class="stack" data-testid="backup-backups">
+    <div class="row">
+      <GateButton
+        op="startBackupRun"
+        variant="primary"
+        data-testid="run-backup"
+        @click="running = true"
+        >Take a backup</GateButton
+      >
+    </div>
+    <QueryBoundary
+      :loading="backups.query.isPending.value"
+      :error="backups.query.error.value"
+      :empty="backups.items.value.length === 0"
+      empty-title="No backup yet"
+      empty-hint="Take the first one with the button above. The first backup of a group is always a full one."
+      @retry="backups.query.refetch()"
+    >
+      <TableWrap>
+        <table class="table">
+          <caption class="sr-only">
+            Backups, newest first
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Label</th>
+              <th scope="col">Kind</th>
+              <th scope="col">Parent</th>
+              <th scope="col">State</th>
+              <th scope="col">Size</th>
+              <th scope="col">Stored</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="b in backups.items.value" :key="b.id" :data-testid="`backup-${b.id}`">
+              <td><SafeName :value="b.label" :max="60" /></td>
+              <td>{{ b.kind }}</td>
+              <td>
+                <SafeName v-if="b.parentLabel" :value="b.parentLabel" :max="60" /><template v-else
+                  >-</template
+                >
+              </td>
+              <td>
+                <span class="badge" :class="tone(b.state)">{{ b.state }}</span>
+              </td>
+              <td>{{ formatBytes(b.sizeBytes) }}</td>
+              <td>{{ formatBytes(b.storedBytes) }}</td>
+              <td>
+                <GateButton
+                  op="verifyBackup"
+                  small
+                  :blocked-reason="
+                    ['running', 'failed', 'expired'].includes(b.state)
+                      ? `A backup that is ${b.state} cannot be verified.`
+                      : ''
+                  "
+                  @click="verifying = b"
+                  >Verify now</GateButton
+                >
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </TableWrap>
+      <button
+        v-if="backups.query.hasNextPage.value"
+        type="button"
+        class="btn"
+        @click="backups.query.fetchNextPage()"
+      >
+        Load more
+      </button>
+    </QueryBoundary>
+
+    <TaskActionDialog
+      v-if="running"
+      title="Take a backup"
+      confirm-label="Start the backup"
+      wide
+      :start="
+        () => endpoints.startBackupRun({ kind: run.kind, fallbackToFull: run.fallbackToFull })
+      "
+      :invalidate="[keys.backup]"
+      @close="running = false"
+    >
+      <div class="stack">
+        <p>
+          One backup of every group, one after the other. An incremental backup is taken from the
+          primary of its group and needs the full backup before it.
+        </p>
+        <FormField v-slot="slot" label="Kind">
+          <select v-bind="slot" v-model="run.kind" class="input">
+            <option value="incremental">Incremental</option>
+            <option value="full">Full</option>
+          </select>
+        </FormField>
+        <label v-if="run.kind === 'incremental'" class="check">
+          <input v-model="run.fallbackToFull" type="checkbox" />
+          <span>When an incremental backup fails, take a full one instead.</span>
+        </label>
+      </div>
+    </TaskActionDialog>
+    <TaskActionDialog
+      v-if="verifying"
+      title="Verify a backup"
+      confirm-label="Verify"
+      wide
+      :start="() => endpoints.verifyBackup(verifying!.id, level)"
+      :invalidate="[keys.backup]"
+      @close="verifying = null"
+    >
+      <div class="stack">
+        <p>
+          A backup counts as good only after a test restore. This verifies
+          <SafeName :value="verifying.label" :max="60" />; the scratch place is removed afterwards.
+          Nothing of the live cluster is touched.
+        </p>
+        <FormField v-slot="slot" label="How far">
+          <select v-bind="slot" v-model="level" class="input" data-testid="verify-level">
+            <option v-for="l in LEVELS" :key="l.id" :value="l.id">{{ l.text }}</option>
+          </select>
+        </FormField>
+      </div>
+    </TaskActionDialog>
+  </div>
+</template>

@@ -318,6 +318,9 @@ type ManagedSettings struct {
 	// Preload is the value of shared_preload_libraries; empty means PreloadLibraries. The manager sets it, for the library of kingres_columnar that the
 	// installation does not contain (an instance with a library that is not there cannot start), and never saves it.
 	Preload string `json:"-"`
+	// Backup is the block of WAL archiving of the backup feature (design 9.1); nil while the feature is off for this instance. It is the only way that the archive
+	// parameters reach the managed file: Extra still refuses them, and the Configuration page too.
+	Backup *BackupBlock `json:",omitempty"`
 }
 
 // PreloadLibraries is the value of shared_preload_libraries of every instance. kingres_columnar is preloaded because it registers a WAL
@@ -357,7 +360,6 @@ func RenderManaged(s ManagedSettings) (string, error) {
 	if maxc < 10 || maxc > 10000 {
 		return "", invalid("max_connections %d is not in 10..10000", maxc)
 	}
-	type kv struct{ k, v string }
 	settings := []kv{
 		{"listen_addresses", listen},
 		{"port", strconv.Itoa(s.Port)},
@@ -432,6 +434,11 @@ func RenderManaged(s ManagedSettings) (string, error) {
 		}
 		settings = append(settings, kv{HookLibrary + ".key_file", kf})
 	}
+	bl, err := backupSettings(s.Backup)
+	if err != nil {
+		return "", err
+	}
+	settings = append(settings, bl...)
 	reserved := map[string]bool{}
 	for _, e := range settings {
 		reserved[e.k] = true

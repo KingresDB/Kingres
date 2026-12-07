@@ -263,3 +263,32 @@ func (f *failingStart) Start(ctx context.Context) error {
 // testPrimary is the layout of the tests: the instances from 100 up are standbys, the others
 // are primaries of group 1.
 func testPrimary(id int) (int32, bool) { return 1, id < instance.StandbyBaseID }
+
+// A primary that a restore has is not started by the lease manager (only the restore starts it), and the lease manager does not put the markers of the wait back: the restore
+// asks the start gate for the lease, and the gate must open for it.
+func TestAPrimaryThatARestoreHasKeepsTheLeaseAndNoWaitMarker(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, []string{"a", "b", "c"}, true)
+	r.m.Renew(ctx)
+	r.settle(t)
+	dir := filepath.Join(r.dir, "lease")
+	m, waiting := r.restart(t, false)
+	if !waiting {
+		t.Fatal("the instance must wait for the lease")
+	}
+	r.inst.mu.Lock()
+	r.inst.startErr = instance.ErrRestoring
+	r.inst.mu.Unlock()
+	r.clk.Advance(dur + margin)
+	m.Renew(ctx)
+	m.wg.Wait()
+	if !m.Holds(1) {
+		t.Fatal("the lease must be held")
+	}
+	if err := Gate(dir, testPrimary)(1); err != nil {
+		t.Fatalf("the gate is closed for the restore that has the instance: %v", err)
+	}
+	if up, _, _ := r.inst.state(); up {
+		t.Fatal("the lease manager started an instance that a restore has")
+	}
+}

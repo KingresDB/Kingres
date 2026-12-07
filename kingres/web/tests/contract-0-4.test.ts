@@ -75,6 +75,7 @@ describe('contract 0.4.0', () => {
       '0.46.0', // adoption of an existing database (issue 59)
       '0.47.0', // the OpenAPI document served by kingresd (issue 61)
       '0.48.0', // the image run of the upgrade
+      '0.49.0', // the first operations of backup and restore (phase 22)
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
     // listFailoverReports, getFailoverReport, resetAutoFailoverCounter): 104. 0.11.0 added the 28 operations of the ledger of
@@ -122,6 +123,7 @@ describe('contract 0.4.0', () => {
       '0.46.0': 265,
       '0.47.0': 267,
       '0.48.0': 267,
+      '0.49.0': 308,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

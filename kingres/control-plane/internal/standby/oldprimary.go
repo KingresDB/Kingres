@@ -261,6 +261,12 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 		// pg_rewind copied the managed configuration of the new primary over this one: the standby fields are written again, on the settings as they are when
 		// this runs (nothing is read before it: a change made while the rewind ran, such as the quota, stays), under the lock of the managed settings.
 		standbyEdit(conninfo, slot)(s)
+		// The old primary is a standby from here on: its backup block is kept as it is now, but its summarizer is off (design 9.1a).
+		if s.Backup != nil {
+			b := *s.Backup
+			b.Summarize = false
+			s.Backup = &b
+		}
 		return nil
 	}); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: writing the managed settings of the old primary: %w", err)

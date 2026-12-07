@@ -76,6 +76,19 @@ func (a sysAlerts) Open(ctx context.Context, kinds []string) ([]partsched.OpenAl
 	return out, err
 }
 
+// OpenSubjects lists the subjects of the open alerts of a kind, for the tick of the schedules, which clears those whose subject is gone.
+func (a sysAlerts) OpenSubjects(ctx context.Context, kind string) ([]string, error) {
+	open, err := a.Open(ctx, []string{kind})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(open))
+	for _, o := range open {
+		out = append(out, o.Subject)
+	}
+	return out, nil
+}
+
 func (a sysAlerts) Raise(ctx context.Context, kind, severity, subject, message string) error {
 	return a.sys(ctx, func(c *pgx.Conn) error {
 		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at)

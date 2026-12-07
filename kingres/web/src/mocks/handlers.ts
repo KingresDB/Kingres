@@ -13,6 +13,7 @@ import { transferHandlers } from './transfer'
 import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
+import { backupHandlers } from './backup'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
 import { ldapSecretHandlers } from './ldapsecrets'
@@ -1426,6 +1427,7 @@ export function createHandlers(): HttpHandler[] {
     ...archiveHandlers(),
     ...importHandlers(),
     ...extensionHandlers(),
+    ...backupHandlers(),
     ...warmupHandlers(),
     ...ldapSecretHandlers(),
     ...storedSecretHandlers(),

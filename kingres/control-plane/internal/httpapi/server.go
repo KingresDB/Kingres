@@ -114,6 +114,8 @@ type Deps struct {
 	LedgerSigning LedgerSigner
 	// LedgerAnchoring serves the anchor targets and the anchor records of the ledger (phase 7, step 10); nil makes them answer "not supported".
 	LedgerAnchoring LedgerAnchoring
+	// Backup serves the operations of backup and restore that read the catalogue and change the settings and the repositories (phase 22); nil makes them answer "not supported".
+	Backup BackupService
 	// Config serves the Configuration operations (phase 13); nil makes them answer "not supported".
 	Config *pgconfig.Leader
 	// LocalSettings serves getThisServerSettings and updateThisServerSettings;

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
@@ -146,8 +147,18 @@ func serveInternal(ctx context.Context, d internalDeps) {
 			return st
 		},
 		// The leader is the server holding the primary of shard group 0.
-		Leader:         leaderOf(d),
-		PeerLeader:     peerLeaderOf(d),
+		Leader:     leaderOf(d),
+		PeerLeader: peerLeaderOf(d),
+		RestoreExecutor: func() string {
+			// the executor of the restore that this server holds the marker and the journal of (a cluster restore with the system database stopped: nobody can read the catalog)
+			if _, ok, _ := restorestate.ReadMarker(d.dataDir); !ok {
+				return ""
+			}
+			if j, ok, _ := restorestate.ReadJournal(d.dataDir); ok {
+				return j.Executor
+			}
+			return ""
+		},
 		Diagnose:       diagnoseLeader(d),
 		Self:           me,
 		Gather:         d.gather,
