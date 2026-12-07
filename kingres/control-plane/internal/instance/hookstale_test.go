@@ -55,28 +55,72 @@ func TestHookStaleness(t *testing.T) {
 	}
 }
 
-func TestKeyFileApplied(t *testing.T) {
-	data := t.TempDir()
-	if !keyFileApplied(data) {
-		t.Error("an instance that is not running counts as applied")
+// The renderer writes the key file line only while the library is in the preload list and a key file is configured; EnsureConfig compares exactly that line, so a key
+// file that is set, changed or removed brings the file up to date even when the preload list is current. Nothing but a path is in the line.
+func TestKeyFileLineFollowsTheConfiguredKeyFile(t *testing.T) {
+	defer SetLdapSecretKeyFile("")
+	withLib := "kingres_shard," + HookLibrary
+	SetLdapSecretKeyFile("")
+	if wantedKeyFileLine(withLib) != "" || keyFileLineDiffers("port = 1\n", withLib) {
+		t.Fatal("no key file configured: no line wanted")
 	}
-	start := time.Now().Add(-time.Hour).Truncate(time.Second)
-	_ = os.WriteFile(filepath.Join(data, "postmaster.pid"), []byte(fmt.Sprintf("4242\n%s\n%d\n", data, start.Unix())), 0o600)
-	conf := filepath.Join(data, "kingres-managed.conf")
-	if keyFileApplied(data) {
-		t.Error("no managed file: not applied")
+	SetLdapSecretKeyFile("/run/k")
+	want := HookLibrary + ".key_file = '/run/k'"
+	if wantedKeyFileLine(withLib) != want || wantedKeyFileLine("kingres_shard") != "" {
+		t.Fatalf("%q", wantedKeyFileLine(withLib))
 	}
-	_ = os.WriteFile(conf, []byte("port = 5432\n"), 0o600)
-	if keyFileApplied(data) {
-		t.Error("a managed file without the setting: not applied")
+	if !keyFileLineDiffers("port = 1\n", withLib) {
+		t.Error("key file set, file without the line: must be rendered again")
 	}
-	_ = os.WriteFile(conf, []byte("kingres_ldap_password.key_file = '/k'\n"), 0o600)
-	_ = os.Chtimes(conf, start.Add(time.Minute), start.Add(time.Minute))
-	if keyFileApplied(data) {
-		t.Error("written after the postmaster started: not applied")
+	if keyFileLineDiffers("port = 1\n"+want+"\n", withLib) {
+		t.Error("file with the line: current")
 	}
-	_ = os.Chtimes(conf, start.Add(-time.Minute), start.Add(-time.Minute))
-	if !keyFileApplied(data) {
-		t.Error("written before the postmaster started: applied")
+	SetLdapSecretKeyFile("/run/k2")
+	if !keyFileLineDiffers("port = 1\n"+want+"\n", withLib) {
+		t.Error("key file changed: must be rendered again")
+	}
+	SetLdapSecretKeyFile("")
+	if !keyFileLineDiffers("port = 1\n"+want+"\n", withLib) {
+		t.Error("key file removed: the old line must go")
+	}
+	if !keyFileLineDiffers("port = 1\n"+want+"\n", "kingres_shard") {
+		t.Error("library not preloaded but a line present: the line must go")
+	}
+}
+
+// An instance whose file is current in every way except the key file is rendered again by EnsureConfig (the missing re-render that made a restart of kingresd
+// necessary), and the next call finds nothing to do.
+func TestEnsureConfigRendersTheKeyFileWithoutOtherChange(t *testing.T) {
+	defer SetLdapSecretKeyFile("")
+	bin := fakeInstallation(t, true)
+	m, path := managedInstance(t, bin, "kingres_shard,kingres_ledger")
+	SetLdapSecretKeyFile("")
+	if changed, err := m.EnsureConfig(1); err != nil || !changed { // the list is brought up to date once
+		t.Fatalf("%v %v", changed, err)
+	}
+	if changed, err := m.EnsureConfig(1); err != nil || changed {
+		t.Fatalf("current file rewritten: %v %v", changed, err)
+	}
+	SetLdapSecretKeyFile("/run/k")
+	if changed, err := m.EnsureConfig(1); err != nil || !changed {
+		t.Fatalf("key file set: EnsureConfig = %v, %v", changed, err)
+	}
+	got, _ := os.ReadFile(path)
+	if keyFileLine(string(got)) != HookLibrary+".key_file = '/run/k'" {
+		t.Fatalf("%s", got)
+	}
+	if changed, err := m.EnsureConfig(1); err != nil || changed {
+		t.Fatalf("second call: %v %v", changed, err)
+	}
+	SetLdapSecretKeyFile("/run/k2")
+	if changed, _ := m.EnsureConfig(1); !changed {
+		t.Fatal("key file changed: must be rendered again")
+	}
+	SetLdapSecretKeyFile("")
+	if changed, _ := m.EnsureConfig(1); !changed {
+		t.Fatal("key file removed: must be rendered again")
+	}
+	if got, _ := os.ReadFile(path); keyFileLine(string(got)) != "" {
+		t.Fatalf("%s", got)
 	}
 }

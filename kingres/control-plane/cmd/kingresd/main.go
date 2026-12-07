@@ -238,9 +238,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
 	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
 	instance.SetLdapSecretDir(filepath.Join(cfg.DataDir, "secrets")) // the library of the stored bind password reads the store from here (written to every instance file)
-	// A key file that the administrator provides is given to the instances only when no running instance still has the library of an older release mapped (that
-	// library reads store.key only). While one has, only the LDAP kind is held on this server (a finding, a log line, the gate of the stored password); every other
-	// kind works with the external key, and the hold lifts itself when the instances are restarted (hookHold, design 18.1 of credential-store-040.md).
+	// A key file that the administrator provides is always rendered into the managed files (instance.EnsureConfig). The stored LDAP bind password stays held
+	// (a finding, a log line, the gate of the stored password) while a running instance has an older library mapped or does not use the current key file; every
+	// other kind works with the external key, and the hold lifts itself, asked afresh on every check, when the instances are restarted (hookHold, design 18.1 and
+	// 18.2 of credential-store-040.md).
 	var hold *hookHold
 	if cfg.SecretsKeyFile != "" && svc.Manager() != nil {
 		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
@@ -249,6 +250,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		}
 		hm := svc.Manager()
 		hold = &hookHold{stale: hm.HookLibraryStale, applied: hm.HookKeyFileApplied, keyFile: kf, log: log}
+		hm.SetHookKeyFileReader(func(rctx context.Context, id int) (string, bool, error) { return runningKeyFile(rctx, svc, hm, id) })
+		hm.SetHookRecheck(hold.Request) // after a render, a reload and every start of an instance, not only at the tick; coalesced, never waits
 		sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
 		hold.Check(sctx)
 		scancel()
@@ -860,6 +863,21 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		rcancel()
 		wg.Add(1)
 		go func() { defer wg.Done(); svc.RunPeerRefresh(bgCtx, every, peerRefresh, log) }()
+	}
+	// The managed files get the current key_file line BEFORE kingresd starts any instance (svc.Resume below): an instance that starts from a file without it
+	// would come up with the old value and need a second restart (design 18.2). EnsureConfig is repeated for every instance later (configParts.start) and is then a no-op.
+	// A copy in progress is left out, as EnsureAllConfigs does: its half-made directory gets no file before the copy is finished or discarded.
+	if hold != nil {
+		if hm := svc.Manager(); hm != nil {
+			for _, id := range hm.IDs() {
+				if hm.CopyInProgress(id) {
+					continue
+				}
+				if _, eerr := hm.EnsureConfig(id); eerr != nil {
+					log.Warn("rendering the managed file of an instance before its start failed", "instance", id, "error", eerr)
+				}
+			}
+		}
 	}
 	if err := svc.Resume(bgCtx); err != nil {
 		cancelBG()
