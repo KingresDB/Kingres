@@ -140,7 +140,7 @@ func (r *Recorder) Begin(client int, workload, op, key string, value int64, host
 		t, sqlstate, cause := Classify(err)
 		rec := Record{Rec: RecOp, ID: id, Client: client, Workload: workload, Op: op, Key: key, Value: value,
 			InvokeNs: inv, CompleteNs: comp, Type: t, SQLState: sqlstate, Host: host, Group: group}
-		if op == "read" && t == OK {
+		if (op == "read" || op == "nextval") && t == OK {
 			rec.Value = v
 		}
 		if err != nil {
