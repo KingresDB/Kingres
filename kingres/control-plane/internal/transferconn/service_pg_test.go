@@ -206,6 +206,9 @@ func TestUpdateChangesWhatIsGivenAndChecksTheAddress(t *testing.T) {
 	if err := conn.QueryRow(ctx, `SELECT secret_id FROM kingres_cp.transfer_connection`).Scan(&sid1); err != nil || sid1 == sid0 {
 		t.Fatalf("the id did not change with the binding: %q %q %v", sid0, sid1, err)
 	}
+	if dl := store.LastDeadline; dl.IsZero() || time.Until(dl) > transferconn.WriteLimit {
+		t.Errorf("a write has no limit of time: %v", dl)
+	}
 	if _, old := store.Data[sid0]; old || len(store.Data) != 1 {
 		t.Errorf("the old secret stays (%d secrets)", len(store.Data))
 	}
@@ -311,6 +314,14 @@ func TestAChangeOfTheBindingKeepsTheLoginAndUseOpensItForTheRowAsItIs(t *testing
 	id1, gen1 := read()
 	if id1 == id0 || gen1 != 1 || len(store.Data) != 1 {
 		t.Fatalf("%q -> %q generation %d, %d secrets", id0, id1, gen1, len(store.Data))
+	}
+	// a look opens the secrets and writes nothing
+	if _, sec, err := svc.Peek(ctx, c.ID); err != nil || string(sec[transferconn.SecretPassword]) != "pa55-word-pa55" {
+		t.Fatalf("Peek: %v", err)
+	}
+	var peeked *time.Time
+	if err := conn.QueryRow(ctx, `SELECT last_used_at FROM kingres_cp.transfer_connection`).Scan(&peeked); err != nil || peeked != nil {
+		t.Fatalf("a look wrote the time of a use: %v %v", peeked, err)
 	}
 	got, sec, err := svc.Use(ctx, c.ID)
 	if err != nil || got.Database != "elsewhere" || string(sec[transferconn.SecretPassword]) != "pa55-word-pa55" {

@@ -21,6 +21,14 @@ import (
 type fakeUse struct {
 	err   error
 	calls int
+	peeks int
+}
+
+func (f *fakeUse) Peek(ctx context.Context, id int64) (transferconn.Connection, transferconn.Secrets, error) {
+	f.peeks++
+	c, s, _ := f.Use(ctx, id)
+	f.calls--
+	return c, s, f.err
 }
 
 func (f *fakeUse) Use(context.Context, int64) (transferconn.Connection, transferconn.Secrets, error) {
@@ -31,6 +39,7 @@ func (f *fakeUse) Use(context.Context, int64) (transferconn.Connection, transfer
 type fakeVault struct {
 	err    error
 	calls  int
+	opens  int
 	params livetransfer.RoleParams
 }
 
@@ -39,8 +48,10 @@ func (f *fakeVault) Ensure(_ context.Context, p livetransfer.RoleParams) (string
 	f.params = p
 	return "role-password-0123456789abcdef", f.err
 }
-func (f *fakeVault) Open(ctx context.Context, p livetransfer.RoleParams) (string, error) {
-	return f.Ensure(ctx, p)
+func (f *fakeVault) Open(_ context.Context, p livetransfer.RoleParams) (string, error) {
+	f.opens++
+	f.params = p
+	return "role-password-0123456789abcdef", f.err
 }
 
 type fakeWorld struct{ err error }
@@ -179,5 +190,34 @@ func TestTheFactoryClosesTheTargetWhenItsFactsCannotBeRead(t *testing.T) {
 	tgt.err = &livetransfer.TargetError{Code: "unreachable"}
 	if _, err := newFactory(&fakeUse{}, &fakeVault{}, fakeWorld{}, tgt).Open(context.Background(), 7); err == nil || tgt.closed != 1 {
 		t.Errorf("%v, closed %d", err, tgt.closed)
+	}
+}
+
+// The look that takes back a paused transfer only opens: no new password, no time of use, no connection to the target.
+func TestTheLookThatResumesAPausedTransferOnlyOpens(t *testing.T) {
+	use, vault, tgt := &fakeUse{}, &fakeVault{}, goodTarget()
+	f := newFactory(use, vault, fakeWorld{}, tgt)
+	built := 0
+	f.target = func(transferconn.Connection, transferconn.Secrets, time.Duration) liveTargetCloser {
+		built++
+		return tgt
+	}
+	if err := f.Credentials(context.Background(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if use.peeks != 1 || use.calls != 0 || vault.calls != 0 || vault.opens != 1 || built != 0 {
+		t.Errorf("peeks %d, uses %d, ensures %d, opens %d, targets %d", use.peeks, use.calls, vault.calls, vault.opens, built)
+	}
+	// a secret that does not open keeps the transfer paused, with the reason
+	vault.err = fmt.Errorf("%w: x", livetransfer.ErrCredentialMissing)
+	if err := f.Credentials(context.Background(), 7); livetransfer.CredentialDetail(err) != "credential_missing" {
+		t.Errorf("%v", err)
+	}
+}
+
+// The age of the sweep is more than three times the limit of a write, so an id that a write still going has put on the list is never swept.
+func TestTheSweepWaitsLongerThanAnyWriteCanTake(t *testing.T) {
+	if liveSecretSweepAge < 3*transferconn.WriteLimit {
+		t.Errorf("the sweep age %v is not above three times the limit of a write %v", liveSecretSweepAge, transferconn.WriteLimit)
 	}
 }

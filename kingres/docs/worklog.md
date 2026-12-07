@@ -20,6 +20,10 @@ in [dev/documentation.md](dev/documentation.md).
 
 - Go unit tests and mutant checks of `transferconn`, `livetransfer` and `cmd/kingresd`; the PostgreSQL tests of `transferconn` and the other touched packages on PostgreSQL 18 in WSL; the console tests (vitest), type check and lint.
 
+### Second review (same day)
+
+- The reservation of the role's password that never became a secret is healed by the next `Ensure` (with a new password, only when nothing was ever activated); the old secret of a rebind is listed before the commit; a write is bounded to 3 minutes and the sweep waits 10; the sweep has its own job; the look that resumes a paused transfer only opens (`Service.Peek`, `RoleVault.Open`). Design section 27.11.
+
 ### Still open
 
 - The factory that maps a record to its run, so that the steps call `Service.Use` and `RoleVault`; the move of the keeper to `paused` with `credential_missing`; the automatic rotation after the copy phase; the reading of the logging settings of the target in the test of a connection; cluster tests (section 27.8).

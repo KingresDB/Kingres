@@ -361,3 +361,26 @@ func TestARebindWhoseOldSecretStaysIsSweptLater(t *testing.T) {
 		t.Errorf("the connection lost its login: %v", err)
 	}
 }
+
+// Both the new and the old secret of a rebind are on the list before the row commits, so that a crash after the commit leaves nothing unlisted.
+func TestARebindPutsTheOldSecretOnTheListBeforeTheCommit(t *testing.T) {
+	ctx := context.Background()
+	m := newMem(true)
+	a, b := pair(t, m, nil)
+	c, err := a.Create(ctx, alice, input("listed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen = -1
+	m.OnWrite = func(transferconn.Write) { // inside the update, before the row is committed
+		_ = b.Pending.Records.Run(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.live_transfer_secret_pending`).Scan(&seen)
+		})
+	}
+	if _, _, err := a.Update(ctx, c.ID, transferconn.Input{Database: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 2 {
+		t.Errorf("%d ids were on the list before the commit, want the new and the old", seen)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -157,6 +158,8 @@ type RoleStore interface {
 	Stage(ctx context.Context, req credsvc.StageRequest) (credsvc.Staged, error)
 	Activate(ctx context.Context, actor, id string, gen int64) (credsvc.Record, error)
 	Delete(ctx context.Context, actor, id string) (credsvc.Deleted, error)
+	// Get tells whether a secret was ever activated (its record): a reserved id that never was has no active generation.
+	Get(ctx context.Context, id string) (credsvc.View, error)
 }
 
 // RoleOpener is the read of a user of a secret on this server (credsvc.Local).
@@ -176,6 +179,10 @@ type RoleVault struct {
 	Actor string
 	// Leak is told of a secret that could not be taken away again after a failed write (nil: nobody): the owner puts its id on the list that the sweep reads.
 	Leak func(ctx context.Context, id string)
+
+	// mu keeps two Ensure of one process from meeting in the middle of a write: a writer that is still staging looks, to the other, like a crash that left a reserved
+	// id, and healing it under the writer would make a second password.
+	mu sync.Mutex
 }
 
 func (v *RoleVault) actor() string {
@@ -200,16 +207,24 @@ func NewRolePassword() (string, error) {
 // credential_missing and never as a second password, and no secret exists that no record names. Two writers at once: the one that names its id wins, the other reads the
 // winner's secret and stages nothing. A secret that is named and does not open is an error, never a silent second password.
 func (v *RoleVault) Ensure(ctx context.Context, p RoleParams) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	id, err := v.Link.Get(ctx, p.TransferID)
 	if err != nil {
 		return "", err
 	}
 	if id != "" {
-		return v.open(id, p)
-	}
-	pass, err := NewRolePassword()
-	if err != nil {
-		return "", err
+		pw, err := v.open(id, p)
+		if err == nil || !errors.Is(err, secretstore.ErrNotFound) {
+			return pw, err
+		}
+		// The id is named and its secret is not there. When it was never activated (a crash between the reservation and the write), no password was ever returned
+		// or used, so a new one is made under the same id. When it was (the files are gone: a restore, a lost key) the password may be in a role and in
+		// subscriptions, and a second one would not match them: that stays credential_missing.
+		if !v.neverActivated(ctx, id) {
+			return "", err
+		}
+		return v.make(ctx, p, id, false)
 	}
 	newID, err := secretstore.NewID()
 	if err != nil {
@@ -229,18 +244,36 @@ func (v *RoleVault) Ensure(ctx context.Context, p RoleParams) (string, error) {
 		}
 		return v.open(winner, p)
 	}
+	return v.make(ctx, p, newID, true)
+}
+
+// neverActivated says whether the record of the store has no active generation for the id (no record at all counts: nothing was ever written).
+func (v *RoleVault) neverActivated(ctx context.Context, id string) bool {
+	view, err := v.Store.Get(ctx, id)
+	if errors.Is(err, credsvc.ErrNotFound) || errors.Is(err, credsvc.ErrDeleted) {
+		return true
+	}
+	return err == nil && view.Record.ActiveGen == 0
+}
+
+// make stages and activates a new password under id and returns it. A failure takes away what was staged; when the id was reserved by this call it is given back too.
+func (v *RoleVault) make(ctx context.Context, p RoleParams, id string, reservedNow bool) (string, error) {
+	pass, err := NewRolePassword()
+	if err != nil {
+		return "", err
+	}
 	b := p.Binding()
 	ctx = context.WithValue(ctx, roleOwnerKey{}, roleOwnerState{transfer: p.TransferID, binding: &b})
-	st, err := v.Store.Stage(ctx, credsvc.StageRequest{ID: newID, Kind: secretstore.KindTransferRole, Owner: credsvc.OwnerRef{Kind: RoleOwnerKind, ID: strconv.FormatInt(p.TransferID, 10)},
+	st, err := v.Store.Stage(ctx, credsvc.StageRequest{ID: id, Kind: secretstore.KindTransferRole, Owner: credsvc.OwnerRef{Kind: RoleOwnerKind, ID: strconv.FormatInt(p.TransferID, 10)},
 		Binding: b, Fields: secretstore.Fields{secretstore.FieldPassword: secretstore.SecretString(pass)}, Actor: v.actor()})
 	if err == nil {
-		_, err = v.Store.Activate(ctx, v.actor(), newID, st.Record.StagedGen)
+		_, err = v.Store.Activate(ctx, v.actor(), id, st.Record.StagedGen)
 	}
 	if err != nil {
-		// nothing was used: give the reservation back so that the next step can try again, and take away what was staged (best effort; the record names an id that is
-		// gone, which reads as credential_missing, if even that fails)
-		v.drop(ctx, newID)
-		_ = v.Link.Set(context.WithoutCancel(ctx), p.TransferID, "")
+		if reservedNow {
+			v.drop(ctx, id)
+			_ = v.Link.Set(context.WithoutCancel(ctx), p.TransferID, "")
+		}
 		return "", err
 	}
 	return pass, nil

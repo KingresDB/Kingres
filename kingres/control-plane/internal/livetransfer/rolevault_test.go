@@ -275,19 +275,48 @@ func TestTwoEnsuresAtOnceMakeOneSecret(t *testing.T) {
 	}
 }
 
-// A crash after the id is named and before the secret exists reads as credential_missing, and there is no second password and no secret that no record names.
-func TestACrashBetweenTheNameAndTheSecretReadsAsMissing(t *testing.T) {
+// A crash after the id is named and before the secret was activated: no password was ever returned, so the next Ensure makes one under the same id, once, and every
+// later step reads it. A secret that was activated and whose files are gone (a restore) stays credential_missing: its password may be in a role.
+func TestACrashBetweenTheNameAndTheSecretIsHealedByTheNextEnsure(t *testing.T) {
 	ctx := context.Background()
-	v, link, _, recs := roleVault(t)
-	if won, _ := link.Reserve(ctx, 42, "s-000000000000000000000001"); !won {
+	v, link, svc, recs := roleVault(t)
+	const reserved = "s-000000000000000000000001"
+	if won, _ := link.Reserve(ctx, 42, reserved); !won {
 		t.Fatal("the reservation")
 	}
-	_, err := v.Ensure(ctx, roleParams())
-	if CredentialDetail(err) != "credential_missing" {
-		t.Errorf("%v", err)
+	pw, err := v.Ensure(ctx, roleParams())
+	if err != nil || pw == "" {
+		t.Fatalf("the crash is not healed: %v", err)
 	}
-	if list, _ := recs.List(ctx); len(list) != 0 {
-		t.Errorf("a secret was made over a reservation: %+v", list)
+	if id, _ := link.Get(ctx, 42); id != reserved {
+		t.Errorf("another id was named: %q", id)
+	}
+	if again, err := v.Ensure(ctx, roleParams()); err != nil || again != pw {
+		t.Errorf("a second password: %v", err)
+	}
+	if list, _ := recs.List(ctx); len(list) != 1 || list[0].ID != reserved || list[0].ActiveGen != 1 {
+		t.Errorf("%+v", list)
+	}
+	// a crash after the stage and before the activate: the staged generation is not a password that was returned either
+	v2, link2, svc2, _ := roleVault(t)
+	if won, _ := link2.Reserve(ctx, 42, reserved); !won {
+		t.Fatal("the reservation")
+	}
+	b := roleParams().Binding()
+	octx := context.WithValue(ctx, roleOwnerKey{}, roleOwnerState{transfer: 42, binding: &b})
+	if _, err := svc2.Stage(octx, credsvc.StageRequest{ID: reserved, Kind: secretstore.KindTransferRole, Owner: credsvc.OwnerRef{Kind: RoleOwnerKind, ID: "42"}, Binding: b,
+		Fields: secretstore.Fields{secretstore.FieldPassword: secretstore.SecretString("never-returned-pass")}, Actor: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := v2.Ensure(ctx, roleParams()); err != nil || got == "never-returned-pass" {
+		t.Errorf("a staged generation: %q %v", got, err)
+	}
+	// an activated secret whose files are gone is not made again
+	if err := svc.Local.Forget(ctx, reserved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Ensure(ctx, roleParams()); CredentialDetail(err) != "credential_missing" {
+		t.Errorf("a lost secret that was used: %v", err)
 	}
 }
 

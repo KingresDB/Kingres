@@ -58,6 +58,11 @@ func (s *Service) retire(ctx context.Context, id string) {
 	}
 }
 
+// WriteLimit bounds a write of a login: the transaction that holds the row, the writes to the servers and the check on the other server all end by then (the context is
+// cancelled and the transaction rolls back). A secret id that is on the list of pending ids is therefore named by an uncommitted row for at most this long, and the sweep
+// waits longer than a few times this before it removes an id that no committed row names (design section 27.9).
+const WriteLimit = 3 * time.Minute
+
 // Sweep removes the secrets that were entered before a write and that no row names, when they are older than d (design section 27.2).
 func (s *Service) Sweep(ctx context.Context, d time.Duration) (removed int, failed []string, err error) {
 	return livetransfer.SweepSecrets(ctx, s.Pending, d, func(ctx context.Context, e livetransfer.PendingSecret) error { return s.Store.Remove(ctx, e.ID) })
@@ -115,6 +120,8 @@ func (s *Service) Create(ctx context.Context, by Actor, in Input) (Connection, e
 	if err := s.needReady(ctx); err != nil {
 		return Connection{}, err
 	}
+	ctx, cancelWrite := context.WithTimeout(ctx, WriteLimit)
+	defer cancelWrite()
 	secretID, err := secretstore.NewID()
 	if err != nil {
 		return Connection{}, err
@@ -254,7 +261,7 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 		if err != nil {
 			return Connection{}, nil, err
 		}
-		reserved := ""
+		reserved, preOld := "", ""
 		if next, _ := nextOf(pre, in); !sameBinding(BindingOf(pre), BindingOf(next)) {
 			if reserved, err = secretstore.NewID(); err != nil {
 				return Connection{}, nil, err
@@ -262,8 +269,18 @@ func (s *Service) Update(ctx context.Context, id int64, in Input) (Connection, C
 			if err := s.Pending.Mark(ctx, reserved, secretstore.KindTransferConnection); err != nil {
 				return Connection{}, nil, err
 			}
+			// The old secret is on the list too, before the row commits: from the commit on no row names it, and a crash after the commit must not leave it unlisted. While a
+			// row still names it the sweep only takes it off the list.
+			if preOld, err = s.secretIDOf(ctx, id); err != nil {
+				return Connection{}, nil, err
+			}
+			if preOld != "" {
+				if err := s.Pending.Mark(ctx, preOld, secretstore.KindTransferConnection); err != nil {
+					return Connection{}, nil, err
+				}
+			}
 		}
-		out, changed, err := s.update(ctx, id, in, reserved)
+		out, changed, err := s.update(ctx, id, in, reserved, preOld)
 		if errors.Is(err, errUpdateRetry) && attempt < 3 {
 			if reserved != "" {
 				_ = s.Pending.Clear(ctx, reserved)
@@ -307,7 +324,9 @@ func nextOf(cur Connection, in Input) (next Connection, moved bool) {
 }
 
 // update is one attempt of Update. reserved is the id of the new secret when the binding changes (and empty when it does not).
-func (s *Service) update(ctx context.Context, id int64, in Input, reserved string) (Connection, Changed, error) {
+func (s *Service) update(ctx context.Context, id int64, in Input, reserved, preOld string) (Connection, Changed, error) {
+	ctx, cancelWrite := context.WithTimeout(ctx, WriteLimit)
+	defer cancelWrite()
 	var out Connection
 	var changed Changed
 	var restore func()
@@ -345,7 +364,7 @@ func (s *Service) update(ctx context.Context, id int64, in Input, reserved strin
 		next, _ := nextOf(cur.Connection, in)
 		curBinding, nextBinding := BindingOf(cur.Connection), BindingOf(next)
 		rebind := !sameBinding(curBinding, nextBinding)
-		if rebind != (reserved != "") {
+		if rebind != (reserved != "") || (rebind && cur.secretID != preOld) {
 			return errUpdateRetry
 		}
 		given := len(in.Secrets) > 0
@@ -452,10 +471,7 @@ func (s *Service) update(ctx context.Context, id int64, in Input, reserved strin
 		}
 	}
 	if oldID != "" && oldID != newID {
-		// the row names the new secret now: the old one goes, and is on the list until it is gone
-		if err := s.Pending.Mark(ctx, oldID, secretstore.KindTransferConnection); err != nil {
-			s.warn("an old secret could not be put on the list before its removal", oldID)
-		}
+		// the row names the new secret now: the old one goes (it has been on the list since before the commit)
 		s.retire(ctx, oldID)
 	}
 	return out, changed, nil
@@ -563,6 +579,26 @@ func (s *Service) Test(ctx context.Context, id int64, timeout time.Duration) (Pr
 // is compared with the row, so a row that was edited outside the console cannot send the stored login to another place). The time of the use is kept for the
 // alert of an unused login. A secret that cannot be opened is the answer of StoreProblem, which a transfer reports as credential_missing.
 func (s *Service) Use(ctx context.Context, id int64) (Connection, Secrets, error) {
+	return s.use(ctx, id, true)
+}
+
+// Peek is Use that only looks: the binding is checked and the secrets are opened, nothing is written (no time of use) and nothing else is connected to. A transfer that
+// was paused for its secret is taken back by this look, and the full Use happens when its run really resumes.
+func (s *Service) Peek(ctx context.Context, id int64) (Connection, Secrets, error) {
+	return s.use(ctx, id, false)
+}
+
+func (s *Service) secretIDOf(ctx context.Context, id int64) (string, error) {
+	var out string
+	err := s.Records.Run(ctx, func(tx pgx.Tx) error {
+		l, err := scanLocked(tx.QueryRow(ctx, `SELECT `+lockedColumns+` FROM kingres_cp.transfer_connection WHERE connection_id = $1`, id))
+		out = l.secretID
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) use(ctx context.Context, id int64, touch bool) (Connection, Secrets, error) {
 	var snap lockedRow
 	if err := s.Records.Run(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -580,6 +616,9 @@ func (s *Service) Use(ctx context.Context, id int64) (Connection, Secrets, error
 	sec, err := s.Store.Read(ctx, snap.secretID, BindingOf(snap.Connection))
 	if err != nil {
 		return Connection{}, nil, usable(err)
+	}
+	if !touch {
+		return snap.Connection, sec, nil
 	}
 	err = s.Records.Run(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE kingres_cp.transfer_connection SET last_used_at = now() WHERE connection_id = $1`, id)

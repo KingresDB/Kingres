@@ -94,11 +94,19 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	}
 	o.LiveMetrics = keeper.Metrics.WriteText
 	o.OnLiveTransferChange = sched.Reconcile
+	// The sweep of the pending secret ids runs whether or not the switch is on and a transfer is active: a login that was being written when the switch went off, or when
+	// the leader died, is still removed.
+	if err := sched.Add(scheduler.Job{Name: "livetransfer.secretsweep", Every: liveSecretSweepEvery, Jitter: 0.1,
+		Run: func(ctx context.Context, _ scheduler.Term) error {
+			sweepLiveSecrets(ctx, o, conns, records, log)
+			return nil
+		}}); err != nil {
+		return secrets, err
+	}
 	return secrets, sched.Add(scheduler.Job{
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
 		Run: func(ctx context.Context, _ scheduler.Term) error {
-			sweepLiveSecrets(ctx, o, conns, records, log)
 			resumeLiveTransfers(ctx, pauses, factory, log)
 			res, err := keeper.Pass(ctx)
 			if err != nil {
@@ -247,6 +255,10 @@ func parseCuts(raw []byte) (map[int]livetransfer.LSN, error) {
 // liveSecretSweepAge is how long a secret stays on the list before the sweep removes it when no row names it: longer than any write of a login or a password takes.
 const liveSecretSweepAge = 10 * time.Minute
 
+// liveSecretSweepEvery is the period of the sweep; the age above is more than three times the limit of a write (transferconn.WriteLimit), so an id that a write that is still
+// going has put on the list is never swept.
+const liveSecretSweepEvery = 5 * time.Minute
+
 // wireLiveSweepers builds the service of the connections and the vault of the roles with the list of pending secret ids, so that a write that did not end leaves
 // nothing that nobody finds. The service is the one the sweep uses; the REST operations build their own over the same store and the same list.
 func wireLiveSweepers(o *ops.Ops, secrets transferconn.SecretStore, records livetransfer.Records, log *slog.Logger) (*transferconn.Service, *livetransfer.RoleVault) {
@@ -298,13 +310,7 @@ func vaultOrNil(v *livetransfer.RoleVault) liveRoleVault {
 // resumeLiveTransfers takes back the transfers that a secret paused and whose secrets open again (the key is back, or the login was entered again).
 func resumeLiveTransfers(ctx context.Context, p livetransfer.CredentialPauses, f liveFactory, log *slog.Logger) {
 	ids, err := livetransfer.ResumeOpened(ctx, p, func(ctx context.Context, id int64) error {
-		run, err := f.Open(ctx, id)
-		if run != nil {
-			if c, ok := run.Target.(liveTargetCloser); ok {
-				c.Close(ctx)
-			}
-		}
-		return err
+		return f.Credentials(ctx, id)
 	})
 	if err != nil {
 		log.Warn("the transfers that a secret paused could not be looked at", "error", err)

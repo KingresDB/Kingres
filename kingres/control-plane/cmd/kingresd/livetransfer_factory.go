@@ -98,6 +98,7 @@ func (noLiveWorld) Plan(context.Context, liveRecord) (livePlan, error) {
 
 type liveConnUse interface {
 	Use(ctx context.Context, id int64) (transferconn.Connection, transferconn.Secrets, error)
+	Peek(ctx context.Context, id int64) (transferconn.Connection, transferconn.Secrets, error)
 }
 
 type liveRoleVault interface {
@@ -187,6 +188,36 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 		Structure: plan.Structure, Adopt: rec.Adopt, MaxRetained: set.MaxRetainedWalBytes,
 		Journal: livetransfer.RecordsJournal{Records: f.records, TransferID: id}, Source: plan.Source, Target: tgt,
 	}, nil
+}
+
+// Credentials says whether the secrets of a transfer open now, and does nothing else: the binding of the login is checked and the login and the role's password are
+// opened (Service.Peek and RoleVault.Open), with no new password made, no time of use written and no connection to the target. The pass of the keeper takes back a paused
+// transfer by this look; the whole Open happens only when its run really goes on.
+func (f liveFactory) Credentials(ctx context.Context, id int64) error {
+	if f.conns == nil || f.vault == nil || f.read == nil {
+		return problem.New(problem.UnsupportedOp, "This server runs no credential store.")
+	}
+	rec, err := f.read(ctx, id)
+	if err != nil {
+		return err
+	}
+	world := f.world
+	if world == nil {
+		world = noLiveWorld{}
+	}
+	plan, err := world.Plan(ctx, rec)
+	if err != nil {
+		return err
+	}
+	if _, _, err := f.conns.Peek(ctx, rec.ConnectionID); err != nil {
+		return err
+	}
+	role, err := livetransfer.RoleName(id)
+	if err != nil {
+		return err
+	}
+	_, err = f.vault.Open(ctx, livetransfer.RoleParams{TransferID: id, Role: role, Hosts: plan.RoleHosts, SSLMode: transferconn.SSLVerifyFull, ClusterRoot: plan.ClusterRoot})
+	return err
 }
 
 // readTargetFacts asks the target for what the run needs to know of it: the major version, whether the login is a superuser (it decides whether the session settings

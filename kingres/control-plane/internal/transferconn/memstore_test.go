@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
@@ -29,9 +30,11 @@ type MemStore struct {
 	Bound  map[string]string // the canonical binding of each id
 	Gen    map[string]int64
 	Writes int
-	Reads  int
-	Owners map[string]int64 // the owner of each id
-	n      int
+	// LastDeadline is the deadline of the context of the last write (zero: none).
+	LastDeadline time.Time
+	Reads        int
+	Owners       map[string]int64 // the owner of each id
+	n            int
 }
 
 // NewMemStore makes a store; ready false makes NotReady name a server.
@@ -57,6 +60,7 @@ func (m *MemStore) Write(ctx context.Context, w Write) (Written, error) {
 	}
 	m.Mu.Lock()
 	defer m.Mu.Unlock()
+	m.LastDeadline, _ = ctx.Deadline()
 	id := w.ID
 	if id == "" {
 		m.n++
