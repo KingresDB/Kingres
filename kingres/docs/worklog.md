@@ -6,6 +6,26 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-08: phase 24, the start service, the observer, the rotation operation and the fixes of the review of the live world
+
+### What was done
+
+- **The start service of the push** (`cmd/kingresd/livetransfer_service.go`, `livetransfer_service_sql.go`, design 27.14 S1 to S4): `liveOutService` implements `livetransfer.OutService`. The refusals are in the order of the design (connection of purpose target, the plan read from the cluster so that a table that cannot be placed is refused by name, the preflight report with `preflight_stale` and the blockers, `liveTransfer.maxActive`, the unique index); the record is written in one transaction with the plan pinned in `progress.plan` and the baseline in `progress.baseline`; the task `transfer.out.prepare` is submitted, and a submit that fails ends the record as `failed` with `task_not_started`. Abandon moves from any active state and puts the state back when no task could be submitted. Wired into `Deps.LiveOut`.
+- **The observer** (`livetransfer.StreamFinishedCopies`, `RecordsStateMove`): a transfer that is copying moves to streaming by a conditional write when every table of every subscription is ready; it runs in the keeper job before the rotation.
+- **`rotateLiveTransferSecret`** (contract placeholder 0.49.0, now 278 operations and 222 paths, problem code `target_unreachable`): `POST /live-transfers/{transferId}/secret-rotations`, `kingres-cli live-transfer rotate-secret`, the console tables of problem codes and the generated types. The console has no button (design 27.14).
+- **The stubs**: `prepare.recheck` is real (the report again with the stored digest and acknowledgements, and the baseline against the cluster now; a difference ends the transfer as `failed` with `preflight_stale`); the other steps of `Hooks.Check` keep the refusal, now with the reason; `Hooks.Rules` applies nothing (the contract carries no target address) and removes the row of the transfer; `StructureChanged` and `HintStale` compare with the baseline (cached two minutes per transfer).
+- **The guard test of `pgconninfo`**: `internal/livetransfer/outtarget.go` is in the allow-list with its reason, and a test in `livetransfer` keeps it the only file of that package that names the keyword.
+- **The review of ce0db12171..53809263cc** (report `rv24c`): the structure now includes the post-data (constraints, indexes, replica identity), and a table whose identity the push does not carry is a blocker of the preflight; the plan is pinned at the start and a step opens from the pin; the hosts of the role binding are the group labels; the generation of the role is checked and compared and swapped; a rotation only while copying or streaming; the steps that make several statements resume; the table states of the target are read for this transfer only; a lost slot counts as the whole retention; a dotted table name is refused; the reservation of a rotation that never ended goes with the transfer.
+
+### How it was verified
+
+- Go unit tests with mutant checks on Windows (`internal/livetransfer`, `internal/transferconn`, `internal/dumpnorm`, `internal/pgconninfo`, `internal/httpapi`, `internal/cli`, `internal/contract`, `cmd/kingresd`); `check-contract.mjs`; the generated types check. No PostgreSQL run.
+
+### Still open
+
+- The SQL of `liveOutRecords` (the insert, the conditional moves, the recheck read), of `readBaseline` and the delete of the access row need a run on PostgreSQL; the unique-index refusal needs one too.
+- The rules of the transfer role in `pg_hba.conf` (needs `targetAddresses` in the contract), the automatic `ALTER SUBSCRIPTION ... CONNECTION` after a change of the instances, and the operations that the steps `preflight.*`, `cutover.confirm` and `failoverslots.apply` belong to.
+---
 ## 2026-12-07: phase 24, the logins and the replication password move into the shared credential store
 
 ### What was done

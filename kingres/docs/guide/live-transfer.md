@@ -32,7 +32,11 @@ The preflight runs first. A blocker, or an acknowledgement that the request did 
 
 In the console: Settings, "Outgoing transfers", "Start a push".
 
-**Not built:** a start answers 503 until the service is built. `pull` (the statements for the target's administrator to run) is not offered: it is 422 with the field code `mode_not_available`.
+A start refuses in this order: the connection must exist and be of purpose `target` (422 on `/connectionId`); a table that the cluster cannot place on the groups is named (422 `unsupported_operation`); the preflight (409 `preflight_stale`, then 422 `preflight_failed` with every blocker and open acknowledgement; a login that cannot be used at all is the blocker `target_not_ready` with the code of the connection test); `liveTransfer.maxActive` (409 `transfer_in_progress`); and one active transfer per database (409 `transfer_in_progress`). The start fixes the tables and the groups of the transfer, and the structure of every table and the instances of every group as they are then: a table made later is never taken in, and the first step of the task (`prepare.recheck`) ends the transfer as `failed` with the detail `preflight_stale` if the facts changed in between; nothing exists on any server at that moment, so there is nothing to remove. Start it again.
+
+The target must let this cluster in: the access rules of the transfer role are **not** written by KingresDB (the start carries no target address), so the network rules of the target and of this cluster are yours.
+
+**Not built:** `pull` (the statements for the target's administrator to run) is not offered: it is 422 with the field code `mode_not_available`.
 
 ## What the steps do
 
@@ -46,7 +50,15 @@ In the console: Settings, "Outgoing transfers", "Start a push".
 | Abandon | In the order that keeps the groups safe: the target is stopped from reconnecting, the role is made `NOLOGIN` and its sessions end, every slot of the transfer (the main slot and the tablesync slots of the recorded subscriptions) is dropped, the subscriptions on the target are detached and dropped, then the publications and the role. The tables on the target are kept unless `--remove-target-tables` is given, and then only a table whose comment is exactly this transfer's marker is dropped | built, tested with fakes |
 | Recover | After a crash or a change of leader, compares the record with the servers: an object made before the crash is adopted, one that is gone is reported and not made again | built, tested with fakes |
 
-**Not built:** the structure of the tables on the target (it comes from the normaliser of the database import and is not connected, so `Prepare` stops before it touches the target), the real reads and writes of the groups and of the target, the tasks and the keeper that call the steps (the six task kinds, their steps and the keeper are wired into `kingresd`, but the steps of a push need the shared credential store, so a start still answers 503), the sequences, and the freeze of the writers (you stop them; the cutover only checks and reports).
+**Not built:** the sequences, the freeze of the writers (you stop them; the cutover only checks and reports), the rules of the transfer role in `pg_hba.conf`, and the REST operations for the preflight on its own, the cutover and the finish (the steps exist; the contract does not offer them yet). The structure of the tables on the target (the tables with their primary keys, unique constraints, indexes and replica identity, taken from the schema dump), the reads and writes of the groups and of the target, the tasks and the keeper are built and tested with fakes; the runs on a real cluster are still owed.
+
+## Rotating the replication password
+
+```
+kingres-cli live-transfer rotate-secret ID
+```
+
+The server rotates the password once by itself when the first copy is over. This gives a transfer a new one at another time: the role of the next generation is made on every group with the same rights, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves every subscription on a role that still works, and the call can be made again. Only a transfer that is *copying* or *streaming* can be rotated (409 `conflict` otherwise); a target that does not answer refuses it with 409 `target_unreachable` and nothing is changed. The new password is never shown. The console has no button for it.
 
 ## Abandoning
 
