@@ -21,12 +21,12 @@ type fakeLiveSQL struct {
 }
 
 type fakeGroups struct {
-	log    []string
-	rows   map[int][][]string // the answer to a query, by group
-	fail   map[int]error
-	opened int
-	open   int
-	down   map[int]bool
+	log     []string
+	rows    map[int][][]string // the answer to a query, by group
+	fail    map[int]error
+	opened  int
+	open    int
+	down    map[int]bool
 	byQuery map[string][][]string // a substring of the query to its answer, before the answer of the group
 }
 

@@ -54,7 +54,7 @@ func (p SecretPending) Older(ctx context.Context, d time.Duration) ([]PendingSec
 	err := p.Records.Run(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM kingres_cp.live_transfer_secret_pending p WHERE p.created_at < now() - make_interval(secs => $1) AND (
 				EXISTS (SELECT 1 FROM kingres_cp.transfer_connection c WHERE c.secret_id = p.secret_id)
-				OR EXISTS (SELECT 1 FROM kingres_cp.live_transfer t WHERE t.role_secret_id = p.secret_id))`, d.Seconds()); err != nil {
+				OR EXISTS (SELECT 1 FROM kingres_cp.live_transfer t WHERE t.role_secret_id = p.secret_id OR t.progress ->> 'rotationSecretId' = p.secret_id))`, d.Seconds()); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT secret_id, kind FROM kingres_cp.live_transfer_secret_pending WHERE created_at < now() - make_interval(secs => $1) ORDER BY created_at`, d.Seconds())

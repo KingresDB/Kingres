@@ -15,8 +15,10 @@ import (
 )
 
 type memLink struct {
-	mu sync.Mutex
-	m  map[int64]string
+	mu   sync.Mutex
+	m    map[int64]string
+	next map[int64]string // the reservation of a rotation
+	gen  map[int64]int
 }
 
 func (l *memLink) Get(_ context.Context, id int64) (string, error) {
@@ -51,6 +53,11 @@ func (l *memLink) Referencing(_ context.Context, s string) ([]int64, error) {
 	defer l.mu.Unlock()
 	var out []int64
 	for id, x := range l.m {
+		if x == s {
+			out = append(out, id)
+		}
+	}
+	for id, x := range l.next {
 		if x == s {
 			out = append(out, id)
 		}

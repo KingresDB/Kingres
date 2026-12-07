@@ -19,7 +19,9 @@ func member(server string, port int, state string) api.ReplicationMember {
 }
 
 func testTopology(groups ...api.ShardGroup) func(context.Context) (api.ReplicationTopology, error) {
-	return func(context.Context) (api.ReplicationTopology, error) { return api.ReplicationTopology{Groups: groups}, nil }
+	return func(context.Context) (api.ReplicationTopology, error) {
+		return api.ReplicationTopology{Groups: groups}, nil
+	}
 }
 
 func tbl(schema, name, method string) api.Table {
@@ -39,13 +41,15 @@ var _ = x509.ParseCertificate
 func newTestWorld(tables []api.Table, groups ...api.ShardGroup) clusterWorld {
 	g := &fakeGroups{}
 	return clusterWorld{
-		tables:    func(context.Context, string) ([]api.Table, error) { return tables, nil },
-		topology:  testTopology(groups...),
-		major:     func(context.Context, int, string) (int, error) { return 180007, nil },
-		structure: func(context.Context, string) (string, error) { return "CREATE TABLE public.orders (id int);\nCREATE TABLE public.countries (c int);", nil },
-		rootPEM:   func() ([]byte, error) { return testPEM(), nil },
-		dial:      g.dial,
-		oids:      func(context.Context, int64) ([]uint32, error) { return nil, nil },
+		tables:   func(context.Context, string) ([]api.Table, error) { return tables, nil },
+		topology: testTopology(groups...),
+		major:    func(context.Context, int, string) (int, error) { return 180007, nil },
+		structure: func(context.Context, string) (string, error) {
+			return "CREATE TABLE public.orders (id int);\nCREATE TABLE public.countries (c int);", nil
+		},
+		rootPEM: func() ([]byte, error) { return testPEM(), nil },
+		dial:    g.dial,
+		oids:    func(context.Context, int64) ([]uint32, error) { return nil, nil },
 	}
 }
 

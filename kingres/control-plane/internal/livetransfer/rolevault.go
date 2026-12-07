@@ -93,7 +93,7 @@ func (l RecordsRoleLink) Set(ctx context.Context, id int64, secretID string) err
 func (l RecordsRoleLink) Referencing(ctx context.Context, secretID string) ([]int64, error) {
 	var out []int64
 	err := l.Records.Run(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT transfer_id FROM kingres_cp.live_transfer WHERE role_secret_id = $1`, secretID)
+		rows, err := tx.Query(ctx, `SELECT transfer_id FROM kingres_cp.live_transfer WHERE role_secret_id = $1 OR progress ->> 'rotationSecretId' = $1`, secretID)
 		if err != nil {
 			return err
 		}
@@ -177,6 +177,9 @@ type RoleVault struct {
 	Local RoleOpener
 	// Actor names the writer in the audit of the store (default "system").
 	Actor string
+	// Rot and Pending are the record and the pending list of a rotation (nil: the vault cannot rotate).
+	Rot     RotationLink
+	Pending RotationPending
 	// Leak is told of a secret that could not be taken away again after a failed write (nil: nobody): the owner puts its id on the list that the sweep reads.
 	Leak func(ctx context.Context, id string)
 
@@ -265,6 +268,19 @@ func (v *RoleVault) make(ctx context.Context, p RoleParams, id string, reservedN
 			return "", ClassifyCredential(ErrRoleSecretMissing)
 		}
 	}
+	pass, err := v.write(ctx, p, id)
+	if err != nil {
+		if reservedNow {
+			v.drop(ctx, id)
+			_ = v.Link.Set(context.WithoutCancel(ctx), p.TransferID, "")
+		}
+		return "", err
+	}
+	return pass, nil
+}
+
+// write stages and activates a new password under id and returns it.
+func (v *RoleVault) write(ctx context.Context, p RoleParams, id string) (string, error) {
 	pass, err := NewRolePassword()
 	if err != nil {
 		return "", err
@@ -277,10 +293,6 @@ func (v *RoleVault) make(ctx context.Context, p RoleParams, id string, reservedN
 		_, err = v.Store.Activate(ctx, v.actor(), id, st.Record.StagedGen)
 	}
 	if err != nil {
-		if reservedNow {
-			v.drop(ctx, id)
-			_ = v.Link.Set(context.WithoutCancel(ctx), p.TransferID, "")
-		}
 		return "", err
 	}
 	return pass, nil

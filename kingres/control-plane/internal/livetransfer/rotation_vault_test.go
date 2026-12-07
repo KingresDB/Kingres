@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package livetransfer
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
+)
+
+func (l *memLink) Next(_ context.Context, id int64) (string, int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.next[id], l.gen[id], nil
+}
+
+func (l *memLink) ReserveNext(_ context.Context, id int64, s string, gen int) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.next == nil {
+		l.next, l.gen = map[int64]string{}, map[int64]int{}
+	}
+	if l.next[id] != "" {
+		return false, nil
+	}
+	l.next[id], l.gen[id] = s, gen
+	return true, nil
+}
+
+func (l *memLink) ClearNext(_ context.Context, id int64, s string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.next[id] == s {
+		delete(l.next, id)
+		delete(l.gen, id)
+	}
+	return nil
+}
+
+func (l *memLink) Promote(_ context.Context, id int64, s string, gen int) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.next[id] != s || l.gen[id] != gen {
+		return false, nil
+	}
+	l.m[id] = s
+	delete(l.next, id)
+	delete(l.gen, id)
+	return true, nil
+}
+
+type memPending struct {
+	mu  sync.Mutex
+	ids map[string]bool
+}
+
+func (p *memPending) Mark(_ context.Context, id string, _ secretstore.Kind) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ids == nil {
+		p.ids = map[string]bool{}
+	}
+	p.ids[id] = true
+	return nil
+}
+
+func (p *memPending) Clear(_ context.Context, ids ...string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, id := range ids {
+		delete(p.ids, id)
+	}
+	return nil
+}
+
+func rotParams(gen int) RoleParams {
+	p := roleParams()
+	p.Role, _ = RoleNameGen(42, gen)
+	return p
+}
+
+func rotatingVault(t *testing.T) (*RoleVault, *memLink, *memPending) {
+	t.Helper()
+	v, link, _, _ := roleVault(t)
+	pend := &memPending{}
+	v.Rot, v.Pending = link, pend
+	return v, link, pend
+}
+
+func TestRotationMakesANewSecretUnderANewBindingAndSwitchesThenRemovesTheOld(t *testing.T) {
+	ctx := context.Background()
+	v, link, pend := rotatingVault(t)
+	first, err := v.Ensure(ctx, rotParams(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldID, _ := link.Get(ctx, 42)
+	pw, err := v.BeginRotation(ctx, rotParams(2), 2)
+	if err != nil || pw == first || len(pw) < 40 {
+		t.Fatalf("%q %v", pw, err)
+	}
+	nextID, _, _ := link.Next(ctx, 42)
+	if nextID == "" || nextID == oldID || !pend.ids[nextID] {
+		t.Fatalf("the new id %q is not named and on the list", nextID)
+	}
+	// still the old password for the old role until the commit; the new one is not the transfer's yet
+	if got, err := v.Open(ctx, rotParams(1)); err != nil || got != first {
+		t.Fatalf("the old role's password changed before the commit: %v", err)
+	}
+	// a resume reads the same password, never a third
+	again, err := v.BeginRotation(ctx, rotParams(2), 2)
+	if err != nil || again != pw {
+		t.Fatalf("a repeated Begin made another password: %v", err)
+	}
+	if err := v.CommitRotation(ctx, rotParams(2), 2); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := v.Open(ctx, rotParams(2)); err != nil || got != pw {
+		t.Fatalf("the committed password does not open: %v", err)
+	}
+	if cur, _ := link.Get(ctx, 42); cur != nextID {
+		t.Errorf("the record names %q, want %q", cur, nextID)
+	}
+	if _, err := v.Open(ctx, rotParams(1)); !errors.Is(err, secretstore.ErrBindingMismatch) {
+		t.Errorf("the old binding still opens the new secret: %v", err)
+	}
+	if pend.ids[oldID] {
+		t.Error("the old secret was removed and is still on the list")
+	}
+	// the old secret is gone from the store
+	if _, err := v.Local.Open(oldID, secretstore.KindTransferRole, rotParams(1).Binding()); err == nil {
+		t.Error("the old secret still opens")
+	}
+	// a second commit after it was done is not an error
+	if err := v.CommitRotation(ctx, rotParams(2), 2); err != nil {
+		t.Errorf("a repeated commit: %v", err)
+	}
+}
+
+func TestRotationThatFailsToWriteLeavesNoReservationAndTheOldSecretInForce(t *testing.T) {
+	ctx := context.Background()
+	v, link, _ := rotatingVault(t)
+	first, err := v.Ensure(ctx, rotParams(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := rotParams(2)
+	bad.ClusterRoot = "not a digest"
+	if _, err := v.BeginRotation(ctx, bad, 2); err == nil {
+		t.Fatal("a secret was written for a binding that the store refuses")
+	}
+	if id, _, _ := link.Next(ctx, 42); id != "" {
+		t.Errorf("the reservation %q stays", id)
+	}
+	if got, err := v.Open(ctx, rotParams(1)); err != nil || got != first {
+		t.Errorf("the password in force changed: %v", err)
+	}
+}
+
+func TestRotationCommitWithoutABeginIsRefused(t *testing.T) {
+	v, _, _ := rotatingVault(t)
+	if _, err := v.Ensure(context.Background(), rotParams(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.CommitRotation(context.Background(), rotParams(2), 2); err == nil {
+		t.Fatal("a commit without a rotation switched the record")
+	}
+	v.Rot = nil
+	if _, err := v.BeginRotation(context.Background(), rotParams(2), 2); err == nil || !strings.Contains(err.Error(), "cannot rotate") {
+		t.Fatalf("%v", err)
+	}
+}
