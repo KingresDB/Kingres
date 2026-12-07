@@ -84,6 +84,32 @@ func show(t *testing.T, n *clustertest.Node, db, name string) string {
 	return v
 }
 
+// cfgParamServersReport reads a parameter until every one of nodes reports the value, the level and the state applied, and returns the last answer. A server reports its
+// state when the leader has told it the new revision, which on a loaded machine is a moment after the task ended; the state waiting is seen then, so the read is repeated
+// (up to 60 seconds) and not taken once.
+func cfgParamServersReport(t *testing.T, n *clustertest.Node, name string, nodes []*clustertest.Node, value, level string) map[string]any {
+	t.Helper()
+	var p map[string]any
+	for end := time.Now().Add(60 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+		p = cfgParam(t, n, name)
+		settled := true
+		for _, sn := range nodes {
+			var found map[string]any
+			for _, s := range anyList(p["servers"]) {
+				if m := s.(map[string]any); m["serverId"] == sn.Host {
+					found = m
+				}
+			}
+			if found == nil || found["value"] != value || found["level"] != level || found["state"] != "applied" {
+				settled = false
+			}
+		}
+		if settled || time.Now().After(end) {
+			return p
+		}
+	}
+}
+
 func cfgRevision(t *testing.T, n *clustertest.Node) float64 {
 	t.Helper()
 	return n.Expect(200, "GET", "/config/servers", nil)["revision"].(float64)
@@ -124,7 +150,7 @@ func TestConfigClusterLevelAuditAndHistory(t *testing.T) {
 			t.Errorf("node %d: work_mem %s", n.Index, got)
 		}
 	}
-	p := cfgParam(t, f1, "work_mem")
+	p := cfgParamServersReport(t, f1, "work_mem", c.Nodes, "8MB", "cluster")
 	if err := checkResp(chk, "getConfigParameter", "200", p); err != nil {
 		t.Errorf("response does not match the contract: %v", err)
 	}
