@@ -10,7 +10,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 ---
 # Source: kingres-operator/templates/crd.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -87,7 +87,9 @@ spec:
                     description: |-
                       SecretPrefix is the prefix of <prefix>-admin-bootstrap, -operator,
                       -formation and -metrics; the default is the name of the resource. The
-                      operator makes the Secrets that are absent.
+                      operator makes the Secrets that are absent. The first-administrator Secret holds a kingres_admin password in
+                      clear text (base64) in etcd, and the operator keeps it: delete it once the first sign-in works and the
+                      password is changed.
                     type: string
                 type: object
               image:
@@ -155,26 +157,33 @@ spec:
                     type: boolean
                   networkRules:
                     description: |-
-                      NetworkRules are the rules of the network access page, applied once. Not supported yet: applying them
-                      needs the current revision of the page, which is not an operation of the closed table; a resource
-                      that sets them is refused.
+                      NetworkRules admit clients to PostgreSQL when the cluster is made, in addition to the default rules (which
+                      admit the local machine only). Each rule is 'hostssl, all databases, all users, this network, password'
+                      (scram-sha-256): a TLS connection from the network Source. Applied once, when the cluster is created (the
+                      setup request of the first server); a cluster that is already formed keeps its rules, and the network access
+                      page of the console owns them afterwards. The network must be of at least /8 (IPv4) or /32 (IPv6). The
+                      NetworkPolicy (networkPolicy.clientSelectors) is a second gate that must admit the same clients.
+                      WARNING: a listed network can reach EVERY role over TLS with a password, the administrator accounts (root_admin,
+                      k8s_operator) and the service role included: list only narrow networks of trusted pods, with no host bits, and use
+                      strong passwords. Public ranges pass the limits and should be avoided.
                     items:
                       description: NetworkRule is one rule of the network access page
                         (applied once).
                       properties:
                         description:
+                          maxLength: 200
                           type: string
                         source:
-                          description: Source is a network in CIDR form.
+                          description: Source is a network in CIDR form (at least
+                            /8 for IPv4, /32 for IPv6).
+                          maxLength: 64
+                          pattern: ^[0-9a-fA-F:.]+/[0-9]{1,3}$
                           type: string
                       required:
                       - source
                       type: object
+                    maxItems: 16
                     type: array
-                    x-kubernetes-validations:
-                    - message: 'initial.networkRules is not supported yet: set the
-                        network access in the console after the formation'
-                      rule: size(self) == 0
                   sharding:
                     default: true
                     type: boolean
@@ -1083,7 +1092,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 rules:
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters"]
@@ -1162,10 +1171,6 @@ rules:
     verbs: ["update"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["kdb-admin-bootstrap"]
-    verbs: ["delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["events"]
@@ -1190,7 +1195,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 subjects:
   - kind: ServiceAccount
     name: kingres-operator
@@ -1211,7 +1216,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.0"
+    helm.sh/chart: "kingres-operator-0.3.1"
 spec:
   replicas: 1
   selector:
@@ -1225,7 +1230,7 @@ spec:
         app.kubernetes.io/instance: "kop"
         app.kubernetes.io/part-of: kingresdb
         app.kubernetes.io/managed-by: "Helm"
-        helm.sh/chart: "kingres-operator-0.3.0"
+        helm.sh/chart: "kingres-operator-0.3.1"
     spec:
       serviceAccountName: kingres-operator
       # The operator calls the Kubernetes API.
@@ -1242,7 +1247,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: manager
-          image: "kingres/operator:0.3.0"
+          image: "kingres/operator:0.3.1"
           imagePullPolicy: IfNotPresent
           args:
             - manager

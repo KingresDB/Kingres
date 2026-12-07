@@ -2,7 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-operator: the operator of KingresDB on Kubernetes
 
-**Released in 0.3.0 (2026-12-05).** Phase 21, design section 16 ([design](../../../docs/design/kubernetes-phase21.md)). It installs the `KingresCluster` CRD and the controller, which forms, scales, drains, rotates its own password and finalizes a cluster (see [kingres/operator/README.md](../../../operator/README.md); the update run is not built and waits for phase 19). It has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18; the evidence and what is not proved (the pg19 packaging, storage classes, upgrades) are in `kingres/deploy/test/chart/CLUSTER-TEST-RECORD.md`.
+**Step-by-step guide: [docs/guide/kubernetes-howto.md](../../../docs/guide/kubernetes-howto.md).** **The image `kingres/operator:<version>` (`image.repository`) is on Docker Hub and on GitHub Packages (`ghcr.io/kingresdb/operator`): `0.3.0` (published after the release) and every release from 0.3.1 (with the release). It can also be built from the source tree of the tag (`bash kingres/operator/scripts/build-image.sh`).** The chart is installed from the source tree of the tag or, from 0.3.1, from the OCI artifact `oci://ghcr.io/kingresdb/charts/kingres-operator` on GitHub Packages; it is not published to a chart repository.
+
+**Released in 0.3.0 (2026-12-05); version 0.3.1 (2026-12-07) has the fixes listed in the CHANGELOG.** Phase 21, design section 16 ([design](../../../docs/design/kubernetes-phase21.md)). It installs the `KingresCluster` CRD and the controller, which forms, scales, drains, rotates its own password and finalizes a cluster (see [kingres/operator/README.md](../../../operator/README.md); the update run is not built and waits for phase 19). It has run on kind 1.35 and 1.37 and on k3d with images built from the branch for PostgreSQL 18; the evidence and what is not proved (the pg19 packaging, storage classes, upgrades) are in `kingres/deploy/test/chart/CLUSTER-TEST-RECORD.md`.
 
 The operator is optional. The chart `kingres-cluster` works without it, and a cluster that the chart made is never touched by an operator unless a person labels it (K13). The operator is not on the path of the data: with it stopped, a cluster serves and fails over as before.
 
@@ -23,7 +25,7 @@ managedClusters:
     secretPrefix: prod    # default: the name
 ```
 
-`managedClusters` is required. RBAC cannot limit a Secret by label, so the Role gives `get`, `update` and `delete` on the Secrets of the listed clusters **by name** (`<prefix>-admin-bootstrap`, `-operator`, `-formation`, `-metrics`, `<name>-rest-tls`, `<name>-rest-ca` (the CA key, which no pod mounts), `<name>-ca-bundle`), and `create` (which cannot be limited by name). A cluster that is not listed is not managed until you extend the list with `helm upgrade`. A namespace in which no cluster is listed gets no Secret rule at all, because an empty list of names would mean every Secret.
+`managedClusters` is required. RBAC cannot limit a Secret by label, so the Role gives `get` and `update` on the Secrets of the listed clusters **by name** (no `delete`: from 0.3.1 the operator keeps the first-administrator Secret it made; 0.3.0 had `delete` on `<prefix>-admin-bootstrap`) (`<prefix>-admin-bootstrap`, `-operator`, `-formation`, `-metrics`, `<name>-rest-tls`, `<name>-rest-ca` (the CA key, which no pod mounts), `<name>-ca-bundle`), and `create` (which cannot be limited by name). A cluster that is not listed is not managed until you extend the list with `helm upgrade`. A namespace in which no cluster is listed gets no Secret rule at all, because an empty list of names would mean every Secret.
 
 ## What the Role grants, and what it does not
 

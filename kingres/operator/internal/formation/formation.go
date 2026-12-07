@@ -46,12 +46,12 @@ type Config struct {
 	StandbysPerGroup int    `json:"standbysPerGroup"`
 	MemoryQuotaMiB   int    `json:"memoryQuotaMiB"`
 	Initial          struct {
-		Durability   string            `json:"durability"`
-		Sharding     bool              `json:"sharding"`
-		Ledger       bool              `json:"ledger"`
-		AutoFailover bool              `json:"autoFailover"`
-		CAKeyEscrow  bool              `json:"caKeyEscrow"`
-		NetworkRules []json.RawMessage `json:"networkRules"`
+		Durability   string        `json:"durability"`
+		Sharding     bool          `json:"sharding"`
+		Ledger       bool          `json:"ledger"`
+		AutoFailover bool          `json:"autoFailover"`
+		CAKeyEscrow  bool          `json:"caKeyEscrow"`
+		NetworkRules []NetworkRule `json:"networkRules"`
 	} `json:"initial"`
 	AdminUsername string `json:"adminUsername"`
 	Secrets       struct {
@@ -162,6 +162,8 @@ type InitRequest struct {
 	Ledger        bool
 	Replicas      int
 	Durability    string
+	// NetworkRules are added to the default network rules at the creation of the cluster (initCluster networkRules).
+	NetworkRules []NetworkRule
 }
 
 // Kingres is the small part of the REST API of kingresd the formation uses.
@@ -232,11 +234,6 @@ func (f *Former) Run(ctx context.Context) error {
 	c := f.Cfg
 	if c.Servers < 1 {
 		return errors.New("servers must be at least 1")
-	}
-	if len(c.Initial.NetworkRules) > 0 {
-		// replaceNetworkAccess needs the current revision, which is a read that
-		// is not on the operator's table yet.
-		return fmt.Errorf("initial.networkRules: %w", ErrUnsupported)
 	}
 
 	// 1. Wait: the pods exist, are owned by the StatefulSet and answer.
@@ -442,6 +439,7 @@ func (f *Former) initiate(ctx context.Context, rec *Record, s0 NodeState) error 
 		DataDir: "/var/lib/kingres", MemoryMB: f.Cfg.MemoryQuotaMiB,
 		Sharding: f.Cfg.Initial.Sharding, Ledger: f.Cfg.Initial.Ledger,
 		Replicas: f.Cfg.StandbysPerGroup, Durability: f.Cfg.Initial.Durability,
+		NetworkRules: f.Cfg.Initial.NetworkRules,
 	}
 	retries := f.SetupRetries
 	if retries == 0 {
@@ -773,4 +771,12 @@ func short(p string) string {
 		return p[:12]
 	}
 	return p
+}
+
+// NetworkRule is one rule of initial.networkRules: clients from the network Source may open a TLS connection
+// and sign in with a password. It becomes the rule {hostssl, all databases, all users, Source, scram-sha-256}
+// of the setup request (the setup refuses any wider shape).
+type NetworkRule struct {
+	Source      string `json:"source"`
+	Description string `json:"description,omitempty"`
 }

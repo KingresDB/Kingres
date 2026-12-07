@@ -155,3 +155,16 @@ func (c *Collector) Digests(ctx context.Context, db string, p store.Page) (api.L
 	}
 	return page, nil
 }
+
+// DigestByID returns the digest the API handed out under id for db (the id of the view, not of a group's extension), with a false when the database has
+// no digest of that id.
+func (c *Collector) DigestByID(ctx context.Context, db string, id int64) (api.LedgerDigest, bool, error) {
+	v, err := c.cfg.Store.Digest(ctx, db, id)
+	switch {
+	case errors.Is(err, ledgerpub.ErrNotFound):
+		return api.LedgerDigest{}, false, nil
+	case err != nil:
+		return api.LedgerDigest{}, false, problem.New(problem.ServiceUnavailable, "The digest cannot be read now.").WithRetryAfter(5)
+	}
+	return viewDigest(v), true, nil
+}

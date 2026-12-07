@@ -44,12 +44,16 @@ type State struct {
 
 // Names returns the DNS names of the leaf for a cluster (design 8.3), sorted
 // and without duplicates: localhost (so that kubectl port-forward with the CA
-// verifies), every server through the headless Service, and the console Service.
+// verifies), every server through the headless Service, the client Service (the address
+// that applications connect to), and the console Service.
 func Names(cluster, namespace, headless string, extra []string) []string {
 	n := []string{
 		"localhost",
 		fmt.Sprintf("*.%s.%s.svc", headless, namespace),
 		fmt.Sprintf("%s.%s.svc", headless, namespace),
+		cluster + "-client",
+		fmt.Sprintf("%s-client.%s", cluster, namespace),
+		fmt.Sprintf("%s-client.%s.svc", cluster, namespace),
 		cluster + "-console",
 		fmt.Sprintf("%s-console.%s", cluster, namespace),
 		fmt.Sprintf("%s-console.%s.svc", cluster, namespace),

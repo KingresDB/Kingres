@@ -234,6 +234,17 @@ func (c *Client) InitCluster(ctx context.Context, id, setupToken string, r forma
 	if r.Durability != "" {
 		body["defaultDurability"] = r.Durability
 	}
+	if len(r.NetworkRules) > 0 {
+		rules := make([]map[string]any, 0, len(r.NetworkRules))
+		for _, n := range r.NetworkRules {
+			rule := map[string]any{"type": "hostssl", "databases": []string{"all"}, "users": []string{"all"}, "address": n.Source, "method": "scram-sha-256"}
+			if n.Description != "" {
+				rule["comment"] = n.Description
+			}
+			rules = append(rules, rule)
+		}
+		body["networkRules"] = rules
+	}
 	_, err := c.do(ctx, "initCluster", http.MethodPost, id, "/setup/init-cluster", reqOpts{token: setupToken}, body, nil)
 	return err
 }

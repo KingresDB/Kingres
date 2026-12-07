@@ -65,6 +65,7 @@
 #include "shippable.h"
 #include "remote_scan.h"
 #include "row_router.h"
+#include "ser_guard.h"
 #include "schema_ddl.h"
 #include "utility.h"
 
@@ -510,7 +511,7 @@ _PG_init(void)
 	kingres_shard_repartition_init();
 	kingres_shard_merge_init();
 	kingres_shard_write_from_init();
-	MarkGUCPrefixReserved("kingres_shard");
+	kingres_shard_ser_guard_init();
 
 	/* Two-phase commit needs prepared transactions on every node. */
 	if (max_prepared_xacts == 0)
@@ -533,6 +534,12 @@ _PG_init(void)
 	kingres_shard_remote_scan_init();
 	kingres_shard_row_router_init();
 	kingres_shard_schema_ddl_init();
+
+	/*
+	 * After every setting is defined: a value in postgresql.conf or postgresql.auto.conf of a setting that is defined later is
+	 * dropped at start as an invalid name.
+	 */
+	MarkGUCPrefixReserved("kingres_shard");
 }
 
 /*

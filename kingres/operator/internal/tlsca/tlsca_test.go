@@ -31,7 +31,7 @@ func verify(t *testing.T, s State, host string, at time.Time) error {
 
 func TestNames(t *testing.T) {
 	got := Names("kdb", "db", "kingres-hl", []string{"db.example.com", "localhost"})
-	want := []string{"*.kingres-hl.db.svc", "db.example.com", "kdb-console", "kdb-console.db", "kdb-console.db.svc", "kingres-hl.db.svc", "localhost"}
+	want := []string{"*.kingres-hl.db.svc", "db.example.com", "kdb-client", "kdb-client.db", "kdb-client.db.svc", "kdb-console", "kdb-console.db", "kdb-console.db.svc", "kingres-hl.db.svc", "localhost"}
 	if len(got) != len(want) {
 		t.Fatalf("%v", got)
 	}
@@ -50,7 +50,7 @@ func TestFreshIssueVerifiesEveryName(t *testing.T) {
 	if !r.CAChanged || !r.LeafChanged {
 		t.Errorf("%+v", r)
 	}
-	for _, h := range []string{"localhost", "kdb-0.kingres-hl.db.svc", "kdb-2.kingres-hl.db.svc", "kingres-hl.db.svc", "kdb-console", "kdb-console.db", "kdb-console.db.svc"} {
+	for _, h := range []string{"localhost", "kdb-0.kingres-hl.db.svc", "kdb-2.kingres-hl.db.svc", "kingres-hl.db.svc", "kdb-client", "kdb-client.db", "kdb-client.db.svc", "kdb-console", "kdb-console.db", "kdb-console.db.svc"} {
 		if err := verify(t, r.State, h, t0); err != nil {
 			t.Errorf("%s: %v", h, err)
 		}

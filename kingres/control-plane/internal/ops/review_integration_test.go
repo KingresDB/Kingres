@@ -196,7 +196,8 @@ func TestIntegrationReadsDoNotInstallTheExtension(t *testing.T) {
 		return scalar(t, c, `SELECT count(*) FROM pg_extension WHERE extname IN ('kingres_timepart', 'kingres_columnar')`)
 	}
 	_, err := o.GetPartitionPolicy(ctx, "postgres", "public", "ev")
-	if p := wantCode(t, err, problem.NotFound); !strings.Contains(p.Detail, "not installed") {
+	// the text no longer says "not installed" (031-i57-62-docs): the extension is installed by the first PUT, so that would suggest a step that is neither possible nor needed
+	if p := wantCode(t, err, problem.NotFound); !strings.Contains(p.Detail, "has no partitioning policy") {
 		t.Errorf("detail %q", p.Detail)
 	}
 	page, err := o.ListPartitionPolicyRuns(ctx, "postgres", "public", "ev", "", 10, "")

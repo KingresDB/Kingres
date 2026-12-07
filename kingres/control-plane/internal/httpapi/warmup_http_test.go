@@ -337,6 +337,8 @@ func TestCheckSetupMemoryShowsTheCalculatorForTheProfile(t *testing.T) {
 type fakeSetup struct {
 	inits []api.InitClusterRequest
 	joins []api.JoinClusterRequest
+	// joinErr is what Join answers (nil: a task).
+	joinErr error
 }
 
 func (f *fakeSetup) Enabled() bool { return true }
@@ -346,6 +348,9 @@ func (f *fakeSetup) Init(r api.InitClusterRequest, _ string) (task.Task, error) 
 }
 func (f *fakeSetup) Join(r api.JoinClusterRequest, _ string) (task.Task, error) {
 	f.joins = append(f.joins, r)
+	if f.joinErr != nil {
+		return task.Task{}, f.joinErr
+	}
 	return task.Task{ID: 2}, nil
 }
 func (f *fakeSetup) Joinable() bool { return true }

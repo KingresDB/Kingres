@@ -228,15 +228,13 @@ func ldapOptions(o *HBAOptions, res SecretResolver) (string, error) {
 			if !secretstore.StoredPasswordAvailable() {
 				return "", errSecretUnavailable // never written while the stored password is held out
 			}
-			pw, err := res.password(o, scheme)
+			tuple, err := res.tuple(o, scheme)
 			if err != nil {
 				return "", err
 			}
-			q, err := hbaValue("the bind password", pw, false)
-			if err != nil {
-				return "", errSecretUnavailable // a stored value that the file cannot carry is never written
-			}
-			sb.WriteString(" ldapbindpasswd=" + q)
+			// Release 0.3.1: the file never carries the password. It carries the reference that the library kingres_ldap_password turns into the password at
+			// login (ldap_password_hook): the name of the secret and the digest of its tuple (docs/design/ldap-password-hook-0.3.1.md).
+			sb.WriteString(` ldapbindpasswd="` + secretstore.HookMarker(o.BindPasswordRef, tuple) + `"`)
 		}
 	}
 	return sb.String(), nil
@@ -281,11 +279,11 @@ type SecretResolver func(ref string) (tuple, password string, err error)
 // errSecretUnavailable makes the renderer write a reject line for the rule.
 var errSecretUnavailable = errors.New("the stored bind password is not usable on this server")
 
-// password returns the password for the rule, only when the secret of the reference is the secret of exactly this tuple (checked here on every server, from the
-// authenticated data of the sealed file, and not at the leader only).
-func (r SecretResolver) password(o *HBAOptions, scheme string) (string, error) {
+// tuple returns the canonical tuple of the secret, only when the secret of the reference is the secret of exactly this tuple and has a password (checked here on
+// every server, from the authenticated data of the sealed file, and not at the leader only). The password itself is not kept: the file gets a reference to it.
+func (r SecretResolver) tuple(o *HBAOptions, scheme string) (string, error) {
 	if !secretstore.StoredPasswordAvailable() {
-		return "", errSecretUnavailable // held out of 0.3.0: the password is never written (secretstore/gate.go)
+		return "", errSecretUnavailable // the gate is closed: nothing that names a secret is written (secretstore/gate.go)
 	}
 	tuple, pw, err := r(o.BindPasswordRef)
 	if err != nil || pw == "" {
@@ -295,7 +293,7 @@ func (r SecretResolver) password(o *HBAOptions, scheme string) (string, error) {
 	if err != nil || want != tuple {
 		return "", errSecretUnavailable
 	}
-	return pw, nil
+	return tuple, nil
 }
 
 // maxUsernameInFilter is the most that a search filter may name $username (design 4.3a A.6, finding F6).

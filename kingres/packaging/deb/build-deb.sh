@@ -184,7 +184,7 @@ Architecture: amd64
 Maintainer: Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>
 Installed-Size: ${installed_size}
 Depends: ${shlibs}, adduser, init-system-helpers (>= 1.62), tzdata
-Recommends: ca-certificates
+Recommends: ca-certificates, locales
 Section: database
 Priority: optional
 Homepage: https://github.com/KingresDB/Kingres

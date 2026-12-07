@@ -585,6 +585,14 @@ else
     ls "${keys_dst}"/*.key >/dev/null 2>&1 || die "kingres/packaging/release-keys has no key file: the helper would trust nothing"
 fi
 
+# The test functions of the hook library (klp_test_*) are built only for its own tests (-DKLP_TEST_FUNCS): a product library that has one would let SQL read a
+# stored password.  The check is on the file that is packaged.
+if [ -f "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" ]; then
+    if nm -D --defined-only "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" | grep -q 'klp_test'; then
+        die "kingres_ldap_password.so has test functions (klp_test_*): it was built with KLP_TEST_FUNCS"
+    fi
+fi
+
 # ------------------------------------------------------------- build info
 bi="${stage}${prefix}/share/BUILD-INFO"
 mkdir -p "$(dirname "${bi}")"
@@ -593,6 +601,12 @@ mkdir -p "$(dirname "${bi}")"
     echo "PostgreSQL: ${pg_version} (major ${pg_major})"
     echo "platform: ${KINGRES_PLATFORM:-ubuntu2404-amd64}"
     echo "kingres extensions: ${kingres_exts[*]}"
+    # a preload library that is not an extension (no control file): the hook that gives the stored LDAP bind password to the server at login (release 0.3.1)
+    if [ -f "${stage}${prefix}/lib/postgresql/kingres_ldap_password.so" ]; then
+        echo "kingres preload libraries: kingres_ldap_password (ldap_password_hook, stored LDAP bind password)"
+    else
+        echo "kingres preload libraries: none (kingres_ldap_password was not built: a build without OpenSSL)"
+    fi
     echo "kingres extension versions: $(printf '%s, ' "${kingres_ext_versions[@]}" | sed 's/, $//')"
     if [ -s "${info}/bundled-extensions" ]; then
         echo "bundled third-party extensions: $(awk '{ printf "%s%s %s (%s)", sep, $1, $2, $3; sep = ", " }' "${info}/bundled-extensions")"

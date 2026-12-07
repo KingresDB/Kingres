@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 
 	"path/filepath"
@@ -74,6 +75,7 @@ func ValidateInit(req api.InitClusterRequest, dataDir string) []FieldError {
 	if d := req.DefaultDurability; d != nil && *d != "async" && *d != "sync" && *d != "syncApply" {
 		bad("/defaultDurability", "must be async, sync or syncApply", "enum")
 	}
+	errs = append(errs, validateInitNetworkRules(req.NetworkRules)...)
 	// The data directory is the one kingresd was started with: instance
 	// directories are created below it and the request cannot point the
 	// manager somewhere else.
@@ -104,6 +106,8 @@ type initParams struct {
 	Custom  *api.MemoryCustomRatios `json:"memoryCustom,omitempty"`
 	// Wal says that the WAL of the instance lives below the WAL root (the setup chose the directory).
 	Wal bool `json:"walDirectory,omitempty"`
+	// NetworkRules are the rules that the request adds after the default ones (loopback); they are stored as part of revision 1.
+	NetworkRules []api.NetworkAccessRule `json:"networkRules,omitempty"`
 }
 
 // Init validates nothing (call ValidateInit first), creates the setup task
@@ -127,6 +131,7 @@ func (s *Service) Init(req api.InitClusterRequest, actor string) (task.Task, err
 		p.Replicas = *req.DefaultReplicaCount
 	}
 	p.Wal = req.DataPaths.WalDirectory != nil
+	p.NetworkRules = req.NetworkRules
 	if req.DefaultDurability != nil {
 		p.Durability = *req.DefaultDurability
 	}
@@ -181,6 +186,11 @@ func defaultRules() []api.NetworkAccessRule {
 		{Type: "host", Databases: []string{"all"}, Users: []string{"all"}, Address: "127.0.0.0/8", Method: "scram-sha-256"},
 		{Type: "host", Databases: []string{"all"}, Users: []string{"all"}, Address: "::1/128", Method: "scram-sha-256"},
 	}
+}
+
+// rules are the managed network rules of the new cluster: the default ones, then those of the request.
+func (p initParams) rules() []api.NetworkAccessRule {
+	return append(defaultRules(), p.NetworkRules...)
 }
 
 // HBARules converts contract rules to instance rules.
@@ -262,7 +272,7 @@ func (s *Service) stepInstance(ctx context.Context, env *task.Env) error {
 		mb := p.MemoryMB
 		prof, custom := MemoryProfileOf(api.MemoryQuota{Profile: p.Profile, Custom: p.Custom})
 		err := s.mgr.Init(ctx, instance.Spec{
-			ID: NodeID, SuperuserPassword: pw, HBA: HBARules(defaultRules()),
+			ID: NodeID, SuperuserPassword: pw, HBA: HBARules(p.rules()),
 			Settings: s.maybeWal(instance.ManagedSettings{
 				Port: s.cfg.PGPort, ListenAddresses: s.cfg.PGListen, ClusterName: p.ClusterName, MemoryMegabytes: mb,
 				TLSCertFile: s.cfg.TLSCertFile, TLSKeyFile: s.cfg.TLSKeyFile,
@@ -438,7 +448,7 @@ func (s *Service) stepCatalog(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	if !haveRev {
-		for i, r := range defaultRules() {
+		for i, r := range p.rules() {
 			j, _ := json.Marshal(r)
 			if _, err := tx.Exec(ctx, "INSERT INTO kingres_cp.network_rule (revision, position, rule) VALUES (1, $1, $2)", i, j); err != nil {
 				return err
@@ -595,4 +605,51 @@ func (s *Service) stepWalRoot(_ context.Context, env *task.Env) error {
 	}
 	_, err = s.prepareWalRoot(p.ClusterID, p.Replicas)
 	return err
+}
+
+// maxInitNetworkRules bounds networkRules of the request; the console's page takes more, but a setup request is a handful.
+const maxInitNetworkRules = 50
+
+// validateInitNetworkRules checks the rules that a setup request adds. They are the first rules of the cluster, written before any
+// administrator could look at them, so they are narrow: password rules (scram-sha-256) or client-certificate rules (cert) that need a
+// TLS connection (hostssl), for a network and not for every address; the methods that need a library of the build (gss, ldap, pam), the
+// plain connection types and reject are for the console, where the lock-out check and the build check of every server apply.
+func validateInitNetworkRules(rules []api.NetworkAccessRule) []FieldError {
+	var errs []FieldError
+	if len(rules) > maxInitNetworkRules {
+		errs = append(errs, FieldError{"/networkRules", fmt.Sprintf("at most %d rules", maxInitNetworkRules), "out_of_range"})
+		return errs
+	}
+	for i, r := range rules {
+		bad := func(f, m, c string) { errs = append(errs, FieldError{fmt.Sprintf("/networkRules/%d%s", i, f), m, c}) }
+		if r.Type != "hostssl" {
+			bad("/type", "only hostssl is accepted at setup (a TLS connection); change the rules in the console afterwards for other types", "unsupported")
+		}
+		if r.Method != "scram-sha-256" && r.Method != "cert" {
+			bad("/method", "only scram-sha-256 and cert are accepted at setup; use the console for the other methods", "unsupported")
+		}
+		if r.Comment != nil && utf8.RuneCountInString(*r.Comment) > 200 {
+			bad("/comment", "at most 200 characters", "out_of_range")
+		}
+		if r.Options != nil {
+			bad("/options", "options are not accepted at setup", "unsupported")
+		}
+		p, err := netip.ParsePrefix(r.Address)
+		switch {
+		case err != nil:
+			bad("/address", "must be a network in CIDR notation (not all)", "pattern")
+		case p.Addr().Is6() && p.Addr().As16()[0] == 0:
+			bad("/address", "an IPv6 network that overlaps ::/8 is not accepted (it holds ::1 and the IPv4-mapped addresses); write the IPv4 network", "out_of_range")
+		case p.Addr().Is4() && p.Bits() < 8, p.Addr().Is6() && p.Bits() < 32:
+			bad("/address", "too wide: at least /8 for IPv4 and /32 for IPv6", "out_of_range")
+		case p != p.Masked():
+			bad("/address", "has host bits set: write the network ("+p.Masked().String()+")", "pattern")
+		}
+	}
+	if len(errs) == 0 && len(rules) > 0 {
+		if _, err := instance.RenderHBA(HBARules(rules), false); err != nil {
+			errs = append(errs, FieldError{"/networkRules", err.Error(), "invalid"})
+		}
+	}
+	return errs
 }

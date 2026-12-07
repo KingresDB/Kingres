@@ -442,6 +442,7 @@ func (o *Ops) readSecretServers(ctx context.Context, id string) secretServers {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				o.Log.Warn("the state of a stored password could not be read from a server", "server", m, "error", err.Error())
 				out.down[m] = err
 				return
 			}
@@ -503,7 +504,7 @@ func (o *Ops) StageLdapBindSecret(ctx context.Context, actor, id string, req api
 	}
 	var fields []problem.FieldError
 	if !req.AcknowledgeClearPassword {
-		fields = append(fields, field("/acknowledgeClearPassword", "must be true: the bind password is written in clear text in pg_hba.conf of every server, in base backups and standby copies, and in pg_hba_file_rules for a superuser", "required"))
+		fields = append(fields, field("/acknowledgeClearPassword", "must be true: the administrator has read that the bind password is sealed in the store of every server (the access file carries only a reference) and that code that runs as the server user can read it", "required"))
 	}
 	if f := validatePassword(req.Password.Reveal()); f != nil {
 		fields = append(fields, *f)
