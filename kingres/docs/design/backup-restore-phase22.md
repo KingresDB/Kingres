@@ -630,7 +630,7 @@ restore from**. What can be meant, with what each can and cannot do:
 ### 8.6 S3 specifics
 
 - Path style and virtual-host style and a custom endpoint, as the anchoring (K15); region; a CA bundle for a store with a private authority (the anchoring has the
-  same, K16); `https` is required unless the endpoint is on a loopback or the administrator ticks `acknowledgeInsecureTransport` (and then it is in the audit).
+  same, K16); `https` is required for every endpoint, a loopback included (review of 2026-12-08: the shared credential store binds an S3 secret to an `https` endpoint only).
 - Objects are written with a content digest sent in a header and compared with the store's answer; multipart parts of 8 MiB by default growing so that a
   file of the largest size stays below 10 000 parts; a failed part is retried with back-off; an upload that is not completed is aborted at the end of the
   task and by a sweep (`AbortMultipartUpload`) so that a failed backup leaves no cost behind.
@@ -1184,8 +1184,8 @@ the overview and the settings answers 409 `backup_disabled` (R1).
 | `GET /backup/servers` | `listBackupServers` | readonly | 200 `BackupServerPage` | Per server: helper present and version, credential generation per repository, free space of the scratch place, scratch in use, `archiveState` per instance |
 | `POST /backup/enable` | `enableBackup` | admin | 202 `Task` (`backup.enable`) | Body `{repositoryId?, acknowledgeReload: true, restorePointSchedule, walDevicePolicy?}`, where `restorePointSchedule` is **required** (`{mode: "aroundBackupsOnly"}` or `{mode: "interval", everyMinutes}`; R-P22-1) and `walDevicePolicy` is required for every server whose WAL is on the shared device (R-P22-3); 400 without the first, 409 `wal_device_choice_required` without the second; 409 `server_requirement_missing` (a server lacks the helper), 409 `operation_in_progress`; the response lists the **effects** (R2) and that **a restart is offered, not taken** |
 | `POST /backup/disable` | `disableBackup` | admin | 202 `Task` | Body `{confirm: "disable", acknowledgeChainBreak: true}`; section 9.6 |
-| `GET /backup/repositories` | `listBackupRepositories` | readonly | 200 `BackupRepositoryPage` | No secret; state, last probe per server, credential generation and fingerprint (short, salted), encryption mode and key id |
-| `POST /backup/repositories` | `createBackupRepository` | admin | 201 `BackupRepository` | Body `{name, kind, config, encryption: {mode}, acknowledgePlainDirectory?, acknowledgeInsecureTransport?}`; 409 `repository_belongs_to_another_cluster`, `repository_on_data_disk` (unless acknowledged); state `new` until probed |
+| `GET /backup/repositories` | `listBackupRepositories` | readonly | 200 `BackupRepositoryPage` | No secret; state, last probe per server, credential generation (a plain counter) and the state of the keys per server, encryption mode and key id; no value derived from a secret (credential store rule 224) |
+| `POST /backup/repositories` | `createBackupRepository` | admin | 201 `BackupRepository` | Body `{name, kind, config, encryption: {mode}, acknowledgePlainDirectory?}` (an endpoint that is not `https` is 422 on `/s3/endpoint`); 409 `repository_belongs_to_another_cluster`, `repository_on_data_disk` (unless acknowledged); state `new` until probed |
 | `PUT /backup/repositories/{repositoryId}/credentials` | `setBackupRepositoryCredentials` | admin | 202 `Task` (`backup.repository.credentials`) | **Write-only** body `{accessKeyId, secretAccessKey, sessionToken?}`; the answer has no secret; 409 `older_generation`; the secret is sealed and sent to every server (8.5) |
 | `GET /backup/repositories/{repositoryId}` | `getBackupRepository` | readonly | 200 | 404 |
 | `PATCH /backup/repositories/{repositoryId}` | `updateBackupRepository` | admin | 200 | Name, config fields that may change (endpoint, prefix are **not** changeable once a lineage uses it: 409 `repository_in_use`) |
