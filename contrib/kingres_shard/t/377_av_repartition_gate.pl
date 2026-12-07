@@ -10,7 +10,7 @@
 #   A. the control: with the mode off the join on a column that is not the distribution column IS repartitioned (the fixture makes the plan; without this
 #      step the rest proves nothing)
 #   B. in the mode enforce the same statement has no repartitioned join, EXPLAIN says it is covered, and the answer equals the answer of the mode off
-#   C. kingres_shard.av_avoid_repartition = off lifts the gate (the plan is repartitioned again and the statement is not covered)
+#   C. kingres_shard.atomic_visibility_avoid_repartition = off lifts the gate (the plan is repartitioned again and the statement is not covered)
 #   D. force is not gated (the user asked): the plan is repartitioned, EXPLAIN says "not covered: repartitioned join", the answer is still right
 #   E. the gate does not apply where it must not: a statement in a transaction block under the scope autocommit, and the kill switch, keep the repartitioned plan
 #
@@ -31,20 +31,20 @@ my @nodes = make_cluster('avr', 3, extra => "kingres_shard.enable_repartition_jo
 my ($n1, $n2, $n3) = @nodes;
 my $RJ = 'Pushed: repartitioned join';
 
-# the fixture of t/260, larger so that the cost chooses the repartitioned join under the setting "on" (the control A fails loudly when it does not)
+# the fixture of t/365: a big preserved table and a small dimension on the nullable side, so that the cost chooses the repartitioned join (the dimension sent whole) under the setting "on" (the control A fails loudly when it does not)
 $n1->safe_psql('postgres', q{
 	CREATE TABLE public.o (id int PRIMARY KEY, cust int, amount int, note text);
 	SELECT kingres.create_distributed_table('public.o', 'id', bucket_count => 12);
 	CREATE TABLE public.cu (id int PRIMARY KEY, region int, name text);
 	SELECT kingres.create_distributed_table('public.cu', 'id', colocate_with => 'public.o');
-	INSERT INTO public.cu SELECT g, g % 5, 'c' || g FROM generate_series(1, 20000) g;
-	INSERT INTO public.o SELECT g, 1 + g % 20000, g % 97, 'n' || (g % 20) FROM generate_series(1, 60000) g;
+	INSERT INTO public.cu SELECT g, g % 5, 'c' || g FROM generate_series(1, 30) g;
+	INSERT INTO public.o SELECT g, 1 + g % 30, g % 97, 'n' || (g % 20) FROM generate_series(1, 30000) g;
 });
 $_->safe_psql('postgres', 'ANALYZE') for @nodes;
 $n1->safe_psql('postgres', 'SELECT kingres.recover_prepared_transactions()');
 av_configure(@nodes);
 
-my $join = q{SELECT cu.region, count(*), sum(o.amount) FROM public.o JOIN public.cu ON cu.id = o.cust GROUP BY cu.region ORDER BY 1};
+my $join = q{SELECT cu.region, count(*), count(cu.id) FROM public.o LEFT JOIN public.cu ON cu.id = o.cust GROUP BY cu.region ORDER BY 1};
 sub plan_of
 {
 	my ($node, $sql, $pre) = @_;
@@ -87,9 +87,9 @@ av_enable('enforce', 'autocommit', @nodes);
 
 # C. the setting lifts the gate
 {
-	my $pre = 'SET kingres_shard.av_avoid_repartition = off; ';
+	my $pre = 'SET kingres_shard.atomic_visibility_avoid_repartition = off; ';
 	my $plan = plan_of($n1, $join, $pre);
-	like($plan, qr/\Q$RJ\E/, 'C: with kingres_shard.av_avoid_repartition off the plan is repartitioned again');
+	like($plan, qr/\Q$RJ\E/, 'C: with kingres_shard.atomic_visibility_avoid_repartition off the plan is repartitioned again');
 	like($plan, qr/Atomic visibility: enforce, not covered: repartitioned join/, 'C: and EXPLAIN says that it is not covered');
 }
 

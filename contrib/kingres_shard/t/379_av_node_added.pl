@@ -53,7 +53,7 @@ my @since = map { $_->safe_psql('postgres', 'SELECT kingres.mono_us()') } @nodes
 {
 	my ($rc, $out, $err) = run_sql($n1, sprintf("SELECT kingres.add_node('%s', %d)", $n4->host, $n4->port));
 	is($rc, 0, 'A: add_node() succeeds while the database records') or diag($err);
-	is($out, "4\n", 'A: the new node is node 4');
+	is($out =~ s/\s+//gr, '4', 'A: the new node is node 4');
 	for my $i (0 .. 2)
 	{
 		is(rows_since($nodes[$i], $since[$i]), '0', 'A: no member row was written during the call on ' . $nodes[$i]->name);

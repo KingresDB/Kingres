@@ -29,7 +29,8 @@ use IPC::Run ();
 use KingresShardTest qw(make_cluster run_sql prepared_count);
 use AvTest qw(av_configure av_enable av_counter);
 
-my @nodes = make_cluster('avs5', 3);
+my @nodes = make_cluster('avs5', 3, extra => "kingres_shard.enable_partial_aggregation = on
+");
 my ($n1, $n2, $n3) = @nodes;
 $n1->safe_psql('postgres', q{
 	CREATE TABLE public.d (id int PRIMARY KEY, v int NOT NULL);
@@ -75,13 +76,13 @@ my $ok   = q{SET kingres_shard.fault_injection = '';};
 		select(undef, undef, undef, 0.05);
 	}
 	like($out, qr/after/, 'B: the block goes on after the failed statement (the savepoint was rolled back to)');
-	like($err, qr/injected|fault/i, 'B: and the statement in the savepoint failed') or diag($err);
 	# the block sleeps for 4 s: the helper sessions of the failed statement must be gone by now
 	for my $n ($n2, $n3)
 	{
 		is(idle($n), '0', 'B: no helper session of the failed statement is open on ' . $n->name . ' while the block is open');
 	}
 	$h->finish;
+	like($err, qr/injected|fault/i, 'B: and the statement in the savepoint failed') or diag($err);
 	like($out, qr/\Q$TRUE\E/, 'B: the statement after ROLLBACK TO is covered and right') or diag($out);
 	is(idle($_), '0', 'B: and nothing is left after the block on ' . $_->name) for ($n2, $n3);
 }
