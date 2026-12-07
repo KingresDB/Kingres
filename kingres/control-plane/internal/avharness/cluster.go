@@ -23,6 +23,7 @@ type Spec struct {
 	Nodes   int  // servers, one group each (default 3)
 	Buckets int  // buckets of the distributed table (default 24)
 	Standby bool // one synchronous standby per group (needed by the failover nemesis; slower to form)
+	Ledger  bool // the database is created with the ledger (mode optIn), so that tables can be put under ledger control
 	// TimeShim makes the PostgreSQL instances load the clock shim (timeshim/kgtimeshim.c) so that ClockStep and VMPause
 	// can move the clocks of one instance. Costs nothing when no nemesis uses it.
 	TimeShim bool
@@ -78,7 +79,11 @@ func Form(t testing.TB, spec Spec) *Cluster {
 	if spec.Standby {
 		repl = map[string]any{"durability": "sync"}
 	}
-	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": DB, "sharding": map[string]any{"enabled": true, "bucketCount": spec.Buckets}, "replication": repl})
+	create := map[string]any{"name": DB, "sharding": map[string]any{"enabled": true, "bucketCount": spec.Buckets}, "replication": repl}
+	if spec.Ledger {
+		create["ledger"] = map[string]any{"mode": "optIn"}
+	}
+	body := leader.Expect(202, "POST", "/databases", create)
 	leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
 	sc := leader.ServicePG(DB)
 	ctx := context.Background()

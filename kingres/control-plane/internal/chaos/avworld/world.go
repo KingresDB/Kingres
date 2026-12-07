@@ -57,7 +57,7 @@ func (w *World) Start(ctx context.Context, spec chaos.WorldSpec) (chaos.Live, er
 	}
 	t := newTB(fmt.Sprintf("chaos-%d-%d", spec.Major, spec.Seed), func(s string) { w.logf("cluster: %s", s) })
 	var c *avharness.Cluster
-	if err := guard(func() { c = avharness.Form(t, avharness.Spec{Nodes: spec.Groups, Standby: true}) }); err != nil {
+	if err := guard(func() { c = avharness.Form(t, avharness.Spec{Nodes: spec.Groups, Standby: true, Ledger: true}) }); err != nil {
 		t.runCleanups()
 		return nil, fmt.Errorf("forming the cluster: %w", err)
 	}
