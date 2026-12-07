@@ -593,7 +593,7 @@ func TestMakingTheTablesOnTheTargetCanBeRunAgainAfterAHalfMadeTable(t *testing.T
 		t.Fatalf("the half-made table was not made again: %v", after)
 	}
 
-	// a table with no comment and no row is the same half-made table
+	// a table with no comment is never this transfer's, empty or not: the table, its statements and the marker are one command (review N8)
 	r2, _, _, tg2, log2 := newRun()
 	_ = r2.PrepareRoles(context.Background())
 	_ = r2.PrepareSource(context.Background())
@@ -602,8 +602,19 @@ func TestMakingTheTablesOnTheTargetCanBeRunAgainAfterAHalfMadeTable(t *testing.T
 	_ = r2.PreparePush(context.Background())
 	tg2.failOn, tg2.existsComment, tg2.queryText = "", &none, &empty
 	b2 := len(*log2)
-	if err := r2.PreparePush(context.Background()); err != nil || index((*log2)[b2:], "DROP TABLE") < 0 {
-		t.Fatalf("an unmarked empty table was not taken back: %v\n%s", err, strings.Join(*log2, "\n"))
+	if err := r2.PreparePush(context.Background()); err == nil || index((*log2)[b2:], "DROP TABLE") >= 0 {
+		t.Fatalf("an unmarked empty table was dropped or accepted: %v", err)
+	}
+	r4, _, _, _, log4 := newRun()
+	_ = r4.PrepareRoles(context.Background())
+	_ = r4.PrepareSource(context.Background())
+	if err := r4.PreparePush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range *log4 {
+		if strings.Contains(l, "CREATE TABLE") && !strings.Contains(l, "COMMENT ON TABLE") {
+			t.Errorf("the table is made apart from its marker: %s", l)
+		}
 	}
 
 	// a table that holds rows, or is marked by someone else, is never dropped
