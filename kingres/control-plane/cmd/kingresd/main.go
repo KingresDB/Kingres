@@ -798,9 +798,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	// The managed files get the current key_file line BEFORE kingresd starts any instance (svc.Resume below): an instance that starts from a file without it
 	// would come up with the old value and need a second restart (design 18.2). EnsureConfig is repeated for every instance later (configParts.start) and is then a no-op.
+	// A copy in progress is left out, as EnsureAllConfigs does: its half-made directory gets no file before the copy is finished or discarded.
 	if hold != nil {
 		if hm := svc.Manager(); hm != nil {
 			for _, id := range hm.IDs() {
+				if hm.CopyInProgress(id) {
+					continue
+				}
 				if _, eerr := hm.EnsureConfig(id); eerr != nil {
 					log.Warn("rendering the managed file of an instance before its start failed", "instance", id, "error", eerr)
 				}
