@@ -36,7 +36,7 @@ func TestUsageAndUnknown(t *testing.T) {
 }
 
 func TestCommandsThatNeedARig(t *testing.T) {
-	for _, c := range []string{"describe", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay"} {
+	for _, c := range []string{"describe", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay"} { // selftest and chaos-run need a rig unless -dry-run is given
 		if code, _, e := do(t, nil, c); code != exitNeedsRig || !strings.Contains(e, "needs a rig") {
 			t.Errorf("%s: %d %s", c, code, e)
 		}
@@ -235,5 +235,53 @@ func TestGateCommand(t *testing.T) {
 	}
 	if c, _, _ := do(t, nil, "gate", "-common", common); c != exitUsage {
 		t.Errorf("missing -instances: %d", c)
+	}
+}
+
+func TestChaosRunDryRunChecksAndWritesFiles(t *testing.T) {
+	dir := t.TempDir()
+	hist, sched := filepath.Join(dir, "h.jsonl"), filepath.Join(dir, "s.json")
+	code, o, e := do(t, nil, "chaos-run", "-dry-run", "-seed", "7", "-minutes", "3", "-history", hist, "-schedule", sched)
+	if code != exitOK {
+		t.Fatalf("exit %d\n%s\n%s", code, o, e)
+	}
+	var s dryRunSummary
+	if err := json.Unmarshal([]byte(strings.TrimSpace(o)), &s); err != nil || s.Seed != 7 || s.Violations != 0 || s.OK == 0 || s.Applied != s.Healed {
+		t.Fatalf("%v %+v", err, s)
+	}
+	// The history that the run wrote is what `check` reads: the two commands agree.
+	if c, _, e := do(t, nil, "check", "-history", hist, "-linearizable"); c != exitOK {
+		t.Fatalf("check of the dry run's history: %d %s", c, e)
+	}
+	if _, err := os.Stat(sched); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChaosRunDryRunMutantIsAFindingAndSeedIsRequired(t *testing.T) {
+	if c, _, _ := do(t, nil, "chaos-run", "-dry-run", "-seed", "7", "-minutes", "3", "-mutant"); c != exitFinding {
+		t.Errorf("mutant: exit %d, want a finding", c)
+	}
+	if c, _, e := do(t, nil, "chaos-run", "-dry-run"); c != exitUsage || !strings.Contains(e, "-seed is required") {
+		t.Errorf("no seed: %d %s", c, e)
+	}
+}
+
+func TestSelftestDryRun(t *testing.T) {
+	c, o, e := do(t, nil, "selftest", "-dry-run", "-minutes", "3")
+	if c != exitOK || !strings.Contains(o, "selftest (dry run): ok") {
+		t.Fatalf("%d\n%s\n%s", c, o, e)
+	}
+}
+
+func TestRigFormsOfChaosRunAndSelftestStillNeedARig(t *testing.T) {
+	for _, args := range [][]string{
+		{"chaos-run", "-major", "18", "-root", "/x", "-seed", "1"},
+		{"selftest", "-major", "19", "-root", "/x"},
+		{"selftest", "-trial", "-root", "/x"},
+	} {
+		if c, _, e := do(t, nil, args...); c != exitNeedsRig || !strings.Contains(e, "needs a rig") {
+			t.Errorf("%v: %d %s", args, c, e)
+		}
 	}
 }

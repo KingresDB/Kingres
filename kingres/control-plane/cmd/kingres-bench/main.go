@@ -5,7 +5,8 @@
 // chaos harness. It is not packaged (it is built on the machine that uses it).
 // This file holds the commands that need no run: they read and write files and
 // print. The commands that start systems and loads (run, campaign, describe,
-// gate, aa, selftest, clean, chaos run) need a rig and are listed as such.
+// gate, aa, clean, chaos replay, and selftest and chaos-run without -dry-run)
+// need a rig and are listed as such.
 package main
 
 import (
@@ -50,8 +51,12 @@ Commands that read files and print (no run needed):
   compare A.json B.json -noise F    compare two run descriptors
   report -campaign FILE -runs DIR   write summary.json and summary.md
 
-Commands that need a rig (not available in this build):
-  describe run campaign aa selftest clean chaos-run chaos-replay
+Commands that run without a rig, against a simulated store:
+  chaos-run -dry-run -seed N [-minutes M] [-mutant] [-history F] [-schedule F]
+  selftest -dry-run [-seed N]
+
+Commands that need a rig (not available in this build; chaos-run and selftest without -dry-run too):
+  describe run campaign aa clean chaos-run chaos-replay selftest
 `
 
 func run(args []string, out, errw io.Writer, getenv func(string) string) int {
@@ -88,7 +93,11 @@ func run(args []string, out, errw io.Writer, getenv func(string) string) int {
 			return exitNeedsRig
 		}
 		return cmdGate(rest, out, errw)
-	case "describe", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay":
+	case "chaos-run":
+		return cmdChaosRun(rest, out, errw)
+	case "selftest":
+		return cmdSelftest(rest, out, errw)
+	case "describe", "run", "campaign", "aa", "clean", "chaos-replay":
 		fmt.Fprintf(errw, "kingres-bench %s needs a rig and is not available in this build\n", cmd)
 		return exitNeedsRig
 	}
