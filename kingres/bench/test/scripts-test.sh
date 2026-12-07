@@ -38,7 +38,9 @@ actual="${scratch}/actual.txt"
     "rig/budget-fs.sh create /mnt/kb /scratch/kb.img 4294967296" \
     "rig/budget-fs.sh mount /mnt/kb /scratch/kb.img" \
     "rig/budget-fs.sh umount /mnt/kb" \
-    "rig/launch.sh --root /mnt/kb --timeout 90 -- pgbench -T 30"; do
+    "rig/launch.sh --root /mnt/kb --timeout 90 -- pgbench -T 30" \
+    "rig/systems.sh --system s4 --connstr host=h1 --root /mnt/kb --out /mnt/kb/out --seconds 30" \
+    "rig/systems.sh --system s1b --connstr host=h1 --root /mnt/kb --out /mnt/kb/out --seconds 5"; do
     echo "## ${c}"
     # shellcheck disable=SC2086
     (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) 2>&1 || echo "(exit $?)"
@@ -58,6 +60,10 @@ elif ! diff -u "${golden}" "${actual}"; then
 fi
 
 # Refusals.
+for c in "rig/systems.sh --system s2 --connstr x --root /mnt/kb --out /mnt/kb/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /elsewhere/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /mnt/kb/o --seconds 61" "rig/systems.sh --system s3 --root /mnt/kb --out /mnt/kb/o"; do
+  # shellcheck disable=SC2086
+  if (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) >/dev/null 2>&1; then bad "accepted: ${c}"; fi
+done
 for c in "chaos/clock.sh apply rig1 601" "chaos/netem.sh apply rig1 lo" "rig/budget-fs.sh create /mnt/kb /scratch/kb.img 4294967297" "rig/budget-fs.sh create / /scratch/kb.img"; do
   # shellcheck disable=SC2086
   if (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) >/dev/null 2>&1; then bad "accepted: ${c}"; fi

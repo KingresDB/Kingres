@@ -55,8 +55,14 @@ Commands that run without a rig, against a simulated store:
   chaos-run -dry-run -seed N [-minutes M] [-mutant] [-history F] [-schedule F]
   selftest -dry-run [-seed N]
 
-Commands that need a rig (not available in this build; chaos-run and selftest without -dry-run too):
-  describe run campaign aa clean chaos-run chaos-replay selftest
+Commands that need a cluster (exit 3 while no cluster is wired into this build):
+  chaos-run -major 18|19 -root DIR -seed N [-minutes M] [-mutant NAME] [-history F] [-schedule F]
+  selftest -major 18|19 -root DIR [-seed N] [-minutes M] [-mutant-minutes M]
+  selftest -trial -root DIR         the trial of the safety contract of design 5.3
+  exit codes of the two runs: 0 pass, 1 a finding, 2 refused or a bad call, 3 not available, 4 inconclusive
+
+Commands that need a rig (not available in this build):
+  describe run campaign aa clean chaos-replay
 `
 
 func run(args []string, out, errw io.Writer, getenv func(string) string) int {
@@ -94,9 +100,9 @@ func run(args []string, out, errw io.Writer, getenv func(string) string) int {
 		}
 		return cmdGate(rest, out, errw)
 	case "chaos-run":
-		return cmdChaosRun(rest, out, errw)
+		return cmdChaosRun(rest, out, errw, getenv)
 	case "selftest":
-		return cmdSelftest(rest, out, errw)
+		return cmdSelftest(rest, out, errw, getenv)
 	case "describe", "run", "campaign", "aa", "clean", "chaos-replay":
 		fmt.Fprintf(errw, "kingres-bench %s needs a rig and is not available in this build\n", cmd)
 		return exitNeedsRig

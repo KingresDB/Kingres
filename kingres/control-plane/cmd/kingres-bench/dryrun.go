@@ -43,9 +43,12 @@ func runDry(ctx context.Context, cfg chaos.DryRunConfig) (*chaos.DryRunResult, d
 		Violations: len(r.Check.Violations)}, nil
 }
 
-func cmdChaosRun(args []string, out, errw io.Writer) int {
+func cmdChaosRun(args []string, out, errw io.Writer, getenv func(string) string) int {
 	if !wantsDryRun(args) {
-		return needsRig("chaos-run", errw)
+		if worldFor == nil {
+			return needsRig("chaos-run", errw)
+		}
+		return cmdChaosRunReal(args, out, errw, getenv)
 	}
 	fs := newFlags("chaos-run", errw)
 	fs.Bool("dry-run", false, "run against a simulated store (the only form in this build)") // declared so that it parses and shows in the usage; wantsDryRun has already seen it
@@ -109,9 +112,18 @@ func runDryOnce(seedSet bool, seed uint64, minutes, scale float64, mutant bool, 
 	return exitOK
 }
 
-func cmdSelftest(args []string, out, errw io.Writer) int {
+func cmdSelftest(args []string, out, errw io.Writer, getenv func(string) string) int {
 	if !wantsDryRun(args) {
-		return needsRig("selftest", errw)
+		if wantsFlag(args, "trial") {
+			if trialFor == nil {
+				return needsRig("selftest -trial", errw)
+			}
+			return cmdTrial(args, out, errw, getenv)
+		}
+		if worldFor == nil {
+			return needsRig("selftest", errw)
+		}
+		return cmdSelftestReal(args, out, errw, getenv)
 	}
 	fs := newFlags("selftest", errw)
 	fs.Bool("dry-run", false, "run against a simulated store (the only form in this build)") // declared so that it parses and shows in the usage; wantsDryRun has already seen it
@@ -151,6 +163,17 @@ func cmdSelftest(args []string, out, errw io.Writer) int {
 		fmt.Fprintf(out, "selftest (dry run): ok in %s: no violation on the correct store, %d on the mutant\n", time.Since(start).Round(time.Second), mut.Violations)
 	}
 	return code
+}
+
+// wantsFlag reports whether a boolean flag is among the arguments.
+func wantsFlag(args []string, name string) bool {
+	for _, a := range args {
+		switch a {
+		case "-" + name, "--" + name, "-" + name + "=true", "--" + name + "=true":
+			return true
+		}
+	}
+	return false
 }
 
 // wantsDryRun reports whether the arguments ask for the simulated form. The real

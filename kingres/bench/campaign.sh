@@ -92,20 +92,23 @@ snapshot_free() {
   }
 }
 
-# rig_step runs a command that needs the cluster glue and turns its exit code 3 into a plain statement.
+# rig_step runs a command that needs the cluster glue, through the launcher of design 5.3 rules 13 to 15 (empty environment, caches inside the root, no core
+# dump, low priority, a timeout), and turns its exit code 3 into a plain statement and its exit code 4 (inconclusive) into a listed result that does not stop
+# the campaign and does not count as a pass.
 rig_step() {
   local name="$1"
   shift
   local rc=0
   if [ "${DRY_RUN}" -eq 1 ]; then
-    run timeout 3600 "$@"
+    run bash "${here}/rig/launch.sh" --root "${camp}" --timeout 3600 -- "$@"
     return 0
   fi
   mkdir -p "${logs}"
-  run timeout 3600 "$@" >"${logs}/${name}.log" 2>&1 || rc=$?
+  run bash "${here}/rig/launch.sh" --root "${camp}" --timeout 3600 -- "$@" >"${logs}/${name}.log" 2>&1 || rc=$?
   case "${rc}" in
     0) record PASS "${name}"; note "${name}: pass" ;;
     3) record NOTBUILT "${name}"; note "${name}: not available in this build (the cluster glue G1 to G4 is not built); see ${logs}/${name}.log"; exit 3 ;;
+    4) record INCONCLUSIVE "${name}"; note "${name}: inconclusive (not counted as a pass); see ${logs}/${name}.log" ;;
     *) record FAIL "${name} (exit ${rc})"; note "${name}: FAILED (exit ${rc}); see ${logs}/${name}.log"; exit 1 ;;
   esac
 }
@@ -128,6 +131,7 @@ EOF
 
   preflight)
     run mkdir -p "${camp}" "${logs}" "${camp}/gocache" "${camp}/gotmp" "${camp}/tmp"
+    [ "${DRY_RUN}" -eq 1 ] || touch "${camp}/.kingres-bench-root" # the harness marker that launch.sh and clean.sh require
     [ "${DRY_RUN}" -eq 1 ] || : >>"${verdict}"
     [ "$(free_kb /)" -ge "${root_min_free_kb}" ] || die "free space of / is below 20 GB"
     if [ -d /mnt/c ]; then
