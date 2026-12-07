@@ -242,3 +242,19 @@ func (f liveFeed) clusterEncoding(ctx context.Context, group int, db string) (st
 	}
 	return rows[0][0], nil
 }
+
+// validate refuses a feed that lacks a part that the preflight needs: a missing container check, rebalance check or probe would read as "nothing to report",
+// which is a start on facts that were never looked at (review L6). The probe may be nil only when the guard makes it.
+func (f liveFeed) validate() error {
+	switch {
+	case f.world == nil, f.conns == nil, f.dial == nil, f.settings == nil:
+		return errors.New("the preflight feed lacks the world, the connections, the dial or the settings")
+	case f.container == nil:
+		return errors.New("the preflight feed has no check whether the cluster runs in containers")
+	case f.rebalance == nil:
+		return errors.New("the preflight feed has no check whether a rebalance runs")
+	case f.probe == nil && f.guard == nil:
+		return errors.New("the preflight feed has neither a probe nor a guard to make one")
+	}
+	return nil
+}

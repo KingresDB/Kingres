@@ -34,6 +34,8 @@ type liveReaders struct {
 	dial func(ctx context.Context, group int32, database string) (*pgx.Conn, error)
 	// unsealed lists the servers that cannot hold a secret of this feature.
 	unsealed func(ctx context.Context) ([]string, error)
+	// baselines reads the baseline of a transfer and of the cluster now (nil: the structure and the instances are not measured).
+	baselines *baselineReader
 }
 
 var (
@@ -225,12 +227,31 @@ func (r *liveReaders) lagOf(ctx context.Context, group int32, slot string) (floa
 	return *lag, nil
 }
 
-// StructureChanged: the digest of the structure of each published table is not recorded when a transfer starts yet, so there is nothing to compare with.
-// It reports no change, which is the same as not measuring (no alert is raised, none is cleared).
-func (r *liveReaders) StructureChanged(context.Context, int64) ([]livetransfer.TableRef, error) {
-	return nil, nil
+// StructureChanged lists the tables whose structure statements differ from the baseline that the transfer started with (a table that is in only one of the two
+// is a change). A transfer without a baseline, or a reader without the world, reports nothing, which is the same as not measuring.
+func (r *liveReaders) StructureChanged(ctx context.Context, id int64) ([]livetransfer.TableRef, error) {
+	if r.baselines == nil {
+		return nil, nil
+	}
+	stored, now, ok, err := r.baselines.Compare(ctx, id)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var out []livetransfer.TableRef
+	for _, k := range stored.changedTables(now) {
+		out = append(out, splitName(k))
+	}
+	return out, nil
 }
 
-// HintStale: the endpoints that the subscriptions were made with are not kept apart from the subscription text yet, so a change of the instances of a group
-// cannot be compared with them. It reports not stale, which is the same as not measuring.
-func (r *liveReaders) HintStale(context.Context, int64) (bool, error) { return false, nil }
+// HintStale says whether the instances of any group differ from those that the subscriptions were made with.
+func (r *liveReaders) HintStale(ctx context.Context, id int64) (bool, error) {
+	if r.baselines == nil {
+		return false, nil
+	}
+	stored, now, ok, err := r.baselines.Compare(ctx, id)
+	if err != nil || !ok {
+		return false, err
+	}
+	return stored.endpointsStale(now), nil
+}

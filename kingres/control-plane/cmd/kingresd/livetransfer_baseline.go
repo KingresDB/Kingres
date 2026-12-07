@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
+	"strconv"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+)
+
+// The baseline of a transfer (design section 27.14, S6): what the structure of every published table and the instances of every group looked like when the transfer
+// started. The keeper's two readers compare the cluster of now with it.
+
+// liveBaseline is stored in progress.baseline of the record.
+type liveBaseline struct {
+	// Structure maps "schema.name" to the sha-256 of the statements that a push gives the target for the table.
+	Structure map[string]string `json:"structure"`
+	// Endpoints maps a group id to the sorted "host:port" of the instances that the subscriptions were made with.
+	Endpoints map[string][]string `json:"endpoints"`
+}
+
+// Baseline reads the baseline of a cluster reading. A table whose statements cannot be made is an error: a transfer is never started on a structure that the push
+// cannot give the target.
+func (w clusterWorld) Baseline(ctx context.Context, db string, c liveCluster) (liveBaseline, error) {
+	b := liveBaseline{Structure: map[string]string{}, Endpoints: map[string][]string{}}
+	pre, post, err := w.structure(ctx, db)
+	if err != nil {
+		return b, err
+	}
+	stmts, err := livetransfer.StructureOf(pre, post, c.Tables)
+	if err != nil {
+		return b, err
+	}
+	for _, t := range c.Tables {
+		ss, err := stmts(t)
+		if err != nil {
+			return b, err
+		}
+		b.Structure[t.Schema+"."+t.Name] = digestStmts(ss)
+	}
+	b.Endpoints = endpointsOf(c.Groups)
+	return b, nil
+}
+
+func digestStmts(ss []livetransfer.Stmt) string {
+	h := sha256.New()
+	for _, s := range ss {
+		h.Write([]byte(s.SQL))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func endpointsOf(groups []livetransfer.GroupPlan) map[string][]string {
+	out := map[string][]string{}
+	for _, g := range groups {
+		var eps []string
+		for _, e := range g.Endpoints {
+			eps = append(eps, e.Host+":"+strconv.Itoa(e.Port))
+		}
+		sort.Strings(eps)
+		out[strconv.Itoa(g.Group)] = eps
+	}
+	return out
+}
+
+// changedTables lists the tables whose statements differ from the baseline, or that are in one and not in the other, sorted.
+func (b liveBaseline) changedTables(now liveBaseline) []string {
+	seen := map[string]bool{}
+	var out []string
+	for k, v := range b.Structure {
+		if now.Structure[k] != v {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	for k := range now.Structure {
+		if _, ok := b.Structure[k]; !ok && !seen[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// endpointsStale says whether the instances of any group differ from the baseline.
+func (b liveBaseline) endpointsStale(now liveBaseline) bool {
+	if len(b.Endpoints) != len(now.Endpoints) {
+		return true
+	}
+	for g, eps := range b.Endpoints {
+		cur, ok := now.Endpoints[g]
+		if !ok || len(cur) != len(eps) {
+			return true
+		}
+		for i := range eps {
+			if eps[i] != cur[i] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// splitName splits "schema.name" (neither part has a dot: the world refuses such tables).
+func splitName(k string) livetransfer.TableRef {
+	for i := 0; i < len(k); i++ {
+		if k[i] == '.' {
+			return livetransfer.TableRef{Schema: k[:i], Name: k[i+1:]}
+		}
+	}
+	return livetransfer.TableRef{Name: k}
+}
+
+// baselineReader serves the two readers of the keeper (S6): the baseline that the transfer started with and the baseline of the cluster now, the second cached for
+// ttl per transfer (a reading runs the dump of the schema; a pass every 30 seconds must not).
+type baselineReader struct {
+	// read returns the database, the pin and the stored baseline of a transfer; a nil baseline is a transfer that has none (it reports nothing).
+	read  func(ctx context.Context, id int64) (db string, pin *livePin, base *liveBaseline, err error)
+	world interface {
+		Pinned(ctx context.Context, db string, p livePin) (liveCluster, error)
+		Baseline(ctx context.Context, db string, c liveCluster) (liveBaseline, error)
+	}
+	ttl time.Duration
+	now func() time.Time
+
+	mu    sync.Mutex
+	cache map[int64]baselineEntry
+}
+
+type baselineEntry struct {
+	at  time.Time
+	now liveBaseline
+}
+
+// Compare returns the stored baseline and the one of now; ok is false when the transfer has no baseline.
+func (r *baselineReader) Compare(ctx context.Context, id int64) (stored, now liveBaseline, ok bool, err error) {
+	db, pin, base, err := r.read(ctx, id)
+	if err != nil || base == nil || pin == nil {
+		return liveBaseline{}, liveBaseline{}, false, err
+	}
+	clock := r.now
+	if clock == nil {
+		clock = time.Now
+	}
+	r.mu.Lock()
+	if e, hit := r.cache[id]; hit && clock().Sub(e.at) < r.ttl {
+		r.mu.Unlock()
+		return *base, e.now, true, nil
+	}
+	r.mu.Unlock()
+	c, err := r.world.Pinned(ctx, db, *pin)
+	if err != nil {
+		return liveBaseline{}, liveBaseline{}, false, err
+	}
+	cur, err := r.world.Baseline(ctx, db, c)
+	if err != nil {
+		return liveBaseline{}, liveBaseline{}, false, err
+	}
+	r.mu.Lock()
+	if r.cache == nil {
+		r.cache = map[int64]baselineEntry{}
+	}
+	r.cache[id] = baselineEntry{at: clock(), now: cur}
+	r.mu.Unlock()
+	return *base, cur, true, nil
+}
+
+// readBaseline reads the database, the pin and the baseline of a transfer from its record.
+func readBaseline(records livetransfer.Records) func(ctx context.Context, id int64) (string, *livePin, *liveBaseline, error) {
+	return func(ctx context.Context, id int64) (string, *livePin, *liveBaseline, error) {
+		var db string
+		var plan, base []byte
+		err := records.Run(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT database_name, progress -> 'plan', progress -> 'baseline' FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&db, &plan, &base)
+		})
+		if err != nil {
+			return "", nil, nil, err
+		}
+		var pin *livePin
+		var b *liveBaseline
+		if len(plan) > 0 && string(plan) != "null" {
+			pin = new(livePin)
+			if err := json.Unmarshal(plan, pin); err != nil {
+				return "", nil, nil, fmt.Errorf("the pinned plan of the transfer cannot be read")
+			}
+		}
+		if len(base) > 0 && string(base) != "null" {
+			b = new(liveBaseline)
+			if err := json.Unmarshal(base, b); err != nil {
+				return "", nil, nil, fmt.Errorf("the baseline of the transfer cannot be read")
+			}
+		}
+		return db, pin, b, nil
+	}
+}

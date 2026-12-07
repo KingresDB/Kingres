@@ -23,3 +23,9 @@ func (o *Ops) LiveStructure(ctx context.Context, database string) (pre, post str
 	}
 	return norm.Pre, norm.Post, nil
 }
+
+// LiveRebalanceRunning says whether a rebalance task is pending or running: a push does not start while the placement of the buckets moves (preflight item
+// rebalance_running).
+func (o *Ops) LiveRebalanceRunning(ctx context.Context) (bool, error) {
+	return o.rebalanceActive(ctx), nil
+}

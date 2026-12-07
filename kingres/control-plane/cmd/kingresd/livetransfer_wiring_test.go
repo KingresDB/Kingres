@@ -221,14 +221,4 @@ func TestTheStepsOfAPushSayThatTheirMappingIsNotBuilt(t *testing.T) {
 	if !errors.As(err, &p) || p.Code != problem.UnsupportedOp {
 		t.Errorf("%v", err)
 	}
-	h := liveHooks{}
-	if err := h.Check(context.Background(), livetransfer.StepPreflightRead, livetransfer.TaskInput{TransferID: 1}); !errors.As(err, &p) || p.Code != problem.UnsupportedOp {
-		t.Errorf("%v", err)
-	}
-	if err := h.Rules(context.Background(), livetransfer.TaskInput{}, true); !errors.As(err, &p) || p.Code != problem.UnsupportedOp {
-		t.Errorf("writing rules: %v", err)
-	}
-	if err := h.Rules(context.Background(), livetransfer.TaskInput{}, false); err != nil {
-		t.Errorf("removing rules must never hold up an abandon: %v", err)
-	}
 }

@@ -61,7 +61,7 @@ const liveKeeperEvery = 30 * time.Second
 // function registers the owners with the store, opens the two kinds, gives the switch its question (every server that can lead holds a readable key) and returns the
 // store that the REST operations of the connections write through. A process that runs no store (nil o.Creds) gets the store that is never ready, so the switch stays
 // off and nothing is kept.
-func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, pkiDir string, log *slog.Logger) (transferconn.SecretStore, error) {
+func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, pkiDir string, container bool, log *slog.Logger) (transferconn.SecretStore, livetransfer.OutService, error) {
 	records := livetransfer.Records{Run: o.SystemTx}
 	secrets := wireLiveSecrets(o, records)
 	conns, vault := wireLiveSweepers(o, secrets, records, log)
@@ -71,8 +71,11 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		dial:     pg.ConnectGroupPrimary,
 		unsealed: func(ctx context.Context) ([]string, error) { return secrets.NotReady(ctx) },
 	}
-	factory := liveFactory{records: records, read: readLiveRecord(records), conns: conns, vault: vaultOrNil(vault), world: newClusterWorld(o, pg, readers, pkiDir, records),
-		guard:    &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }},
+	world := newClusterWorld(o, pg, readers, pkiDir, records)
+	readers.baselines = &baselineReader{read: readBaseline(records), world: world, ttl: liveBaselineTTL}
+	guard := &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }}
+	factory := liveFactory{records: records, read: readLiveRecord(records), conns: conns, vault: vaultOrNil(vault), world: world,
+		guard:    guard,
 		settings: livetransfer.KeeperRecords{Records: records}.Settings,
 		rotState: livetransfer.RecordsRotation{Records: records}.State}
 	if vault != nil {
@@ -80,8 +83,24 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			return livetransfer.Rotation{Vault: vault, ID: id, Params: params}
 		}
 	}
+	feed := liveFeed{world: world, conns: conns, guard: guard, dial: world.dial, settings: factory.settings,
+		container: func() bool { return container }, rebalance: o.LiveRebalanceRunning}
+	if err := feed.validate(); err != nil {
+		return secrets, nil, err
+	}
+	svc := &liveOutService{store: liveOutRecords{records: records, now: time.Now}, world: world, feed: feed, settings: factory.settings, open: factory.Open,
+		submit: func(ctx context.Context, kind string, id int64, in livetransfer.TaskInput, actor string) error {
+			_, err := o.StartTask(ctx, kind, "transfer", strconv.FormatInt(id, 10), in, actor)
+			return err
+		},
+		changed: func() {
+			if o.OnLiveTransferChange != nil {
+				o.OnLiveTransferChange(context.WithoutCancel(context.Background()))
+			}
+		}}
+	hooks := liveHooks{records: records, recheck: svc.Recheck}
 	pauses := livetransfer.RecordsCredentialPauses{Records: records}
-	driver := &livetransfer.RunDriver{Factory: factory, Hooks: liveHooks{records: records}, OnCredential: func(ctx context.Context, id int64, detail string) {
+	driver := &livetransfer.RunDriver{Factory: factory, Hooks: hooks, OnCredential: func(ctx context.Context, id int64, detail string) {
 		if _, err := pauses.Pause(ctx, id, detail); err != nil {
 			log.Warn("a transfer could not be paused for its secret", "transfer", id, "error", err)
 		}
@@ -116,13 +135,14 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			sweepLiveSecrets(ctx, o, conns, records, log)
 			return nil
 		}}); err != nil {
-		return secrets, err
+		return secrets, nil, err
 	}
-	return secrets, sched.Add(scheduler.Job{
+	err := sched.Add(scheduler.Job{
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
 		Run: func(ctx context.Context, _ scheduler.Term) error {
 			resumeLiveTransfers(ctx, pauses, factory, log)
+			streamLiveCopies(ctx, store, factory, livetransfer.RecordsStateMove{Records: records}, log)
 			rotateLiveCopies(ctx, store, factory, livetransfer.RecordsRotation{Records: records}, log)
 			res, err := keeper.Pass(ctx)
 			if err != nil {
@@ -135,6 +155,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			return nil
 		},
 	})
+	return secrets, svc, err
 }
 
 // liveKeeperWanted is the gate of the keeper job: the switch reads on, or a transfer is still active (a switch that was turned off with a transfer running
@@ -196,20 +217,32 @@ func (a liveAlerts) Open(ctx context.Context, kinds []string) ([]livetransfer.Op
 	return out, nil
 }
 
-// liveHooks are the steps that are not an OutRun call. The checks and the writing of the access rules are not built (the rules reach every instance of every
-// server through the internal API); removing rules succeeds, because none can have been written, so that an abandon is never held up by it. The cut positions
-// are kept in the progress of the record, so that the step that waits for the level can run on another leader.
-type liveHooks struct{ records livetransfer.Records }
-
-func (liveHooks) Check(context.Context, livetransfer.StepID, livetransfer.TaskInput) error {
-	return problem.New(problem.UnsupportedOp, "This step of a live transfer is not built yet.")
+// liveHooks are the steps that are not an OutRun call. prepare.recheck is the start service's recheck (design section 27.14, S4). The other steps that Check serves
+// belong to operations that are not in the 0.4.0 contract (a preflight of its own, cutover, finish, the failover-slot setting) and keep the refusal, with the reason.
+// The access rules (S5): the contract of the start carries no target addresses, so there is no rule to write and applying succeeds; removing is the idempotent delete of
+// the row of the transfer, so that an abandon is never held up by it. The cut positions are kept in the progress of the record, so that the step that waits for the
+// level can run on another leader.
+type liveHooks struct {
+	records livetransfer.Records
+	// recheck is the step prepare.recheck (nil: the step is refused).
+	recheck func(ctx context.Context, id int64) error
 }
 
-func (liveHooks) Rules(_ context.Context, _ livetransfer.TaskInput, apply bool) error {
-	if apply {
-		return problem.New(problem.UnsupportedOp, "The access rules of a live transfer are not built yet.")
+func (h liveHooks) Check(ctx context.Context, step livetransfer.StepID, in livetransfer.TaskInput) error {
+	if step == livetransfer.StepPrepareRecheck && h.recheck != nil {
+		return h.recheck(ctx, in.TransferID)
 	}
-	return nil
+	return problem.New(problem.UnsupportedOp, "The step "+string(step)+" belongs to an operation that this version does not offer (a preflight of its own, cutover, finish and the failover-slot setting are not in the contract).")
+}
+
+func (h liveHooks) Rules(ctx context.Context, in livetransfer.TaskInput, apply bool) error {
+	if apply || h.records.Run == nil {
+		return nil
+	}
+	return h.records.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM kingres_cp.live_transfer_access WHERE transfer_id = $1`, in.TransferID)
+		return err
+	})
 }
 
 func (h liveHooks) SaveCuts(ctx context.Context, id int64, cuts map[int]livetransfer.LSN) error {
@@ -377,5 +410,25 @@ func rotateLiveCopies(ctx context.Context, s livetransfer.KeeperStore, f liveFac
 	}
 	if len(done) > 0 {
 		log.Info("the replication password was rotated after the copy phase", "transfers", done)
+	}
+}
+
+// liveBaselineTTL is how long the structure and the instances of the cluster are read once for a transfer (design section 27.14, S6).
+const liveBaselineTTL = 2 * time.Minute
+
+// streamLiveCopies is the observer of design section 12 (R6): a transfer that is copying and whose copy is over (every table of every subscription is ready on the target)
+// moves to streaming by a conditional write. A failure is logged and tried again at the next pass.
+func streamLiveCopies(ctx context.Context, s livetransfer.KeeperStore, f liveFactory, mv livetransfer.StateMover, log *slog.Logger) {
+	rows, err := s.Transfers(ctx)
+	if err != nil {
+		log.Warn("the transfers could not be listed for the observer of the copy", "error", err)
+		return
+	}
+	done, err := livetransfer.StreamFinishedCopies(ctx, rows, mv, f)
+	if err != nil {
+		log.Warn("the copy of a transfer could not be observed and is tried again at the next pass", "error", err.Error())
+	}
+	if len(done) > 0 {
+		log.Info("the copy of a transfer is over, it streams now", "transfers", done)
 	}
 }
