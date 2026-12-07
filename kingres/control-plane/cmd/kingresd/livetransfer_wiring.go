@@ -21,9 +21,11 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
@@ -59,7 +61,7 @@ const liveKeeperEvery = 30 * time.Second
 // function registers the owners with the store, opens the two kinds, gives the switch its question (every server that can lead holds a readable key) and returns the
 // store that the REST operations of the connections write through. A process that runs no store (nil o.Creds) gets the store that is never ready, so the switch stays
 // off and nothing is kept.
-func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, log *slog.Logger) (transferconn.SecretStore, error) {
+func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, pkiDir string, log *slog.Logger) (transferconn.SecretStore, error) {
 	records := livetransfer.Records{Run: o.SystemTx}
 	secrets := wireLiveSecrets(o, records)
 	conns, vault := wireLiveSweepers(o, secrets, records, log)
@@ -69,7 +71,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		dial:     pg.ConnectGroupPrimary,
 		unsealed: func(ctx context.Context) ([]string, error) { return secrets.NotReady(ctx) },
 	}
-	factory := liveFactory{records: records, read: readLiveRecord(records), conns: conns, vault: vaultOrNil(vault), world: noLiveWorld{},
+	factory := liveFactory{records: records, read: readLiveRecord(records), conns: conns, vault: vaultOrNil(vault), world: newClusterWorld(o, pg, readers, pkiDir, records),
 		guard:    &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }},
 		settings: livetransfer.KeeperRecords{Records: records}.Settings}
 	pauses := livetransfer.RecordsCredentialPauses{Records: records}
@@ -318,5 +320,31 @@ func resumeLiveTransfers(ctx context.Context, p livetransfer.CredentialPauses, f
 	}
 	if len(ids) > 0 {
 		log.Info("transfers that a secret paused go on", "transfers", ids)
+	}
+}
+
+// newClusterWorld makes the live world of this server: the tables from the store, the groups from the replication topology, the structure from the export
+// machinery and the source adapter over the group primaries.
+func newClusterWorld(o *ops.Ops, pg *pgstore.Store, readers *liveReaders, pkiDir string, records livetransfer.Records) clusterWorld {
+	dial := dialLiveSQL(pg.ConnectGroupPrimary)
+	return clusterWorld{
+		tables: allTables(func(ctx context.Context, db, cursor string) (api.TablePage, error) {
+			return pg.Tables(ctx, db, store.TableFilter{}, store.Page{Limit: 500, Cursor: cursor})
+		}),
+		topology:  readers.topology,
+		major:     readGroupMajor(dial),
+		structure: o.LiveStructure,
+		rootPEM:   func() ([]byte, error) { return pki.ReadFile(pkiDir, pki.CACertFile) },
+		dial:      dial,
+		oids: func(ctx context.Context, id int64) ([]uint32, error) {
+			objs, err := livetransfer.KeeperRecords{Records: records}.Objects(ctx, id)
+			var out []uint32
+			for _, ob := range objs {
+				if ob.Side == livetransfer.SideTarget && ob.Kind == livetransfer.KindSubscription && ob.OID != 0 {
+					out = append(out, ob.OID)
+				}
+			}
+			return out, err
+		},
 	}
 }

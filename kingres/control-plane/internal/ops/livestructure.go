@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package ops
+
+import (
+	"context"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/dumpnorm"
+)
+
+// LiveStructure gives the normalised pre-data of a database, the logical schema without the bucket level, for the structure of a live transfer (phase 24, design
+// section 27.12, W4). It is the first part of an export: the schema is read and dumped by the service role in one read-only transaction, then run through the
+// normaliser of the archive. Nothing is written anywhere.
+func (o *Ops) LiveStructure(ctx context.Context, database string) (string, error) {
+	w, err := o.takeStructure(ctx, dbExportParams{Database: database})
+	if err != nil {
+		return "", err
+	}
+	norm, err := dumpnorm.Normalise(w.rawPre, w.rawPost, w.facts.normFacts())
+	if err != nil {
+		return "", err
+	}
+	return norm.Pre, nil
+}
