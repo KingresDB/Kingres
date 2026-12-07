@@ -422,6 +422,7 @@ tests += {
       't/378_av_fragment_recheck.pl',
       't/379_av_node_added.pl',
       't/380_av_subxact.pl',
+      't/381_commit_prepared_busy.pl',
     ],
   },
 }
