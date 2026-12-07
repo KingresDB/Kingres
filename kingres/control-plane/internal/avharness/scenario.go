@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,6 +65,8 @@ func (c *Cluster) RunScenario(t testing.TB, sc Scenario) Result {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	sampleCtx, stopSampling := context.WithCancel(context.Background())
+	samples := c.SamplePrepared(sampleCtx, rec)
 	var wg sync.WaitGroup
 	if sc.Schedule != nil {
 		wg.Add(1)
@@ -85,8 +88,18 @@ func (c *Cluster) RunScenario(t testing.TB, sc Scenario) Result {
 	if err := Final(context.Background(), c.Store, rec, sc.Config.Writers+sc.Config.Readers, 3*time.Minute); err != nil {
 		t.Fatalf("%v\n%s", err, c.Dump())
 	}
+	stopSampling()
+	samples.Wait()
 	_ = rec.Flush()
 	rep := Check(rec.Events(), sc.Options)
 	t.Logf("scenario %s: %+v\nhistory: %s\n%s", sc.Name, sum, path, rep)
+	if classicViolation(rep) {
+		var sb strings.Builder
+		explainStale(&sb, rec.Events(), rep)
+		if sb.Len() > 0 {
+			t.Logf("%s", sb.String())
+		}
+		t.Logf("logs of the nodes kept in %s", c.SaveLogs(dir, strings.TrimSuffix(filepath.Base(path), ".jsonl")))
+	}
 	return Result{Report: rep, Summary: sum, History: path, Quiet: quiet}
 }
