@@ -286,29 +286,35 @@ func (t *Target) Sequences(ctx context.Context, names []string) ([]livetransfer.
 	if err != nil {
 		return nil, err
 	}
-	out := make([]livetransfer.SequenceState, 0, len(names))
-	for _, n := range names {
-		schema, name, _ := strings.Cut(n, ".")
-		rows, err := c.Query(ctx, livetransfer.SequenceStateSQL, schema, name)
-		if err != nil {
-			return nil, targetErr(err)
-		}
-		var all [][]string
-		for rows.Next() {
-			var a, b, cc, d string
-			if err := rows.Scan(&a, &b, &cc, &d); err != nil {
-				rows.Close()
-				return nil, targetErr(err)
-			}
-			all = append(all, []string{a, b, cc, d})
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, targetErr(err)
-		}
-		st, err := livetransfer.SequenceStateOf(n, all)
+	rows := func(ctx context.Context, sql string, args ...any) ([][]string, error) {
+		r, err := c.Query(ctx, sql, args...)
 		if err != nil {
 			return nil, err
+		}
+		defer r.Close()
+		var out [][]string
+		for r.Next() {
+			vals, err := r.Values()
+			if err != nil {
+				return nil, err
+			}
+			row := make([]string, len(vals))
+			for k, v := range vals {
+				if str, ok := v.(string); ok {
+					row[k] = str
+				} else if v != nil {
+					row[k] = fmt.Sprint(v)
+				}
+			}
+			out = append(out, row)
+		}
+		return out, r.Err()
+	}
+	out := make([]livetransfer.SequenceState, 0, len(names))
+	for _, n := range names {
+		st, err := livetransfer.ReadSequence(ctx, n, rows)
+		if err != nil {
+			return nil, targetErr(err)
 		}
 		out = append(out, st)
 	}

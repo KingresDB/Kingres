@@ -528,24 +528,29 @@ func TestAbandonDuringTheCopyLeavesNoSlot(t *testing.T) {
 }
 
 func pgSequences(ctx context.Context, c *pgx.Conn, names []string) ([]livetransfer.SequenceState, error) {
-	var out []livetransfer.SequenceState
-	for _, n := range names {
-		schema, name, _ := strings.Cut(n, ".")
-		rows, err := c.Query(ctx, livetransfer.SequenceStateSQL, schema, name)
+	rows := func(ctx context.Context, sql string, args ...any) ([][]string, error) {
+		r, err := c.Query(ctx, sql, args...)
 		if err != nil {
 			return nil, err
 		}
-		var all [][]string
-		for rows.Next() {
-			var a, b, cc, d string
-			if err := rows.Scan(&a, &b, &cc, &d); err != nil {
-				rows.Close()
+		defer r.Close()
+		var out [][]string
+		for r.Next() {
+			vals, err := r.Values()
+			if err != nil {
 				return nil, err
 			}
-			all = append(all, []string{a, b, cc, d})
+			row := make([]string, len(vals))
+			for k, v := range vals {
+				row[k] = fmt.Sprint(v)
+			}
+			out = append(out, row)
 		}
-		rows.Close()
-		st, err := livetransfer.SequenceStateOf(n, all)
+		return out, r.Err()
+	}
+	var out []livetransfer.SequenceState
+	for _, n := range names {
+		st, err := livetransfer.ReadSequence(ctx, n, rows)
 		if err != nil {
 			return nil, err
 		}

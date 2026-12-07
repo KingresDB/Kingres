@@ -11,11 +11,15 @@ import (
 	"testing"
 )
 
-func seq(name string, used bool, last, inc int64) SequenceState {
-	return SequenceState{Name: name, Found: true, Used: used, Last: last, Increment: inc, Min: 1, Max: math.MaxInt64}
+// seq is a sequence as a server reports it: called says whether it handed out last (is_called).
+func seq(name string, called bool, last, inc int64) SequenceState {
+	return SequenceState{Name: name, Found: true, Called: called, Last: last, Increment: inc, Min: 1, Max: math.MaxInt64}
 }
 
 func TestWantedSequenceValue(t *testing.T) {
+	desc := func(last int64) SequenceState {
+		return SequenceState{Name: "s", Found: true, Called: true, Last: last, Increment: -1, Min: math.MinInt64, Max: -1}
+	}
 	cases := []struct {
 		name   string
 		groups []SequenceState
@@ -24,11 +28,17 @@ func TestWantedSequenceValue(t *testing.T) {
 	}{
 		{"the largest of the groups plus the margin", []SequenceState{seq("s", true, 40, 1), seq("s", true, 90, 1), seq("s", true, 7, 1)}, 90 + SequenceMargin, true},
 		{"the margin is in increments", []SequenceState{seq("s", true, 100, 10)}, 100 + 10*SequenceMargin, true},
-		{"a group that never used it counts for nothing", []SequenceState{seq("s", false, 0, 1), seq("s", true, 5, 1)}, 5 + SequenceMargin, true},
-		{"no group used it", []SequenceState{seq("s", false, 0, 1), seq("s", false, 0, 1)}, 0, false},
-		{"held at the maximum", []SequenceState{{Name: "s", Found: true, Used: true, Last: 99, Increment: 1, Min: 1, Max: 100}}, 100, true},
-		{"descending: the lowest value is the furthest", []SequenceState{{Name: "s", Found: true, Used: true, Last: -50, Increment: -1, Min: math.MinInt64, Max: -1}, {Name: "s", Found: true, Used: true, Last: -10, Increment: -1, Min: math.MinInt64, Max: -1}}, -50 - SequenceMargin, true},
-		{"no overflow", []SequenceState{{Name: "s", Found: true, Used: true, Last: math.MaxInt64 - 5, Increment: 1, Min: 1, Max: math.MaxInt64}}, math.MaxInt64, true},
+		{"a group that has not called counts as the value before its start", []SequenceState{seq("s", false, 1, 1), seq("s", true, 5, 1)}, 5 + SequenceMargin, true},
+		// review F3: RESTART WITH and setval(..., false) leave is_called false with last_value as the NEXT value; it must not read as unused
+		{"RESTART WITH 5000 (is_called false)", []SequenceState{seq("s", false, 5000, 1)}, 4999 + SequenceMargin, true},
+		{"setval(max+1, false) on one group", []SequenceState{seq("s", true, 10, 1), seq("s", false, 9001, 1)}, 9000 + SequenceMargin, true},
+		{"never used anywhere is set from its start", []SequenceState{seq("s", false, 1, 1)}, SequenceMargin, true},
+		{"held at the maximum", []SequenceState{{Name: "s", Found: true, Called: true, Last: 99, Increment: 1, Min: 1, Max: 100}}, 100, true},
+		{"descending: the lowest value is the furthest", []SequenceState{desc(-50), desc(-10)}, -50 - SequenceMargin, true},
+		{"no overflow", []SequenceState{{Name: "s", Found: true, Called: true, Last: math.MaxInt64 - 5, Increment: 1, Min: 1, Max: math.MaxInt64}}, math.MaxInt64, true},
+		// review F2: a sequence of a local table is on one group only
+		{"on one group of two", []SequenceState{{Name: "s"}, seq("s", true, 7, 1)}, 7 + SequenceMargin, true},
+		{"on no group", []SequenceState{{Name: "s"}, {Name: "s"}}, 0, false},
 	}
 	for _, c := range cases {
 		v, ok, err := WantedSequenceValue(c.groups)
@@ -36,23 +46,51 @@ func TestWantedSequenceValue(t *testing.T) {
 			t.Errorf("%s: got %d %v %v, want %d %v", c.name, v, ok, err, c.want, c.ok)
 		}
 	}
-	// a group without the sequence, or one that has another shape, is an error and never a guess
-	if _, _, err := WantedSequenceValue([]SequenceState{seq("s", true, 1, 1), {Name: "s"}}); !errors.Is(err, ErrPlan) {
-		t.Errorf("a missing sequence: %v", err)
+	// a group that has it and cannot be read is an error, never "unused" (F3: a missing privilege)
+	bad := seq("s", false, 0, 1)
+	bad.Err = errors.New("permission denied")
+	if _, _, err := WantedSequenceValue([]SequenceState{seq("s", true, 1, 1), bad}); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("an unreadable sequence: %v", err)
 	}
 	if _, _, err := WantedSequenceValue([]SequenceState{seq("s", true, 1, 1), seq("s", true, 1, 2)}); !errors.Is(err, ErrPlan) {
 		t.Errorf("another increment: %v", err)
 	}
 }
 
+func TestReadSequenceTellsUncalledFromUnreadable(t *testing.T) {
+	rows := func(value [][]string, valueErr error) func(context.Context, string, ...any) ([][]string, error) {
+		return func(_ context.Context, sql string, _ ...any) ([][]string, error) {
+			if strings.Contains(sql, "pg_sequences") {
+				return [][]string{{"1", "1", "9223372036854775807"}}, nil
+			}
+			return value, valueErr
+		}
+	}
+	st, err := ReadSequence(context.Background(), "public.s", rows([][]string{{"5000", "false"}}, nil))
+	if err != nil || st.Err != nil || !st.Found || st.Called || st.Last != 5000 || st.Handed() != 4999 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	st, _ = ReadSequence(context.Background(), "public.s", rows(nil, errors.New("permission denied")))
+	if st.Err == nil || !st.Found {
+		t.Errorf("a failing read must be an error of the sequence, not unused: %+v", st)
+	}
+	st, _ = ReadSequence(context.Background(), "public.s", func(context.Context, string, ...any) ([][]string, error) { return nil, nil })
+	if st.Found || st.Err != nil {
+		t.Errorf("a sequence that is not there: %+v", st)
+	}
+	if q, err := SequenceValueSQL("app.My Seq"); err != nil || q != `SELECT last_value::text, is_called::text FROM "app"."My Seq"` {
+		t.Errorf("%q %v", q, err)
+	}
+}
+
 func syncRun(t *testing.T) (*OutRun, *fakeSource, *fakeTarget, *[]string) {
 	r, _, s, tg, log := newRun()
 	s.seqs = map[int]map[string]SequenceState{
-		0: {"public.a_seq": seq("", true, 120, 1), "app.b_seq": seq("", false, 0, 1)},
+		0: {"public.a_seq": seq("", true, 120, 1), "app.b_seq": seq("", false, 1, 1)},
 		1: {"public.a_seq": seq("", true, 300, 1), "app.b_seq": seq("", true, 8, 1)},
 	}
 	tg.tableSeqs = []string{"public.a_seq", "app.b_seq"}
-	tg.seqs = map[string]SequenceState{"public.a_seq": seq("", false, 0, 1), "app.b_seq": seq("", false, 0, 1)}
+	tg.seqs = map[string]SequenceState{"public.a_seq": seq("", false, 1, 1), "app.b_seq": seq("", false, 1, 1)}
 	return r, s, tg, log
 }
 
@@ -64,24 +102,6 @@ func setvals(log []string) []string {
 		}
 	}
 	return out
-}
-
-func TestSyncSequencesSetsTheLargestOfTheGroupsPlusTheMargin(t *testing.T) {
-	r, _, tg, log := syncRun(t)
-	n, err := r.SyncSequences(context.Background())
-	if err != nil || n != 2 {
-		t.Fatalf("%d %v", n, err)
-	}
-	sv := setvals(*log)
-	if len(sv) != 2 {
-		t.Fatalf("%v", sv)
-	}
-	_ = tg
-	// the arguments are in the statement text of the fake log only as SQL; the values are checked through the statement builder
-	st, _ := SetSequence("public.a_seq", 300+SequenceMargin)
-	if st.Args[1] != int64(300+SequenceMargin) || !strings.Contains(st.SQL, "setval($1::regclass, $2, true)") || st.Args[0] != `"public"."a_seq"` {
-		t.Errorf("%+v", st)
-	}
 }
 
 type valueTarget struct {
@@ -101,11 +121,16 @@ func TestSyncSequencesValues(t *testing.T) {
 	r, _, tg, _ := syncRun(t)
 	vt := &valueTarget{fakeTarget: tg, set: map[string]int64{}}
 	r.Target = vt
-	if _, err := r.SyncSequences(context.Background()); err != nil {
-		t.Fatal(err)
+	res, err := r.SyncSequences(context.Background())
+	if err != nil || len(res.Results) != 2 {
+		t.Fatalf("%+v %v", res, err)
 	}
 	if vt.set["public.a_seq"] != 300+SequenceMargin || vt.set["app.b_seq"] != 8+SequenceMargin {
 		t.Errorf("%v", vt.set)
+	}
+	st, _ := SetSequence("public.a_seq", 5)
+	if !strings.Contains(st.SQL, "setval($1::regclass, $2, true)") || st.Args[0] != `"public"."a_seq"` {
+		t.Errorf("%+v", st)
 	}
 }
 
@@ -113,65 +138,77 @@ func TestSyncSequencesNeverLowersAndIsIdempotent(t *testing.T) {
 	r, _, tg, _ := syncRun(t)
 	vt := &valueTarget{fakeTarget: tg, set: map[string]int64{}}
 	r.Target = vt
-	// the target is ahead of one and behind the other
 	tg.seqs["public.a_seq"] = seq("", true, 5000, 1)
 	tg.seqs["app.b_seq"] = seq("", true, 3, 1)
-	n, err := r.SyncSequences(context.Background())
-	if err != nil || n != 1 {
-		t.Fatalf("%d %v", n, err)
+	res, err := r.SyncSequences(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, lowered := vt.set["public.a_seq"]; lowered {
 		t.Error("a sequence that was ahead was set again")
 	}
-	if vt.set["app.b_seq"] != 8+SequenceMargin {
-		t.Errorf("%v", vt.set)
+	if vt.set["app.b_seq"] != 8+SequenceMargin || res.Results[0].Outcome != SeqUnchanged || res.Results[1].Outcome != SeqSet {
+		t.Errorf("%v %+v", vt.set, res)
 	}
-	// a second pass with the target where the first left it sets nothing, and the margin is not added again
 	tg.seqs["app.b_seq"] = seq("", true, 8+SequenceMargin, 1)
-	if n, err := r.SyncSequences(context.Background()); err != nil || n != 0 {
-		t.Errorf("the second pass set %d (%v)", n, err)
+	vt.set = map[string]int64{}
+	if _, err := r.SyncSequences(context.Background()); err != nil || len(vt.set) != 0 {
+		t.Errorf("the second pass set %v (%v)", vt.set, err)
 	}
 }
 
-func TestSyncSequencesSetsNothingFromAPartialReading(t *testing.T) {
+// F2: one sequence on one group only, and one that fails, never keep the others from being set.
+func TestOneSequenceNeverBlocksTheOthers(t *testing.T) {
+	r, s, tg, _ := syncRun(t)
+	vt := &valueTarget{fakeTarget: tg, set: map[string]int64{}}
+	r.Target = vt
+	// b_seq is only on group 1 (a local table)
+	delete(s.seqs[0], "app.b_seq")
+	tg.tableSeqs = append([]string{"public.c_seq"}, tg.tableSeqs...)
+	bad := seq("", true, 1, 1)
+	bad.Err = errors.New("permission denied")
+	s.seqs[0]["public.c_seq"] = bad
+	s.seqs[1]["public.c_seq"] = seq("", true, 4, 1)
+	tg.seqs["public.c_seq"] = seq("", false, 1, 1)
+	res, err := r.SyncSequences(context.Background())
+	if err == nil || len(res.Failed()) != 1 || res.Failed()[0].Name != "public.c_seq" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if vt.set["public.a_seq"] != 300+SequenceMargin || vt.set["app.b_seq"] != 8+SequenceMargin {
+		t.Errorf("the others were not set: %v", vt.set)
+	}
+	if !strings.Contains(res.Summary(), "public.c_seq") {
+		t.Errorf("%s", res.Summary())
+	}
+	// a sequence that the target does not have fails on its own
+	delete(tg.seqs, "app.b_seq")
+	vt.set = map[string]int64{}
+	if res, err = r.SyncSequences(context.Background()); err == nil || len(res.Failed()) != 2 || vt.set["public.a_seq"] == 0 {
+		t.Errorf("%+v %v %v", res, err, vt.set)
+	}
+}
+
+func TestSyncSequencesWithAGroupThatDoesNotAnswerSetsNothing(t *testing.T) {
 	r, s, tg, log := syncRun(t)
 	vt := &valueTarget{fakeTarget: tg, set: map[string]int64{}}
 	r.Target = vt
 	s.seqErr = map[int]error{1: errors.New("down")}
-	if n, err := r.SyncSequences(context.Background()); err == nil || n != 0 {
-		t.Fatalf("a group that does not answer: %d %v", n, err)
+	if _, err := r.SyncSequences(context.Background()); err == nil {
+		t.Fatal("a group that does not answer")
 	}
 	if len(vt.set) != 0 || len(setvals(*log)) != 0 {
 		t.Errorf("a value was set from half of the groups: %v", vt.set)
-	}
-	// a sequence that the target does not have is an error
-	s.seqErr = nil
-	delete(tg.seqs, "app.b_seq")
-	if _, err := r.SyncSequences(context.Background()); !errors.Is(err, ErrPlan) {
-		t.Errorf("a sequence that is not on the target: %v", err)
 	}
 }
 
 func TestSyncSequencesWithNoSequenceDoesNothing(t *testing.T) {
 	r, _, _, _, log := newRun()
-	if n, err := r.SyncSequences(context.Background()); n != 0 || err != nil || len(*log) != 0 {
-		t.Errorf("%d %v %v", n, err, *log)
+	if res, err := r.SyncSequences(context.Background()); len(res.Results) != 0 || err != nil || len(*log) != 0 {
+		t.Errorf("%+v %v %v", res, err, *log)
 	}
 }
 
 func TestTheCutoverAndTheFinishSetTheSequences(t *testing.T) {
-	for _, k := range []string{KindOutCutover, KindOutFinish} {
-		found := false
-		for _, s := range StepsOf(k) {
-			if s == StepCutSequences || s == StepFinishSequences {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("%s has no step that sets the sequences", k)
-		}
-	}
-	// the cutover sets them after the verification, the finish before the removal of anything
 	cut := StepsOf(KindOutCutover)
 	if cut[len(cut)-1] != StepCutSequences {
 		t.Errorf("%v", cut)
@@ -201,12 +238,10 @@ func TestASequenceOfTheTargetThatTheClusterDoesNotHaveIsNotSet(t *testing.T) {
 	vt := &valueTarget{fakeTarget: tg, set: map[string]int64{}}
 	r.Target = vt
 	tg.tableSeqs = append(tg.tableSeqs, "public.only_here_seq")
-	tg.seqs["public.only_here_seq"] = seq("", false, 0, 1)
-	if n, err := r.SyncSequences(context.Background()); err != nil || n != 2 {
-		t.Fatalf("%d %v", n, err)
-	}
-	if _, set := vt.set["public.only_here_seq"]; set {
-		t.Error("a sequence that only the target has was set")
+	tg.seqs["public.only_here_seq"] = seq("", false, 1, 1)
+	res, err := r.SyncSequences(context.Background())
+	if err != nil || len(vt.set) != 2 || res.Results[2].Outcome != SeqSkipped {
+		t.Fatalf("%+v %v %v", res, err, vt.set)
 	}
 }
 

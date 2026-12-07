@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -245,12 +244,7 @@ func (s *clusterSource) Sequences(ctx context.Context, group int, names []string
 	out := make([]livetransfer.SequenceState, 0, len(names))
 	err := s.with(ctx, group, func(q liveSQL) error {
 		for _, n := range names {
-			schema, name, _ := strings.Cut(n, ".")
-			rows, err := q.Rows(ctx, livetransfer.SequenceStateSQL, schema, name)
-			if err != nil {
-				return err
-			}
-			st, err := livetransfer.SequenceStateOf(n, rows)
+			st, err := livetransfer.ReadSequence(ctx, n, q.Rows)
 			if err != nil {
 				return err
 			}
