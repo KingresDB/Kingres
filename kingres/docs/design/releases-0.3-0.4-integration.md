@@ -95,8 +95,8 @@ What is not in this plan: the content of any phase (its own design), the owner's
 | Extension | In the tree | Release | Change | Version |
 |---|---|---|---|---|
 | `kingres_shard` | 0.10 | 0.3.0 | phase 20 regenerates `ext_registry.h` and adds no SQL object | none |
-| `kingres_shard` | 0.10 | 0.4.0 | phase 22 only if its trial T19 needs a setting for the scratch restore; then phase 23 adds `kingres.lock_table_everywhere` | in merge order: phase 22 (if it changes it) takes 0.11 and phase 23 the next; with no change by phase 22, phase 23 takes **0.11** (R-INT-1) |
-| `kingres_ledger` | 0.3 | 0.4.0 | none: phase 23's `kingres.ledger_renew_chain` ships with the release that calls it (R-P23-2) | **no new version** |
+| `kingres_shard` | 0.10 | 0.4.0 | phase 22 only if its trial T19 needs a setting for the scratch restore; then phase 23 adds `kingres.lock_table_everywhere` | in merge order: phase 22 (if it changes it) takes 0.11 and phase 23 the next; with no change by phase 22, phase 23 takes **0.11** (R-INT-1). **Taken 2026-12-07 in `040-int-next`: phase 22 changed nothing, phase 23 took 0.11**; phase 8 takes 0.12 or the next free at its merge |
+| `kingres_ledger` | 0.3 | 0.4.0 | none: phase 23's `kingres.ledger_renew_chain` ships with the release that calls it (R-P23-2) | **no new version** (confirmed at the merge of phase 23: the control file stays 0.3) |
 | both | | later | phase 8 | **the next free at its own merge**, after the others (R-INT-1); it gates its mode on its own objects (a capability check), not on a version number: a requirement on that line of work, ledger item 18 |
 | `kingres_timepart` | 0.4 | 0.4.0 (**decided by the owner on 2026-12-06**, Q58-2) | issue 58: the default partition gate and the checks, with the leftovers of issue 55 (`timepart_check`, the SQL gap guard); SQL only, one script on both majors; no other phase changes this extension | `0.<next>` (expected **0.5**), taken at merge |
 
