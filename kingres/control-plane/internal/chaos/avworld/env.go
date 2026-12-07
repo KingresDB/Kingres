@@ -17,6 +17,7 @@ import (
 type Member struct {
 	InstanceID int
 	Node       int // index of the node (server) the instance runs on
+	Port       int // the PostgreSQL port of the instance
 	Running    bool
 	// Streaming is true for a standby that streams with sync_state sync or quorum.
 	Streaming bool
