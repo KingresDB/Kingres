@@ -96,9 +96,10 @@ type Manager struct {
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
-	started             func(id int)                                      // SetStartedHook
-	hookKeyFile         func(ctx context.Context, id int) (string, error) // SetHookKeyFileReader
-	hookRecheck         func()                                            // SetHookRecheck
+	started             func(id int)      // SetStartedHook
+	hookMu              sync.RWMutex      // guards hookKeyFile and hookRecheck
+	hookKeyFile         HookKeyFileReader // SetHookKeyFileReader
+	hookRecheck         func()            // SetHookRecheck
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).

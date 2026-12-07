@@ -240,12 +240,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		}
 		hm := svc.Manager()
 		hold = &hookHold{stale: hm.HookLibraryStale, applied: hm.HookKeyFileApplied, keyFile: kf, log: log}
-		hm.SetHookKeyFileReader(func(rctx context.Context, id int) (string, error) { return runningKeyFile(rctx, svc, hm, id) })
-		hm.SetHookRecheck(func() { // after a render, a reload and every start of an instance, not only at the tick
-			rc, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			hold.Check(rc)
-		})
+		hm.SetHookKeyFileReader(func(rctx context.Context, id int) (string, bool, error) { return runningKeyFile(rctx, svc, hm, id) })
+		hm.SetHookRecheck(hold.Request) // after a render, a reload and every start of an instance, not only at the tick; coalesced, never waits
 		sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
 		hold.Check(sctx)
 		scancel()
@@ -799,6 +795,17 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		rcancel()
 		wg.Add(1)
 		go func() { defer wg.Done(); svc.RunPeerRefresh(bgCtx, every, peerRefresh, log) }()
+	}
+	// The managed files get the current key_file line BEFORE kingresd starts any instance (svc.Resume below): an instance that starts from a file without it
+	// would come up with the old value and need a second restart (design 18.2). EnsureConfig is repeated for every instance later (configParts.start) and is then a no-op.
+	if hold != nil {
+		if hm := svc.Manager(); hm != nil {
+			for _, id := range hm.IDs() {
+				if _, eerr := hm.EnsureConfig(id); eerr != nil {
+					log.Warn("rendering the managed file of an instance before its start failed", "instance", id, "error", eerr)
+				}
+			}
+		}
 	}
 	if err := svc.Resume(bgCtx); err != nil {
 		cancelBG()

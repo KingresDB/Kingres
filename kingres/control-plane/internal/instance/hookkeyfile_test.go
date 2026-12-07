@@ -25,6 +25,7 @@ type keyFileRig struct {
 	reloads int
 	value   string
 	askErr  error
+	pending bool
 	asked   int
 }
 
@@ -54,11 +55,11 @@ func newKeyFileRig(t *testing.T) *keyFileRig {
 		out, err := exec.CommandContext(ctx, filepath.Join(bin, prog), args...).Output() //nolint:gosec // the fake pg_config of the test
 		return strings.TrimSpace(string(out)), err
 	}
-	m.SetHookKeyFileReader(func(context.Context, int) (string, error) {
+	m.SetHookKeyFileReader(func(context.Context, int) (string, bool, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.asked++
-		return r.value, r.askErr
+		return r.value, r.pending, r.askErr
 	})
 	SetLdapSecretKeyFile("")
 	if _, err := m.EnsureConfig(1); err != nil { // the preload list is brought up to date once
@@ -81,19 +82,19 @@ func TestHookKeyFileAppliedAsksTheRunningInstance(t *testing.T) {
 	SetLdapSecretKeyFile("/run/k")
 
 	// not running, file without the current line (a key file was set or changed): not applied, and an instance started from this file is never seen as applied
-	if r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) == nil {
 		t.Fatal("an instance that is not running and has an old file must keep the gate closed")
 	}
 	// EnsureConfig renders the line: the next start reads it, so a stopped instance is applied
 	if changed, err := r.m.EnsureConfig(1); err != nil || !changed {
 		t.Fatalf("%v %v", changed, err)
 	}
-	if !r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) != nil {
 		t.Fatal("not running with the current line in its file: applied")
 	}
 	// running: the file is irrelevant, the postmaster is asked
 	r.set(func() { r.up = true; r.value = "/run/old" })
-	if r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) == nil {
 		t.Fatal("a running instance with another value is not applied, whatever the file says")
 	}
 	for name, f := range map[string]func(){
@@ -103,23 +104,23 @@ func TestHookKeyFileAppliedAsksTheRunningInstance(t *testing.T) {
 		"a prefix of the path": func() { r.value = "/run/" },
 	} {
 		r.set(f)
-		if r.m.HookKeyFileApplied(ctx) {
+		if r.m.HookKeyFileApplied(ctx) == nil {
 			t.Errorf("%s: must not count as applied", name)
 		}
 	}
 	r.set(func() { r.askErr = nil; r.value = "/run/k" })
-	if !r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) != nil {
 		t.Fatal("the running value is the key file: applied")
 	}
 	// an unrelated rewrite of the managed file (a later file time, the same line) does not matter
 	later := time.Now().Add(time.Hour)
 	_ = os.Chtimes(r.conf, later, later)
-	if !r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) != nil {
 		t.Fatal("a later file time must not close an applied instance")
 	}
 	// no reader: a running instance cannot be asked, fail closed
 	r.m.SetHookKeyFileReader(nil)
-	if r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) == nil {
 		t.Fatal("a running instance that cannot be asked is not applied")
 	}
 }
@@ -132,11 +133,11 @@ func TestHookRunningErrorIsNotApplied(t *testing.T) {
 	if _, err := r.m.EnsureConfig(1); err != nil {
 		t.Fatal(err)
 	}
-	if !r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) != nil {
 		t.Fatal("setup: a stopped instance with the line is applied")
 	}
 	r.set(func() { r.statErr = errors.New("pg_ctl status failed") })
-	if r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) == nil {
 		t.Fatal("an error of Running must not count as applied")
 	}
 	if err := r.m.HookLibraryStale(ctx); err == nil {
@@ -158,18 +159,18 @@ func TestHookKeyFileGateHeldWhenInstanceStartsFromOldFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.set(func() { r.up, r.value = true, "/run/k" })
-	if !r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) != nil {
 		t.Fatal("setup: applied")
 	}
 	// the key file is changed and the host restarts: nothing runs at the first check, the old file is still on disk
 	r.set(func() { r.up = false })
 	SetLdapSecretKeyFile("/run/k2")
-	if r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) == nil {
 		t.Fatal("first check: nothing runs but the file is old: closed")
 	}
 	// kingresd starts the instance from the old file
 	r.set(func() { r.up, r.value = true, "/run/k" })
-	if r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) == nil {
 		t.Fatal("started from the old file: closed")
 	}
 	// EnsureConfig renders the new line; the reload cannot change a postmaster setting
@@ -180,12 +181,12 @@ func TestHookKeyFileGateHeldWhenInstanceStartsFromOldFile(t *testing.T) {
 	if r.reloadCount() != before+1 {
 		t.Fatal("a running instance must be reloaded when the line changes, so that pending_restart shows (L4)")
 	}
-	if r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) == nil {
 		t.Fatal("rendered but not restarted: the running value is still the old one, closed")
 	}
 	// restart: the postmaster reads the new line
 	r.set(func() { r.value = "/run/k2" })
-	if !r.m.HookKeyFileApplied(ctx) {
+	if r.m.HookKeyFileApplied(ctx) != nil {
 		t.Fatal("restarted with the new line: open")
 	}
 }
@@ -238,4 +239,50 @@ func TestEnsureConfigCallsTheRecheck(t *testing.T) {
 		t.Fatal("a recheck without any change")
 	case <-time.After(200 * time.Millisecond):
 	}
+}
+
+// M2 of the third review: a running instance that already waits for its restart (pending_restart) is not reloaded again by every EnsureConfig of a current file.
+func TestEnsureConfigDoesNotReloadAnInstanceThatWaitsForItsRestart(t *testing.T) {
+	r := newKeyFileRig(t)
+	SetLdapSecretKeyFile("/run/k")
+	if _, err := r.m.EnsureConfig(1); err != nil {
+		t.Fatal(err)
+	}
+	r.set(func() { r.up, r.value, r.pending, r.reloads = true, "/run/old", true, 0 })
+	for i := 0; i < 3; i++ {
+		_, _ = r.m.EnsureConfig(1)
+	}
+	if r.reloadCount() != 0 {
+		t.Fatalf("reloads = %d, want 0: the setting already waits for a restart", r.reloadCount())
+	}
+	r.set(func() { r.pending = false })
+	_, _ = r.m.EnsureConfig(1)
+	if r.reloadCount() != 1 {
+		t.Fatalf("reloads = %d, want 1: the value differs and nothing is pending", r.reloadCount())
+	}
+}
+
+// M4: the reason names the case.
+func TestHookKeyFileAppliedReasonsTellTheCasesApart(t *testing.T) {
+	r := newKeyFileRig(t)
+	ctx := context.Background()
+	SetLdapSecretKeyFile("/run/k")
+	has := func(err error, sub string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), sub) {
+			t.Errorf("want a reason with %q, got %v", sub, err)
+		}
+	}
+	has(r.m.HookKeyFileApplied(ctx), "not running and its managed file has no current")
+	_, _ = r.m.EnsureConfig(1)
+	r.set(func() { r.up, r.value = true, "/run/old" })
+	has(r.m.HookKeyFileApplied(ctx), "has not seen the new value")
+	r.set(func() { r.pending = true })
+	has(r.m.HookKeyFileApplied(ctx), "waits for its restart")
+	r.set(func() { r.askErr = errors.New("no row") })
+	has(r.m.HookKeyFileApplied(ctx), "no row")
+	r.m.SetHookKeyFileReader(nil)
+	has(r.m.HookKeyFileApplied(ctx), "no reader")
+	r.set(func() { r.statErr = errors.New("boom") })
+	has(r.m.HookKeyFileApplied(ctx), "whether it runs cannot be told")
 }

@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
@@ -26,7 +28,7 @@ func TestHookHoldClosesOnlyTheLdapKindAndLiftsItself(t *testing.T) {
 	applied := false
 	h := &hookHold{keyFile: "/run/k", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stale:   func(context.Context) error { return staleErr },
-		applied: func(context.Context) bool { return applied }}
+		applied: func(context.Context) error { return appliedErr(applied) }}
 	ctx := context.Background()
 
 	// stale instance: held, the key file IS given to the renderer (one restart of the instance is then enough), a finding that names the instance, other kinds untouched
@@ -73,7 +75,7 @@ func TestHookHoldAsksOnEveryCheckNotOnlyWhileHeld(t *testing.T) {
 	calls := 0
 	h := &hookHold{keyFile: "/run/k", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stale:   func(context.Context) error { return nil },
-		applied: func(context.Context) bool { calls++; return applied }}
+		applied: func(context.Context) error { calls++; return appliedErr(applied) }}
 	ctx := context.Background()
 	if h.Check(ctx) || !secretstore.StoredPasswordAvailable() {
 		t.Fatal("no instance runs: open")
@@ -105,7 +107,7 @@ func TestHookHoldLogNamesThePathAndNoKey(t *testing.T) {
 		stale: func(context.Context) error {
 			return errors.New("instance 1 still runs an older kingres_ldap_password library")
 		},
-		applied: func(context.Context) bool { return false }}
+		applied: func(context.Context) error { return errors.New("instance 1 cannot be asked") }}
 	h.Check(context.Background())
 	out := buf.String() + secretstore.HeldMessage()
 	for _, f := range h.Findings() {
@@ -116,5 +118,95 @@ func TestHookHoldLogNamesThePathAndNoKey(t *testing.T) {
 	}
 	if strings.Contains(out, marker) {
 		t.Fatalf("key material in a log, a finding or a message: %s", out)
+	}
+}
+
+func appliedErr(ok bool) error {
+	if ok {
+		return nil
+	}
+	return errors.New("instance 1 runs with another kingres_ldap_password.key_file than the current one")
+}
+
+// H1 of the third review: a check whose question never answers (a postmaster that accepts the connection and never replies) ends at its deadline, counts as not
+// applied and closes the gate, and Findings answers while the check is still running.
+func TestHookHoldHungQuestionClosesTheGateAtTheDeadlineAndFindingsAnswers(t *testing.T) {
+	defer secretstore.ClearLdapHold()
+	defer instance.SetLdapSecretKeyFile("")
+	started := make(chan struct{}, 1)
+	h := &hookHold{keyFile: "/run/k", log: slog.New(slog.NewTextHandler(io.Discard, nil)), timeout: 300 * time.Millisecond,
+		stale: func(context.Context) error { return nil },
+		applied: func(ctx context.Context) error {
+			started <- struct{}{}
+			<-ctx.Done() // the question blocks until its context ends
+			return ctx.Err()
+		}}
+	done := make(chan bool, 1)
+	go func() { done <- h.Check(context.Background()) }()
+	<-started
+	answered := make(chan struct{})
+	go func() { _ = h.Findings(); close(answered) }()
+	select {
+	case <-answered:
+	case <-time.After(150 * time.Millisecond):
+		t.Fatal("Findings waited behind a running check")
+	}
+	select {
+	case held := <-done:
+		if !held || secretstore.StoredPasswordAvailable() {
+			t.Fatal("a check that cannot finish must close the gate")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the check did not end at its deadline")
+	}
+	if f := h.Findings(); len(f) != 1 || !strings.Contains(f[0].Detail, "did not finish in time") {
+		t.Fatalf("%+v", f)
+	}
+}
+
+// A question that ignores its context altogether still ends the check at the deadline.
+func TestHookHoldQuestionThatIgnoresItsContextStillEndsAtTheDeadline(t *testing.T) {
+	defer secretstore.ClearLdapHold()
+	defer instance.SetLdapSecretKeyFile("")
+	release := make(chan struct{})
+	defer close(release)
+	h := &hookHold{keyFile: "/run/k", log: slog.New(slog.NewTextHandler(io.Discard, nil)), timeout: 200 * time.Millisecond,
+		stale:   func(context.Context) error { return nil },
+		applied: func(context.Context) error { <-release; return nil }}
+	if !h.Check(context.Background()) || secretstore.StoredPasswordAvailable() {
+		t.Fatal("fail closed at the deadline")
+	}
+}
+
+// Many requests while checks run collapse into a bounded number of checks.
+func TestHookHoldRequestsCollapse(t *testing.T) {
+	defer secretstore.ClearLdapHold()
+	defer instance.SetLdapSecretKeyFile("")
+	var mu sync.Mutex
+	runs := 0
+	gate := make(chan struct{})
+	h := &hookHold{keyFile: "/run/k", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		stale: func(context.Context) error { return nil },
+		applied: func(context.Context) error {
+			mu.Lock()
+			runs++
+			mu.Unlock()
+			<-gate
+			return nil
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go h.Run(ctx, time.Hour)
+	h.Request()
+	for i := 0; i < 1000; i++ { // while the first check is blocked
+		h.Request()
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(gate)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if runs < 1 || runs > 2 {
+		t.Fatalf("1001 requests ran %d checks, want at most 2", runs)
 	}
 }

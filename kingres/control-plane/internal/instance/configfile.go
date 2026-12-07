@@ -183,7 +183,8 @@ func (m *Manager) EnsureConfig(id int) (bool, error) {
 // reloadIfKeyFileDiffers reloads a running instance whose postmaster has another value of kingres_ldap_password.key_file than the one wanted (the line in the file
 // is already right), so that the setting shows pending_restart. Nothing happens without a reader, without a wanted line, or when the question fails.
 func (m *Manager) reloadIfKeyFileDiffers(id int, want string) {
-	if m.hookKeyFile == nil || wantedKeyFileLine(want) == "" {
+	read := m.keyFileReader()
+	if read == nil || wantedKeyFileLine(want) == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -191,7 +192,8 @@ func (m *Manager) reloadIfKeyFileDiffers(id int, want string) {
 	if up, err := m.Running(ctx, id); err != nil || !up {
 		return
 	}
-	if v, err := m.hookKeyFile(ctx, id); err != nil || v == LdapSecretKeyFile() {
+	// pending_restart true: the instance already knows the new line and waits for its restart; another SIGHUP would only fill the log.
+	if v, pending, err := read(ctx, id); err != nil || v == LdapSecretKeyFile() || pending {
 		return
 	}
 	if err := m.Reload(ctx, id); err != nil {
