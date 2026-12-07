@@ -240,7 +240,7 @@ func (w clusterWorld) Plan(ctx context.Context, r liveRecord) (livePlan, error) 
 				return
 			}
 			if stmts, serr = livetransfer.StructureOf(pre, post, tables); serr == nil {
-				sup, serr = livetransfer.SupportOf(pre, post, tables)
+				sup, serr = livetransfer.SupportOf(pre, post, tables, r.Adopt)
 			}
 		})
 	}
@@ -296,6 +296,15 @@ func allTables(page func(ctx context.Context, db, cursor string) (api.TablePage,
 		}
 		return nil, unsupported("The database has too many tables for a transfer.")
 	}
+}
+
+// Support implements liveFeedWorld: the types, domains and sequences that the tables need.
+func (w clusterWorld) Support(ctx context.Context, db string, tables []livetransfer.Table, adopt map[string]bool) (livetransfer.Support, error) {
+	pre, post, err := w.structure(ctx, db)
+	if err != nil {
+		return livetransfer.Support{}, err
+	}
+	return livetransfer.SupportOf(pre, post, tables, adopt)
 }
 
 // Carried implements liveFeedWorld: the identity that the structure gives each table on the target (post-data included).

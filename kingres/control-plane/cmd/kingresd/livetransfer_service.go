@@ -296,12 +296,22 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 
 // PrepareFailed ends a transfer whose prepare failed for a reason that is not about a secret (review N1): the roles, publications and slots that were made are
 // removed by the janitor, which looks after every ended transfer, and the person starts again after fixing what the detail says.
-func (s *liveOutService) PrepareFailed(ctx context.Context, id int64, step livetransfer.StepID, _ error) {
+func (s *liveOutService) PrepareFailed(ctx context.Context, id int64, step livetransfer.StepID, cause error) {
 	cur, err := s.store.Get(ctx, id)
 	if err != nil || (cur.State != livetransfer.StateReady && cur.State != livetransfer.StatePreparing) {
 		return
 	}
-	_, _ = s.store.Move(context.WithoutCancel(ctx), id, cur.State, livetransfer.StateFailed, "prepare_failed: "+string(step))
+	detail := "prepare_failed: " + string(step)
+	var le *livetransfer.PrepareLeftError
+	if errors.As(cause, &le) && len(le.Left) > 0 {
+		names := le.Left
+		more := ""
+		if len(names) > 10 {
+			names, more = names[:10], fmt.Sprintf(" and %d more", len(le.Left)-10)
+		}
+		detail += "; made on the target and not removed: " + strings.Join(names, ", ") + more
+	}
+	_, _ = s.store.Move(context.WithoutCancel(ctx), id, cur.State, livetransfer.StateFailed, detail)
 }
 
 // rotationRefusal turns what a rotation met into a reason that the client can read (review N11): a secret that cannot be used, a target that answered with a code, a

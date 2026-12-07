@@ -5,6 +5,7 @@ package livetransfer
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -54,5 +55,84 @@ ALTER TABLE ONLY public.t ALTER COLUMN b SET DEFAULT 2;
 		if !strings.Contains(all, good) {
 			t.Errorf("%q was not carried:\n%s", good, all)
 		}
+	}
+}
+
+// F5: what only an adopted table uses is not made; it is listed for the preflight, which requires it on the target.
+func TestSupportOnlyAnAdoptedTableUsesIsNotMade(t *testing.T) {
+	sup, err := SupportOf(supportPre, "", supportTables, map[string]bool{"public.t_plain": true, "app.items": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made, needed []string
+	for _, o := range sup.Objects {
+		made = append(made, o.Name)
+	}
+	for _, n := range sup.Needed {
+		needed = append(needed, n.Kind+" "+n.Name)
+	}
+	if len(made) != 1 || made[0] != "public.shared_seq" {
+		t.Errorf("made %v", made)
+	}
+	want := map[string]bool{"sequence public.t_plain_id_seq": true, "type app.mood": true, "domain app.moody": true}
+	if len(needed) != len(want) {
+		t.Fatalf("needed %v", needed)
+	}
+	for _, n := range needed {
+		if !want[n] {
+			t.Errorf("needed %v", needed)
+		}
+	}
+	// an object that an adopted and a normal table both use is made
+	sup, _ = SupportOf(supportPre+"CREATE TABLE public.t_two (id int DEFAULT nextval('public.shared_seq'::regclass));\n", "", append([]Table{{Schema: "public", Name: "t_two"}}, supportTables...), map[string]bool{"public.other": true})
+	found := false
+	for _, o := range sup.Objects {
+		if o.Name == "public.shared_seq" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("a sequence that a normal table uses was not made")
+	}
+}
+
+// F9: a dot in the name of an object is refused at the plan.
+func TestSupportRefusesADotInAName(t *testing.T) {
+	pre := `CREATE TABLE public.t (a int DEFAULT nextval('"public"."a.b"'::regclass));
+CREATE SEQUENCE public."a.b";
+`
+	if _, err := SupportOf(pre, "", []Table{{Schema: "public", Name: "t"}}, nil); err == nil {
+		t.Error("a sequence with a dot in its name was accepted")
+	}
+}
+
+// F11: a domain default that calls nextval finds its sequence made before it.
+func TestADomainDefaultThatUsesASequenceComesAfterIt(t *testing.T) {
+	pre := `CREATE SEQUENCE public.d_seq;
+CREATE DOMAIN public.dd AS integer DEFAULT nextval('public.d_seq'::regclass);
+CREATE TABLE public.t (a public.dd);
+`
+	sup, err := SupportOf(pre, "", []Table{{Schema: "public", Name: "t"}}, nil)
+	if err != nil || len(sup.Objects) != 2 || sup.Objects[0].Name != "public.d_seq" || sup.Objects[1].Name != "public.dd" {
+		t.Fatalf("%+v %v", sup, err)
+	}
+}
+
+func TestAFailedPrepareReportsWhatItMadeOnTheTarget(t *testing.T) {
+	r, _, _, tg, _ := newRun()
+	r.Tables = supportTables
+	r.Structure = func(tb Table) ([]Stmt, error) { return []Stmt{{SQL: "CREATE TABLE " + tb.Name}}, nil }
+	tg.failOn = "CREATE SUBSCRIPTION"
+	d, _, _ := driverFor(r)
+	var got error
+	d.OnPrepareFailed = func(_ context.Context, _ int64, _ StepID, err error) { got = err }
+	for _, st := range []StepID{StepPrepareRoles, StepPrepareSource, StepPreparePush} {
+		if err := d.Do(context.Background(), st, TaskInput{TransferID: 7}); err != nil {
+			break
+		}
+	}
+	var le *PrepareLeftError
+	if !errors.As(got, &le) || len(le.Left) == 0 {
+		t.Fatalf("%v", got)
 	}
 }

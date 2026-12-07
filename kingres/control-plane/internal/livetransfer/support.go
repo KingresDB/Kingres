@@ -5,6 +5,7 @@ package livetransfer
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/dumpnorm"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -27,34 +28,52 @@ type SupportObject struct {
 // Support is what the tables of a transfer need. The sequences whose values are set are not listed here: they are found on the target (Target.TableSequences), so
 // an identity column's sequence and a sequence of an adopted table are set too.
 type Support struct {
-	// Objects are the types and the domains in the order of the dump (a domain over an enum is after the enum), then the sequences.
+	// Objects are the sequences, then the types and the domains in the order of the dump (a domain over an enum is after the enum).
 	Objects []SupportObject
+	// Needed are the objects that only adopted tables use: not made, required on the target.
+	Needed []SupportRef
+}
+
+// SupportRef names an object that must be on the target.
+type SupportRef struct {
+	Kind string
+	Name string
 }
 
 // SupportOf reads what the tables need from the normalised dump. A candidate is used when a statement of the structure of a table of the transfer names it (a
-// column type, an array of it, a default that calls nextval on it), when a table of the transfer owns it, or when a used domain is over it.
-func SupportOf(pre, post string, tables []Table) (Support, error) {
+// column type, an array of it, a default that calls nextval on it), when a table of the transfer owns it, or when a used object is over it (a domain over an enum, a
+// domain default that calls nextval). adopt names the tables that exist on the target already: what only they use is not made but listed in Needed, and the
+// preflight requires it on the target (review F5). Sequences are listed before types and domains, so a domain default that calls nextval finds its sequence (F11).
+func SupportOf(pre, post string, tables []Table, adopt map[string]bool) (Support, error) {
 	var sup Support
 	sts, err := statementsOf(pre, post)
 	if err != nil {
 		return sup, err
 	}
 	rootOf := rootFinder(sts, tables)
-	var text []string
+	var text, adoptedText []string
 	used := map[string]bool{}
+	usedAdopted := map[string]bool{}
 	owner := map[string]string{}
 	for _, s := range sts {
 		if !keptStatement(s) || s.Table == "" {
 			continue
 		}
-		if _, ok := rootOf(s.Table); !ok {
+		root, ok := rootOf(s.Table)
+		if !ok {
 			continue
 		}
-		if s.Verb != "alter sequence owned by" {
+		isAdopted := adopt[root]
+		switch {
+		case s.Verb != "alter sequence owned by" && isAdopted:
+			adoptedText = append(adoptedText, s.Text)
+		case s.Verb != "alter sequence owned by":
 			text = append(text, s.Text)
-		} else {
+		case isAdopted:
+			usedAdopted[s.Name] = true
+		default:
 			used[s.Name] = true
-			owner[s.Name], _ = rootOf(s.Table)
+			owner[s.Name] = root
 		}
 	}
 	cand := map[string]dumpnorm.Statement{}
@@ -66,26 +85,44 @@ func SupportOf(pre, post string, tables []Table) (Support, error) {
 			}
 		}
 	}
-	for _, t := range text {
-		for n := range dumpnorm.References(t) {
-			if _, ok := cand[n]; ok {
-				used[n] = true
+	mark := func(texts []string, into map[string]bool) {
+		for _, t := range texts {
+			for n := range dumpnorm.References(t) {
+				if _, ok := cand[n]; ok {
+					into[n] = true
+				}
 			}
 		}
 	}
-	// a used domain is over a type that it needs too
-	for changed := true; changed; {
-		changed = false
-		for n, s := range cand {
-			if !used[n] || s.Verb != "create domain" {
-				continue
-			}
-			for r := range dumpnorm.References(s.Text) {
-				if _, ok := cand[r]; ok && r != n && !used[r] {
-					used[r] = true
-					changed = true
+	mark(text, used)
+	mark(adoptedText, usedAdopted)
+	// a used domain needs what it is over (a type, a sequence of its default) too
+	closure := func(set map[string]bool) {
+		for changed := true; changed; {
+			changed = false
+			for n, s := range cand {
+				if !set[n] || s.Verb != "create domain" {
+					continue
+				}
+				for r := range dumpnorm.References(s.Text) {
+					if _, ok := cand[r]; ok && r != n && !set[r] {
+						set[r] = true
+						changed = true
+					}
 				}
 			}
+		}
+	}
+	closure(used)
+	closure(usedAdopted)
+	for n := range used {
+		if strings.Count(n, ".") != 1 { // review F9: the name is kept as schema.name and cut at the dot
+			return sup, fmt.Errorf("%w: the name %q of an object that the tables need has a dot in it", ErrPlan, n)
+		}
+	}
+	for n := range usedAdopted {
+		if strings.Count(n, ".") != 1 {
+			return sup, fmt.Errorf("%w: the name %q of an object that the tables need has a dot in it", ErrPlan, n)
 		}
 	}
 	build := func(kind string, s dumpnorm.Statement) (SupportObject, error) {
@@ -104,36 +141,36 @@ func SupportOf(pre, post string, tables []Table) (Support, error) {
 		o.Stmts = append(o.Stmts, Stmt{SQL: s.Text})
 		return o, nil
 	}
-	seen := map[string]bool{}
-	for _, s := range sts { // types and domains first, in the order of the dump
-		if s.Verb != "create type enum" && s.Verb != "create domain" {
-			continue
+	kindOf := func(s dumpnorm.Statement) string {
+		switch s.Verb {
+		case "create sequence":
+			return KindSequence
+		case "create domain":
+			return KindDomain
 		}
-		if !used[s.Name] || seen[s.Name] {
-			continue
-		}
-		seen[s.Name] = true
-		kind := KindType
-		if s.Verb == "create domain" {
-			kind = KindDomain
-		}
-		o, err := build(kind, s)
-		if err != nil {
-			return sup, err
-		}
-		sup.Objects = append(sup.Objects, o)
+		return KindType
 	}
-	for _, s := range sts {
-		if s.Verb != "create sequence" || !used[s.Name] || seen[s.Name] {
-			continue
+	seen := map[string]bool{}
+	// sequences first, then types and domains in the order of the dump
+	for _, pass := range []func(string) bool{func(v string) bool { return v == "create sequence" }, func(v string) bool { return v != "create sequence" }} {
+		for _, s := range sts {
+			if _, ok := cand[s.Name]; !ok || cand[s.Name].Text != s.Text || !pass(s.Verb) || seen[s.Name] {
+				continue
+			}
+			switch {
+			case used[s.Name]:
+				seen[s.Name] = true
+				o, err := build(kindOf(s), s)
+				if err != nil {
+					return sup, err
+				}
+				o.Owner = owner[s.Name]
+				sup.Objects = append(sup.Objects, o)
+			case usedAdopted[s.Name]:
+				seen[s.Name] = true
+				sup.Needed = append(sup.Needed, SupportRef{Kind: kindOf(s), Name: s.Name})
+			}
 		}
-		seen[s.Name] = true
-		o, err := build(KindSequence, s)
-		if err != nil {
-			return sup, err
-		}
-		o.Owner = owner[s.Name]
-		sup.Objects = append(sup.Objects, o)
 	}
 	return sup, nil
 }

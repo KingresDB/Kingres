@@ -123,7 +123,7 @@ func (d *RunDriver) onRun(ctx context.Context, step StepID, in TaskInput) error 
 	defer CloseTarget(ctx, run)
 	err = d.doStep(ctx, run, step, in)
 	if err != nil && d.OnPrepareFailed != nil && (step == StepPrepareRoles || step == StepPrepareSource || step == StepPreparePush) && CredentialDetail(err) == "" {
-		d.OnPrepareFailed(ctx, in.TransferID, step, err)
+		d.OnPrepareFailed(ctx, in.TransferID, step, &PrepareLeftError{Err: err, Left: leftOnTarget(ctx, run)})
 	}
 	return err
 }
@@ -314,3 +314,27 @@ func CloseTarget(ctx context.Context, run *OutRun) {
 
 // ErrTargetGone is what a target that cannot be reached returns to every call.
 var ErrTargetGone = errors.New("target_unreachable")
+
+// PrepareLeftError is the error of a failed prepare with the objects it made on the target (tables, sequences, types, domains), which no teardown removes unless the
+// abandon is asked to (review F5): the person is told what stays.
+type PrepareLeftError struct {
+	Err  error
+	Left []string
+}
+
+func (e *PrepareLeftError) Error() string { return e.Err.Error() }
+func (e *PrepareLeftError) Unwrap() error { return e.Err }
+
+func leftOnTarget(ctx context.Context, run *OutRun) []string {
+	objs, err := run.Journal.Objects(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, o := range objs {
+		if o.Side == SideTarget && isTargetObject(o.Kind) && (o.State == ObjCreated || o.State == ObjPlanned) {
+			out = append(out, o.Kind+" "+o.Name)
+		}
+	}
+	return out
+}

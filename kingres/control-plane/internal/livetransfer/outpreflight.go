@@ -30,23 +30,27 @@ const (
 
 // The ids of the items. An acknowledgement is given by naming its id.
 const (
-	ItemContainer          = "not_available_in_container"
-	ItemTargetVersion      = "target_not_ready"
-	ItemTargetTables       = "target_tables_exist"
-	ItemTargetEncoding     = "target_encoding"
-	ItemWALLevel           = "wal_level_not_logical"
-	ItemSlots              = "slots_insufficient"
-	ItemWALHeadroom        = "wal_headroom"
-	ItemReplicaIdentity    = "replica_identity_missing"
-	ItemRebalance          = "rebalance_running"
-	ItemLargeObjects       = "large_objects_present"
-	ItemColumnarOrder      = "columnar_order"
-	ItemTrustedTarget      = "trusted_target"
-	ItemTargetMayLogSecret = "target_may_log_password"
-	ItemNoFailoverSlots    = "no_failover_slots"
-	ItemTruncateNotCarried = "truncate_not_carried"
-	ItemLedgerAsData       = "ledger_as_data"
-	ItemNotCarried         = "not_carried"
+	ItemContainer     = "not_available_in_container"
+	ItemTargetVersion = "target_not_ready"
+	ItemTargetTables  = "target_tables_exist"
+	// ItemTargetObjectExists: a sequence, an enum or a domain that the push would make is on the target already.
+	ItemTargetObjectExists = "target_object_exists"
+	// ItemTargetObjectMissing: an adopted table needs a sequence, an enum or a domain that is not on the target.
+	ItemTargetObjectMissing = "target_object_missing"
+	ItemTargetEncoding      = "target_encoding"
+	ItemWALLevel            = "wal_level_not_logical"
+	ItemSlots               = "slots_insufficient"
+	ItemWALHeadroom         = "wal_headroom"
+	ItemReplicaIdentity     = "replica_identity_missing"
+	ItemRebalance           = "rebalance_running"
+	ItemLargeObjects        = "large_objects_present"
+	ItemColumnarOrder       = "columnar_order"
+	ItemTrustedTarget       = "trusted_target"
+	ItemTargetMayLogSecret  = "target_may_log_password"
+	ItemNoFailoverSlots     = "no_failover_slots"
+	ItemTruncateNotCarried  = "truncate_not_carried"
+	ItemLedgerAsData        = "ledger_as_data"
+	ItemNotCarried          = "not_carried"
 	// ItemSequenceValues: a table uses a sequence; where its value is set on the target (design section 27.16).
 	ItemSequenceValues = "sequence_values"
 	// ItemDependencyNotCarried: a published table needs a sequence, a type or an extension operator class that the structure of a push does not carry (review N1, N13).
@@ -111,6 +115,10 @@ type TargetFacts struct {
 	SyncWorkers   int // max_sync_workers_per_subscription
 	EncodingMatch bool
 	Existing      []TargetTable
+	// SupportExists are the types, domains and sequences that the push would make and that are on the target already ("kind name"); SupportMissing are the ones that an
+	// adopted table needs and that are not there (review F5).
+	SupportExists  []string
+	SupportMissing []string
 	// Superuser says that the login of the connection is a superuser of the target: only such a login can set the session settings that keep the replication
 	// password out of the target's log and views (SessionHardening). Unknown is false. Logging names what the connection test read of the target's own settings
 	// that would write or show the statement (log_statement = all, pg_stat_statements loaded, ...); it is only said in the item, never a text of the target.
@@ -199,6 +207,13 @@ func PreflightOut(in OutInput, acks []string) Report {
 		case !t.Empty:
 			add(Item{ID: ItemTargetTables, Severity: Blocker, Subject: name, Detail: "an adopted table must be empty"})
 		}
+	}
+
+	for _, n := range in.Target.SupportExists {
+		add(Item{ID: ItemTargetObjectExists, Severity: Blocker, Subject: n, Detail: "the object exists on the target; the push makes it for the tables and never touches one that it did not make"})
+	}
+	for _, n := range in.Target.SupportMissing {
+		add(Item{ID: ItemTargetObjectMissing, Severity: Blocker, Subject: n, Detail: "an adopted table needs this object and it is not on the target; make it there first"})
 	}
 
 	need := 1 + in.Target.SyncWorkers

@@ -25,6 +25,8 @@ type liveFeedWorld interface {
 	Cluster(ctx context.Context, db string) (liveCluster, error)
 	// Carried says, per table "schema.name", whether the structure that a push gives the target has a primary key or a replica identity for it.
 	Carried(ctx context.Context, db string, tables []livetransfer.Table) (map[string]bool, error)
+	// Support says what the tables need besides themselves: the objects the push would make and the ones that adopted tables need on the target.
+	Support(ctx context.Context, db string, tables []livetransfer.Table, adopt map[string]bool) (livetransfer.Support, error)
 }
 
 // liveFeed builds the input of the preflight of a push.
@@ -97,11 +99,19 @@ func (f liveFeed) Input(ctx context.Context, req livetransfer.StartRequest) (liv
 	for i := range in.Leaves {
 		in.Leaves[i].NotCarried = !carried[in.Leaves[i].Root]
 	}
+	adopt := map[string]bool{}
+	for _, a := range req.AdoptTables {
+		adopt[a] = true
+	}
+	sup, err := f.world.Support(ctx, req.Database, c.Tables, adopt)
+	if err != nil {
+		return in, err
+	}
 	conn, secrets, err := f.conns.Peek(ctx, req.ConnectionID)
 	if err != nil {
 		return in, err
 	}
-	if in.Target, err = f.readTarget(ctx, conn, secrets, time.Duration(set.ConnectTimeoutSeconds)*time.Second, c, req.Database); err != nil {
+	if in.Target, err = f.readTarget(ctx, conn, secrets, time.Duration(set.ConnectTimeoutSeconds)*time.Second, c, req.Database, sup); err != nil {
 		return in, err
 	}
 	return in, nil
@@ -187,7 +197,7 @@ func (f liveFeed) readGroup(ctx context.Context, db string, g livetransfer.Group
 	return gf, leaves, lo, deps, nil
 }
 
-func (f liveFeed) readTarget(ctx context.Context, conn transferconn.Connection, secrets transferconn.Secrets, timeout time.Duration, c liveCluster, db string) (livetransfer.TargetFacts, error) {
+func (f liveFeed) readTarget(ctx context.Context, conn transferconn.Connection, secrets transferconn.Secrets, timeout time.Duration, c liveCluster, db string, sup livetransfer.Support) (livetransfer.TargetFacts, error) {
 	var tf livetransfer.TargetFacts
 	probe := f.probe
 	if probe == nil {
@@ -237,6 +247,24 @@ func (f liveFeed) readTarget(ctx context.Context, conn transferconn.Connection, 
 		// A table that cannot be read is not empty: nothing is ever written into data that may be there.
 		empty, err := tgt.QueryText(ctx, livetransfer.Stmt{SQL: "SELECT (NOT EXISTS (SELECT 1 FROM " + qn.String() + "))::text"})
 		tf.Existing = append(tf.Existing, livetransfer.TargetTable{Schema: t.Schema, Name: t.Name, Empty: err == nil && strings.TrimSpace(empty) == "true"})
+	}
+	for _, o := range sup.Objects {
+		found, _, err := tgt.Exists(ctx, o.Kind, o.Name)
+		if err != nil {
+			return tf, err
+		}
+		if found {
+			tf.SupportExists = append(tf.SupportExists, o.Kind+" "+o.Name)
+		}
+	}
+	for _, n := range sup.Needed {
+		found, _, err := tgt.Exists(ctx, n.Kind, n.Name)
+		if err != nil {
+			return tf, err
+		}
+		if !found {
+			tf.SupportMissing = append(tf.SupportMissing, n.Kind+" "+n.Name)
+		}
 	}
 	return tf, nil
 }

@@ -474,3 +474,14 @@ func TestAStartThatLosesTheCountInTheInsertIsRefusedAsMaxActive(t *testing.T) {
 		t.Errorf("%v %+v", err, e.st.ins)
 	}
 }
+
+// F5: a failed prepare tells the person what it made on the target and did not remove.
+func TestAFailedPrepareNamesWhatStaysOnTheTarget(t *testing.T) {
+	e := newSvcEnv()
+	e.st.rows = map[int64]livetransfer.Summary{5: {ID: 5, State: livetransfer.StatePreparing}}
+	e.svc.PrepareFailed(context.Background(), 5, livetransfer.StepPreparePush, &livetransfer.PrepareLeftError{Err: errors.New("42P01"), Left: []string{"table public.a", "sequence public.s"}})
+	want := "preparing>failed:prepare_failed: prepare.push; made on the target and not removed: table public.a, sequence public.s"
+	if !reflect.DeepEqual(e.st.moves, []string{want}) {
+		t.Errorf("%v", e.st.moves)
+	}
+}

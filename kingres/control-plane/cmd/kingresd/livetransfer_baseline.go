@@ -68,7 +68,7 @@ func (w clusterWorld) baselineOf(ctx context.Context, db string, c liveCluster, 
 		b.Structure[t.Schema+"."+t.Name] = digestStmts(ss)
 	}
 	// the types, domains and sequences that the tables need (design section 27.16) are one more entry: a changed sequence option or a new enum label is a changed structure
-	sup, err := livetransfer.SupportOf(pre, post, c.Tables)
+	sup, err := livetransfer.SupportOf(pre, post, c.Tables, nil)
 	switch {
 	case err == nil:
 		var ss []livetransfer.Stmt

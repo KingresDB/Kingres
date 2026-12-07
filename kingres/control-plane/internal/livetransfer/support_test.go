@@ -34,7 +34,7 @@ ALTER SEQUENCE public.unrelated_seq OWNED BY public.notours.id;
 var supportTables = []Table{{Schema: "app", Name: "items", Kind: KindHash}, {Schema: "public", Name: "t_plain", Kind: KindHash}, {Schema: "public", Name: "other", Kind: KindHash}}
 
 func TestSupportOfFindsWhatTheTablesUse(t *testing.T) {
-	sup, err := SupportOf(supportPre, "", supportTables)
+	sup, err := SupportOf(supportPre, "", supportTables, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,16 +43,16 @@ func TestSupportOfFindsWhatTheTablesUse(t *testing.T) {
 		got = append(got, o.Kind+" "+o.Name+" owner="+o.Owner)
 	}
 	want := []string{
-		"type app.mood owner=",
-		"domain app.moody owner=",
 		"sequence public.t_plain_id_seq owner=public.t_plain",
 		"sequence public.shared_seq owner=",
+		"type app.mood owner=",
+		"domain app.moody owner=",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("objects\n got %q\nwant %q", got, want)
 	}
 	// a schema that is not public is made first, the statement is the dump's own
-	if first := sup.Objects[0].Stmts; len(first) != 2 || first[0].SQL != `CREATE SCHEMA IF NOT EXISTS "app"` || !strings.HasPrefix(first[1].SQL, "CREATE TYPE app.mood AS ENUM") {
+	if first := sup.Objects[2].Stmts; len(first) != 2 || first[0].SQL != `CREATE SCHEMA IF NOT EXISTS "app"` || !strings.HasPrefix(first[1].SQL, "CREATE TYPE app.mood AS ENUM") {
 		t.Errorf("%+v", first)
 	}
 	// the sequence that a table of the transfer does not use or own, and the composite type, are not carried
@@ -93,7 +93,7 @@ func TestStructureOfKeepsTheOwnedBy(t *testing.T) {
 
 func supportRun(t *testing.T) (*OutRun, *fakeJournal, *fakeTarget, *[]string) {
 	r, j, _, tg, log := newRun()
-	sup, err := SupportOf(supportPre, "", supportTables)
+	sup, err := SupportOf(supportPre, "", supportTables, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestSupportIsMadeBeforeTheTablesWithTheMarker(t *testing.T) {
 	if err := r.Prepare(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	order := []string{"CREATE TYPE app.mood", "CREATE DOMAIN app.moody", "CREATE SEQUENCE public.t_plain_id_seq", "CREATE SEQUENCE public.shared_seq", "CREATE TABLE", "CREATE SUBSCRIPTION"}
+	order := []string{"CREATE SEQUENCE public.t_plain_id_seq", "CREATE SEQUENCE public.shared_seq", "CREATE TYPE app.mood", "CREATE DOMAIN app.moody", "CREATE TABLE", "CREATE SUBSCRIPTION"}
 	last := -1
 	for _, o := range order {
 		i := index(*log, o)
@@ -256,7 +256,7 @@ func TestSupportOfARealDump(t *testing.T) {
 		if err != nil {
 			t.Skip("the fixture is not there")
 		}
-		sup, err := SupportOf(string(pre), "", []Table{{Schema: "public", Name: "t_plain"}, {Schema: "app", Name: "items"}})
+		sup, err := SupportOf(string(pre), "", []Table{{Schema: "public", Name: "t_plain"}, {Schema: "app", Name: "items"}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +264,7 @@ func TestSupportOfARealDump(t *testing.T) {
 		for _, o := range sup.Objects {
 			got = append(got, o.Kind+" "+o.Name+" "+o.Owner)
 		}
-		if want := []string{"type app.mood ", "domain app.posint ", "sequence public.t_plain_id_seq public.t_plain"}; !reflect.DeepEqual(got, want) {
+		if want := []string{"sequence public.t_plain_id_seq public.t_plain", "type app.mood ", "domain app.posint "}; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %q, want %q", major, got, want)
 		}
 	}

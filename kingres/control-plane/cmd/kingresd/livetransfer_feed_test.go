@@ -18,6 +18,7 @@ import (
 type feedWorld struct {
 	c          liveCluster
 	noIdentity map[string]bool
+	sup        livetransfer.Support
 }
 
 func (w feedWorld) Cluster(context.Context, string) (liveCluster, error) { return w.c, nil }
@@ -29,7 +30,10 @@ type feedTarget struct {
 }
 
 func (t feedTarget) Exists(_ context.Context, kind, name string) (bool, string, error) {
-	return kind == livetransfer.KindTable && t.have[name], "", nil
+	if kind != livetransfer.KindTable {
+		return t.have[kind+" "+name], "", nil
+	}
+	return t.have[name], "", nil
 }
 func (t feedTarget) QueryText(ctx context.Context, st livetransfer.Stmt) (string, error) {
 	for k, v := range t.empty {
@@ -185,6 +189,9 @@ func TestFeedAGroupThatIsDownIsAnError(t *testing.T) {
 	}
 }
 
+func (w feedWorld) Support(context.Context, string, []livetransfer.Table, map[string]bool) (livetransfer.Support, error) {
+	return w.sup, nil
+}
 func (w feedWorld) Carried(_ context.Context, _ string, tables []livetransfer.Table) (map[string]bool, error) {
 	out := map[string]bool{}
 	for _, t := range tables {
@@ -195,7 +202,7 @@ func (w feedWorld) Carried(_ context.Context, _ string, tables []livetransfer.Ta
 
 func TestFeedRefusesATableWhoseStructureHasNoIdentityOnTheTarget(t *testing.T) {
 	f := newTestFeed(goodGroups(), goodTgt(), okProbe)
-	f.world = feedWorld{c: f.world.(feedWorld).c, noIdentity: map[string]bool{"public.orders": true}}
+	f.world = feedWorld{c: f.world.(feedWorld).c, sup: f.world.(feedWorld).sup, noIdentity: map[string]bool{"public.orders": true}}
 	rep, err := f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
 	if err != nil || rep.CanStart {
 		t.Fatalf("a table without an identity on the target was accepted: %v %+v", err, rep.Items)
@@ -245,5 +252,27 @@ func TestFeedATableThatNeedsWhatAPushDoesNotCarryIsABlocker(t *testing.T) {
 	f = newTestFeed(goodGroups(), goodTgt(), okProbe)
 	if rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}}); err != nil || !rep.CanStart {
 		t.Errorf("%v %+v", err, rep)
+	}
+}
+
+// F5: a support object that the push would make and that is on the target, and one that an adopted table needs and that is not, are blockers before anything is made.
+func TestFeedChecksTheSupportObjectsAgainstTheTarget(t *testing.T) {
+	f := newTestFeed(goodGroups(), feedTarget{fakeTarget: goodTgt().fakeTarget, have: map[string]bool{"sequence public.s": true}}, okProbe)
+	f.world = feedWorld{c: f.world.(feedWorld).c, sup: livetransfer.Support{
+		Objects: []livetransfer.SupportObject{{Kind: livetransfer.KindSequence, Name: "public.s"}, {Kind: livetransfer.KindType, Name: "app.free"}},
+		Needed:  []livetransfer.SupportRef{{Kind: livetransfer.KindDomain, Name: "app.d"}},
+	}}
+	rep, err := f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
+	if err != nil || rep.CanStart {
+		t.Fatalf("%v %+v", err, rep.Items)
+	}
+	got := map[string]string{}
+	for _, it := range rep.Items {
+		if it.ID == livetransfer.ItemTargetObjectExists || it.ID == livetransfer.ItemTargetObjectMissing {
+			got[it.ID] += it.Subject + ";"
+		}
+	}
+	if got[livetransfer.ItemTargetObjectExists] != "sequence public.s;" || got[livetransfer.ItemTargetObjectMissing] != "domain app.d;" {
+		t.Errorf("%v", got)
 	}
 }
