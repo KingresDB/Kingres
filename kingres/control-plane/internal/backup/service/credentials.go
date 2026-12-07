@@ -84,6 +84,8 @@ var bucketRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 // Secrets is what this service needs of the shared credential store (credsvc.Service implements it): the leader writes a secret to every server of its audience.
 type Secrets interface {
 	Rotate(ctx context.Context, req credsvc.StageRequest, check credsvc.CheckFunc) (credsvc.Record, error)
+	// Delete removes a secret that no owner references any more (a repository that could not be made).
+	Delete(ctx context.Context, actor, id string) (credsvc.Deleted, error)
 }
 
 // checkS3 validates what says where the bucket is and returns the configuration as it is kept. The endpoint must be https: the keys of a bucket are kept only for an https
@@ -354,7 +356,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 		// The key is staged on every server and activated through the store (its owner record, the repository, is committed now). A failure removes the repository that has no
 		// key: the key was in memory only, so nothing can read what would be written to it.
 		if err := s.putKey(ctx, created, keys, actor); err != nil {
-			_ = s.Sys(context.WithoutCancel(ctx), func(c *pgx.Conn) error { return catalog.DeleteNewRepository(ctx, c, created.ID) })
+			s.dropNewRepository(ctx, created, actor)
 			return nil, err
 		}
 		if err := s.Sys(ctx, func(c *pgx.Conn) error {
@@ -380,7 +382,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 			}
 			return nil
 		}); err != nil {
-			_ = s.Sys(context.WithoutCancel(ctx), func(c *pgx.Conn) error { return catalog.DeleteNewRepository(ctx, c, created.ID) })
+			s.dropNewRepository(ctx, created, actor)
 			return nil, err
 		}
 	}
@@ -698,4 +700,15 @@ func firstArchiveObject(ctx context.Context, st repo.Store) (string, bool, error
 		prefix = next
 	}
 	return "", false, nil
+}
+
+// dropNewRepository removes a repository that could not be given its key, and the key secret that may be staged or active on some servers: with no owner record the store would
+// keep it and send it again at every reconcile (review LOW 5 of 2026-12-08). Both are best effort; the secret goes after the row, because the store refuses to delete a secret
+// that an owner still references.
+func (s *Service) dropNewRepository(ctx context.Context, r catalog.Repository, actor string) {
+	ctx = context.WithoutCancel(ctx)
+	_ = s.Sys(ctx, func(c *pgx.Conn) error { return catalog.DeleteNewRepository(ctx, c, r.ID) })
+	if s.Creds != nil && r.KeySecretID != "" {
+		_, _ = s.Creds.Delete(ctx, actor, r.KeySecretID)
+	}
 }

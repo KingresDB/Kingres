@@ -13,6 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds/repocredstest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"os"
 	"path/filepath"
@@ -582,4 +583,45 @@ func heldS3(t *testing.T, s *service.Service, dataDir string, id int64, f *s3fak
 		return repocreds.Credentials{}, 0, err
 	}
 	return repocreds.Credentials{AccessKeyID: d.Fields[secretstore.FieldAccessKeyID].Reveal(), SecretAccessKey: d.Fields[secretstore.FieldSecretAccessKey].Reveal()}, d.Gen, nil
+}
+
+// A secret that the store staged for a repository that could not be made is removed with the row (review LOW 5 of 2026-12-08): it has no owner, and the store would keep it and
+// send it again at every reconcile.
+type rotateThenFail struct{ service.Secrets }
+
+func (r rotateThenFail) Rotate(ctx context.Context, req credsvc.StageRequest, check credsvc.CheckFunc) (credsvc.Record, error) {
+	rec, err := r.Secrets.Rotate(ctx, req, check)
+	if err != nil {
+		return rec, err
+	}
+	return rec, errors.New("a server went away after the activation")
+}
+
+func TestTheKeyOfARepositoryThatCouldNotBeMadeIsRemovedFromTheStore(t *testing.T) {
+	s, _, dataDir := newService(t)
+	ctx := context.Background()
+	dir := filepath.Join(dataDir, "enc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sealed := func() []string {
+		var out []string
+		es, _ := os.ReadDir(archive.SecretsDir(dataDir))
+		for _, e := range es {
+			if strings.HasSuffix(e.Name(), ".sealed") {
+				out = append(out, e.Name())
+			}
+		}
+		return out
+	}
+	s.Creds = rotateThenFail{s.Creds}
+	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "enc", Kind: "directory", Directory: dir, AcknowledgePlainDirectory: true, Encryption: "shared-key"}, "tester"); err == nil {
+		t.Fatal("the creation went on after the key could not be put")
+	}
+	if left := sealed(); len(left) != 0 {
+		t.Fatalf("the key of a repository that does not exist is still sealed on this server: %v", left)
+	}
+	if rs, err := s.Repositories(ctx, 10, ""); err != nil || len(rs.Items) != 0 {
+		t.Fatalf("%v %v", rs.Items, err)
+	}
 }
