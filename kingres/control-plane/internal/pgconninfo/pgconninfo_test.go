@@ -146,6 +146,8 @@ func TestThePasswordKeywordIsFormattedOnlyInTheListedFiles(t *testing.T) {
 	allowed := map[string]bool{
 		filepath.ToSlash(filepath.Join("internal", "cluster", "cluster.go")):   true, // the service role of this instance, from the file of the instance
 		filepath.ToSlash(filepath.Join("internal", "cluster", "instances.go")): true,
+		// The text of CREATE SUBSCRIPTION ... CONNECTION that the target parses and stores: there is no connection struct to set a field on (design 27.14).
+		filepath.ToSlash(filepath.Join("internal", "livetransfer", "outtarget.go")): true,
 	}
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
