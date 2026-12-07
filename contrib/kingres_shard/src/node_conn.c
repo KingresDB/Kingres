@@ -3471,6 +3471,50 @@ precommit(bool parallel)
 }
 
 /*
+ * commit_prepared_wait_busy
+ *
+ * COMMIT PREPARED of a gid that another backend is finishing at that very moment answers "prepared transaction ... is busy" (55000, object_not_in_prerequisite_state).  The other
+ * backend is the recovery worker of this or another node, which commits a participant of a decided transaction once the decision row is durable and
+ * does not wait for the origin's second phase; whoever takes the prepared transaction first wins, the other gets "busy".  The origin must not take
+ * "busy" for a failure: the transaction is committed, but its part at this participant becomes visible only when the other backend is done, and the
+ * client is acknowledged when the commit returns, so a reader of the participant right after the acknowledgement would still see the old rows
+ * (found by the avharness: a retire acknowledged, then 11 reads that saw one of its rows, for about 40 ms).  So the statement is repeated for a short
+ * while: either it commits, or the answer becomes "does not exist" (42704, undefined_object) after a "busy", which means the other backend finished it, and
+ * that is a success too.  Bounded by min(node_timeout, 5) s, and nothing is thrown (the commit is decided).
+ */
+static bool
+commit_prepared_wait_busy(KsConn *kc, const char *sql, PGresult **resp)
+{
+	PGresult   *res = *resp;
+	TimestampTz start = GetCurrentTimestamp();
+	long		bound_ms = (long) Min(kingres_shard_node_timeout, 5) * 1000;
+	bool		was_busy = false;
+
+	while (res != NULL && PQresultStatus(res) != PGRES_COMMAND_OK)
+	{
+		const char *state = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+
+		if (state != NULL && strcmp(state, "55000") == 0)
+			was_busy = true;
+		else if (was_busy && state != NULL && strcmp(state, "42704") == 0)
+		{
+			/* the other backend committed it while we waited: the part is committed */
+			*resp = res;
+			return true;
+		}
+		else
+			break;
+		if (TimestampDifferenceExceeds(start, GetCurrentTimestamp(), bound_ms) || PQstatus(kc->conn) != CONNECTION_OK)
+			break;
+		PQclear(res);
+		pg_usleep(5000L);
+		res = kingres_shard_bounded_exec(kc->conn, sql, false);
+	}
+	*resp = res;
+	return res != NULL && PQresultStatus(res) == PGRES_COMMAND_OK;
+}
+
+/*
  * postcommit
  *
  * The second phase: the local transaction committed, so the decision is
@@ -3544,6 +3588,7 @@ postcommit(void)
 	{
 		char		sql[KS_GID_LEN + 32];
 		PGresult   *res;
+		bool		committed;
 
 		if (!kc->prepared)
 		{
@@ -3567,7 +3612,8 @@ postcommit(void)
 		}
 		snprintf(sql, sizeof(sql), "COMMIT PREPARED '%s'", kc->gid);
 		res = kingres_shard_bounded_exec(kc->conn, sql, false);
-		if (res == NULL || PQresultStatus(res) != PGRES_COMMAND_OK)
+		committed = (res != NULL && PQresultStatus(res) == PGRES_COMMAND_OK) || commit_prepared_wait_busy(kc, sql, &res);
+		if (!committed)
 		{
 			ereport(WARNING,
 					(errmsg("could not commit prepared transaction \"%s\" on node %s:%d; recovery will commit it",

@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+
+### Fixed (kingres_shard, found by the harness of phase 8)
+
+- **A distributed commit is acknowledged only when the participants committed, also when the recovery worker is finishing the same transaction.** The second phase of a commit sends `COMMIT PREPARED` to every participant. When the recovery worker of a node commits the same prepared transaction at that moment (it does so for a decided transaction without waiting for the origin), PostgreSQL answers "prepared transaction ... is busy" to the later of the two. The origin took that for a failure, wrote the warning "could not commit prepared transaction ... recovery will commit it" and acknowledged the client, so a read right after the acknowledgement could still see the old rows for the few milliseconds the other backend needed (the harness saw a retire acknowledged and eleven reads that still saw one of its rows). The origin now repeats the statement for up to min(`kingres_shard.node_timeout`, 5) seconds and counts "does not exist" after a "busy" as done. Test: `t/381_commit_prepared_busy.pl`.
 ### Security (phase 16, the independent review of increment 11)
 
 - **Console sign-in checks the stored SCRAM verifier (M1).** `kingresd` opened a connection to PostgreSQL over 127.0.0.1 with the typed password and took the connection as the proof: when the first rule of `pg_hba.conf` for that role and address was `ldap` or `pam`, the password of the directory or of PAM signed the role in to the console (decision Q6 says it must not). The sign-in now also requires a password verifier for the role (SCRAM-SHA-256, or MD5, see the upgrade note below) and that the typed password is the one it was made from; a role without a verifier (an `externalAuth` role) gets the answer for a wrong password. The comment and tests of `wouldLockOutConsole` say what the check now is.
