@@ -48,11 +48,21 @@ func AdoptDatabaseOf(kind, subjectType, subjectID string, input json.RawMessage)
 	return ""
 }
 
+// AdoptDatabaseNewOf is the new database that a restore of a database creates (plan.request.newName), "" for every other task: an adoption of that name is refused beside the
+// restore as well. It is the Go form of kingres_cp.task_adopt_database_new.
+func AdoptDatabaseNewOf(kind string, input json.RawMessage) string {
+	if kind != "backup.restore.database" {
+		return ""
+	}
+	_, newName, _ := restoreRequest(kind, input)
+	return newName
+}
+
 // adoptExcludedLocked is the rule of the trigger of migration 0051 for a task that is about to be created.
 func (m *MemStore) adoptExcludedLocked(t Task) error {
 	if t.Kind == KindDatabaseAdopt {
 		for _, o := range m.tasks {
-			if o.State.Active() && AdoptDatabaseOf(o.Kind, o.SubjectType, o.SubjectID, o.Input) == t.SubjectID {
+			if o.State.Active() && (AdoptDatabaseOf(o.Kind, o.SubjectType, o.SubjectID, o.Input) == t.SubjectID || AdoptDatabaseNewOf(o.Kind, o.Input) == t.SubjectID) {
 				return &ExcludedError{Kind: t.Kind, Other: o.Kind}
 			}
 		}
@@ -65,6 +75,13 @@ func (m *MemStore) adoptExcludedLocked(t Task) error {
 			return &ExcludedError{Kind: t.Kind, Other: m.upgradeTarget}
 		}
 		return nil
+	}
+	if nb := AdoptDatabaseNewOf(t.Kind, t.Input); nb != "" {
+		for _, o := range m.tasks {
+			if o.Kind == KindDatabaseAdopt && o.SubjectID == nb && o.State.Active() {
+				return &ExcludedError{Kind: t.Kind, Other: o.Kind}
+			}
+		}
 	}
 	if db := AdoptDatabaseOf(t.Kind, t.SubjectType, t.SubjectID, t.Input); db != "" {
 		for _, o := range m.tasks {

@@ -34,6 +34,12 @@ LANGUAGE sql IMMUTABLE AS $$
     END
 $$;
 
+-- The new database that a restore of a database creates (plan.request.newName); NULL for every other task. An adoption of that name is refused beside the restore too.
+CREATE FUNCTION kingres_cp.task_adopt_database_new(kind text, input jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN kind = 'backup.restore.database' THEN NULLIF(input #>> '{plan,request,newName}', '') END
+$$;
+
 -- A function and a trigger of their own, so that it does not depend on the text of the other exclusion functions.
 --
 --   KX022 (KX-I59-A, both ways): a database.adopt of a database is refused while a task of D(db) of the same database is unfinished, and a task of D(db) is refused
@@ -62,7 +68,7 @@ BEGIN
         PERFORM kingres_cp.lock_operations();
         SELECT t.kind INTO other FROM kingres_cp.task t
             WHERE t.id <> NEW.id AND t.state IN ('pending', 'running', 'paused')
-              AND kingres_cp.task_adopt_database(t.kind, t.subject_type, t.subject_id, t.input) = NEW.subject_id
+              AND NEW.subject_id IN (kingres_cp.task_adopt_database(t.kind, t.subject_type, t.subject_id, t.input), kingres_cp.task_adopt_database_new(t.kind, t.input))
             LIMIT 1;
         IF FOUND THEN
             RAISE EXCEPTION 'a database.adopt of % cannot start while a task of kind % of the same database is unfinished', NEW.subject_id, other
@@ -85,13 +91,13 @@ BEGIN
         END IF;
     ELSE
         db := kingres_cp.task_adopt_database(NEW.kind, NEW.subject_type, NEW.subject_id, NEW.input);
-        IF db IS NOT NULL THEN
+        IF db IS NOT NULL OR kingres_cp.task_adopt_database_new(NEW.kind, NEW.input) IS NOT NULL THEN
             PERFORM kingres_cp.lock_operations();
             SELECT t.kind INTO other FROM kingres_cp.task t
-                WHERE t.kind = 'database.adopt' AND t.subject_id = db AND t.state IN ('pending', 'running', 'paused') AND t.id <> NEW.id
+                WHERE t.kind = 'database.adopt' AND t.subject_id IN (db, kingres_cp.task_adopt_database_new(NEW.kind, NEW.input)) AND t.state IN ('pending', 'running', 'paused') AND t.id <> NEW.id
                 LIMIT 1;
             IF FOUND THEN
-                RAISE EXCEPTION 'a task of kind % of database % cannot start while its adoption is unfinished', NEW.kind, db
+                RAISE EXCEPTION 'a task of kind % of database % cannot start while its adoption is unfinished', NEW.kind, coalesce(db, kingres_cp.task_adopt_database_new(NEW.kind, NEW.input))
                     USING ERRCODE = 'KX022', DETAIL = other;
             END IF;
         END IF;

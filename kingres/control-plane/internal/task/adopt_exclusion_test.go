@@ -91,6 +91,27 @@ func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, tar
 			refused(kind+" beside an adoption of its database", err, task.KindDatabaseAdopt)
 			end(a)
 		}
+		// the new database of a restore of a database is the database of the restore too: an adoption of that name is refused beside it, and the restore beside the adoption
+		{
+			in := []byte(`{"restoreId":2,"plan":{"request":{"kind":"database","database":"shop","newName":"copy"}}}`)
+			mk := func() (task.Task, error) {
+				return st.Create(ctx, task.Task{State: task.Pending, Kind: "backup.restore.database", SubjectType: "cluster", SubjectID: "backup-restore", Input: in, CreatedAt: time.Now().UTC(), CreatedBy: "u"})
+			}
+			r, err := mk()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = create(task.KindDatabaseAdopt, "database", "copy")
+			refused("an adoption of the new database of a restore", err, "backup.restore.database")
+			end(r)
+			a, err := create(task.KindDatabaseAdopt, "database", "copy")
+			if err != nil {
+				t.Fatalf("an adoption of copy with nothing beside it: %v", err)
+			}
+			_, err = mk()
+			refused("a restore of a database into a database that is being adopted", err, task.KindDatabaseAdopt)
+			end(a)
+		}
 	}
 	// a task that is not of D(db) is no business of the adoption
 	for _, k := range []string{"ledger.key.rotate", "config.apply", "instance.restart"} {
