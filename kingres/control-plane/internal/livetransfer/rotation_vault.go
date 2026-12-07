@@ -156,7 +156,11 @@ func (v *RoleVault) CommitRotation(ctx context.Context, p RoleParams, gen int) e
 		return err
 	}
 	if !ok {
-		return errors.New("livetransfer: the rotation changed under the commit")
+		// Another run switched the record first: the reservation of this one is released and its secret removed, so that no later rotation is refused for it (review N7).
+		bg := context.WithoutCancel(ctx)
+		_ = v.Rot.ClearNext(bg, p.TransferID, id)
+		v.drop(bg, id)
+		return ErrRotationStale
 	}
 	if old != "" && old != id {
 		dctx := context.WithValue(ctx, roleOwnerKey{}, roleOwnerState{transfer: p.TransferID, deleting: true})

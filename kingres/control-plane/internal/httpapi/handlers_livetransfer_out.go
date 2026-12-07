@@ -77,6 +77,8 @@ func liveOutErr(err error) error {
 		return problem.New(problem.Conflict, "A task of this transfer is running; ask again when it has ended (a prepare that cannot go on ends by itself).")
 	case errors.Is(err, livetransfer.ErrNotRotatable):
 		return problem.New(problem.Conflict, "The transfer is not copying or streaming, so its password is not rotated now.")
+	case errors.Is(err, livetransfer.ErrOldRoleRemoved):
+		return problem.New(problem.Conflict, "An older role of the transfer was still on a group and was removed; no new password was made. Ask again to rotate.")
 	case errors.Is(err, livetransfer.ErrRotationStale):
 		return problem.New(problem.Conflict, "The password was rotated by another call; read the transfer and ask again if you still want a new one.")
 	case errors.Is(err, livetransfer.ErrTargetUnreachable):

@@ -150,7 +150,7 @@ func TestRotateAfterACrashBetweenTheSwitchAndTheDropOnlyDrops(t *testing.T) {
 	r.RoleGen = 2
 	*log = (*log)[:0]
 	begins := rot.begins
-	if err := r.Rotate(context.Background()); err != nil {
+	if err := r.Rotate(context.Background()); !errors.Is(err, ErrOldRoleRemoved) {
 		t.Fatal(err)
 	}
 	all := strings.Join(*log, "\n")

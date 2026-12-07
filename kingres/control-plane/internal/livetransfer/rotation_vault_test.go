@@ -243,3 +243,29 @@ func TestRemoveDeletesTheReservedSecretOfARotationThatWasNeverCommitted(t *testi
 		t.Errorf("the reserved secret is still stored: %v", err)
 	}
 }
+
+// A commit that loses to another run releases its reservation and removes its secret, so that no later rotation is refused for it (review N7).
+func TestACommitThatLosesTheRaceReleasesItsReservation(t *testing.T) {
+	ctx := context.Background()
+	v, link, pend := rotatingVault(t)
+	if _, err := v.Ensure(ctx, rotParams(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.BeginRotation(ctx, rotParams(2), 2); err != nil {
+		t.Fatal(err)
+	}
+	nid, _, _ := link.Next(ctx, 42)
+	link.mu.Lock()
+	link.rgen = map[int64]int{42: 2} // another run switched the record to generation 2
+	link.mu.Unlock()
+	if err := v.CommitRotation(ctx, rotParams(2), 2); !errors.Is(err, ErrRotationStale) {
+		t.Fatalf("%v", err)
+	}
+	if again, _, _ := link.Next(ctx, 42); again != "" {
+		t.Errorf("the reservation %q stayed", again)
+	}
+	if _, err := v.open(nid, rotParams(2)); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Errorf("the secret of the lost rotation is still stored: %v", err)
+	}
+	_ = pend
+}

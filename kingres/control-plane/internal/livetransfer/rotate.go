@@ -53,7 +53,10 @@ func (r *OutRun) Rotate(ctx context.Context) error {
 	}
 	// An older role that is still there after the switch is what a crash between the switch and the drop leaves: finish that and nothing else.
 	if stale := r.staleRoles(objs, cur); len(stale) > 0 {
-		return r.dropRoles(ctx, stale)
+		if err := r.dropRoles(ctx, stale); err != nil {
+			return err
+		}
+		return ErrOldRoleRemoved
 	}
 	if err := r.mayRotate(ctx); err != nil {
 		return err
@@ -290,3 +293,7 @@ func (r *OutRun) ensureOnSource(ctx context.Context, have map[string]Object, o O
 	}
 	return r.Journal.Mark(ctx, o, ObjCreated)
 }
+
+// ErrOldRoleRemoved is the answer of a rotation that found the role of an older generation still on a group and only removed it: no new password was made (review
+// N9). Asking again rotates.
+var ErrOldRoleRemoved = errors.New("livetransfer: an older role was still there and was removed; no new password was made")
