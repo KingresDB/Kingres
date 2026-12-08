@@ -12,7 +12,6 @@
 #include "funcapi.h"
 #include "lib/stringinfo.h"
 #include "utils/builtins.h"
-#include "utils/tuplestore.h"
 #include "utils/xml.h"
 
 /* libxml includes */
@@ -52,8 +51,8 @@ static text *pgxml_result_to_text(xmlXPathObjectPtr res, xmlChar *toptag,
 
 static xmlChar *pgxml_texttoxmlchar(text *textstring);
 
-static xpath_workspace *pgxml_xpath(text *document, xmlChar *xpath,
-									PgXmlErrorContext *xmlerrcxt);
+static xmlXPathObjectPtr pgxml_xpath(text *document, xmlChar *xpath,
+									 xpath_workspace *workspace);
 
 static void cleanup_workspace(xpath_workspace *workspace);
 
@@ -89,41 +88,19 @@ Datum
 xml_encode_special_chars(PG_FUNCTION_ARGS)
 {
 	text	   *tin = PG_GETARG_TEXT_PP(0);
-	text	   *volatile tout = NULL;
-	xmlChar    *volatile tt = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	text	   *tout;
+	xmlChar    *ts,
+			   *tt;
 
-	xmlerrcxt = pg_xml_init(PG_XML_STRICTNESS_ALL);
+	ts = pgxml_texttoxmlchar(tin);
 
-	PG_TRY();
-	{
-		xmlChar    *ts;
+	tt = xmlEncodeSpecialChars(NULL, ts);
 
-		ts = pgxml_texttoxmlchar(tin);
+	pfree(ts);
 
-		tt = xmlEncodeSpecialChars(NULL, ts);
-		if (tt == NULL || pg_xml_error_occurred(xmlerrcxt))
-			xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-						"could not allocate xmlChar");
-		pfree(ts);
+	tout = cstring_to_text((char *) tt);
 
-		tout = cstring_to_text((char *) tt);
-	}
-	PG_CATCH();
-	{
-		if (tt != NULL)
-			xmlFree(tt);
-
-		pg_xml_done(xmlerrcxt, true);
-
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-
-	if (tt != NULL)
-		xmlFree(tt);
-
-	pg_xml_done(xmlerrcxt, false);
+	xmlFree(tt);
 
 	PG_RETURN_TEXT_P(tout);
 }
@@ -145,121 +122,74 @@ pgxmlNodeSetToText(xmlNodeSetPtr nodeset,
 				   xmlChar *septagname,
 				   xmlChar *plainsep)
 {
-	volatile xmlBufferPtr buf = NULL;
-	xmlChar    *volatile result = NULL;
-	xmlChar    *volatile str = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	xmlBufferPtr buf;
+	xmlChar    *result;
+	int			i;
 
-	/* spin up some error handling */
-	xmlerrcxt = pg_xml_init(PG_XML_STRICTNESS_ALL);
+	buf = xmlBufferCreate();
 
-	PG_TRY();
+	if ((toptagname != NULL) && (xmlStrlen(toptagname) > 0))
 	{
-		buf = xmlBufferCreate();
-
-		if (buf == NULL || pg_xml_error_occurred(xmlerrcxt))
-			xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-						"could not allocate xmlBuffer");
-
-		if ((toptagname != NULL) && (xmlStrlen(toptagname) > 0))
+		xmlBufferWriteChar(buf, "<");
+		xmlBufferWriteCHAR(buf, toptagname);
+		xmlBufferWriteChar(buf, ">");
+	}
+	if (nodeset != NULL)
+	{
+		for (i = 0; i < nodeset->nodeNr; i++)
 		{
-			xmlBufferWriteChar(buf, "<");
-			xmlBufferWriteCHAR(buf, toptagname);
-			xmlBufferWriteChar(buf, ">");
-		}
-		if (nodeset != NULL)
-		{
-			for (int i = 0; i < nodeset->nodeNr; i++)
+			if (plainsep != NULL)
 			{
-				if (plainsep != NULL)
+				xmlBufferWriteCHAR(buf,
+								   xmlXPathCastNodeToString(nodeset->nodeTab[i]));
+
+				/* If this isn't the last entry, write the plain sep. */
+				if (i < (nodeset->nodeNr) - 1)
+					xmlBufferWriteChar(buf, (char *) plainsep);
+			}
+			else
+			{
+				xmlNodePtr	node = nodeset->nodeTab[i];
+
+				if ((septagname != NULL) && (xmlStrlen(septagname) > 0))
 				{
-					str = xmlXPathCastNodeToString(nodeset->nodeTab[i]);
-					if (str == NULL || pg_xml_error_occurred(xmlerrcxt))
-						xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-									"could not allocate node text");
-
-					xmlBufferWriteCHAR(buf, str);
-					xmlFree(str);
-					str = NULL;
-
-					/* If this isn't the last entry, write the plain sep. */
-					if (i < (nodeset->nodeNr) - 1)
-						xmlBufferWriteChar(buf, (char *) plainsep);
+					xmlBufferWriteChar(buf, "<");
+					xmlBufferWriteCHAR(buf, septagname);
+					xmlBufferWriteChar(buf, ">");
 				}
+
+				/*
+				 * XML_NAMESPACE_DECL nodes are xmlNs structs, that cannot
+				 * be processed by xmlNodeDump().
+				 */
+				if (node->type == XML_NAMESPACE_DECL)
+					xmlBufferWriteCHAR(buf, xmlXPathCastNodeToString(node));
 				else
+					xmlNodeDump(buf, node->doc, node, 1, 0);
+
+				if ((septagname != NULL) && (xmlStrlen(septagname) > 0))
 				{
-					xmlNodePtr	node = nodeset->nodeTab[i];
-
-					if ((septagname != NULL) && (xmlStrlen(septagname) > 0))
-					{
-						xmlBufferWriteChar(buf, "<");
-						xmlBufferWriteCHAR(buf, septagname);
-						xmlBufferWriteChar(buf, ">");
-					}
-
-					/*
-					 * XML_NAMESPACE_DECL nodes are xmlNs structs, that cannot
-					 * be processed by xmlNodeDump().
-					 */
-					if (node->type == XML_NAMESPACE_DECL)
-					{
-						str = xmlXPathCastNodeToString(node);
-						if (str == NULL || pg_xml_error_occurred(xmlerrcxt))
-							xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-										"could not allocate node text");
-						xmlBufferWriteCHAR(buf, str);
-						xmlFree(str);
-						str = NULL;
-					}
-					else
-						xmlNodeDump(buf, node->doc, node, 1, 0);
-
-					if ((septagname != NULL) && (xmlStrlen(septagname) > 0))
-					{
-						xmlBufferWriteChar(buf, "</");
-						xmlBufferWriteCHAR(buf, septagname);
-						xmlBufferWriteChar(buf, ">");
-					}
+					xmlBufferWriteChar(buf, "</");
+					xmlBufferWriteCHAR(buf, septagname);
+					xmlBufferWriteChar(buf, ">");
 				}
 			}
 		}
-
-		if ((toptagname != NULL) && (xmlStrlen(toptagname) > 0))
-		{
-			xmlBufferWriteChar(buf, "</");
-			xmlBufferWriteCHAR(buf, toptagname);
-			xmlBufferWriteChar(buf, ">");
-		}
-
-		result = xmlStrdup(xmlBufferContent(buf));
-		if (result == NULL || pg_xml_error_occurred(xmlerrcxt))
-			xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-						"could not allocate result");
 	}
-	PG_CATCH();
+
+	if ((toptagname != NULL) && (xmlStrlen(toptagname) > 0))
 	{
-		if (result)
-			xmlFree(result);
-		if (str)
-			xmlFree(str);
-		if (buf)
-			xmlBufferFree(buf);
-
-		pg_xml_done(xmlerrcxt, true);
-
-		PG_RE_THROW();
+		xmlBufferWriteChar(buf, "</");
+		xmlBufferWriteCHAR(buf, toptagname);
+		xmlBufferWriteChar(buf, ">");
 	}
-	PG_END_TRY();
-
+	result = xmlStrdup(xmlBufferContent(buf));
 	xmlBufferFree(buf);
-	pg_xml_done(xmlerrcxt, false);
-
 	return result;
 }
 
 
-/*
- * Translate a PostgreSQL "varlena" -i.e. a variable length parameter
+/* Translate a PostgreSQL "varlena" -i.e. a variable length parameter
  * into the libxml2 representation
  */
 static xmlChar *
@@ -284,30 +214,17 @@ xpath_nodeset(PG_FUNCTION_ARGS)
 	xmlChar    *toptag = pgxml_texttoxmlchar(PG_GETARG_TEXT_PP(2));
 	xmlChar    *septag = pgxml_texttoxmlchar(PG_GETARG_TEXT_PP(3));
 	xmlChar    *xpath;
-	text	   *volatile xpres = NULL;
-	xpath_workspace *volatile workspace = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	text	   *xpres;
+	xmlXPathObjectPtr res;
+	xpath_workspace workspace;
 
 	xpath = pgxml_texttoxmlchar(xpathsupp);
-	xmlerrcxt = pgxml_parser_init(PG_XML_STRICTNESS_LEGACY);
 
-	PG_TRY();
-	{
-		workspace = pgxml_xpath(document, xpath, xmlerrcxt);
-		xpres = pgxml_result_to_text(workspace->res, toptag, septag, NULL);
-	}
-	PG_CATCH();
-	{
-		if (workspace)
-			cleanup_workspace(workspace);
+	res = pgxml_xpath(document, xpath, &workspace);
 
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
+	xpres = pgxml_result_to_text(res, toptag, septag, NULL);
 
-	cleanup_workspace(workspace);
-	pg_xml_done(xmlerrcxt, false);
+	cleanup_workspace(&workspace);
 
 	pfree(xpath);
 
@@ -329,30 +246,17 @@ xpath_list(PG_FUNCTION_ARGS)
 	text	   *xpathsupp = PG_GETARG_TEXT_PP(1);	/* XPath expression */
 	xmlChar    *plainsep = pgxml_texttoxmlchar(PG_GETARG_TEXT_PP(2));
 	xmlChar    *xpath;
-	text	   *volatile xpres = NULL;
-	xpath_workspace *volatile workspace = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	text	   *xpres;
+	xmlXPathObjectPtr res;
+	xpath_workspace workspace;
 
 	xpath = pgxml_texttoxmlchar(xpathsupp);
-	xmlerrcxt = pgxml_parser_init(PG_XML_STRICTNESS_LEGACY);
 
-	PG_TRY();
-	{
-		workspace = pgxml_xpath(document, xpath, xmlerrcxt);
-		xpres = pgxml_result_to_text(workspace->res, NULL, NULL, plainsep);
-	}
-	PG_CATCH();
-	{
-		if (workspace)
-			cleanup_workspace(workspace);
+	res = pgxml_xpath(document, xpath, &workspace);
 
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
+	xpres = pgxml_result_to_text(res, NULL, NULL, plainsep);
 
-	cleanup_workspace(workspace);
-	pg_xml_done(xmlerrcxt, false);
+	cleanup_workspace(&workspace);
 
 	pfree(xpath);
 
@@ -371,9 +275,9 @@ xpath_string(PG_FUNCTION_ARGS)
 	text	   *xpathsupp = PG_GETARG_TEXT_PP(1);	/* XPath expression */
 	xmlChar    *xpath;
 	int32		pathsize;
-	text	   *volatile xpres = NULL;
-	xpath_workspace *volatile workspace = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	text	   *xpres;
+	xmlXPathObjectPtr res;
+	xpath_workspace workspace;
 
 	pathsize = VARSIZE_ANY_EXHDR(xpathsupp);
 
@@ -389,25 +293,11 @@ xpath_string(PG_FUNCTION_ARGS)
 	xpath[pathsize + 7] = ')';
 	xpath[pathsize + 8] = '\0';
 
-	xmlerrcxt = pgxml_parser_init(PG_XML_STRICTNESS_LEGACY);
+	res = pgxml_xpath(document, xpath, &workspace);
 
-	PG_TRY();
-	{
-		workspace = pgxml_xpath(document, xpath, xmlerrcxt);
-		xpres = pgxml_result_to_text(workspace->res, NULL, NULL, NULL);
-	}
-	PG_CATCH();
-	{
-		if (workspace)
-			cleanup_workspace(workspace);
+	xpres = pgxml_result_to_text(res, NULL, NULL, NULL);
 
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
-
-	cleanup_workspace(workspace);
-	pg_xml_done(xmlerrcxt, false);
+	cleanup_workspace(&workspace);
 
 	pfree(xpath);
 
@@ -425,38 +315,24 @@ xpath_number(PG_FUNCTION_ARGS)
 	text	   *document = PG_GETARG_TEXT_PP(0);
 	text	   *xpathsupp = PG_GETARG_TEXT_PP(1);	/* XPath expression */
 	xmlChar    *xpath;
-	volatile float4 fRes = 0.0;
-	volatile bool isNull = false;
-	xpath_workspace *volatile workspace = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	float4		fRes;
+	xmlXPathObjectPtr res;
+	xpath_workspace workspace;
 
 	xpath = pgxml_texttoxmlchar(xpathsupp);
-	xmlerrcxt = pgxml_parser_init(PG_XML_STRICTNESS_LEGACY);
 
-	PG_TRY();
-	{
-		workspace = pgxml_xpath(document, xpath, xmlerrcxt);
-		pfree(xpath);
+	res = pgxml_xpath(document, xpath, &workspace);
 
-		if (workspace->res == NULL)
-			isNull = true;
-		else
-			fRes = xmlXPathCastToNumber(workspace->res);
-	}
-	PG_CATCH();
-	{
-		if (workspace)
-			cleanup_workspace(workspace);
+	pfree(xpath);
 
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
+	if (res == NULL)
+		PG_RETURN_NULL();
 
-	cleanup_workspace(workspace);
-	pg_xml_done(xmlerrcxt, false);
+	fRes = xmlXPathCastToNumber(res);
 
-	if (isNull || xmlXPathIsNaN(fRes))
+	cleanup_workspace(&workspace);
+
+	if (xmlXPathIsNaN(fRes))
 		PG_RETURN_NULL();
 
 	PG_RETURN_FLOAT4(fRes);
@@ -471,35 +347,22 @@ xpath_bool(PG_FUNCTION_ARGS)
 	text	   *document = PG_GETARG_TEXT_PP(0);
 	text	   *xpathsupp = PG_GETARG_TEXT_PP(1);	/* XPath expression */
 	xmlChar    *xpath;
-	volatile int bRes = 0;
-	xpath_workspace *volatile workspace = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	int			bRes;
+	xmlXPathObjectPtr res;
+	xpath_workspace workspace;
 
 	xpath = pgxml_texttoxmlchar(xpathsupp);
-	xmlerrcxt = pgxml_parser_init(PG_XML_STRICTNESS_LEGACY);
 
-	PG_TRY();
-	{
-		workspace = pgxml_xpath(document, xpath, xmlerrcxt);
-		pfree(xpath);
+	res = pgxml_xpath(document, xpath, &workspace);
 
-		if (workspace->res == NULL)
-			bRes = 0;
-		else
-			bRes = xmlXPathCastToBoolean(workspace->res);
-	}
-	PG_CATCH();
-	{
-		if (workspace)
-			cleanup_workspace(workspace);
+	pfree(xpath);
 
-		pg_xml_done(xmlerrcxt, true);
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
+	if (res == NULL)
+		PG_RETURN_BOOL(false);
 
-	cleanup_workspace(workspace);
-	pg_xml_done(xmlerrcxt, false);
+	bRes = xmlXPathCastToBoolean(res);
+
+	cleanup_workspace(&workspace);
 
 	PG_RETURN_BOOL(bRes);
 }
@@ -508,16 +371,18 @@ xpath_bool(PG_FUNCTION_ARGS)
 
 /* Core function to evaluate XPath query */
 
-static xpath_workspace *
-pgxml_xpath(text *document, xmlChar *xpath, PgXmlErrorContext *xmlerrcxt)
+static xmlXPathObjectPtr
+pgxml_xpath(text *document, xmlChar *xpath, xpath_workspace *workspace)
 {
 	int32		docsize = VARSIZE_ANY_EXHDR(document);
-	xmlXPathCompExprPtr volatile comppath = NULL;
-	xpath_workspace *workspace = palloc0_object(xpath_workspace);
+	PgXmlErrorContext *xmlerrcxt;
+	xmlXPathCompExprPtr comppath;
 
 	workspace->doctree = NULL;
 	workspace->ctxt = NULL;
 	workspace->res = NULL;
+
+	xmlerrcxt = pgxml_parser_init(PG_XML_STRICTNESS_LEGACY);
 
 	PG_TRY();
 	{
@@ -527,15 +392,11 @@ pgxml_xpath(text *document, xmlChar *xpath, PgXmlErrorContext *xmlerrcxt)
 		if (workspace->doctree != NULL)
 		{
 			workspace->ctxt = xmlXPathNewContext(workspace->doctree);
-			if (workspace->ctxt == NULL)
-				xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-							"could not allocate XPath context");
-
 			workspace->ctxt->node = xmlDocGetRootElement(workspace->doctree);
 
 			/* compile the path */
 			comppath = xmlXPathCtxtCompile(workspace->ctxt, xpath);
-			if (comppath == NULL || pg_xml_error_occurred(xmlerrcxt))
+			if (comppath == NULL)
 				xml_ereport(xmlerrcxt, ERROR, ERRCODE_INVALID_ARGUMENT_FOR_XQUERY,
 							"XPath Syntax Error");
 
@@ -543,20 +404,24 @@ pgxml_xpath(text *document, xmlChar *xpath, PgXmlErrorContext *xmlerrcxt)
 			workspace->res = xmlXPathCompiledEval(comppath, workspace->ctxt);
 
 			xmlXPathFreeCompExpr(comppath);
-			comppath = NULL;
 		}
 	}
 	PG_CATCH();
 	{
-		if (comppath != NULL)
-			xmlXPathFreeCompExpr(comppath);
 		cleanup_workspace(workspace);
+
+		pg_xml_done(xmlerrcxt, true);
 
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
 
-	return workspace;
+	if (workspace->res == NULL)
+		cleanup_workspace(workspace);
+
+	pg_xml_done(xmlerrcxt, false);
+
+	return workspace->res;
 }
 
 /* Clean up after processing the result of pgxml_xpath() */
@@ -580,59 +445,34 @@ pgxml_result_to_text(xmlXPathObjectPtr res,
 					 xmlChar *septag,
 					 xmlChar *plainsep)
 {
-	xmlChar    *volatile xpresstr = NULL;
-	text	   *volatile xpres = NULL;
-	PgXmlErrorContext *xmlerrcxt;
+	xmlChar    *xpresstr;
+	text	   *xpres;
 
 	if (res == NULL)
 		return NULL;
 
-	/* spin some error handling */
-	xmlerrcxt = pg_xml_init(PG_XML_STRICTNESS_ALL);
-
-	PG_TRY();
+	switch (res->type)
 	{
-		switch (res->type)
-		{
-			case XPATH_NODESET:
-				xpresstr = pgxmlNodeSetToText(res->nodesetval,
-											  toptag,
-											  septag, plainsep);
-				break;
+		case XPATH_NODESET:
+			xpresstr = pgxmlNodeSetToText(res->nodesetval,
+										  toptag,
+										  septag, plainsep);
+			break;
 
-			case XPATH_STRING:
-				xpresstr = xmlStrdup(res->stringval);
-				if (xpresstr == NULL || pg_xml_error_occurred(xmlerrcxt))
-					xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-								"could not allocate result");
-				break;
+		case XPATH_STRING:
+			xpresstr = xmlStrdup(res->stringval);
+			break;
 
-			default:
-				elog(NOTICE, "unsupported XQuery result: %d", res->type);
-				xpresstr = xmlStrdup((const xmlChar *) "<unsupported/>");
-				if (xpresstr == NULL || pg_xml_error_occurred(xmlerrcxt))
-					xml_ereport(xmlerrcxt, ERROR, ERRCODE_OUT_OF_MEMORY,
-								"could not allocate result");
-		}
-
-		/* Now convert this result back to text */
-		xpres = cstring_to_text((char *) xpresstr);
+		default:
+			elog(NOTICE, "unsupported XQuery result: %d", res->type);
+			xpresstr = xmlStrdup((const xmlChar *) "<unsupported/>");
 	}
-	PG_CATCH();
-	{
-		if (xpresstr != NULL)
-			xmlFree(xpresstr);
 
-		pg_xml_done(xmlerrcxt, true);
-
-		PG_RE_THROW();
-	}
-	PG_END_TRY();
+	/* Now convert this result back to text */
+	xpres = cstring_to_text((char *) xpresstr);
 
 	/* Free various storage */
 	xmlFree(xpresstr);
-
-	pg_xml_done(xmlerrcxt, false);
 
 	return xpres;
 }
@@ -677,10 +517,6 @@ xpath_table(PG_FUNCTION_ARGS)
 	StringInfoData query_buf;
 	PgXmlErrorContext *xmlerrcxt;
 	volatile xmlDocPtr doctree = NULL;
-	xmlXPathContextPtr volatile ctxt = NULL;
-	xmlXPathObjectPtr volatile res = NULL;
-	xmlXPathCompExprPtr volatile comppath = NULL;
-	xmlChar    *volatile resstr = NULL;
 
 	InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
 
@@ -700,7 +536,7 @@ xpath_table(PG_FUNCTION_ARGS)
 
 	attinmeta = TupleDescGetAttInMetadata(rsinfo->setDesc);
 
-	values = (char **) palloc0(rsinfo->setDesc->natts * sizeof(char *));
+	values = (char **) palloc(rsinfo->setDesc->natts * sizeof(char *));
 	xpaths = (xmlChar **) palloc(rsinfo->setDesc->natts * sizeof(xmlChar *));
 
 	/*
@@ -770,6 +606,10 @@ xpath_table(PG_FUNCTION_ARGS)
 		{
 			char	   *pkey;
 			char	   *xmldoc;
+			xmlXPathContextPtr ctxt;
+			xmlXPathObjectPtr res;
+			xmlChar    *resstr;
+			xmlXPathCompExprPtr comppath;
 			HeapTuple	ret_tuple;
 
 			/* Extract the row data as C Strings */
@@ -814,22 +654,12 @@ xpath_table(PG_FUNCTION_ARGS)
 					had_values = false;
 					for (j = 0; j < numpaths; j++)
 					{
-						ctxt = NULL;
-						res = NULL;
-						comppath = NULL;
-						resstr = NULL;
-
 						ctxt = xmlXPathNewContext(doctree);
-						if (ctxt == NULL || pg_xml_error_occurred(xmlerrcxt))
-							xml_ereport(xmlerrcxt,
-										ERROR, ERRCODE_OUT_OF_MEMORY,
-										"could not allocate XPath context");
-
 						ctxt->node = xmlDocGetRootElement(doctree);
 
 						/* compile the path */
 						comppath = xmlXPathCtxtCompile(ctxt, xpaths[j]);
-						if (comppath == NULL || pg_xml_error_occurred(xmlerrcxt))
+						if (comppath == NULL)
 							xml_ereport(xmlerrcxt, ERROR,
 										ERRCODE_INVALID_ARGUMENT_FOR_XQUERY,
 										"XPath Syntax Error");
@@ -837,7 +667,6 @@ xpath_table(PG_FUNCTION_ARGS)
 						/* Now evaluate the path expression. */
 						res = xmlXPathCompiledEval(comppath, ctxt);
 						xmlXPathFreeCompExpr(comppath);
-						comppath = NULL;
 
 						if (res != NULL)
 						{
@@ -849,10 +678,6 @@ xpath_table(PG_FUNCTION_ARGS)
 										rownr < res->nodesetval->nodeNr)
 									{
 										resstr = xmlXPathCastNodeToString(res->nodesetval->nodeTab[rownr]);
-										if (resstr == NULL || pg_xml_error_occurred(xmlerrcxt))
-											xml_ereport(xmlerrcxt,
-														ERROR, ERRCODE_OUT_OF_MEMORY,
-														"could not allocate result");
 										had_values = true;
 									}
 									else
@@ -862,19 +687,11 @@ xpath_table(PG_FUNCTION_ARGS)
 
 								case XPATH_STRING:
 									resstr = xmlStrdup(res->stringval);
-									if (resstr == NULL || pg_xml_error_occurred(xmlerrcxt))
-										xml_ereport(xmlerrcxt,
-													ERROR, ERRCODE_OUT_OF_MEMORY,
-													"could not allocate result");
 									break;
 
 								default:
 									elog(NOTICE, "unsupported XQuery result: %d", res->type);
 									resstr = xmlStrdup((const xmlChar *) "<unsupported/>");
-									if (resstr == NULL || pg_xml_error_occurred(xmlerrcxt))
-										xml_ereport(xmlerrcxt,
-													ERROR, ERRCODE_OUT_OF_MEMORY,
-													"could not allocate result");
 							}
 
 							/*
@@ -882,16 +699,8 @@ xpath_table(PG_FUNCTION_ARGS)
 							 * result tuple.
 							 */
 							values[j + 1] = (char *) resstr;
-							resstr = NULL;
-						}
-
-						if (res != NULL)
-						{
-							xmlXPathFreeObject(res);
-							res = NULL;
 						}
 						xmlXPathFreeContext(ctxt);
-						ctxt = NULL;
 					}
 
 					/* Now add the tuple to the output, if there is one. */
@@ -900,16 +709,6 @@ xpath_table(PG_FUNCTION_ARGS)
 						ret_tuple = BuildTupleFromCStrings(attinmeta, values);
 						tuplestore_puttuple(rsinfo->setResult, ret_tuple);
 						heap_freetuple(ret_tuple);
-					}
-
-					/* BuildTupleFromCStrings() has copied the values. */
-					for (j = 1; j < rsinfo->setDesc->natts; j++)
-					{
-						if (values[j] != NULL)
-						{
-							xmlFree((xmlChar *) values[j]);
-							values[j] = NULL;
-						}
 					}
 
 					rownr++;
@@ -928,19 +727,6 @@ xpath_table(PG_FUNCTION_ARGS)
 	}
 	PG_CATCH();
 	{
-		if (resstr != NULL)
-			xmlFree(resstr);
-		for (j = 1; j < rsinfo->setDesc->natts; j++)
-		{
-			if (values[j] != NULL)
-				xmlFree((xmlChar *) values[j]);
-		}
-		if (res != NULL)
-			xmlXPathFreeObject(res);
-		if (comppath != NULL)
-			xmlXPathFreeCompExpr(comppath);
-		if (ctxt != NULL)
-			xmlXPathFreeContext(ctxt);
 		if (doctree != NULL)
 			xmlFreeDoc(doctree);
 

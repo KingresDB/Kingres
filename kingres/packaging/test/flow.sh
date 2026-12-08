@@ -358,3 +358,38 @@ flow_shard_after_columnar() {
 }
 # svc ARGS: psql as the service role (see SERVICE_PSQL above).
 svc() { "${SERVICE_PSQL[@]}" "$@"; }
+
+# flow_check_upgrade_040 PREFIX: what "From 0.3.1 to 0.4.0" of guide/upgrade.md says happens after the new package runs over a cluster that flow_create_data made on 0.3.1.
+# It needs SERVICE_PSQL (svc). The migrations 0050 to 0059 are applied by kingresd itself; kingres_shard 0.10 in the database shop is brought to 0.12 by one
+# ALTER EXTENSION (0.10 to 0.11 to 0.12); kingres_timepart is brought to 0.5 by the job extension.update of kingresd (waited for) or, if the test is shorter, by
+# the same ALTER EXTENSION by hand; the other extensions keep their versions. A run is recorded as skipped when the new package is not of the 0.4 line.
+flow_check_upgrade_040() {
+    local p="$1" before after n d
+    n="$(svc -d kingres_system -Atc "select max(version) from kingres_cp.schema_migration" 2>/dev/null)"
+    check "${p}: the system database has the migrations 0050 to 0059 (highest applied: ${n:-none})" test "${n:-0}" -ge 59
+    check_eq "${p}: the migrations 0050 to 0059 are all there" 10 "$(svc -d kingres_system -Atc "select count(*) from kingres_cp.schema_migration where version between 50 and 59" 2>/dev/null)"
+    before="$(svc -d shop -Atc "select string_agg(extname || ' ' || extversion, ' ' order by extname) from pg_extension where extname like 'kingres%'" 2>/dev/null)"
+    note "${p}: the extensions of the database shop before the update: ${before}"
+    check_eq "${p}: kingres_shard in shop is still the 0.10 of 0.3.1 until the update" 0.10 "$(svc -d shop -Atc "select extversion from pg_extension where extname = 'kingres_shard'" 2>/dev/null)"
+    check "${p}: ALTER EXTENSION kingres_shard UPDATE in shop (0.10 to 0.11 to 0.12 in one statement)" svc -d shop -v ON_ERROR_STOP=1 -c "alter extension kingres_shard update"
+    check_eq "${p}: kingres_shard in shop is 0.12" 0.12 "$(svc -d shop -Atc "select extversion from pg_extension where extname = 'kingres_shard'" 2>/dev/null)"
+    # kingresd's job extension.update updates kingres_timepart by itself; wait for the first run (soon after the leader starts), else do it by hand and say so
+    if [ "$(svc -d shop -Atc "select count(*) from pg_extension where extname = 'kingres_timepart'" 2>/dev/null)" = 1 ]; then
+        for d in $(seq 1 24); do
+            [ "$(svc -d shop -Atc "select extversion from pg_extension where extname = 'kingres_timepart'" 2>/dev/null)" = 0.5 ] && break
+            sleep 5
+        done
+        if [ "$(svc -d shop -Atc "select extversion from pg_extension where extname = 'kingres_timepart'" 2>/dev/null)" = 0.5 ]; then
+            pass "${p}: kingres_timepart in shop was brought to 0.5 by the job extension.update of kingresd"
+        else
+            note "${p}: kingres_timepart is still not 0.5 after 2 minutes (the job runs every 10 minutes); the update by hand"
+            check "${p}: ALTER EXTENSION kingres_timepart UPDATE in shop" svc -d shop -v ON_ERROR_STOP=1 -c "alter extension kingres_timepart update"
+            check_eq "${p}: kingres_timepart in shop is 0.5" 0.5 "$(svc -d shop -Atc "select extversion from pg_extension where extname = 'kingres_timepart'" 2>/dev/null)"
+        fi
+    else
+        note "${p}: the database shop has no kingres_timepart (it is made only when a policy needs it)"
+    fi
+    after="$(svc -d shop -Atc "select string_agg(extname || ' ' || extversion, ' ' order by extname) from pg_extension where extname like 'kingres%'" 2>/dev/null)"
+    note "${p}: the extensions of the database shop after the update: ${after}"
+    check "${p}: the ledger of audit_rows still verifies its rows after the extension updates (the row is there)" test "$(psql_run -d shop -Atc 'select count(*) from public.audit_rows' 2>/dev/null)" = 1
+}
