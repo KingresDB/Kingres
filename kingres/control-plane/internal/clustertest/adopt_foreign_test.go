@@ -59,7 +59,8 @@ func TestAdoptionOpensConnectionsWithEventTriggersOff(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM pg_extension WHERE extname = 'kingres_ledger'`).Scan(&ext); err != nil || ext != 1 {
 		t.Fatalf("the ledger was not installed: %d %v", ext, err)
 	}
-	// the control: an ordinary service connection does fire the login trigger (so the trigger was live all along)
+	// the control: a new ordinary service connection does fire the login trigger (so the trigger was live all along); the connection of db was opened before the trigger existed
+	leader.ServicePG("adopted")
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM public.calls`).Scan(&n); err != nil || n == 0 {
 		t.Errorf("no ordinary connection fired the login trigger: %d %v", n, err)
 	}
