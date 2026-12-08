@@ -612,6 +612,13 @@ export interface paths {
          * Get the cluster overview
          * @description Health summary, server and bucket counts, number of under-replicated and unavailable buckets,
          *     whether a rebalance is needed, the manager leader and open alerts. Identical from every server.
+         *
+         *     `openAlerts` counts the alerts in state `open` (not acknowledged and not resolved) per severity **over all servers of the cluster**, the
+         *     set that `listAlerts` with `state=open` lists (the alerts of the table and, while the system database of a server is a standby, its local
+         *     store). The receiving server asks every other server for its count under the same bound as `listAlerts`; a server whose count is
+         *     missing (no answer in time, or a version before 0.53.0 that cannot count) is named in `openAlerts.missingServers` and
+         *     `openAlerts.partial` is true: the numbers are then the sum over the servers that answered and may be too low. Before 0.53.0 the three
+         *     numbers were always 0.
          */
         get: operations["getCluster"];
         put?: never;
@@ -632,7 +639,9 @@ export interface paths {
         /**
          * Get the short cluster summary
          * @description The part of the cluster overview that a statistics-only account may see: identity, health and counts.
-         *     `GET /cluster` needs `kingres_readonly`.
+         *     `GET /cluster` needs `kingres_readonly`. `openAlerts` is the sum of the open alert counts of `GET /cluster` (all servers, from 0.53.0);
+         *     `openAlertsPartial` is true when the count of at least one server is missing.
+         *     A `kingres_stats` account sees the total count of open alerts here but not the alerts themselves (`listAlerts` needs `kingres_readonly`).
          */
         get: operations["getClusterSummary"];
         put?: never;
@@ -8343,7 +8352,7 @@ export interface components {
             message: string;
         };
         /**
-         * @description Added in 0.5.0. A server that did not take part in a cluster-wide answer (`listLogs`, `listAlerts`,
+         * @description Added in 0.5.0. A server that did not take part in a cluster-wide answer (`listLogs`, `listAlerts`, the open alert counts of `getCluster`,
          *     `queryMetrics`): the receiving server asks every other server for its part in parallel, each with its own
          *     deadline, and says here which ones it could not use.
          */
@@ -8447,8 +8456,10 @@ export interface components {
             serverCount: number;
             /** @description Number of user databases. */
             databaseCount: number;
-            /** @description Number of open alerts; 0 when the alert system is not available. */
+            /** @description Number of open alerts (state `open`) over all servers of the cluster, all severities; from 0.53.0 (before it the member was always 0). 0 when the alert system is not available. Too low when `openAlertsPartial` is true. */
             openAlerts: number;
+            /** @description Added in 0.53.0, optional (present, and true, only when it applies). True when the count of at least one server is missing, so `openAlerts` may be too low. `GET /cluster` names the servers. */
+            openAlertsPartial?: boolean;
         };
         /** @description Cluster-wide health summary. From 0.35.0 the optional unsupported and unsupportedReasons say that the cluster uses something the project does not support (the escape hatch for unlisted extensions is on). */
         ClusterOverview: {
@@ -8526,7 +8537,7 @@ export interface components {
                  */
                 lastEventAt?: string | null;
             };
-            /** @description Number of open alerts per severity. */
+            /** @description Number of open alerts (state `open`) per severity, over all servers of the cluster (before 0.53.0 the numbers were always 0; see `partial`). */
             openAlerts: {
                 /** @description Open critical alerts. */
                 critical: number;
@@ -8534,6 +8545,10 @@ export interface components {
                 warning: number;
                 /** @description Open info alerts. */
                 info: number;
+                /** @description Added in 0.53.0, optional (present, and true, only when it applies). True when the count of at least one server is missing (see `MissingServer`); the numbers are the sum over the servers that answered and may be too low. */
+                partial?: boolean;
+                /** @description Added in 0.53.0, optional. The servers whose count is missing, sorted by id; absent when `partial` is false. A server that runs a version before 0.53.0 (during an upgrade) is listed with the reason `refused` or `invalidAnswer`; its count is unknown, not zero. */
+                missingServers?: components["schemas"]["MissingServer"][];
             };
             features: components["schemas"]["FeatureFlags"];
             /**

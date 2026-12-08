@@ -6,7 +6,7 @@
 package contract
 
 // Revision is info.version of the contract this build was generated from (the revision that kingres-cli was built against).
-const Revision = "0.52.0"
+const Revision = "0.53.0"
 
 // operations is the operation table of the contract.
 var operations = []Operation{

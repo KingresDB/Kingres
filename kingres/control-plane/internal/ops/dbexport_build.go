@@ -20,7 +20,7 @@ import (
 // written by this build name it in their manifest as the contract of the server that wrote them. It is informational: the validation of an
 // archive only demands that it is not empty and the import never compares it, so an archive written under an earlier value still imports.
 // The kingresd command prints the same constant, and a test in cmd/kingresd fails when it differs from the contract file.
-const ContractRevision = "0.52.0"
+const ContractRevision = "0.53.0"
 
 // isBucket reports whether a table exists only because of the distribution (a bucket partition of a hash table or a leaf under one).
 func (f *dbFacts) isBucket(t dbTable) bool { return f.Buckets[t.OID] }

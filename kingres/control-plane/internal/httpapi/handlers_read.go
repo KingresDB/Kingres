@@ -18,7 +18,7 @@ import (
 // nilUUID is reported as the cluster id of a node whose state file does not
 // carry one yet.
 
-func (s *Server) getCluster(_ *call, w http.ResponseWriter, r *http.Request) error {
+func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) error {
 	sum, err := s.deps.Store.ClusterSummary(r.Context())
 	if err != nil {
 		return s.storeProblem(r, err, "")
@@ -36,8 +36,9 @@ func (s *Server) getCluster(_ *call, w http.ResponseWriter, r *http.Request) err
 		Rebalance: api.RebalanceSummary{Needed: sum.RebalanceNeeded, Reasons: sum.RebalanceReasons, Running: sum.RebalanceRunning, TaskID: sum.RebalanceTaskID},
 		AutoFailover: api.AutoFailoverSummary{Enabled: settings.AutoFailover.Enabled,
 			EventsSinceReset: settings.AutoFailover.EventsSinceReset, MaxCount: settings.AutoFailover.MaxCount},
-		Features:  settings.Features,
-		UpdatedAt: s.now().UTC(),
+		Features:   settings.Features,
+		OpenAlerts: s.clusterOpenAlerts(c, r),
+		UpdatedAt:  s.now().UTC(),
 	}
 	if out.Rebalance.Reasons == nil {
 		out.Rebalance.Reasons = []string{}
