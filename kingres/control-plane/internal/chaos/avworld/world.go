@@ -144,6 +144,25 @@ func (l *live) setup(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		// the ledger extension is installed on the other servers by the product a
+		// little after the leader answered; wait for it (then install it here if it
+		// does not come).
+		for waited := 0; waited < 90; waited++ {
+			n, err := d.Ints(ctx, "SELECT count(*) FROM pg_extension WHERE extname = 'kingres_ledger'")
+			if err == nil && len(n) == 1 && n[0] == 1 {
+				break
+			}
+			if waited == 89 {
+				_ = d.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS kingres_ledger")
+				break
+			}
+			select {
+			case <-ctx.Done():
+				d.Close()
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
 		for _, q := range NodeSQL {
 			if err := d.Exec(ctx, q); err != nil {
 				d.Close()
