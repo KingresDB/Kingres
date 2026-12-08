@@ -145,8 +145,8 @@
 #define ERRCODE_KINGRES_NOT_MAP_PRIMARY MAKE_SQLSTATE('K','S','0','2','2')
 
 /*
- * Atomic visibility of distributed transactions (phase 8, design 7).  PLACEHOLDERS: the numbers are the next free ones of the series on this
- * branch and are renumbered at the landing (phase 22 and 23 may take them first).
+ * Atomic visibility of distributed transactions (phase 8, design 7).  The numbers are the next free ones of the series after
+ * KS022 (phases 22 and 23 took none).
  * Retryable: a bound was exceeded (wait, rounds, span, dtx_window), or a distributed transaction was refused because its prepare phase was
  * longer than dtx_window.
  */
