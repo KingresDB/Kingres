@@ -21,7 +21,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -139,10 +138,10 @@ func TestOutSourceStatementsOnARealServer(t *testing.T) {
 			t.Errorf("%s: %d %v", q, n, err)
 		}
 	}
-	// the statement that ran must also be repeatable where it can be: dropping what is gone is not an error
-	for _, st := range drops {
-		if err := exec(ctx, app, st); err == nil && strings.Contains(st.SQL, "DROP ROLE") {
-			continue
+	// a repeated abandon (for example with the target gone after one that could not reach the target) meets a role that is gone: nothing of it is an error
+	for _, st := range append(dis, drops...) {
+		if err := exec(ctx, app, st); err != nil {
+			t.Errorf("a second run of %q: %v", st.SQL, err)
 		}
 	}
 }
