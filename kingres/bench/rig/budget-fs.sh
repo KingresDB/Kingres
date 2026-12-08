@@ -68,6 +68,8 @@ case "${action}" in
     run mkdir -p "${root}"
     run mount -o loop,nodev,nosuid "${file}" "${root}"
     run touch "${root}/.kingres-bench-root"
+    # the mount runs as root, the harness does not: the file system belongs to the owner of the file behind it
+    run chown --reference="${file}" "${root}" "${root}/.kingres-bench-root"
     ;;
   umount)
     run umount "${root}"

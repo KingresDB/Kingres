@@ -42,6 +42,7 @@
 + mkdir -p /mnt/kb
 + mount -o loop,nodev,nosuid /scratch/kb.img /mnt/kb
 + touch /mnt/kb/.kingres-bench-root
++ chown --reference=/scratch/kb.img /mnt/kb /mnt/kb/.kingres-bench-root
 ## rig/budget-fs.sh umount /mnt/kb
 + umount /mnt/kb
 ## rig/launch.sh --root /mnt/kb --timeout 90 -- pgbench -T 30
