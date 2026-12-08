@@ -17,6 +17,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
@@ -111,7 +112,7 @@ func (o *Ops) StartCredStore(store *secretstore.Store, peers credsvc.Peers, owne
 		return nil, errors.New("this server has no store for secrets")
 	}
 	recs := o.credRecords()
-	local := &credsvc.Local{Store: store, ServerID: o.ServerHost, Records: credReader{recs}, Events: credEvents{o}, BackupRoots: backupRoots}
+	local := &credsvc.Local{Store: store, ServerID: o.ServerHost, Records: credReader{credsvc.PGRecords{Run: o.asSystemCopy}}, Events: credEvents{o}, BackupRoots: backupRoots}
 	// The receiver checks that it is in the audience of a transfer kind when the catalog can be read; when it cannot, the leader's choice stands (design 7.2).
 	local.InMapGroup = func(ctx context.Context) bool {
 		sv, err := credDirectory{o}.Servers(ctx)
@@ -136,4 +137,28 @@ func (o *Ops) SetCredAlerts(a partsched.Alerts) {
 	if o.Creds != nil {
 		o.Creds.Alerts = a
 	}
+}
+
+// asSystemCopy runs f in a transaction on the copy of the system database that this server reads: the standby of the map group that it runs when it runs one and no
+// primary of the group (the home instance of such a server has no rows of the records of the credential store), else the system database as asService reaches it.
+func (o *Ops) asSystemCopy(ctx context.Context, f func(tx pgx.Tx) error) error {
+	if o.Service == nil {
+		return problem.New(problem.UnsupportedOp, "This server has no managed instance.")
+	}
+	// a connector that knows no map-group copy (a test double) has the system database where ServiceConn reaches it
+	copier, isCopier := o.Service.(interface {
+		MapGroupCopyConn(ctx context.Context, db string) (*pgx.Conn, bool, error)
+	})
+	if !isCopier {
+		return o.asService(ctx, sysdb.Database, f)
+	}
+	c, ok, err := copier.MapGroupCopyConn(ctx, sysdb.Database)
+	if !ok {
+		return o.asService(ctx, sysdb.Database, f)
+	}
+	if err != nil {
+		return connectProblem(err)
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return inTx(ctx, c, f)
 }
