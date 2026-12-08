@@ -6,6 +6,14 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 
+## 2026-12-08 (branch 040-int-next): the merges of 040-ldap-merge, 040-fu and 040-p8merge; a sweep for private clone databases that a killed server kept
+
+- **Merges.** In this order, each its own merge commit: 040-ldap-merge (clean), 040-fu (one conflict in the credential-store design, both additions kept), 040-p8merge (conflicts in the worklog, kept both, and in the compressed contract copy, regenerated). Numbers as decided: contract 0.51.0, migrations 0050-0058, `kingres_shard` 0.12, KS023-KS025. After the phase 8 merge two things were fixed here: `atomicVisibility.setMode` acts in a database for the exclusion rules of clone and snapshot (the classification test named it), and the connection string of the avharness shim test is built by `pgconninfo`.
+- **Decision (owner-delegated): a sweep for private clone databases.** The finding of `TestCloneWithAServerKilledAtEachSecond` (2 second case, PG19): the killed server kept its `kingres_clone_*` database, because `cloneOnFail` cannot reach it and nothing repeats the drop. The sweep, its rule and its tests are in [section 31 of the design of phase 23](design/clone-snapshot-phase23.md): only a database that carries the clone marker of a failed, uncommitted `database.clone` task, never a running clone, never a user database, audited, on every pass of the leader (so on the first pass after the server answers again).
+
+---
+
+
 
 
 ## 2026-12-08 (branch 040-fu): follow-ups of the integration of phases 22 and 23 (shared credential store for phase 22, test fixtures, a load flake; the exit of an image run is not built)
