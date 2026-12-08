@@ -384,7 +384,11 @@ cp -a "${web}/dist/." "${embed}/"
 
 # ------------------------------------------------------------ Go binaries
 export GOTOOLCHAIN=local      # never download another Go release
+# Nothing the builder exported may change what is built (a GOFLAGS with -tags kingres_testhooks would put the test hooks into a release): GOFLAGS is replaced, not
+# added to, and the other variables that change the generated code are dropped.
+unset GOFLAGS GOEXPERIMENT GOFIPS140 GODEBUG GOWORK
 export GOFLAGS=-mod=readonly  # go.mod and go.sum must already be complete
+[ "$(go env GOFLAGS)" = "-mod=readonly" ] || die "go env GOFLAGS is not -mod=readonly (a file written by go env -w does not apply, but something else does): the release build refuses to go on"
 export CGO_ENABLED=0          # static binaries without libc
 export GOOS=linux GOARCH=amd64
 bin="${stage}${prefix}/bin"

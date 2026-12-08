@@ -95,6 +95,10 @@ func (d *RunDriver) sleep(ctx context.Context, t time.Duration) error {
 func (d *RunDriver) Do(ctx context.Context, step StepID, in TaskInput) error {
 	if h := StepHook; h != nil {
 		h(ctx, step)
+		// A hook that returned because the context ended must not let the real step run half-cancelled: the step stops here and the task stays as it was, resumable.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	switch step {
 	case StepPrepareRules, StepFinishRules, StepAbandonAccess:

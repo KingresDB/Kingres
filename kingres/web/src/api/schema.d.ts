@@ -2042,8 +2042,8 @@ export interface paths {
          *     subscription on a role that still works. The server does the same once by itself when the first copy is over; this operation is for an administrator who wants a new
          *     password at another time. It is idempotent and goes on from the record after a crash. The new password is never returned. Answers 200 with the transfer when the rotation is done.
          *     409 `conflict`: the transfer is not copying or streaming (before that no subscription exists, after that nothing streams), or another run rotated it first, or (also 409 `conflict`,
-         *     with another text) the rotation is done and the record is complete but an older role could not be dropped yet: the password is new, the older role is removed at the next pass of the
-         *     keeper or at the next call, and the call can be repeated. 409 `target_unreachable`:
+         *     with another text) the rotation is done and the record is complete but an older role could not be dropped yet: the password is new, the login of the older role is shut first (NOLOGIN, no password, its sessions ended), the keeper tries to drop it again at every pass until it is
+         *     gone, a call made again drops it too, and the call can be repeated. 409 `target_unreachable`:
          *     the target does not answer; nothing was changed. Needs `liveTransfer.enabled` and a request over TLS.
          */
         post: operations["rotateLiveTransferSecret"];

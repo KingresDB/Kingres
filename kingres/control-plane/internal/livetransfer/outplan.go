@@ -280,7 +280,7 @@ func DisableRoleNamed(id int64, role string) ([]Stmt, error) {
 		return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
 	}
 	return []Stmt{
-		{SQL: fmt.Sprintf("DO $kr$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN ALTER ROLE %s NOLOGIN; END IF; END $kr$", mustLit(role), sqlx.MustIdent(role))},
+		{SQL: fmt.Sprintf("DO $kr$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN ALTER ROLE %s NOLOGIN PASSWORD NULL; END IF; END $kr$", mustLit(role), sqlx.MustIdent(role))},
 		{SQL: "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", Args: []any{role}},
 	}, nil
 }
