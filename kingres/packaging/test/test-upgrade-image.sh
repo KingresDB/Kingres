@@ -36,6 +36,8 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "${old}" ] && [ -n "${new}" ] || { echo "test-upgrade-image.sh: --old IMAGE and --new IMAGE are required" >&2; exit 2; }
 
+old_tag="${old##*:}"; new_tag="${new##*:}"
+old_version="${old_tag%-pg*}"; new_version="${new_tag%-pg*}"
 case "${prefix}" in kw*) ;; *) echo "test-upgrade-image.sh: --prefix must start with kw (the test removes the container and the volume of that name)" >&2; exit 2 ;; esac
 name="${prefix}-n1"
 volume="${prefix}-vol"
@@ -57,6 +59,7 @@ TOKEN_CMD=upg_token
 DATA_DIR=/var/lib/kingres
 upg_token() { docker exec "${name}" cat /var/lib/kingres/setup-token; }
 PSQL_CMD=(docker exec -e "PGPASSWORD=${FLOW_PASSWORD}" "${name}" psql -X -h 127.0.0.1 -p 5432 -U "${FLOW_ADMIN}")
+SERVICE_PSQL=(docker exec "${name}" sh -c 'PGPASSWORD="$(cat /var/lib/kingres/service-credentials)" exec psql -X -h 127.0.0.1 -p 5432 -U kingresd "$@"' _)
 psql_in() { docker exec -e PGPASSWORD="${FLOW_PASSWORD}" "${name}" psql -h 127.0.0.1 -p 5432 -U "${FLOW_ADMIN}" -d postgres -Atc "$1"; }
 wait_api() { for _ in $(seq 1 120); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/api/v1/readyz" || true)" = 200 ] && return 0; sleep 1; done; return 1; }
 wait_db() { for _ in $(seq 1 120); do [ "$(psql_in "select 1" 2>/dev/null || true)" = 1 ] && return 0; sleep 1; done; return 1; }
@@ -76,7 +79,11 @@ flow_create_data
 flow_check_data "before the upgrade"
 note "the old preload line: $(managed_conf)"
 old_lib="$(docker run --rm --entrypoint sh "${old}" -c 'if test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so; then echo present; else echo absent; fi' || echo "docker failed")"
-check_eq "the old image has no kingres_ldap_password library" absent "${old_lib}"
+# the library came with 0.3.1: an older image has none, 0.3.1 and later have it already
+case "${old_version}" in
+    0.3.1 | 0.[4-9].* | [1-9].*) check_eq "the old image (${old_version}) already has the kingres_ldap_password library" present "${old_lib}" ;;
+    *) check_eq "the old image has no kingres_ldap_password library" absent "${old_lib}" ;;
+esac
 
 note "stop the old container, start a container of the new image (${new}) on the same volume"
 docker stop "${name}" >/dev/null
@@ -87,6 +94,7 @@ check "the database answers after the upgrade" wait_db
 flow_login || exit 1
 flow_check_api "after the upgrade"
 flow_check_data "after the upgrade"
+case "${new_version}" in 0.4.*) flow_check_upgrade_040 "after the upgrade" ;; esac
 check "the new image has the library" docker exec "${name}" test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so
 check "the preload list of the instance has the library (file)" sh -c 'docker exec "$1" sh -c "grep -h ^shared_preload_libraries /var/lib/kingres/instances/1/pgdata/kingres-managed.conf" | grep -q kingres_ldap_password' _ "${name}"
 
@@ -104,3 +112,5 @@ check_eq "the list of open alerts answers 200" 200 "$(api_code "${alerts_out}")"
 alerts="$(api_body "${alerts_out}")"
 case "${alerts}" in *versionMismatch*) fail "an alert versionMismatch is open after the upgrade" ;; *) pass "no alert versionMismatch after the upgrade" ;; esac
 case "${alerts}" in *preloadDiffers*) fail "an alert preloadDiffers is open after the upgrade" ;; *) pass "no alert preloadDiffers after the upgrade" ;; esac
+
+summary

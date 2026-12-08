@@ -100,6 +100,7 @@ wait_for "database is back after the upgrade" 120 db_up
 flow_login || exit 1
 flow_check_api "after the upgrade"
 flow_check_data "after the upgrade"
+case "${new_version}" in 0.4.*) flow_check_upgrade_040 "after the upgrade" ;; esac
 check "the new library is in the installation" x test -e /opt/kingres/lib/postgresql/kingres_ldap_password.so
 new_pm="$(x sed -n 3p /var/lib/kingres/instances/1/pgdata/postmaster.pid)"
 check "the instance was restarted by the upgrade (a new postmaster: line 3 of postmaster.pid, the start time, differs)" test -n "${new_pm}" -a "${pm_before}" != "${new_pm}"
@@ -125,3 +126,5 @@ wait_ready
 wait_for "database is back" 120 db_up
 flow_login || exit 1
 flow_check_data "after the second install"
+
+summary
