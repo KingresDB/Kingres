@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -255,7 +256,7 @@ func (s *liveOutService) RotateSecret(ctx context.Context, id int64) (livetransf
 	if err := run.Rotate(ctx); err != nil {
 		if errors.Is(err, livetransfer.ErrOldRoleStays) && s.unmarkRotated != nil {
 			// the rotation is complete in the record; the keeper finishes the removal of the older role on its next passes
-			_ = s.unmarkRotated(context.WithoutCancel(ctx), id)
+			_ = s.clearRotatedMark(ctx, id) // logged inside
 		}
 		return cur, rotationRefusal(err)
 	}
@@ -378,3 +379,18 @@ func rotationRefusal(err error) error {
 type maxActiveError struct{ Active int }
 
 func (e *maxActiveError) Error() string { return "livetransfer: maxActive reached" }
+
+// unmarkTimeout bounds the clear of the mark after a rotation by hand left an older role (a hung database must not hold the request).
+var unmarkTimeout = 10 * time.Second
+
+// clearRotatedMark takes the mark "rotated after the copy" back so that the keeper drops the older role. The call outlives a cancelled request but is bounded; a failure is
+// logged, because the answer to the caller says that the older role is removed at the next pass, which is true only when the mark is cleared.
+func (s *liveOutService) clearRotatedMark(ctx context.Context, id int64) error {
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unmarkTimeout)
+	defer cancel()
+	err := s.unmarkRotated(uctx, id)
+	if err != nil {
+		slog.Warn("kingres: the mark of the rotation after the copy was not cleared; the older replication role stays until the next rotation or an abandon", "transfer", id, "error", err)
+	}
+	return err
+}
