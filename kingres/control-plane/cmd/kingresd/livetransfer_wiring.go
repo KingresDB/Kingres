@@ -89,7 +89,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	if err := feed.validate(); err != nil {
 		return secrets, nil, err
 	}
-	svc := &liveOutService{store: liveOutRecords{records: records, now: time.Now}, world: world, feed: feed, settings: factory.settings, open: factory.Open,
+	svc := &liveOutService{store: liveOutRecords{records: records, now: time.Now}, world: world, feed: feed, settings: factory.settings, open: factory.Open, sequences: livetransfer.RecordsSequences{Records: records},
 		submit: func(ctx context.Context, kind string, id int64, in livetransfer.TaskInput, actor string) error {
 			_, err := o.StartTask(ctx, kind, "transfer", strconv.FormatInt(id, 10), in, actor)
 			if errors.Is(err, task.ErrSubjectBusy) {
@@ -142,7 +142,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		}}); err != nil {
 		return secrets, nil, err
 	}
-	seqSync := &livetransfer.SequenceSyncer{Every: livetransfer.SequenceSyncMinutes * time.Minute}
+	seqSync := &livetransfer.SequenceSyncer{Every: livetransfer.SequenceSyncMinutes * time.Minute, Record: livetransfer.RecordsSequences{Records: records}}
 	err := sched.Add(scheduler.Job{
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },

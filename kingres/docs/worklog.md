@@ -96,6 +96,10 @@ in [dev/documentation.md](dev/documentation.md).
 - The credential store, then the factory (the mapping of the record to the run), the preflight and rules hooks, the Source adapter over the group primaries, and the incoming direction.
 - Running the two cluster tests and the PG tests on PostgreSQL 18 and 19.
 
+### Third review of phase 24 (2026-12-08)
+
+F1-F13 of the third review are fixed in design 27.17: roles recorded as dropped at teardown, per-group sequence reading, `last_value` with `is_called`, the sequence-setting record, alert and operation, the support objects of adopted tables, the target session settings, `targetGone` abandon, and the low findings. F10 (the marker is a catalog comment, not a secret) and the N7 leftover are documented in the guide.
+
 ### Core patches
 
 - None.

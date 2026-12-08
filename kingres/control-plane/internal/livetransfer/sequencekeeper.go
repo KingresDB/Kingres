@@ -15,6 +15,8 @@ import (
 type SequenceSyncer struct {
 	Every time.Duration
 	Now   func() time.Time
+	// Record keeps the result of each setting in the record of the transfer (nil: nothing is kept).
+	Record SequencesRecorder
 
 	mu   sync.Mutex
 	last map[int64]time.Time
@@ -82,6 +84,9 @@ func (s *SequenceSyncer) one(ctx context.Context, id int64, f RunFactory) error 
 		return err
 	}
 	defer CloseTarget(ctx, run)
-	_, err = run.SyncSequences(ctx)
+	res, err := run.SyncSequences(ctx)
+	if s.Record != nil {
+		_ = s.Record.RecordSequences(context.WithoutCancel(ctx), id, time.Now(), res, err)
+	}
 	return err
 }

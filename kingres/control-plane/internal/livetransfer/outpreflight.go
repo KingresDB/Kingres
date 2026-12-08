@@ -295,7 +295,7 @@ func PreflightOut(in OutInput, acks []string) Report {
 			Detail: d.Reason + "; a push carries no composite or range type, no type of an extension and no operator class of an extension, so the table could not be made on the target"})
 	}
 	if len(seqTables) > 0 {
-		add(Item{ID: ItemSequenceValues, Severity: Note, Subject: joinSorted(dedupe(seqTables)), Detail: fmt.Sprintf("the sequences of these tables are made on the target and their values are set by the cluster to the largest value of any group plus %d, every %d minutes while the transfer streams and at the cutover and the finish; stop the application, wait for the next setting, then switch over", SequenceMargin, SequenceSyncMinutes)})
+		add(Item{ID: ItemSequenceValues, Severity: Note, Subject: joinSorted(dedupe(seqTables)), Detail: fmt.Sprintf("the sequences of these tables are made on the target and their values are set by the cluster to the largest value of any group plus %d, every %d minutes while the transfer streams and at the cutover and the finish; stop the application, call set-sequences (setLiveTransferSequences), check that every sequence is ok, then switch over", SequenceMargin, SequenceSyncMinutes)})
 	}
 	if in.Rebalance {
 		add(Item{ID: ItemRebalance, Severity: Blocker, Detail: "a rebalance is running; an outgoing transfer cannot give way to a bucket move"})

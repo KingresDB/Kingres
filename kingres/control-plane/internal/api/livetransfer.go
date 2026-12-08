@@ -171,6 +171,9 @@ type LiveTransfer struct {
 	CreatedAt    time.Time  `json:"createdAt"`
 	UpdatedAt    time.Time  `json:"updatedAt"`
 	ExpiresAt    *time.Time `json:"expiresAt"`
+	// SequencesSetAt and SequencesResult are the last setting of the sequences of the target of a push (null before the first).
+	SequencesSetAt  *time.Time `json:"sequencesSetAt"`
+	SequencesResult *string    `json:"sequencesResult"`
 }
 
 // LiveTransferList is the answer of listLiveTransfers.
@@ -192,4 +195,21 @@ type LiveTransferStart struct {
 type LiveTransferAbandon struct {
 	RemoveTargetTables bool     `json:"removeTargetTables,omitempty"`
 	DropUntrackedSlots []string `json:"dropUntrackedSlots,omitempty"`
+	TargetGone         bool     `json:"targetGone,omitempty"`
+}
+
+// LiveTransferSequences is the answer of setLiveTransferSequences: the result of the setting, per sequence.
+type LiveTransferSequences struct {
+	TransferID int64                        `json:"transferId"`
+	SetAt      time.Time                    `json:"setAt"`
+	OK         bool                         `json:"ok"`
+	Results    []LiveTransferSequenceResult `json:"results"`
+}
+
+// LiveTransferSequenceResult is what happened to one sequence: outcome is set, unchanged, skipped or failed.
+type LiveTransferSequenceResult struct {
+	Name    string `json:"name"`
+	Outcome string `json:"outcome"`
+	Value   int64  `json:"value,omitempty"`
+	Detail  string `json:"detail,omitempty"`
 }

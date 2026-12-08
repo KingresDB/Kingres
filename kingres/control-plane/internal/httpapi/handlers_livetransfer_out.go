@@ -27,6 +27,7 @@ func (s *Server) liveOutHandlers() map[string]handlerFunc {
 		"startLiveTransfer":        s.startLiveTransfer,
 		"abandonLiveTransfer":      s.abandonLiveTransfer,
 		"rotateLiveTransferSecret": s.rotateLiveTransferSecret,
+		"setLiveTransferSequences": s.setLiveTransferSequences,
 	}
 }
 
@@ -40,7 +41,7 @@ func transferID(r *http.Request) (int64, error) {
 
 func transferOf(t livetransfer.Summary) api.LiveTransfer {
 	out := api.LiveTransfer{TransferID: t.ID, Direction: t.Direction, DatabaseName: t.Database, ConnectionID: t.Connection, State: t.State,
-		StateDetail: t.Detail, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, ExpiresAt: t.ExpiresAt}
+		StateDetail: t.Detail, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, ExpiresAt: t.ExpiresAt, SequencesSetAt: t.SequencesSetAt, SequencesResult: t.SequencesResult}
 	if t.Mode != "" {
 		m := t.Mode
 		out.Mode = &m
@@ -80,6 +81,8 @@ func liveOutErr(err error) error {
 		return problem.New(problem.Conflict, "A task of this transfer is running; ask again when it has ended (a prepare that cannot go on ends by itself).")
 	case errors.Is(err, livetransfer.ErrNotRotatable):
 		return problem.New(problem.Conflict, "The transfer is not copying or streaming, so its password is not rotated now.")
+	case errors.Is(err, livetransfer.ErrSequencesNotNow):
+		return problem.New(problem.Conflict, "The transfer is not copying or streaming, so its sequences are not set now.")
 	case errors.Is(err, livetransfer.ErrOldRoleRemoved):
 		return problem.New(problem.Conflict, "An older role of the transfer was still on a group and was removed; no new password was made. Ask again to rotate.")
 	case errors.Is(err, livetransfer.ErrRotationStale):
@@ -191,8 +194,8 @@ func (s *Server) abandonLiveTransfer(c *call, w http.ResponseWriter, r *http.Req
 	if s.deps.LiveOut == nil {
 		return problem.New(problem.NotFound, "There is no such transfer.")
 	}
-	c.addDetails(map[string]any{"transferId": id, "removeTargetTables": req.RemoveTargetTables, "dropUntrackedSlots": req.DropUntrackedSlots})
-	t, err := s.deps.LiveOut.Abandon(r.Context(), id, livetransfer.AbandonRequest{RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots})
+	c.addDetails(map[string]any{"transferId": id, "removeTargetTables": req.RemoveTargetTables, "dropUntrackedSlots": req.DropUntrackedSlots, "targetGone": req.TargetGone})
+	t, err := s.deps.LiveOut.Abandon(r.Context(), id, livetransfer.AbandonRequest{RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots, TargetGone: req.TargetGone})
 	if err != nil {
 		return liveOutErr(err)
 	}
@@ -214,5 +217,27 @@ func (s *Server) rotateLiveTransferSecret(c *call, w http.ResponseWriter, r *htt
 		return liveOutErr(err)
 	}
 	s.writeJSON(w, r, http.StatusOK, transferOf(t))
+	return nil
+}
+
+func (s *Server) setLiveTransferSequences(c *call, w http.ResponseWriter, r *http.Request) error {
+	id, err := transferID(r)
+	if err != nil {
+		return err
+	}
+	if s.deps.LiveOut == nil {
+		return problem.New(problem.NotFound, "There is no such transfer.")
+	}
+	c.addDetails(map[string]any{"transferId": id})
+	t, res, at, err := s.deps.LiveOut.SetSequences(r.Context(), id)
+	if err != nil {
+		return liveOutErr(err)
+	}
+	out := api.LiveTransferSequences{TransferID: t.ID, SetAt: at, OK: len(res.Failed()) == 0, Results: []api.LiveTransferSequenceResult{}}
+	for _, x := range res.Results {
+		out.Results = append(out.Results, api.LiveTransferSequenceResult{Name: x.Name, Outcome: x.Outcome, Value: x.Value, Detail: x.Detail})
+	}
+	c.addDetails(map[string]any{"ok": out.OK, "sequences": len(out.Results)})
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }

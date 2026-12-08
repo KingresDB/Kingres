@@ -113,7 +113,12 @@ func init() {
 				"and the stored secrets are removed. The tables on the target are left unless --remove-target-tables is given, and then only a table that still carries this transfer's marker is dropped.",
 			Confirm: "abandon the transfer %s",
 			Flags: []FlagSpec{bf("remove-target-tables", "removeTargetTables", "bool", "also drop the tables on the target that carry this transfer's marker"),
-				bf("drop-untracked-slots", "dropUntrackedSlots", "list", "slots of the form of a tablesync slot that no record claims, to be dropped, comma separated")}},
+				bf("drop-untracked-slots", "dropUntrackedSlots", "list", "slots of the form of a tablesync slot that no record claims, to be dropped, comma separated"),
+				bf("target-gone", "targetGone", "bool", "the target will never answer again: it is not touched, the objects left on it are named in the state detail, and the transfer ends abandoned")}},
+		Spec{Name: "live-transfer set-sequences", Short: "set the sequences of the target of a live transfer now", Op: "setLiveTransferSequences", Args: []ArgSpec{transferArg},
+			Long: "Logical replication does not carry sequence values. The cluster sets every sequence of the target to the largest value that any group gave plus 1000 (never lower than the target is) every\n" +
+				"five minutes by itself; run this after the application is stopped and before it is switched over, and check that every sequence is ok: stop the application, run set-sequences,\n" +
+				"check the result, then switch. The result lists each sequence as set, unchanged, skipped or failed."},
 		Spec{Name: "live-transfer rotate-secret", Short: "give a live transfer a new replication password now", Op: "rotateLiveTransferSecret", Args: []ArgSpec{transferArg},
 			Long: "The role of the next generation is made on every group, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves\n" +
 				"every subscription on a role that still works. The server also does this once by itself when the first copy is over. Only a transfer that is copying or streaming can be rotated; a\n" +

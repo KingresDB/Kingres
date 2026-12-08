@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
@@ -319,4 +322,38 @@ func (r *OutRun) SyncSequences(ctx context.Context) (SyncResult, error) {
 		return res, fmt.Errorf("livetransfer: %s", res.Summary())
 	}
 	return res, nil
+}
+
+// SequencesRecorder keeps the last setting of the sequences in the record of the transfer (review F4): when it was made and "ok" or the first failure. The keeper reads it
+// to raise liveTransferSequencesFailed and the transfer shows it.
+type SequencesRecorder interface {
+	RecordSequences(ctx context.Context, id int64, at time.Time, res SyncResult, err error) error
+}
+
+// RecordsSequences is SequencesRecorder over the system database (the progress of the record).
+type RecordsSequences struct{ Records Records }
+
+// RecordSequences implements SequencesRecorder.
+func (r RecordsSequences) RecordSequences(ctx context.Context, id int64, at time.Time, res SyncResult, err error) error {
+	result := res.Summary()
+	if err != nil && len(res.Failed()) == 0 {
+		result = "failed: " + SequenceErrorCode(err)
+	}
+	ok := err == nil
+	return r.Records.Run(ctx, func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = jsonb_set(coalesce(progress, '{}'::jsonb), '{sequences}', jsonb_build_object('at', $2::timestamptz, 'result', $3::text, 'ok', $4::boolean)) WHERE transfer_id = $1`, id, at, result, ok)
+		return e
+	})
+}
+
+// SequenceErrorCode is a short text of an error of a setting: the code of a target, "target_unreachable", or the plain error (made of names of this cluster).
+func SequenceErrorCode(err error) string {
+	var te *TargetError
+	if errors.As(err, &te) {
+		return "target " + te.Code
+	}
+	if errors.Is(err, ErrTargetGone) {
+		return "target_unreachable"
+	}
+	return err.Error()
 }

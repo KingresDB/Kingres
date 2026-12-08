@@ -38,8 +38,8 @@ func liveOps() []contract.Operation {
 // switch off is 403 live_transfer_disabled (rule R1); and with the switch on no guard refuses.
 func TestLiveTransferGuards(t *testing.T) {
 	ops := liveOps()
-	if len(ops) != 11 {
-		t.Fatalf("%d operations have the tag %q, want 11", len(ops), tagLiveTransfer)
+	if len(ops) != 12 {
+		t.Fatalf("%d operations have the tag %q, want 12", len(ops), tagLiveTransfer)
 	}
 	e := newEnv(t)
 	e.initialize()

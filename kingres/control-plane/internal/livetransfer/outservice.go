@@ -32,6 +32,9 @@ type Summary struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	ExpiresAt  *time.Time
+	// SequencesSetAt and SequencesResult are the time and the result ("ok" or the first failure) of the last setting of the sequences of the target (review F4).
+	SequencesSetAt  *time.Time
+	SequencesResult *string
 }
 
 // StartRequest is the body of startLiveTransfer after the handler has checked its shape.
@@ -76,6 +79,9 @@ type OutService interface {
 	Abandon(ctx context.Context, id int64, req AbandonRequest) (Summary, error)
 	// RotateSecret moves the transfer to the next generation of its replication role and password (ErrNotRotatable, ErrTargetUnreachable).
 	RotateSecret(ctx context.Context, id int64) (Summary, error)
+	// SetSequences sets the sequences of the target now and returns the result per sequence (review F4; ErrSequencesNotNow, ErrTargetUnreachable). A sequence that fails is in the
+	// result and is not an error of the call; an error means that nothing could be read or set.
+	SetSequences(ctx context.Context, id int64) (Summary, SyncResult, time.Time, error)
 }
 
 // ErrBusy is the error of an operation that needs the one task of a transfer while another task of it runs (an abandon during a prepare, for instance).

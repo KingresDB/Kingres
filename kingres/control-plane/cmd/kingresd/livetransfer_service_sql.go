@@ -26,12 +26,13 @@ type liveOutRecords struct {
 
 var _ liveOutStore = liveOutRecords{}
 
-const summaryColumns = `transfer_id, direction, mode, database_name, connection_id, state, state_detail, created_by, created_at, updated_at, expires_at`
+const summaryColumns = `transfer_id, direction, mode, database_name, connection_id, state, state_detail, created_by, created_at, updated_at, expires_at,
+	(progress #>> '{sequences,at}')::timestamptz, progress #>> '{sequences,result}'`
 
 func scanSummary(row pgx.Row) (livetransfer.Summary, error) {
 	var s livetransfer.Summary
 	var mode *string
-	err := row.Scan(&s.ID, &s.Direction, &mode, &s.Database, &s.Connection, &s.State, &s.Detail, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt)
+	err := row.Scan(&s.ID, &s.Direction, &mode, &s.Database, &s.Connection, &s.State, &s.Detail, &s.CreatedBy, &s.CreatedAt, &s.UpdatedAt, &s.ExpiresAt, &s.SequencesSetAt, &s.SequencesResult)
 	if mode != nil {
 		s.Mode = *mode
 	}

@@ -31,8 +31,8 @@ describe('labels', () => {
     // 0.40.0 added eight of phase 16: 63.
     // 0.41.0 added warmTableBelowTarget, warmBudgetExceeded, warmupFailing, walMoveIncomplete and walDirectoryUnrecognised: 68; 0.43.0 added eight alert kinds of the credential store: 76.
     // 0.44.0 added trustedOwnerMissing: 77.
-    // 0.49.0 added the eight alerts of the outgoing live transfer (phase 24): 85, and six more of the slots and the structure: 91.
-    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(91)
+    // 0.49.0 added the eight alerts of the outgoing live transfer (phase 24): 85, and six more of the slots and the structure: 91, and the failing sequence setting: 92.
+    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(92)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
     // and ledger.upgrade: 31.

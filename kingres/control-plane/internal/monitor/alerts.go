@@ -195,7 +195,7 @@ var titles = map[string]string{
 	"clusterSlotMissing": "A slot that the cluster needs is missing", "slotHeadroomLow": "A server is short of replication slots", "foreignSlotRetainsWal": "A slot of another user holds back WAL",
 	"transferSlotUntracked": "A slot looks like one of a transfer but belongs to none", "liveTransferStructureChanged": "A published table of a transfer changed", "liveTransferConnectionHint": "A transfer needs its connection updated",
 	"liveTransferBehind": "A live transfer lags", "liveTransferSlotBehind": "A slot of a live transfer holds back WAL", "liveTransferBroken": "A live transfer is broken",
-	"liveTransferWaiting": "The target of a live transfer has not connected", "liveTransferCleanupLeft": "A live transfer left objects behind", "liveTransferExpiring": "A live transfer is running out of time",
+	"liveTransferWaiting": "The target of a live transfer has not connected", "liveTransferCleanupLeft": "A live transfer left objects behind", "liveTransferSequencesFailed": "The sequences of a live transfer's target could not be set", "liveTransferExpiring": "A live transfer is running out of time",
 	"liveTransferUnusedLogin": "A target connection is not used", "liveTransferSecretUnsealed": "A server cannot hold a secret of the live transfer",
 	"walMoveIncomplete": "The move of the WAL of an instance is not finished", "walDirectoryUnrecognised": "The WAL directory of an instance is not recognised",
 	"extensionSchemaUntrusted": "The schema of a KingresDB extension cannot be trusted", "extensionSkipped": "An extension was not installed in a database on a server",

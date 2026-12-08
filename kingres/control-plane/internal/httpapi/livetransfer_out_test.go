@@ -21,6 +21,9 @@ type fakeOut struct {
 	gotAb   livetransfer.AbandonRequest
 	rotate  error
 	rotated int64
+	seqRes  livetransfer.SyncResult
+	seqErr  error
+	seqFor  int64
 }
 
 func (f *fakeOut) List(context.Context) ([]livetransfer.Summary, error) { return f.list, nil }
@@ -236,5 +239,39 @@ func TestARefusedRotationIsAConflictWithItsReason(t *testing.T) {
 	w := e.do(req{method: "POST", path: "/api/v1/live-transfers/9/secret-rotations", bearer: e.token(auth.RoleAdmin), tls: true})
 	if w.Code != 409 || !strings.Contains(w.Body.String(), "credential_missing") {
 		t.Errorf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func (f *fakeOut) SetSequences(_ context.Context, id int64) (livetransfer.Summary, livetransfer.SyncResult, time.Time, error) {
+	f.seqFor = id
+	return f.list[0], f.seqRes, time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC), f.seqErr
+}
+
+func TestSetLiveTransferSequences(t *testing.T) {
+	f := &fakeOut{list: []livetransfer.Summary{sample()}, seqRes: livetransfer.SyncResult{Results: []livetransfer.SequenceResult{
+		{Name: "public.a_seq", Outcome: livetransfer.SeqSet, Value: 1300}, {Name: "public.b_seq", Outcome: livetransfer.SeqFailed, Detail: "permission denied"}}}}
+	e := newEnv(t, func(d *Deps) { d.LiveOut = f })
+	e.initialize()
+	setTransfer(e, true)
+	admin := e.token(auth.RoleAdmin)
+	path := "/api/v1/live-transfers/9/sequence-settings"
+	w := e.do(req{method: "POST", path: path, bearer: admin, tls: true})
+	body := w.Body.String()
+	if w.Code != 200 || f.seqFor != 9 || !strings.Contains(body, `"ok":false`) || !strings.Contains(body, `"outcome":"failed"`) || !strings.Contains(body, `"value":1300`) {
+		t.Fatalf("%d %s", w.Code, body)
+	}
+	f.seqRes = livetransfer.SyncResult{}
+	if w := e.do(req{method: "POST", path: path, bearer: admin, tls: true}); w.Code != 200 || !strings.Contains(w.Body.String(), `"ok":true`) || !strings.Contains(w.Body.String(), `"results":[]`) {
+		t.Errorf("%d %s", w.Code, w.Body.String())
+	}
+	for err, code := range map[error]int{livetransfer.ErrSequencesNotNow: 409, livetransfer.ErrTargetUnreachable: 409, livetransfer.ErrNotFound: 404} {
+		f.seqErr = err
+		if w := e.do(req{method: "POST", path: path, bearer: admin, tls: true}); w.Code != code {
+			t.Errorf("%v: %d %s", err, w.Code, w.Body.String())
+		}
+	}
+	f.seqErr = nil
+	if w := e.do(req{method: "POST", path: path, bearer: e.token(auth.RoleReadonly), tls: true}); w.Code != 403 {
+		t.Errorf("a viewer: %d", w.Code)
 	}
 }

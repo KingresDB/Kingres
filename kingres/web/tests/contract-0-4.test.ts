@@ -123,7 +123,7 @@ describe('contract 0.4.0', () => {
       '0.46.0': 265,
       '0.47.0': 267,
       '0.48.0': 267,
-      '0.49.0': 278,
+      '0.49.0': 279,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

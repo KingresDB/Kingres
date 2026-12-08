@@ -32,11 +32,13 @@ const (
 	AlertSlotUntracked    = "transferSlotUntracked"
 	AlertStructureChanged = "liveTransferStructureChanged"
 	AlertConnectionHint   = "liveTransferConnectionHint"
+	// AlertSequencesFailed: the last setting of the sequences of the target failed (design section 27.17, F4): the target could hand out a value that the cluster gave.
+	AlertSequencesFailed = "liveTransferSequencesFailed"
 )
 
 // AlertKinds are the alerts this feature raises and clears; a switch that goes off or a pass that read everything closes them.
 var AlertKinds = []string{AlertBehind, AlertSlotBehind, AlertBroken, AlertWaiting, AlertCleanupLeft, AlertExpiring, AlertUnusedLogin, AlertSecretUnsealed,
-	AlertSlotMissing, AlertSlotHeadroom, AlertForeignSlot, AlertSlotUntracked, AlertStructureChanged, AlertConnectionHint}
+	AlertSlotMissing, AlertSlotHeadroom, AlertForeignSlot, AlertSlotUntracked, AlertStructureChanged, AlertConnectionHint, AlertSequencesFailed}
 
 // Thresholds that the design fixes (the settings that move them are in the snapshot).
 const (
@@ -69,6 +71,8 @@ type TransferFacts struct {
 	RetainedBytes map[int]int64
 	// CleanupLeft counts the recorded objects that are still left, and CleanupPasses the passes of the janitor that did not remove them.
 	CleanupLeft, CleanupPassCount int
+	// SequencesFailed is the text of the last failed setting of the sequences (empty when it worked).
+	SequencesFailed string
 	// StructureChanged lists the published tables whose structure changed after the transfer began (design section 13).
 	StructureChanged []TableRef
 	// ConnectionHintStale says that the instances of a group changed after the subscriptions were made and the target was not updated.
@@ -153,6 +157,9 @@ func EvaluateAlerts(s AlertSnapshot) []Condition {
 		}
 		if t.State == StateWaitingTarget && s.MaxIdleSlotMinutes > 0 && s.Now.Sub(t.StateSince) > time.Duration(s.MaxIdleSlotMinutes)*time.Minute/2 {
 			add(AlertWaiting, "warning", subj, fmt.Sprintf("The target of live transfer %d has not connected for %d minutes; the slots are dropped at %d minutes.", t.ID, int(s.Now.Sub(t.StateSince)/time.Minute), s.MaxIdleSlotMinutes))
+		}
+		if t.SequencesFailed != "" {
+			add(AlertSequencesFailed, "warning", subj, fmt.Sprintf("The sequences of the target of live transfer %d could not be set: %s. Fix it and call setLiveTransferSequences before the application is switched over.", t.ID, t.SequencesFailed))
 		}
 		if t.CleanupLeft > 0 && t.CleanupPassCount >= CleanupPasses {
 			add(AlertCleanupLeft, "warning", subj, fmt.Sprintf("%d object(s) of live transfer %d are still left after %d passes of the janitor.", t.CleanupLeft, t.ID, t.CleanupPassCount))

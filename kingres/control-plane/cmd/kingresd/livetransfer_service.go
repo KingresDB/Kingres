@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
@@ -86,6 +87,8 @@ type liveOutService struct {
 	open func(ctx context.Context, id int64) (*livetransfer.OutRun, error)
 	// changed tells the scheduler that a transfer began (the keeper job is gated on active transfers).
 	changed func()
+	// sequences keeps the result of a setting of the sequences in the record (nil: not kept).
+	sequences livetransfer.SequencesRecorder
 
 	rotMu sync.Mutex
 }
@@ -198,7 +201,7 @@ func (s *liveOutService) Abandon(ctx context.Context, id int64, req livetransfer
 		}
 		if cur.State == livetransfer.StateAbandoning {
 			// A repeated abandon goes on where the last one stopped (review N2): the teardown is idempotent. While a task of the transfer still runs, the answer is ErrBusy.
-			if err := s.submit(ctx, livetransfer.KindAbandon, id, livetransfer.TaskInput{TransferID: id, RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots}, "system"); err != nil {
+			if err := s.submit(ctx, livetransfer.KindAbandon, id, livetransfer.TaskInput{TransferID: id, RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots, TargetGone: req.TargetGone}, "system"); err != nil {
 				return cur, err
 			}
 			return s.store.Get(ctx, id)
@@ -218,7 +221,7 @@ func (s *liveOutService) Abandon(ctx context.Context, id int64, req livetransfer
 			}
 			return cur, problem.New(problem.Conflict, "The state of the transfer keeps changing; try again.")
 		}
-		if err := s.submit(ctx, livetransfer.KindAbandon, id, livetransfer.TaskInput{TransferID: id, RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots}, "system"); err != nil {
+		if err := s.submit(ctx, livetransfer.KindAbandon, id, livetransfer.TaskInput{TransferID: id, RemoveTargetTables: req.RemoveTargetTables, DropUntrackedSlots: req.DropUntrackedSlots, TargetGone: req.TargetGone}, "system"); err != nil {
 			// No task, so no one would tear the transfer down: it goes back to the state it was in, and the call can be made again.
 			_, _ = s.store.Move(context.WithoutCancel(ctx), id, livetransfer.StateAbandoning, cur.State, "")
 			return cur, err
@@ -314,6 +317,34 @@ func (s *liveOutService) PrepareFailed(ctx context.Context, id int64, step livet
 	_, _ = s.store.Move(context.WithoutCancel(ctx), id, cur.State, livetransfer.StateFailed, detail)
 }
 
+// SetSequences implements OutService (review F4): the setting of the sequences of the target by hand, the step to make before the application is switched over. The
+// result is kept in the record like the keeper's.
+func (s *liveOutService) SetSequences(ctx context.Context, id int64) (livetransfer.Summary, livetransfer.SyncResult, time.Time, error) {
+	var res livetransfer.SyncResult
+	cur, err := s.store.Get(ctx, id)
+	if err != nil {
+		return cur, res, time.Time{}, err
+	}
+	if cur.State != livetransfer.StateCopying && cur.State != livetransfer.StateStreaming {
+		return cur, res, time.Time{}, livetransfer.ErrSequencesNotNow
+	}
+	run, err := s.open(ctx, id)
+	if err != nil {
+		return cur, res, time.Time{}, rotationRefusal(err)
+	}
+	defer livetransfer.CloseTarget(ctx, run)
+	at := time.Now().UTC()
+	res, err = run.SyncSequences(ctx)
+	if s.sequences != nil {
+		_ = s.sequences.RecordSequences(context.WithoutCancel(ctx), id, at, res, err)
+	}
+	if err != nil && len(res.Failed()) == 0 {
+		return cur, res, at, rotationRefusal(err)
+	}
+	cur, _ = s.store.Get(ctx, id)
+	return cur, res, at, nil
+}
+
 // rotationRefusal turns what a rotation met into a reason that the client can read (review N11): a secret that cannot be used, a target that answered with a code, a
 // group that did not answer. Anything else is passed on.
 func rotationRefusal(err error) error {
@@ -321,7 +352,7 @@ func rotationRefusal(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, livetransfer.ErrNotFound), errors.Is(err, livetransfer.ErrNotRotatable), errors.Is(err, livetransfer.ErrRotationStale),
+	case errors.Is(err, livetransfer.ErrNotFound), errors.Is(err, livetransfer.ErrNotRotatable), errors.Is(err, livetransfer.ErrSequencesNotNow), errors.Is(err, livetransfer.ErrRotationStale),
 		errors.Is(err, livetransfer.ErrOldRoleRemoved), errors.Is(err, livetransfer.ErrTargetUnreachable), errors.Is(err, livetransfer.ErrBusy):
 		return err
 	case livetransfer.CredentialDetail(err) != "":

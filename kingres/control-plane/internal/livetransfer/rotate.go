@@ -22,6 +22,9 @@ var ErrTargetUnreachable = errors.New("target_unreachable")
 // ErrRotationStale is the error of a run that was opened before another run rotated the transfer: it must not make a second role of the same generation.
 var ErrRotationStale = errors.New("livetransfer: the transfer was rotated by another run")
 
+// ErrSequencesNotNow is the error of a setting of the sequences of a transfer that is not copying or streaming.
+var ErrSequencesNotNow = errors.New("livetransfer: the transfer is not in a state in which its sequences are set")
+
 // ErrNotRotatable is the error of a rotation of a transfer that is not copying or streaming any more (an abandon, a pause or a break began).
 var ErrNotRotatable = errors.New("livetransfer: the transfer is not in a state that can be rotated")
 

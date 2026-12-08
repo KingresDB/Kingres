@@ -37,6 +37,8 @@ type TransferRow struct {
 	ExpiresAt  time.Time
 	// Left counts the recorded objects in the state left.
 	Left int
+	// SequencesFailed is the text of the last setting of the sequences when it failed (empty: it worked or none was made yet), review F4.
+	SequencesFailed string
 }
 
 // Ended says whether the transfer is over: nothing of it runs and only the janitor still has work.
@@ -212,7 +214,7 @@ func (k *Keeper) pass(ctx context.Context) (PassResult, error) {
 			continue
 		}
 		r := records[t.ID]
-		facts := TransferFacts{ID: t.ID, State: t.State, StateSince: t.StateSince, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, RetainedBytes: map[int]int64{}}
+		facts := TransferFacts{ID: t.ID, State: t.State, StateSince: t.StateSince, CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, RetainedBytes: map[int]int64{}, SequencesFailed: t.SequencesFailed}
 		broken := false
 		breakWith := func(code string) {
 			if broken {
