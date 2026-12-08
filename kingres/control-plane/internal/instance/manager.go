@@ -99,6 +99,9 @@ type Manager struct {
 	started             func(id int) // SetStartedHook
 	// beforeStart runs before every start of an instance that is not running, after the gate (SetBeforeStart).
 	beforeStart func(ctx context.Context, id int) error
+	hookMu      sync.RWMutex      // guards hookKeyFile and hookRecheck
+	hookKeyFile HookKeyFileReader // SetHookKeyFileReader
+	hookRecheck func()            // SetHookRecheck
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
@@ -609,6 +612,7 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if m.started != nil {
 		m.started(id)
 	}
+	m.recheckHook()
 	return nil
 }
 
