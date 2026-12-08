@@ -54,7 +54,7 @@ func csReady(t *testing.T, lease ...string) (*clustertest.Cluster, *clustertest.
 // csQuery runs one statement through the REST query operation and returns the rows.
 func csQuery(t *testing.T, n *clustertest.Node, db, sql string) [][]any {
 	t.Helper()
-	out := n.Expect(200, "POST", "/query", map[string]any{"database": db, "sql": sql})
+	out := expect200Retry(t, n, "POST", "/query", map[string]any{"database": db, "sql": sql}) // a server that was just restarted answers 503 for a while until its PostgreSQL instance is back
 	raw, _ := out["rows"].([]any)
 	rows := make([][]any, len(raw))
 	for i, r := range raw {
