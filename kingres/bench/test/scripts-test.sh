@@ -81,9 +81,12 @@ if grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
   fi
 fi
 
-# Tier 0 scripts hold none of the host-wide commands (comments are skipped).
+# Tier 0 scripts hold none of the host-wide commands (comments are skipped). fallocate is allowed in budget-fs.sh alone: it allocates the file behind the budget
+# file system, which is the harness's own file.
 for f in "${bench}"/rig/*.sh; do
-  if grep -vE '^\s*#' "${f}" | grep -nE '\b(iptables|nft|tc|dmsetup|sysrq-trigger|fallocate)\b|date -s'; then
+  pat='\b(iptables|nft|tc|dmsetup|sysrq-trigger|fallocate)\b|date -s'
+  [ "$(basename "${f}")" != budget-fs.sh ] || pat='\b(iptables|nft|tc|dmsetup|sysrq-trigger)\b|date -s'
+  if grep -vE '^\s*#' "${f}" | grep -nE "${pat}"; then
     bad "$(basename "${f}") holds a host-wide command"
   fi
 done
