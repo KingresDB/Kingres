@@ -281,7 +281,7 @@ func (j RunJanitor) Pass(ctx context.Context, transferID int64) (int, error) {
 	}
 	left := len(rem.Slots) + len(rem.Target)
 	for _, o := range objs {
-		if o.State == ObjLeft && !(o.Side == SideTarget && isTargetObject(o.Kind)) {
+		if o.State == ObjLeft && !(o.Side == SideTarget && (isTargetObject(o.Kind) || o.Kind == KindSubscription)) {
 			left++
 		}
 	}

@@ -36,12 +36,12 @@ func (k KeeperRecords) Transfers(ctx context.Context) ([]TransferRow, error) {
 	var out []TransferRow
 	err := k.Records.Run(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT t.transfer_id, t.state, t.updated_at, t.created_at, t.expires_at,
-				(SELECT count(*) FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND NOT (o.side = 'target' AND o.kind IN ('table', 'sequence', 'type', 'domain'))
+				(SELECT count(*) FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND NOT (o.side = 'target' AND (o.kind IN ('table', 'sequence', 'type', 'domain') OR (o.kind = 'subscription' AND o.state = 'left')))
 				   AND (o.state = 'left' OR (t.state = ANY ($1) AND o.state IN ('created', 'planned')))),
 				CASE WHEN t.progress #>> '{sequences,ok}' = 'false' THEN coalesce(t.progress #>> '{sequences,result}', 'failed') ELSE '' END
 			FROM kingres_cp.live_transfer t
 			WHERE t.direction = 'out'
-			  AND (t.state <> ALL ($1) OR EXISTS (SELECT 1 FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND NOT (o.side = 'target' AND o.kind IN ('table', 'sequence', 'type', 'domain'))
+			  AND (t.state <> ALL ($1) OR EXISTS (SELECT 1 FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND NOT (o.side = 'target' AND (o.kind IN ('table', 'sequence', 'type', 'domain') OR (o.kind = 'subscription' AND o.state = 'left')))
 			        AND (o.state = 'left' OR o.state IN ('created', 'planned'))))
 			ORDER BY t.transfer_id`, EndStates)
 		if err != nil {

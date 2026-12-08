@@ -70,6 +70,7 @@ type fakeSource struct {
 	gone     map[string]bool
 	seqs     map[int]map[string]SequenceState // the sequences of each group
 	seqErr   map[int]error                    // a group that does not answer
+	slotsErr map[int]error                    // a group whose slots cannot be listed
 }
 
 func (s *fakeSource) Exec(_ context.Context, g int, st Stmt) error {
@@ -93,7 +94,12 @@ func (s *fakeSource) Sequences(_ context.Context, g int, names []string) ([]Sequ
 	}
 	return out, nil
 }
-func (s *fakeSource) ListSlots(_ context.Context, g int) ([]string, error) { return s.slots[g], nil }
+func (s *fakeSource) ListSlots(_ context.Context, g int) ([]string, error) {
+	if err := s.slotsErr[g]; err != nil {
+		return nil, err
+	}
+	return s.slots[g], nil
+}
 func (s *fakeSource) SlotStates(context.Context) ([]SlotState, map[int]int64, error) {
 	return s.confirm, s.retained, nil
 }

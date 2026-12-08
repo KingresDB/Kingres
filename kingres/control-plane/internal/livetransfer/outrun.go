@@ -461,8 +461,8 @@ type TeardownOptions struct {
 	RemoveTargetTables bool
 	DropUntracked      []string
 	Finished           bool
-	// TargetGone is the acknowledgement of an administrator that the target will never answer again (review F7): the target is not touched, its subscriptions are
-	// recorded as dropped (they are inert once the slots are gone), its tables and support objects as left, and the transfer ends abandoned with the names.
+	// TargetGone is the acknowledgement of an administrator that the target will never answer again (review F7): the target is not touched and not verified, its
+	// subscriptions, tables and support objects are recorded as left (a target that is still reachable keeps its subscriptions, which the administrator drops by hand), and the transfer ends abandoned with the names.
 	TargetGone bool
 	// Sweep is the janitor's pass over an ended transfer: the same removals, and no change of the state (an ended transfer stays finished, failed or
 	// abandoned, whatever it still had to remove).
@@ -508,7 +508,7 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 	var subs []Object
 	var oids []uint32
 	for _, o := range objs {
-		if o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjDropped {
+		if o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjDropped && o.State != ObjLeft {
 			subs = append(subs, o)
 			if o.OID != 0 {
 				oids = append(oids, o.OID)
@@ -584,11 +584,22 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 				rem.Untracked = append(rem.Untracked, fmt.Sprintf("group %d: %s", g.Group, n))
 			}
 		}
+		// The group was read: a tracked slot that it does not list does not exist (planned and never made, or already gone, as after a failover to a server
+		// without it), so its record is closed here; left open, the keeper would open the ended transfer at every pass for ever (fourth review G3).
+		listed := map[string]bool{}
+		for _, n := range names {
+			listed[n] = true
+		}
+		for _, o := range objs {
+			if o.Side == SideSource && o.Kind == KindSlot && o.Group == g.Group && o.State != ObjDropped && !listed[o.Name] {
+				_ = r.Journal.Mark(ctx, o, ObjDropped)
+			}
+		}
 	}
 	// 3. the target
 	for _, s := range subs {
 		if opt.TargetGone {
-			_ = r.Journal.Mark(ctx, s, ObjDropped)
+			_ = r.Journal.Mark(ctx, s, ObjLeft) // the target is not contacted and not verified: the subscription is still there if the target is
 			continue
 		}
 		drop, err := DropSubscription(r.Identity, s.Group)
@@ -926,18 +937,31 @@ func (r *OutRun) targetGoneDetail(ctx context.Context) string {
 	if err != nil {
 		return "target_gone"
 	}
-	var names []string
+	var names, subs []string
 	for _, o := range objs {
-		if o.Side == SideTarget && isTargetObject(o.Kind) && o.State == ObjLeft {
+		switch {
+		case o.Side == SideTarget && isTargetObject(o.Kind) && o.State == ObjLeft:
 			names = append(names, o.Kind+" "+o.Name)
+		case o.Side == SideTarget && o.Kind == KindSubscription && o.State == ObjLeft:
+			subs = append(subs, o.Name)
 		}
 	}
-	if len(names) == 0 {
+	if len(names) == 0 && len(subs) == 0 {
 		return "target_gone: nothing was left on the target"
 	}
-	more := ""
-	if len(names) > 10 {
-		names, more = names[:10], fmt.Sprintf(" and %d more", len(names)-10)
+	out := "target_gone: left on the target: "
+	if len(names) > 0 {
+		more := ""
+		if len(names) > 10 {
+			names, more = names[:10], fmt.Sprintf(" and %d more", len(names)-10)
+		}
+		out += strings.Join(names, ", ") + more
+	} else {
+		out += "no table"
 	}
-	return "target_gone: left on the target: " + strings.Join(names, ", ") + more
+	if len(subs) > 0 {
+		// the target was not contacted, so a target that is still reachable keeps these; they are dropped by hand (the guide gives the commands)
+		out += "; subscriptions to drop by hand if the target answers again: " + strings.Join(subs, ", ")
+	}
+	return out
 }

@@ -158,10 +158,13 @@ func TestAbandonWithTheTargetGoneEndsAbandonedAndListsWhatStays(t *testing.T) {
 	if len(j.states) != 2 || j.states[1] != StateAbandoned || !strings.HasPrefix(j.details[1], "target_gone: left on the target: table public.orders") {
 		t.Errorf("%v %v", j.states, j.details)
 	}
+	if !strings.Contains(j.details[1], "subscriptions to drop by hand if the target answers again: ") || !strings.Contains(j.details[1], "kingres_xfer_7_a1b2c3d4_g0") {
+		t.Errorf("the detail does not name the subscriptions: %q", j.details[1])
+	}
 	for _, o := range j.objs {
 		switch {
-		case o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjDropped:
-			t.Errorf("%s is %s", o.key(), o.State)
+		case o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjLeft:
+			t.Errorf("%s is %s: the target was not contacted, so the subscription is left, not dropped", o.key(), o.State)
 		case o.Side == SideTarget && o.Kind == KindTable && o.State != ObjLeft:
 			t.Errorf("%s is %s, it must be recorded as left", o.key(), o.State)
 		case o.Side == SideSource && o.State != ObjDropped:
@@ -179,5 +182,47 @@ func TestTheAbandonTaskCarriesTargetGone(t *testing.T) {
 	}
 	if j.states[len(j.states)-1] != StateAbandoned {
 		t.Errorf("%v", j.states)
+	}
+}
+
+// G3 of the fourth review: a tracked slot that its group does not list does not exist; its record is closed, or the keeper opens the ended transfer for ever.
+func TestTeardownClosesASlotRecordWhoseSlotIsNotThere(t *testing.T) {
+	r, j, s, tg, _ := preparedRun(t)
+	tg.marker = mustMarker(t, r)
+	// group 0 lost its slot (a failover to a server without it), group 1 never got one
+	s.slots = map[int][]string{0: {"other_slot"}, 1: {}}
+	n := 0
+	for _, o := range j.objs {
+		if o.Side == SideSource && o.Kind == KindSlot {
+			n++
+		}
+	}
+	if n == 0 {
+		t.Fatal("the run tracks no slot")
+	}
+	rem, err := r.Teardown(context.Background(), TeardownOptions{})
+	if err != nil || !rem.Empty() {
+		t.Fatalf("%v %+v", err, rem)
+	}
+	for _, o := range j.objs {
+		if o.Side == SideSource && o.State != ObjDropped {
+			t.Errorf("%s stays %s: the keeper would open the transfer at every pass", o.key(), o.State)
+		}
+	}
+}
+
+// A group that cannot be read leaves its slot records alone: the slot may still be there.
+func TestTeardownKeepsASlotRecordOfAGroupItCannotRead(t *testing.T) {
+	r, j, s, tg, _ := preparedRun(t)
+	tg.marker = mustMarker(t, r)
+	s.slotsErr = map[int]error{0: errors.New("down")}
+	rem, err := r.Teardown(context.Background(), TeardownOptions{})
+	if err != nil || rem.Empty() {
+		t.Fatalf("%v %+v", err, rem)
+	}
+	for _, o := range j.objs {
+		if o.Side == SideSource && o.Kind == KindSlot && o.Group == 0 && o.State == ObjDropped {
+			t.Errorf("%s was closed though its group was not read", o.key())
+		}
 	}
 }
