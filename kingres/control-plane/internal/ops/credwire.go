@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
@@ -155,6 +156,10 @@ func (o *Ops) asSystemCopy(ctx context.Context, f func(tx pgx.Tx) error) error {
 	c, ok, err := copier.MapGroupCopyConn(ctx, sysdb.Database)
 	if !ok {
 		return o.asService(ctx, sysdb.Database, f)
+	}
+	if errors.Is(err, cluster.ErrNoMapGroupInstance) {
+		// this server holds no copy of the map group: the record cannot be read here by design, so the other checks of the push stand (ADR 0078)
+		return credsvc.ErrRecordsNotHosted
 	}
 	if err != nil {
 		return connectProblem(err)
