@@ -48,16 +48,8 @@ func secretRecords(t *testing.T, n *clustertest.Node) []any {
 // of one of them. The new leader finishes or discards it from the reports of the servers; no secret is left that no row names, and the old address is not usable
 // with the new password.
 func TestLiveSecretsThreeServers(t *testing.T) {
-	c := clustertest.New(t, 3)
+	c := clustertest.FormTLS(t, 3, nil, nil)
 	leader := c.Leader()
-	leader.Start()
-	leader.InitCluster("live-secrets")
-	for _, n := range c.Nodes[1:] {
-		n.Start()
-		if st, _ := n.JoinFrom(leader, leader.BootstrapFingerprint()); st >= 300 {
-			t.Fatalf("join: %d", st)
-		}
-	}
 	liveEnable(t, leader)
 	made := leader.Expect(201, "POST", "/transfer-connections", liveConnection("push-1", "203.0.113.5"))
 	id := fmt.Sprint(made["connectionId"])
@@ -101,7 +93,17 @@ func TestLiveSecretsThreeServers(t *testing.T) {
 		}
 		time.Sleep(2 * time.Second)
 	}
-	surviving.Expect(204, "DELETE", "/transfer-connections/"+id, nil)
+	// the delete is refused (503 leader_unavailable) until the servers that are left have elected a leader
+	var delSt int
+	var delOut map[string]any
+	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(3 * time.Second) {
+		if delSt, delOut = surviving.Do("DELETE", "/transfer-connections/"+id, nil, nil); delSt != 503 {
+			break
+		}
+	}
+	if delSt != 204 {
+		t.Fatalf("DELETE /transfer-connections/%s: %d %v", id, delSt, delOut)
+	}
 	if got := len(secretRecords(t, surviving)); got != 0 {
 		t.Errorf("%d secrets stay after the delete", got)
 	}
@@ -110,10 +112,8 @@ func TestLiveSecretsThreeServers(t *testing.T) {
 // Test 2, the canary of rule R4 for both kinds: the password is in no process list, no environment of a child, no log, no audit event, no task input and no row of the
 // system database; the sealed file does not open without the key of its server.
 func TestLiveSecretsCanary(t *testing.T) {
-	c := clustertest.New(t, 1)
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-canary")
 	liveEnable(t, n)
 	n.Expect(201, "POST", "/transfer-connections", liveConnection("push-canary", "203.0.113.5"))
 	// the connection test makes a child process and a connection with the password (the address is refused by the rule: it still runs the code path)
@@ -169,10 +169,8 @@ func TestLiveSecretsCanary(t *testing.T) {
 // Test 3, a restored system database: the records of the connections come back and no secret does. Every connection reads as missing, a use answers 503 with the
 // reason, and entering the password again at the same address makes a secret and a test that goes on.
 func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testing.T) {
-	c := clustertest.New(t, 1)
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-restore")
 	liveEnable(t, n)
 	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-restore", "203.0.113.5"))
 	id := fmt.Sprint(made["connectionId"])
@@ -195,10 +193,8 @@ func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testi
 // Test 4, a step of a running transfer that cannot open its secret is paused with credential_missing and goes on when the key is back. The record of the transfer is
 // written by hand (no push can be started until the mapping of the tables is built); the keeper's pass pauses and resumes it.
 func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
-	c := clustertest.New(t, 1)
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-pause")
 	liveEnable(t, n)
 	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-pause", "203.0.113.5"))
 	ctx := context.Background()
@@ -257,10 +253,8 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 
 // Test 5, a rekey of the leader's server during a transfer: the files keep their ids and generations, the secrets open after it, and no step of the transfer is paused.
 func TestLiveSecretsARekeyDuringATransfer(t *testing.T) {
-	c := clustertest.New(t, 1)
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-rekey")
 	liveEnable(t, n)
 	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-rekey", "203.0.113.5"))
 	id := fmt.Sprint(made["connectionId"])
