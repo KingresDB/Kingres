@@ -163,7 +163,20 @@ func (m *Machine) CorePattern() (string, error) {
 
 // ProbeCore aborts a sleep of its own under the hard core limit of zero and
 // reports whether the free space of / and of C: did not drop by 1 MB.
+// A crash dump of the probe would be written every time, so one quiet attempt
+// proves that none is; the free space of a shared machine also moves for other
+// reasons, so up to six attempts are made before the answer is no.
 func (m *Machine) ProbeCore(ctx context.Context) (bool, error) {
+	for i := 0; i < 6; i++ {
+		quiet, err := m.probeCoreOnce(ctx)
+		if err != nil || quiet {
+			return quiet, err
+		}
+	}
+	return false, nil
+}
+
+func (m *Machine) probeCoreOnce(ctx context.Context) (bool, error) {
 	s := m.sampler(m.cfg.Root)
 	before, err := s.Sample()
 	if err != nil {
