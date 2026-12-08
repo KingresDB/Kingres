@@ -199,7 +199,8 @@ func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testi
 	if st != 503 {
 		t.Fatalf("the test of a connection whose secret is gone: %d %v", st, out)
 	}
-	n.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"password": "pusher-pass-1"})
+	// the pinned root certificate is part of what the restore lost: the product asks for it with the password
+	n.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"password": "pusher-pass-1", "rootCertificate": string(ext.caPEM)})
 	if st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil); st != 200 {
 		t.Errorf("after the password was entered again: %d %v", st, out)
 	}
