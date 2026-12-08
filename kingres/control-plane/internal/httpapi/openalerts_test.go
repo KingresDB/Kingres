@@ -114,6 +114,7 @@ func TestClusterOverviewTreatsAPeerThatCannotCountAsMissingNotZero(t *testing.T)
 		"not json at all":  {Status: http.StatusOK, Body: []byte(`<html>`)},
 		"explicit null":    {Status: http.StatusOK, Body: []byte(`{"openAlerts":null}`)},
 		"summary integer":  {Status: http.StatusOK, Body: []byte(`{"openAlerts":0}`)},
+		"overflow":         {Status: http.StatusOK, Body: []byte(`{"openAlerts":{"critical":0,"warning":0,"info":9223372036854775807}}`)},
 		"summary integer2": {Status: http.StatusOK, Body: []byte(`{"openAlerts":3}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -189,4 +190,48 @@ func TestGatheredSummaryAnswersTheCountsOnly(t *testing.T) {
 	if err != nil || resp.Status != 200 || string(resp.Body) != `{"openAlerts":{"critical":4,"warning":5,"info":6}}`+"\n" {
 		t.Fatalf("%v %d %q", err, resp.Status, resp.Body)
 	}
+}
+
+// A count that hit its bound is not presented as complete: this server is named and the answer is partial.
+func TestClusterOverviewNamesThisServerWhenItsCountHitTheBound(t *testing.T) {
+	c := newGCluster(t, []map[int]string{{}, {}}, time.Second)
+	c.servers[0].env.srv.deps.OpenAlertCounter = func(context.Context) (api.OpenAlerts, error) {
+		return api.OpenAlerts{Critical: 5, Partial: true}, nil
+	}
+	c.servers[1].counts(1, 0, 0)
+	st, body := c.servers[0].get("/api/v1/cluster", auth.RoleReadonly)
+	if st != 200 {
+		t.Fatalf("%d %v", st, body)
+	}
+	m := openAlertsOf(t, body)
+	ms, _ := m["missingServers"].([]any)
+	if m["partial"] != true || len(ms) != 1 || ms[0].(map[string]any)["serverId"] != "s1" || ms[0].(map[string]any)["reason"] != "invalidAnswer" {
+		t.Errorf("%v", m)
+	}
+}
+
+// The local count runs while the peers are asked, so a slow count and a slow peer cost one bound, not two.
+func TestClusterOverviewCountsLocallyWhileAskingPeers(t *testing.T) {
+	c := newGCluster(t, []map[int]string{{}, {}}, 400*time.Millisecond)
+	c.servers[0].env.srv.deps.OpenAlertCounter = func(ctx context.Context) (api.OpenAlerts, error) {
+		<-ctx.Done()
+		return api.OpenAlerts{}, ctx.Err()
+	}
+	c.servers[0].env.srv.deps.Gatherer = oldPeerSlow{fakeGatherer{c, c.servers[0]}}
+	start := time.Now()
+	st, _ := c.servers[0].get("/api/v1/cluster", auth.RoleReadonly)
+	if st != 200 {
+		t.Fatalf("%d", st)
+	}
+	if d := time.Since(start); d > 700*time.Millisecond {
+		t.Errorf("took %v: the local count waited for the peers", d)
+	}
+}
+
+// oldPeerSlow answers after the context is done, like a peer that hangs.
+type oldPeerSlow struct{ fakeGatherer }
+
+func (o oldPeerSlow) Ask(ctx context.Context, server string, req internalapi.ForwardRequest, max int64) (internalapi.ForwardResponse, error) {
+	<-ctx.Done()
+	return internalapi.ForwardResponse{}, ctx.Err()
 }

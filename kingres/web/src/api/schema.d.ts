@@ -641,6 +641,7 @@ export interface paths {
          * @description The part of the cluster overview that a statistics-only account may see: identity, health and counts.
          *     `GET /cluster` needs `kingres_readonly`. `openAlerts` is the sum of the open alert counts of `GET /cluster` (all servers, from 0.53.0);
          *     `openAlertsPartial` is true when the count of at least one server is missing.
+         *     A `kingres_stats` account sees the total count of open alerts here but not the alerts themselves (`listAlerts` needs `kingres_readonly`).
          */
         get: operations["getClusterSummary"];
         put?: never;

@@ -425,7 +425,15 @@ func CountOpen(ctx context.Context, c *pgx.Conn, ordinal int) (api.OpenAlerts, e
 	if err != nil {
 		return api.OpenAlerts{}, err
 	}
-	return TallyOpen(open), nil
+	return tallyBounded(open, maxOpenCounted), nil
+}
+
+// tallyBounded counts the alerts read under a bound of max. When the read reached the bound the count may be truncated, so the result is marked
+// Partial (the caller names this server as not completely counted) instead of being presented as complete.
+func tallyBounded(open []api.Alert, max int) api.OpenAlerts {
+	out := TallyOpen(open)
+	out.Partial = len(open) >= max
+	return out
 }
 
 // parseSubject reads the stored subject ("server:<id>|behind:<id>|group:<n>|

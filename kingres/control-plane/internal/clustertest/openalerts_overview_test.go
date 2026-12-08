@@ -46,20 +46,23 @@ func TestClusterOverviewCountsTheOpenAlertsOfEveryServer(t *testing.T) {
 		return true
 	}
 
-	before := listed()
-	f1.SetFaults(fault.Spec{MonitorDiskUsedPercent: 96})
-	until(t, 2*time.Minute, "the alert diskSpaceLow of the follower in the list", func() bool {
+	// A stale alert of an earlier fault of this follower must be gone before the baseline is taken, or the wait below returns at once.
+	hasAlert := func(kind string) bool {
 		for _, a := range items(t, leader.Expect(200, "GET", "/alerts?state=open&limit=200", nil)) {
-			if a["kind"] == "diskSpaceLow" && a["serverId"] == f1.Host {
+			if a["kind"] == kind && a["serverId"] == f1.Host {
 				return true
 			}
 		}
 		return false
-	})
-	after := listed()
-	if after["critical"] != before["critical"]+1 {
-		t.Fatalf("the list holds %v after the fault, %v before", after, before)
 	}
+	until(t, 2*time.Minute, "no open diskSpaceLow of the follower left from an earlier test", func() bool { return !hasAlert("diskSpaceLow") })
+
+	f1.SetFaults(fault.Spec{MonitorDiskUsedPercent: 96})
+	until(t, 2*time.Minute, "the alert diskSpaceLow of the follower in the list", func() bool { return hasAlert("diskSpaceLow") })
+	if listed()["critical"] < 1 {
+		t.Fatalf("the list holds no critical alert although diskSpaceLow is open: %v", listed())
+	}
+	// The fault's own alert is asserted above; other alerts may come and go meanwhile, so the counts are only compared with the list of the same moment.
 	// Every server answers the same, complete counts, equal to the list.
 	for _, n := range c.Nodes {
 		until(t, time.Minute, "the overview of "+n.Host+" to count the alert", func() bool {
@@ -78,6 +81,6 @@ func TestClusterOverviewCountsTheOpenAlertsOfEveryServer(t *testing.T) {
 	f1.Heal()
 	until(t, 2*time.Minute, "the overview to stop counting the alert", func() bool {
 		got, partial := overview(leader)
-		return !partial && got["critical"] == before["critical"] && same(got, listed())
+		return !partial && !hasAlert("diskSpaceLow") && same(got, listed())
 	})
 }

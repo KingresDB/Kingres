@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"sort"
 
@@ -53,38 +54,63 @@ func (s *Server) clusterOpenAlerts(c *call, r *http.Request) api.OpenAlerts {
 	var missing []gather.Missing
 	unnamed := false
 
-	lctx, cancel := context.WithTimeout(ctx, s.gatherTimeout())
-	local, err := s.localOpenAlerts(lctx)
-	cancel()
-	if err != nil {
-		s.log.Warn("the open alerts of this server cannot be counted", "request_id", stateOf(r).id, "error", err)
-		if self != nil {
-			missing = append(missing, gather.Missing{ServerID: *self, Reason: gather.ReasonUnreachable})
-		} else {
-			unnamed = true
-		}
-	} else {
-		addAlertCounts(&total, local)
+	// The local count runs while the peers are asked, so the worst case is one bound, not two.
+	type localResult struct {
+		counts api.OpenAlerts
+		err    error
 	}
-
+	localDone := make(chan localResult, 1)
+	go func() {
+		lctx, cancel := context.WithTimeout(ctx, s.gatherTimeout())
+		defer cancel()
+		counts, err := s.localOpenAlerts(lctx)
+		localDone <- localResult{counts, err}
+	}()
+	var out []gather.Outcome
+	takeLocal := func() {
+		lr := <-localDone
+		switch {
+		case lr.err != nil:
+			s.log.Warn("the open alerts of this server cannot be counted", "request_id", stateOf(r).id, "error", lr.err)
+			if self != nil {
+				missing = append(missing, gather.Missing{ServerID: *self, Reason: gather.ReasonUnreachable})
+			} else {
+				unnamed = true
+			}
+		case lr.counts.Partial || !addAlertCounts(&total, lr.counts):
+			// The count of this server hit its bound (monitor.CountOpen) or cannot be added without overflow: it is not a complete number, so
+			// it is not presented as one. Reason invalidAnswer is the existing value for an answer that cannot be taken as it is.
+			s.log.Warn("the open alerts of this server are not a complete count", "request_id", stateOf(r).id)
+			if self != nil {
+				missing = append(missing, gather.Missing{ServerID: *self, Reason: gather.ReasonInvalid})
+			} else {
+				unnamed = true
+			}
+			addAlertCounts(&total, lr.counts)
+		}
+	}
 	if s.deps.Gatherer != nil {
 		peers, err := s.otherServers(ctx, self, "")
 		if err != nil {
 			s.log.Warn("the list of servers cannot be read; counting the alerts of this server only", "request_id", stateOf(r).id, "error", err)
 		}
-		out := s.askAll(c, r, "getClusterSummary", peers, maxGatherAnswer)
+		out = s.askAll(c, r, "getClusterSummary", peers, maxGatherAnswer)
+		// This server's own count is added first, so that an overflow is blamed on a peer.
+		takeLocal()
 		for _, oc := range out {
 			if oc.Err != nil {
 				continue
 			}
 			var ga gatheredOpenAlerts
-			if json.Unmarshal(oc.Body, &ga) != nil || ga.OpenAlerts == nil || ga.OpenAlerts.Critical < 0 || ga.OpenAlerts.Warning < 0 || ga.OpenAlerts.Info < 0 {
+			if json.Unmarshal(oc.Body, &ga) != nil || ga.OpenAlerts == nil || ga.OpenAlerts.Critical < 0 || ga.OpenAlerts.Warning < 0 || ga.OpenAlerts.Info < 0 || !addAlertCounts(&total, *ga.OpenAlerts) {
 				missing = append(missing, gather.Missing{ServerID: oc.Peer.ID, Reason: gather.ReasonInvalid})
 				continue
 			}
-			addAlertCounts(&total, *ga.OpenAlerts)
 		}
 		missing = append(missing, gather.MissingOf(out)...)
+	}
+	if s.deps.Gatherer == nil {
+		takeLocal()
 	}
 	sort.Slice(missing, func(i, j int) bool { return missing[i].ServerID < missing[j].ServerID })
 	total.Partial = unnamed || len(missing) > 0
@@ -92,8 +118,13 @@ func (s *Server) clusterOpenAlerts(c *call, r *http.Request) api.OpenAlerts {
 	return total
 }
 
-func addAlertCounts(t *api.OpenAlerts, o api.OpenAlerts) {
+// addAlertCounts adds o to t. When a sum would overflow it changes nothing and returns false.
+func addAlertCounts(t *api.OpenAlerts, o api.OpenAlerts) bool {
+	if o.Critical > math.MaxInt-t.Critical || o.Warning > math.MaxInt-t.Warning || o.Info > math.MaxInt-t.Info {
+		return false
+	}
 	t.Critical += o.Critical
 	t.Warning += o.Warning
 	t.Info += o.Info
+	return true
 }

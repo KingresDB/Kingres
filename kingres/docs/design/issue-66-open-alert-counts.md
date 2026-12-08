@@ -29,7 +29,11 @@ Status: design and fix, 2026-12-08, release 0.4.0. REST contract 0.53.0 (a place
 
 The same call serves `GET /cluster` (the caller has `kingres_readonly`, which includes `kingres_stats`) and `GET /cluster/summary` (a `kingres_stats` account), so the summary's account is never refused by a peer for lack of the role that `listAlerts` needs.
 
-**Mixed versions.** A 0.3.x server's `getClusterSummary` is not in its list of gatherable operations, so the gathered request is refused (`refused`); an answer without a usable `openAlerts` object (for example the plain summary, where `openAlerts` is an integer) is `invalidAnswer`; both are named in `missingServers`. The number is never 0 by default: until the whole cluster runs 0.4.0 the answer is partial. A negative number is also `invalidAnswer`.
+**Mixed versions.** A 0.3.x server's `getClusterSummary` is not in its list of gatherable operations, so the gathered request is refused (`refused`); an answer without a usable `openAlerts` object (for example the plain summary, where `openAlerts` is an integer) is `invalidAnswer`; both are named in `missingServers`. The number is never 0 by default: until the whole cluster runs 0.4.0 the answer is partial. A negative number, or a number that would overflow the sum, is also `invalidAnswer`.
+
+**Who sees what.** A `kingres_stats` account sees the total count of open alerts (`GET /cluster/summary`) but not the alerts themselves (`listAlerts` needs `kingres_readonly`).
+
+**A count that hit its bound.** The local count reads at most 100000 open alerts (a guard against a damaged table). If the read reaches that bound the count may be truncated, so this server is named in `missingServers` with the existing reason `invalidAnswer` and `partial` is true; no new reason value, so the contract does not change. The local count runs at the same time as the peers are asked, so the worst case is one bound.
 
 **Failure of this server's own count.** If the system database of this server cannot be read, the overview still answers: the server names itself as missing (`unreachable`) and the numbers are the sum of the others. `GET /cluster` never fails because of the alert counts. A server without a managed instance (no alert store) counts zero and is complete.
 
