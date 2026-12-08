@@ -173,10 +173,20 @@ func TestLiveSecretsCanary(t *testing.T) {
 // Test 3, a restored system database: the records of the connections come back and no secret does. Every connection reads as missing, a use answers 503 with the
 // reason, and entering the password again at the same address makes a secret and a test that goes on.
 func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testing.T) {
+	// a login that is entered again is tried on the other servers, so the connection is to a real server (a PostgreSQL of its own on this machine)
+	t.Setenv("KINGRES_TEST_LIVE_ALLOW_LOOPBACK", "1")
 	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
 	liveEnable(t, n)
-	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-restore", "203.0.113.5"))
+	ext := startExternalPG(t, c.Root, []byte("none"), "", "")
+	admin := ext.admin("postgres")
+	for _, s := range []string{"CREATE DATABASE landing", "CREATE ROLE pusher LOGIN SUPERUSER PASSWORD 'pusher-pass-1'"} {
+		if _, err := admin.Exec(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := n.Expect(201, "POST", "/transfer-connections", map[string]any{"name": "push-restore", "purpose": "target", "host": "127.0.0.1", "port": ext.port, "databaseName": "landing",
+		"userName": "pusher", "sslmode": "verify-full", "password": "pusher-pass-1", "rootCertificate": string(ext.caPEM)})
 	id := fmt.Sprint(made["connectionId"])
 	// what a restore does to the store: the files are not in the backup, so they are gone, and the records stay
 	n.Stop()
@@ -189,7 +199,7 @@ func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testi
 	if st != 503 {
 		t.Fatalf("the test of a connection whose secret is gone: %d %v", st, out)
 	}
-	n.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"password": "Entered-again-pa55w0rd-1"})
+	n.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"password": "pusher-pass-1"})
 	if st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil); st != 200 {
 		t.Errorf("after the password was entered again: %d %v", st, out)
 	}
