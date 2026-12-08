@@ -62,7 +62,7 @@ The target must let this cluster in: the access rules of the transfer role are *
 kingres-cli live-transfer rotate-secret ID
 ```
 
-The server rotates the password once by itself when the first copy is over. This gives a transfer a new one at another time: the role of the next generation is made on every group with the same rights, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves every subscription on a role that still works, and the call can be made again. Only a transfer that is *copying* or *streaming* can be rotated (409 `conflict` otherwise); a target that does not answer refuses it with 409 `target_unreachable` and nothing is changed. The new password is never shown. The console has no button for it.
+The server rotates the password once by itself when the first copy is over. This gives a transfer a new one at another time: the role of the next generation is made on every group with the same rights, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves every subscription on a role that still works, and the call can be made again. Only a transfer that is *copying* or *streaming* can be rotated (409 `conflict` otherwise); the same 409 `conflict`, with another text, says that the rotation is done (the password is new) but an older role could not be dropped yet: it is removed at the next pass or when you call again; a target that does not answer refuses it with 409 `target_unreachable` and nothing is changed. The new password is never shown. The console has no button for it.
 
 ## Abandoning
 

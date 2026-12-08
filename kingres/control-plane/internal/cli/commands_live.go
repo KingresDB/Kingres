@@ -122,7 +122,8 @@ func init() {
 		Spec{Name: "live-transfer rotate-secret", Short: "give a live transfer a new replication password now", Op: "rotateLiveTransferSecret", Args: []ArgSpec{transferArg},
 			Long: "The role of the next generation is made on every group, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves\n" +
 				"every subscription on a role that still works. The server also does this once by itself when the first copy is over. Only a transfer that is copying or streaming can be rotated; a\n" +
-				"target that does not answer refuses it (target_unreachable) and nothing is changed. The new password is never shown."},
+				"target that does not answer refuses it (target_unreachable) and nothing is changed. A 409 conflict that says an older role could not be dropped yet means the rotation is done and the\n" +
+				"password is new; the role is removed at the next pass or by calling again. The new password is never shown."},
 	)
 }
 
