@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.81.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.51.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -187,6 +187,8 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `wal.move` (0.41.0) | `walmove` | the `ServerId` whose instances move their WAL to `/var/lib/kingres/wal`: one move per server (not `server`, which is the subject of a failover of the server). The instances of the server are stopped one at a time, their WAL is copied, and they are started again; after the first stop the task is committed and is brought to its end or to its rollback, never left half-done |
 | `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
 | `cluster.upgrade.image` (0.48.0) | `cluster` | `upgrade`, shared with `cluster.upgrade`: the run of a cluster whose servers all run from the container image, started only by the Kubernetes operator. The step list is frozen: `Preflight`, `Take a restore point`, `Switch the routing settings off`, `Await image on server <id>` and `Wait for server <id>` for every server, `Migrate the system database`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store` |
+| `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (0.49.0) | `transfer` | the numeric id of the transfer (`kingres_cp.live_transfer`); none of them is in a failover exclusion; `transfer.abandon` cannot be canceled, `transfer.out.finish` only before its first step is done, `transfer.out.prepare` until its last step starts |
+| `transfer.failoverslots.apply` (0.49.0) | `cluster` | `failover-slots`: applies the settings that make the slots of outgoing transfers follow a failover; it gives way and is in no exclusion |
 | `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
@@ -448,6 +450,32 @@ control plane: the other branches use their own placeholders, and the integrator
   `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
 
 ## Changelog
+
+### 0.49.0
+
+Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number is a placeholder that is taken at the merge. Summary for the panel:
+12 operations added (279 operations, 223 paths): `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, seven problem codes and seven audit actions added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- The connections to other servers (tag `LiveTransfer`): a `source` is read by an incoming transfer and a `target` is written to by an outgoing push. Every operation needs `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. The secrets of a connection are write-only and no response has one; the test returns a code and the checks made, never a text of the other server. A change of the host, the port or the user needs the password again.
+- Sequences (review of 2026-12-08, F4): `setLiveTransferSequences` (`POST /live-transfers/{transferId}/sequence-settings`, `kingres_admin`, 200 with the result per sequence) sets the sequences of the target ahead of the cluster's now; `LiveTransfer` has `sequencesSetAt` and `sequencesResult`; `LiveTransferAbandon` has `targetGone` (the target will never answer again: it is not contacted and not verified, and its subscriptions and the objects left on it are named in `stateDetail`; not together with `removeTargetTables`, which is 422); `AlertKind` has `liveTransferSequencesFailed`.
+- The outgoing push (tag `LiveTransfer`): `listLiveTransfers`, `getLiveTransfer`, `startLiveTransfer` (201; the preflight runs first, the request names every open acknowledgement, always `trusted_target`; 422 `preflight_failed`, 409 `preflight_stale`, 409 `transfer_in_progress`, 422 `validation_failed` with the field code `mode_not_available` for `pull`), `abandonLiveTransfer` (200, the state `abandoning`; 409 `conflict`) and `rotateLiveTransferSecret` (`POST /live-transfers/{transferId}/secret-rotations`, 200 with the transfer, no body, the new password is never returned; 409 `conflict` when the transfer is not copying or streaming, 409 `target_unreachable` when the target does not answer, nothing changed). Schemas `LiveTransfer`, `LiveTransferList`, `LiveTransferStart`, `LiveTransferAbandon`; the audit actions `startLiveTransfer`, `abandonLiveTransfer` and `rotateLiveTransferSecret`.
+- `ClusterSettings.liveTransfer` (`LiveTransferSettings`) and `ClusterSettingsUpdateRequest.liveTransfer` (`LiveTransferSettingsUpdate`): the 25 settings of the live transfer (`enabled`, `paused`, `maxActive`, `copyWorkers`, the limits of the copy and of the applier, the caps on retained WAL, the timeouts and `maxOutDays`), each with its range and default. The feature is off until `liveTransfer.enabled` is true.
+- `AuditAction` has `liveTransfer.slotDropped`, `liveTransfer.broken` and `liveTransfer.cleanup`, written by the keeper of the live transfer (actor `system`).
+- `TaskKind` has `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` and `transfer.failoverslots.apply`, and `TaskSubject.type` has `transfer`; a client that does not know them shows them as sent.
+- `AlertKind` has fourteen alerts of the live transfer (the last six are `clusterSlotMissing`, `slotHeadroomLow`, `foreignSlotRetainsWal`, `transferSlotUntracked`, `liveTransferStructureChanged` and `liveTransferConnectionHint`); the first eight are: `liveTransferBehind`, `liveTransferSlotBehind`, `liveTransferBroken`, `liveTransferWaiting`, `liveTransferCleanupLeft`, `liveTransferExpiring`, `liveTransferUnusedLogin` and `liveTransferSecretUnsealed`. The subject of a transfer alert is `transfer:<id>` (read as the `aspect`), with `group:<n>` when it is about one group; a client that does not know the kinds shows them as sent.
+- Problem codes `live_transfer_disabled` (403), `transfer_in_progress`, `connection_in_use`, `preflight_stale` (409), `target_unreachable` (409), `preflight_failed` (422), `credential_seal_unavailable`, `address_refused` and `transfer_connection_failed` (422). `updateClusterSettings` answers 422 `credential_seal_unavailable` when `liveTransfer.enabled` is switched on while a server holds no passphrase file, and 409 `transfer_in_progress` when it is switched off while a transfer is active.
+
+- The logins and the replication password are secrets of the shared credential store (kinds `transfer.connection` and `transfer.role`, [credential-store-040](../docs/design/credential-store-040.md)), so the wording of `credential_seal_unavailable` and of the alert `liveTransferSecretUnsealed` changed from "a passphrase file on every server" to "every server that can lead can open the key of the store" (the codes are the same); the acknowledgement `target_may_log_password` is asked at every start of a push whose login is not a superuser of the target (the member `acknowledge` of `LiveTransferStart` is a list of ids and gains no schema change).
+
+#### Documentation
+
+The descriptions of `updateClusterSettings`, `ProblemCode` and the two schemas say so; the console has a "Live transfer" block in Settings, and `kingres-cli live-transfer settings` and `live-transfer set` read and change it.
 
 ### 0.51.0
 

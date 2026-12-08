@@ -811,8 +811,18 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	if err != nil {
 		return err
 	}
+	// A record of the transfer rules that cannot be read fails closed for the transfers and not for everybody: the rules of the
+	// transfers are left out (the roles of the transfers cannot connect until the record is written again), the error is logged and
+	// kept visible (TransferDamaged), and every other write of pg_hba.conf goes on.
+	transfer, terr := m.Transfer(id)
+	m.noteTransfer(id, terr)
+	if terr != nil {
+		transfer = TransferRules{}
+	}
 	caps := m.BuildOptions()
-	text, err := RenderHBAForBuildPolicy(rules, tlsRequired, trust, &caps, m.policy())
+	pol := m.policy()
+	pol.Transfer = transfer
+	text, err := RenderHBAForBuildPolicy(rules, tlsRequired, trust, &caps, pol)
 	if err != nil {
 		return err
 	}

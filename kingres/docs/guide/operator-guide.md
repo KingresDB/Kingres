@@ -772,3 +772,7 @@ and the stage is refused until the control plane reads the configuration (a late
 **Commands.** `kingres-cli atomic-visibility status DATABASE`, `set DATABASE --mode <mode> [--scope autocommit|statements]`, `kill`, `unkill`.
 
 **Gaps.** A readiness gap is entered by the mode task, after a promotion (also when the failover hook did not run: the keeper notices a changed primary), and, since the keeper notices a group that the extension itself marked not ready, after an update or a downgrade of the extension, a restore, a reset and a node that was added: a group that is not ready at a primary while the cluster state is ready, seen by two passes in a row, becomes a gap of the cluster (the pass that finds it stores "not ready", pushes it and waits for every primary), and the keeper restores it like every other gap once `Wt` has passed and no older prepared transaction exists. **Still owed:** the restore or point-in-time recovery of a group by the backup phase (phase 22) does not tell the manager yet; the extension marks the group not ready itself, so the keeper covers it, but the audit event names no task.
+
+## 21. Live transfer of a database
+
+The outgoing push of a database to another PostgreSQL server (16 to 19), its settings, connections, preflight, abandon and limits, is described in [live-transfer.md](live-transfer.md) with what is built and what is not. In this release line a start answers 503: the service that runs the steps against real servers is not built yet.

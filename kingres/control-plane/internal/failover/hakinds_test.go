@@ -29,7 +29,9 @@ func TestHACriticalKindsHoldEveryFailoverKind(t *testing.T) {
 		}
 	}
 	// Names of the same shape that are not task kinds (a setting).
-	notKinds := map[string]bool{"rebalance.automatic.failoverSettleSeconds": true}
+	// transfer.failoverslots.apply (phase 24) is about slots that follow a failover, not a failover: it gives way and is in no exclusion, so it must NOT be HA
+	// critical (it would then be claimed ahead of the long tasks); its step id has the same shape.
+	notKinds := map[string]bool{"rebalance.automatic.failoverSettleSeconds": true, "transfer.failoverslots.apply": true, "failoverslots.apply": true}
 	kindShape := regexp.MustCompile(`^[a-z]+(\.[A-Za-z]+)+$`)
 	fset := token.NewFileSet()
 	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {

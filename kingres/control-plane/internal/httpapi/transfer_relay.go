@@ -40,10 +40,10 @@ type StreamForwarder interface {
 // arrive over TLS is refused (403 insecure_transport), so that a bearer token over plain HTTP cannot carry data. A request that was
 // forwarded by a server of the cluster was checked there, and arrives on the internal listener, which is TLS as well.
 func (s *Server) transferTLS(c *call, r *http.Request) *problem.Problem {
-	if !transferOp(c.op) || forwardedOf(r) != nil || r.TLS != nil {
+	if !(transferOp(c.op) || liveOp(c.op)) || forwardedOf(r) != nil || r.TLS != nil {
 		return nil
 	}
-	return problem.New(problem.InsecureTransport, "The data transfer needs a connection over TLS.")
+	return problem.New(problem.InsecureTransport, "The data transfer and the live transfer need a connection over TLS.")
 }
 
 // transferEnabled is the guard of the cluster setting, run by the server that runs the operation (the leader: the setting is in its system

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
 )
@@ -301,6 +302,8 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 		Analytics: &api.AnalyticsSettings{},
 	}
 	dt := transfer.DefaultSettings()
+	lt := livetransfer.Defaults()
+	out.LiveTransfer = &lt
 	out.DataTransfer = dt.API()
 	// Values the administrator set (kingres_cp.cluster_setting) win over the
 	// defaults derived from the catalogs.
@@ -310,6 +313,7 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 			return out, s.wrap("reading kingres_cp.cluster_setting", err)
 		}
 		defer rows.Close()
+		var liveProblems []error
 		for rows.Next() {
 			var k string
 			var v []byte
@@ -389,9 +393,14 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 				}
 			default:
 				dt.Apply(k, v)
+				if err := livetransfer.Apply(&lt, k, v); err != nil {
+					liveProblems = append(liveProblems, err)
+				}
 			}
 		}
 		out.DataTransfer = dt.API()
+		out.LiveTransfer = &lt
+		s.logLiveRows(liveProblems)
 		if err := rows.Err(); err != nil {
 			return out, s.wrap("reading kingres_cp.cluster_setting", err)
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
 
 // walSender is one row of pg_stat_replication.
@@ -209,4 +210,18 @@ func buildGroup(cat *catalog, g int32, rd primaryReading, managed map[int32]stri
 		group.Health = "degraded"
 	}
 	return group
+}
+
+// ConnectGroupPrimary opens a one-off connection, as the service role, to the active primary of a shard group, in the given database ("" keeps the default
+// one). The caller closes it. A group without an active primary is store.ErrUnavailable. The live transfer reads and changes the slots of a group through it.
+func (s *Store) ConnectGroupPrimary(ctx context.Context, group int32, database string) (*pgx.Conn, error) {
+	cat, err := s.loadCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	n, ok := cat.activePrimary(group)
+	if !ok {
+		return nil, fmt.Errorf("%w: group %d has no active primary", store.ErrUnavailable, group)
+	}
+	return s.connectInstanceDB(ctx, n.Host, n.Port, database)
 }

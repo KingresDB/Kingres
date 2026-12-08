@@ -71,6 +71,10 @@ type Store struct {
 	base *pgxpool.Config
 	now  func() time.Time
 
+	// liveLogged is what was last logged about the rows of the live transfer settings that are ignored.
+	liveLogMu  sync.Mutex
+	liveLogged string
+
 	mu     sync.Mutex
 	pools  map[string]*pgxpool.Pool
 	closed bool
@@ -178,6 +182,11 @@ func (s *Store) pool(ctx context.Context, db string) (*pgxpool.Pool, error) {
 // connectInstance opens a one-off connection to another instance of the
 // cluster (host and port from kingres.node) with the service credentials.
 func (s *Store) connectInstance(ctx context.Context, host string, port int) (*pgx.Conn, error) {
+	return s.connectInstanceDB(ctx, host, port, "")
+}
+
+// connectInstanceDB is connectInstance in a given database ("" keeps the one of the base configuration).
+func (s *Store) connectInstanceDB(ctx context.Context, host string, port int, database string) (*pgx.Conn, error) {
 	if port < 1 || port > 65535 {
 		return nil, fmt.Errorf("invalid port %d for node %s", port, host)
 	}
@@ -186,6 +195,9 @@ func (s *Store) connectInstance(ctx context.Context, host string, port int) (*pg
 	s.mu.Unlock()
 	cfg.Host = host
 	cfg.Port = uint16(port)
+	if database != "" {
+		cfg.Database = database
+	}
 	if s.opts.NodeTLS != nil && host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		tc, err := s.opts.NodeTLS(host)
 		if err != nil {

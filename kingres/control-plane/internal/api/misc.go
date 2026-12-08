@@ -311,6 +311,8 @@ type ClusterSettings struct {
 	Analytics *AnalyticsSettings `json:"analytics,omitempty"`
 	// DataTransfer holds the settings of the table export and import (contract 0.19.0).
 	DataTransfer *DataTransferSettings `json:"dataTransfer,omitempty"`
+	// LiveTransfer holds the settings of the live transfer of a database (contract 0.49.0).
+	LiveTransfer *LiveTransferSettings `json:"liveTransfer,omitempty"`
 }
 
 // AnalyticsSettings are the analytics settings of the cluster.

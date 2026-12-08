@@ -86,3 +86,23 @@ func TestTheWarningCountsTheAllowanceOfOtherFeatures(t *testing.T) {
 		t.Fatal("with 1 GiB for each of 2 instances the need is 9 GiB")
 	}
 }
+
+// The WAL that live transfers may hold (phase 24) is part of the need, as at the setup: a device that fits without it can be too small with it.
+func TestTheAllowanceOfOtherFeaturesIsPartOfTheWarning(t *testing.T) {
+	a := srv{ID: "a", Group: "g1"}
+	sn := walSnapshot("1024", "0", a)
+	v := "2048"
+	cs := []change{{Name: "max_wal_size", Level: LevelCluster, Value: &v}}
+	warn := func(extra int64) int {
+		read := func(context.Context, string) (WalDeviceFacts, bool) {
+			return WalDeviceFacts{FreeBytes: 20 * gib, Instances: 2, Standbys: 1, AllowanceBytes: extra}, true
+		}
+		return len(walDeviceWarnings(context.Background(), read, nil, sn, applyToValues(nil, cs), cs, identityOf(cs)))
+	}
+	if warn(0) != 0 || warn(9*gib) != 0 {
+		t.Error("10 GiB of need and up to 10 GiB more fit a device of 20 GiB")
+	}
+	if warn(11*gib) != 1 {
+		t.Error("the slots of the transfers make the device too small: a warning")
+	}
+}

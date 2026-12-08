@@ -225,6 +225,17 @@ const (
 	KeySheetUnchecked                 Code = "key_sheet_unchecked"
 	RepositoryFull                    Code = "repository_full"
 	EngineMajorMismatch               Code = "engine_major_mismatch"
+
+	// Contract 0.49.0 (live transfer, phase 24).
+	LiveTransferDisabled      Code = "live_transfer_disabled"
+	TransferInProgress        Code = "transfer_in_progress"
+	CredentialSealUnavailable Code = "credential_seal_unavailable"
+	AddressRefused            Code = "address_refused"
+	ConnectionInUse           Code = "connection_in_use"
+	TransferConnectionFailed  Code = "transfer_connection_failed"
+	PreflightFailed           Code = "preflight_failed"
+	PreflightStale            Code = "preflight_stale"
+	TargetUnreachable         Code = "target_unreachable"
 	// Contract 0.41.0 (phase 20: Warm-up).
 	WarmupDisabled                Code = "warmup_disabled"
 	WarmupSettingConflict         Code = "warmup_setting_conflict"
@@ -546,6 +557,17 @@ var specs = map[Code]struct {
 	UseCancelUpgrade:                  {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
 	UpgradeUploadOrder:                {409, "The sums and the note come first", "upgrade-upload-order"},
 	AdoptionRefused:                   {409, "The database cannot be adopted", "adoption-refused"},
+
+	// live transfer (contract 0.49.0 until the renumbering)
+	LiveTransferDisabled:      {403, "Live transfer is disabled", "live-transfer-disabled"},
+	TransferInProgress:        {409, "A transfer is in progress", "transfer-in-progress"},
+	CredentialSealUnavailable: {422, "A server cannot seal a secret", "credential-seal-unavailable"},
+	AddressRefused:            {422, "The address is refused", "address-refused"},
+	ConnectionInUse:           {409, "The connection is in use", "connection-in-use"},
+	TransferConnectionFailed:  {422, "The connection to the other server failed", "transfer-connection-failed"},
+	PreflightFailed:           {422, "The preflight found a blocker", "preflight-failed"},
+	PreflightStale:            {409, "The preflight is out of date", "preflight-stale"},
+	TargetUnreachable:         {409, "The target does not answer", "target-unreachable"},
 }
 
 // New returns a Problem for the code with the standard status, title and

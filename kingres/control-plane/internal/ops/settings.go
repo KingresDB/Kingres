@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -149,6 +151,13 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 			set[k] = v
 		}
 	}
+	if l := req.LiveTransfer; l != nil {
+		vals, lerrs := livetransfer.Validate(l)
+		errs = append(errs, lerrs...)
+		for k, v := range vals {
+			set[k] = v
+		}
+	}
 	var wantShard, wantLedger bool
 	if f := req.Features; f != nil {
 		if f.Sharding == nil && f.Ledger == nil {
@@ -164,6 +173,12 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 	}
 	if len(set) == 0 && prep == nil && !wantShard && !wantLedger {
 		return nil, problem.Validation("The settings update is empty.", field("/", "at least one property is required", "required"))
+	}
+	// The switch of the live transfer is decided before anything is installed or stored (rule R1 and R4 of phase 24).
+	if on, ok := set[livetransfer.KeyEnabled].(bool); ok {
+		if err := livetransfer.CheckSwitch(ctx, o.liveGate(), on); err != nil {
+			return nil, wrap(err)
+		}
 	}
 	if wantShard || wantLedger {
 		if err := o.installExtensions(ctx, sysdb.Database, wantShard, wantLedger); err != nil {
@@ -183,6 +198,12 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 				return err
 			}
 			swBefore = all
+		}
+		// The count of active transfers and the write of the switch are one decision: under the lock that the creation of a transfer takes.
+		if on, ok := set[livetransfer.KeyEnabled].(bool); ok && !on {
+			if err := livetransfer.GuardSwitchOff(ctx, tx); err != nil {
+				return err
+			}
 		}
 		for k, v := range set {
 			j, _ := json.Marshal(v)
@@ -215,6 +236,12 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 	}))
 	if err != nil {
 		return nil, err
+	}
+	for k := range set {
+		if strings.HasPrefix(k, livetransfer.KeyPrefix) && o.OnLiveTransferChange != nil {
+			o.OnLiveTransferChange(ctx)
+			break
+		}
 	}
 	if _, changed := set["replica.default"]; changed && o.OnReplicaCount != nil {
 		return o.OnReplicaCount(ctx)

@@ -91,6 +91,8 @@ export const keys = {
   servers: ['servers'] as const,
   server: (id: string) => ['server', id] as const,
   serverGroups: ['serverGroups'] as const,
+  transferConnections: ['transferConnections'] as const,
+  liveTransfers: ['liveTransfers'] as const,
   databases: ['databases'] as const,
   unmanagedDatabases: ['unmanagedDatabases'] as const,
   adoption: (name: string) => ['adoption', name] as const,
