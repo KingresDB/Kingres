@@ -320,20 +320,30 @@ func TestRecheckPassesWhenNothingChanged(t *testing.T) {
 }
 
 func TestRecheckFailsTheTransferAsStaleOnAChangeOfDigestStructureOrInstances(t *testing.T) {
-	cases := map[string]func(e *svcEnv){
-		"digest":    func(e *svcEnv) { e.feed.err = livetransfer.ErrStale },
-		"blocker":   func(e *svcEnv) { e.feed.rep.CanStart = false },
-		"structure": func(e *svcEnv) { e.w.base.Structure["public.orders"] = "y" },
-		"instances": func(e *svcEnv) { e.w.base.Endpoints["0"] = []string{"a:1", "b:1"} },
-		"no pin":    func(e *svcEnv) { e.st.recheck.Pin = nil },
+	// the message says which fact made the report stale (codes and names of this cluster only)
+	type stale struct {
+		mod  func(e *svcEnv)
+		said string
 	}
-	for name, mod := range cases {
+	blocked := livetransfer.Report{Items: []livetransfer.Item{{ID: livetransfer.ItemWALHeadroom, Severity: livetransfer.Blocker}, {ID: livetransfer.ItemSlots, Severity: livetransfer.Blocker},
+		{ID: livetransfer.ItemNoFailoverSlots, Severity: livetransfer.Note}}}
+	cases := map[string]stale{
+		"digest":      {func(e *svcEnv) { e.feed.err = livetransfer.ErrStale }, "report:"},
+		"blocker":     {func(e *svcEnv) { e.feed.rep = blocked }, "blocked: slots_insufficient, wal_headroom)"},
+		"structure":   {func(e *svcEnv) { e.w.base.Structure["public.orders"] = "y" }, "structure: public.orders)"},
+		"instances":   {func(e *svcEnv) { e.w.base.Endpoints["0"] = []string{"a:1", "b:1"} }, "instances of group: 0)"},
+		"no pin":      {func(e *svcEnv) { e.st.recheck.Pin = nil }, "no_pin"},
+		"no baseline": {func(e *svcEnv) { e.st.recheck.Baseline = nil }, "no_baseline"},
+	}
+	for name, c := range cases {
 		e := recheckEnv(t)
-		mod(e)
+		c.mod(e)
 		err := e.svc.Recheck(context.Background(), 5)
 		var p *problem.Problem
 		if !errors.As(err, &p) || p.Code != problem.PreflightStale {
 			t.Errorf("%s: %v", name, err)
+		} else if !strings.Contains(p.Detail, c.said) {
+			t.Errorf("%s: the answer %q does not say %q", name, p.Detail, c.said)
 		}
 		if !reflect.DeepEqual(e.st.moves, []string{"ready>failed:preflight_stale"}) {
 			t.Errorf("%s: moves %v", name, e.st.moves)
@@ -501,5 +511,27 @@ func TestClearRotatedMarkIsBoundedAndReportsAFailure(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("took %s", d)
+	}
+}
+
+// The recheck of the prepare compares the primaries of the groups, not their standbys: a standby that is not running while every server starts again does not end a
+// transfer that a secret had paused, a primary that moved does.
+func TestRecheckIgnoresAStandbyThatIsNotRunningButNotAMovedPrimary(t *testing.T) {
+	withPrimaries := func(e *svcEnv, now map[string][]string, nowPrimary map[string]string) {
+		e.st.recheck.Baseline.Endpoints = map[string][]string{"0": {"a:1", "b:1"}}
+		e.st.recheck.Baseline.Primaries = map[string]string{"0": "a:1"}
+		e.w.base.Endpoints, e.w.base.Primaries = now, nowPrimary
+	}
+	e := recheckEnv(t)
+	withPrimaries(e, map[string][]string{"0": {"a:1"}}, map[string]string{"0": "a:1"})
+	if err := e.svc.Recheck(context.Background(), 5); err != nil || len(e.st.moves) != 0 {
+		t.Fatalf("a standby that is not running ended the transfer: %v %v", err, e.st.moves)
+	}
+	e = recheckEnv(t)
+	withPrimaries(e, map[string][]string{"0": {"b:1"}}, map[string]string{"0": "b:1"})
+	err := e.svc.Recheck(context.Background(), 5)
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.PreflightStale || !strings.Contains(p.Detail, "instances of group: 0)") {
+		t.Fatalf("a moved primary: %v", err)
 	}
 }

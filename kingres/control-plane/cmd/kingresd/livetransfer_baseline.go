@@ -29,6 +29,10 @@ type liveBaseline struct {
 	Structure map[string]string `json:"structure"`
 	// Endpoints maps a group id to the sorted "host:port" of the instances that the subscriptions were made with.
 	Endpoints map[string][]string `json:"endpoints"`
+	// Primaries maps a group id to the "host:port" of its primary. The recheck of the prepare compares only these: a standby that is not running for a moment (every
+	// server of the cluster was restarted) is no change of what the transfer is made of, a primary that moved is. A baseline of an older record has none, and the
+	// recheck then compares every instance, as it did.
+	Primaries map[string]string `json:"primaries,omitempty"`
 }
 
 // Baseline reads the baseline of a cluster reading for the start. A table whose statements cannot be made is an error: a transfer is never started on a structure
@@ -83,6 +87,7 @@ func (w clusterWorld) baselineOf(ctx context.Context, db string, c liveCluster, 
 		return b, err
 	}
 	b.Endpoints = endpointsOf(c.Groups)
+	b.Primaries = primariesOf(c.Groups)
 	return b, nil
 }
 
@@ -102,13 +107,67 @@ func digestStmts(ss []livetransfer.Stmt) string {
 func endpointsOf(groups []livetransfer.GroupPlan) map[string][]string {
 	out := map[string][]string{}
 	for _, g := range groups {
-		var eps []string
-		for _, e := range g.Endpoints {
-			eps = append(eps, e.Host+":"+strconv.Itoa(e.Port))
-		}
-		sort.Strings(eps)
-		out[strconv.Itoa(g.Group)] = eps
+		out[strconv.Itoa(g.Group)] = endpointStrings(g)
 	}
+	return out
+}
+
+// endpointStrings is the sorted "host:port" of the instances of a group.
+func endpointStrings(g livetransfer.GroupPlan) []string {
+	var eps []string
+	for _, e := range g.Endpoints {
+		eps = append(eps, e.Host+":"+strconv.Itoa(e.Port))
+	}
+	sort.Strings(eps)
+	return eps
+}
+
+// recordEndpoints returns the hook of a run that stores, in the baseline of the transfer, the endpoints that the subscription of a group is made with. The prepare takes the
+// instances of its own moment (a standby that is not running then is not in the list), so the endpoints of the start are no longer what the subscription knows: the hint
+// that a standby came back, or went, is compared with these (ADR 0079). Only the group is changed; the primaries and the structure stay those of the start.
+func recordEndpoints(records livetransfer.Records, id int64) func(ctx context.Context, g livetransfer.GroupPlan) error {
+	return func(ctx context.Context, g livetransfer.GroupPlan) error {
+		raw, err := json.Marshal(endpointStrings(g))
+		if err != nil {
+			return err
+		}
+		return records.Run(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = jsonb_set(progress, ARRAY['baseline', 'endpoints', $2::text], $3::jsonb), updated_at = now()
+				WHERE transfer_id = $1 AND progress -> 'baseline' -> 'endpoints' IS NOT NULL`, id, strconv.Itoa(g.Group), string(raw))
+			return err
+		})
+	}
+}
+
+// primariesOf maps a group id to the "host:port" of its primary (the first endpoint of a group is the primary: groupsOf lists it before the standbys).
+func primariesOf(groups []livetransfer.GroupPlan) map[string]string {
+	out := map[string]string{}
+	for _, g := range groups {
+		if len(g.Endpoints) > 0 {
+			out[strconv.Itoa(g.Group)] = g.Endpoints[0].Host + ":" + strconv.Itoa(g.Endpoints[0].Port)
+		}
+	}
+	return out
+}
+
+// changedForPrepare lists the groups that the recheck of the prepare counts as changed: a group whose primary is not the one of the baseline, or one that is in only one
+// of the two. A baseline without primaries (an older record) falls back to every instance of every group (changedGroups).
+func (b liveBaseline) changedForPrepare(now liveBaseline) []string {
+	if b.Primaries == nil {
+		return b.changedGroups(now)
+	}
+	var out []string
+	for g, p := range b.Primaries {
+		if now.Primaries[g] != p {
+			out = append(out, g)
+		}
+	}
+	for g := range now.Primaries {
+		if _, ok := b.Primaries[g]; !ok {
+			out = append(out, g)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -132,22 +191,28 @@ func (b liveBaseline) changedTables(now liveBaseline) []string {
 }
 
 // endpointsStale says whether the instances of any group differ from the baseline.
-func (b liveBaseline) endpointsStale(now liveBaseline) bool {
-	if len(b.Endpoints) != len(now.Endpoints) {
-		return true
-	}
+func (b liveBaseline) endpointsStale(now liveBaseline) bool { return len(b.changedGroups(now)) > 0 }
+
+// changedGroups lists the ids of the groups whose instances differ from the baseline (a group in one and not in the other included), sorted as text.
+func (b liveBaseline) changedGroups(now liveBaseline) []string {
+	var out []string
 	for g, eps := range b.Endpoints {
 		cur, ok := now.Endpoints[g]
-		if !ok || len(cur) != len(eps) {
-			return true
+		same := ok && len(cur) == len(eps)
+		for i := 0; same && i < len(eps); i++ {
+			same = eps[i] == cur[i]
 		}
-		for i := range eps {
-			if eps[i] != cur[i] {
-				return true
-			}
+		if !same {
+			out = append(out, g)
 		}
 	}
-	return false
+	for g := range now.Endpoints {
+		if _, ok := b.Endpoints[g]; !ok {
+			out = append(out, g)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // splitName splits "schema.name" (neither part has a dot: the world refuses such tables).

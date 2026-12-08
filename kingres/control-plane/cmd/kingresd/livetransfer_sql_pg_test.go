@@ -333,3 +333,34 @@ func TestDependsSQLOnARealServer(t *testing.T) {
 		}
 	}
 }
+
+// The recorder of the endpoints that a subscription is made with changes the endpoints of that group in the stored baseline and nothing else (the other groups, the primaries
+// and the structure stay), and the readers then see the stored list.
+func TestRecordEndpointsChangesOnlyTheGroupOfTheSubscription(t *testing.T) {
+	conn, rec, _ := liveSysRecords(t)
+	ctx := context.Background()
+	target := liveTargetConnection(t, conn, "t1", "target")
+	r := liveOutRecords{records: rec, now: time.Now}
+	base := liveBaseline{Structure: map[string]string{"public.a": "abc"}, Endpoints: map[string][]string{"0": {"p0:1", "s0:2"}, "1": {"p1:1", "s1:2"}}, Primaries: map[string]string{"0": "p0:1", "1": "p1:1"}}
+	id, err := r.Insert(ctx, liveStartRecord{Database: "shop", ConnectionID: target, Acknowledge: []string{"trusted_target"}, Report: livetransfer.Report{Digest: "d1", CanStart: true},
+		Pin: livePin{Groups: []int{0, 1}, MapGroup: 0, Tables: []livetransfer.Table{{Schema: "public", Name: "a", Kind: livetransfer.KindHash}}}, Baseline: base,
+		Tables: []livetransfer.Table{{Schema: "public", Name: "a", Kind: livetransfer.KindHash}}, MaxOutDays: 3, MaxActive: 2, By: livetransfer.Actor{Name: "alice", OID: 16401}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := recordEndpoints(rec, id)
+	if err := hook(ctx, livetransfer.GroupPlan{Group: 1, Endpoints: []livetransfer.Endpoint{{Host: "p1", Port: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, got, err := readBaseline(rec)(ctx, id)
+	if err != nil || got == nil {
+		t.Fatalf("%v %v", got, err)
+	}
+	if strings.Join(got.Endpoints["0"], " ") != "p0:1 s0:2" || strings.Join(got.Endpoints["1"], " ") != "p1:1" || got.Primaries["1"] != "p1:1" || got.Structure["public.a"] != "abc" {
+		t.Fatalf("the baseline after the record: %+v", got)
+	}
+	// a transfer without a baseline is not given one by the hook
+	if err := recordEndpoints(rec, id+99)(ctx, livetransfer.GroupPlan{Group: 1}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -13,6 +13,21 @@ in [dev/documentation.md](dev/documentation.md).
 - Checked: the columnar WAL resource manager id is 255 (`KC_RMGR_ID` in `kingres_columnar.h`, also in the tags 0.1.0 and 0.3.1; the TAP test `t/074_rmgr_id.pl` checks that no record is written under 128).
 
 ---
+## 2026-12-09: two faults of the 0.4.0 cluster reruns and the skip list of the WSL run (ADR 0079)
+
+### What was done
+
+- **The paused transfer ended `preflight_stale` after the redrive.** Found by logging the reason: the recheck compared every instance of every group (the primary and the running standbys), and after all three servers were restarted the standbys were not running yet. ADR 0079: the recheck of the prepare compares the primary of each group (the baseline gets `primaries`; an older baseline is compared as before), the digest leaves out the free space and the size of the WAL volume (the feed does not measure them yet, so they were 0, not the cause of this run), and the refusal names the fact (`report`, `blocked: <ids>`, `structure: <tables>`, `instances of group: <ids>`, `no_baseline`) in the message of the task step and in one log line.
+- **"atomic visibility: a node did not answer" 150 to 200 times a run.** The dialer of atomic visibility opened the instance of a node by the directory id equal to the node id of the catalog. The home instance of every server is directory 1 and the standbys are 100 and up, so only the node whose id is 1 was ever reached; every other node answered 503 and its real error (the missing socket) was swallowed by the handler of the internal call. Now the instance is found by the port that the catalog records (a port is unique on a server), an instance whose copy is not finished is not dialled, and the handler logs the reason once per change of its text and again after ten minutes.
+- `wsl-allowed-skips.txt`: the three `TestStoredLdapBindPassword*` tests (the installation has no LDAP build) and `TestRestoreReportsTheLedgerEntriesThatWentBack` (limitation of 0.4.0, `guide/limitations.md`) are expected skips, each with its reason.
+
+### How it was verified
+
+- Unit tests: the digest ignores the WAL space and the recheck still refuses a short volume; the recheck names its reason in each of its five cases; a standby that is not running does not end the prepare and a moved primary does; the dialer finds an instance by port; the handler logs a reason once. Cluster runs are in the commit message of the merge.
+
+### Open
+
+- A standby of the catalog whose instance is not finished still answers "did not answer" until it is; that is a real state and is logged by the keeper at every pass.
 
 ## 2026-12-08 (night): a transfer that a secret paused goes on (ADR 0077)
 

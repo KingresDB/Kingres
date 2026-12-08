@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +59,9 @@ func bkCluster(t *testing.T) bkEnv {
 	// instance is started by the restore only (a production lease is longer than the restart of a kingresd that a unit makes).
 	c, port, pool := foClusterWith(t, "-lease-duration", "30s", "-lease-renew", "4s", "-lease-margin", "6s")
 	leader := c.Leader()
+	bkClusters.Store(t, c)
+	bkDumping.Store(false)
+	t.Cleanup(func() { bkClusters.Delete(t) })
 	// The service accepts a directory only below its own data directory (design 8.3, K5), and every server of this test cluster has one of its own. The test builds of
 	// kingresd and kingres-backup also accept the directory KINGRES_TEST_BACKUP_BASE (run-wsl-tests.sh sets it); the file system is the one of the data directories, so the
 	// switch-on acknowledges it (acknowledgePlainDirectory).
@@ -108,23 +113,116 @@ func bkProbe(t *testing.T, n *clustertest.Node, repo int64) any {
 	return clustertest.TaskID(body)
 }
 
-// bkWaitTask waits for a task to be done and fails with its error when it ends otherwise.
+// bkMaxWait is the longest a wait of these tests lasts: well under the 48 minutes of go test, so that a wait that never ends fails with its evidence (bkFailTask) and
+// is not cut by the timeout of the test binary, which prints no log of the servers.
+const bkMaxWait = 30 * time.Minute
+
+// bkPauseGrace is how long a task may stay paused before bkWaitTask fails: a pause that a person does not resume never ends. A takeover that follows a killed executor
+// may show a short pause first.
+const bkPauseGrace = time.Minute
+
+// bkClusters remembers the cluster of each test, so that a failed wait can report every node.
+var bkClusters sync.Map // *testing.T -> *clustertest.Cluster
+
+// bkDumping is set while a failed wait makes the servers print their goroutines (they end), so that bkKeepManagersUp does not start them again.
+var bkDumping atomic.Bool
+
+// bkWaitTask waits for a task to be done and fails with its error when it ends otherwise, when it stays paused for bkPauseGrace (a test that expects a pause uses
+// bkWaitState and resumes the task first) or when it is not done after d (at most bkMaxWait). The state and the step are logged once a minute.
 func bkWaitTask(t *testing.T, n *clustertest.Node, id any, d time.Duration) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(d)
+	if d > bkMaxWait {
+		d = bkMaxWait
+	}
+	start := time.Now()
+	deadline := start.Add(d)
+	var lastLog, pausedSince time.Time
 	for {
 		b := bkTaskRelog(n, id)
 		switch b["state"] {
 		case "done":
 			return b
 		case "failed":
-			t.Fatalf("task %v ended failed: %v", id, b["error"])
+			bkFailTask(t, n, id, b, fmt.Sprintf("ended failed: %v", b["error"]))
+		case "paused":
+			if pausedSince.IsZero() {
+				pausedSince = time.Now()
+				t.Logf("task %v is paused: %v", id, b)
+			}
+			if time.Since(pausedSince) >= bkPauseGrace {
+				bkFailTask(t, n, id, b, fmt.Sprintf("stayed paused for %v and nothing resumes it", bkPauseGrace))
+			}
+		default:
+			pausedSince = time.Time{}
+		}
+		if time.Since(lastLog) >= time.Minute {
+			lastLog = time.Now()
+			t.Logf("task %v after %v: state %v, step %q", id, time.Since(start).Round(time.Second), b["state"], bkRunningStep(b))
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("task %v did not finish: %v", id, b)
+			bkFailTask(t, n, id, b, fmt.Sprintf("did not finish within %v", d))
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// bkRunningStep names the step of a task that is not done yet ("" when none is known).
+func bkRunningStep(task map[string]any) string {
+	steps, _ := task["steps"].([]any)
+	if steps == nil {
+		pr, _ := task["progress"].(map[string]any)
+		steps, _ = pr["steps"].([]any)
+	}
+	for _, s := range steps {
+		m, _ := s.(map[string]any)
+		if st, _ := m["state"].(string); st != "done" {
+			name, _ := m["name"].(string)
+			return name + " (" + st + ")"
+		}
+	}
+	return ""
+}
+
+// bkFailTask fails the test with what it takes to judge a task that does not end: the task, the restores the API lists, the journal of the restore on every node, the
+// watchdog locks, the goroutines and the log of every server (the servers print their goroutines and end, so this is the last thing a test does).
+func bkFailTask(t *testing.T, n *clustertest.Node, id any, task map[string]any, why string) {
+	t.Helper()
+	var nodes []*clustertest.Node
+	if c, ok := bkClusters.Load(t); ok {
+		nodes = c.(*clustertest.Cluster).Nodes
+	} else {
+		nodes = []*clustertest.Node{n}
+	}
+	var sb strings.Builder
+	tj, _ := json.Marshal(task)
+	fmt.Fprintf(&sb, "task %v %s\ntask: %s\n", id, why, tj)
+	for _, nd := range nodes {
+		// bounded: a node that does not answer would hold the call for the client timeout (minutes); the call is left behind after 10 s
+		type answer struct {
+			st int
+			rs map[string]any
+		}
+		ch := make(chan answer, 1)
+		go func() { st, rs := nd.Do("GET", "/backup/restores", nil, nil); ch <- answer{st, rs} }()
+		select {
+		case a := <-ch:
+			rj, _ := json.Marshal(a.rs)
+			fmt.Fprintf(&sb, "node %d: GET /backup/restores %d %s\n", nd.Index, a.st, rj)
+		case <-time.After(10 * time.Second):
+			fmt.Fprintf(&sb, "node %d: GET /backup/restores: no answer in 10s\n", nd.Index)
+		}
+		jb, err := os.ReadFile(filepath.Join(nd.DataDir, "restore", "journal.json"))
+		fmt.Fprintf(&sb, "node %d: restore journal (%v): %s\n", nd.Index, err, jb)
+		fmt.Fprintf(&sb, "node %d: kingresd running %v, watchdog lock held %v\n", nd.Index, nd.Running(), lease.LockHeld(filepath.Join(nd.DataDir, "lease", "watchdog.1.lock")))
+	}
+	bkDumping.Store(true)
+	for _, nd := range nodes {
+		nd.DumpGoroutines()
+	}
+	for _, nd := range nodes {
+		fmt.Fprintf(&sb, "node %d: log tail (with the goroutine dump):\n%s\n", nd.Index, nd.LogTail(40000))
+	}
+	t.Fatal(sb.String())
 }
 
 // bkTaskRelog reads a task and, when it cannot be read (the restored system database holds the sessions of the restore point), signs in again and reads it once more.
@@ -148,9 +246,17 @@ func bkTask(n *clustertest.Node, id any) map[string]any {
 func bkWaitState(t *testing.T, n *clustertest.Node, id any, d time.Duration, states ...string) map[string]any {
 	t.Helper()
 	var last map[string]any
+	if d > bkMaxWait {
+		d = bkMaxWait
+	}
+	var lastLog time.Time
 	until(t, d, fmt.Sprintf("task %v to be %v", id, states), func() bool {
 		last = bkTaskRelog(n, id)
 		s, _ := last["state"].(string)
+		if time.Since(lastLog) >= time.Minute {
+			lastLog = time.Now()
+			t.Logf("task %v waited for %v: state %v, step %q", id, states, s, bkRunningStep(last))
+		}
 		for _, w := range states {
 			if s == w {
 				return true
@@ -164,6 +270,11 @@ func bkWaitState(t *testing.T, n *clustertest.Node, id any, d time.Duration, sta
 // bkStep says the state of the step of a task whose name starts with the prefix ("" when there is none).
 func bkStep(task map[string]any, prefix string) string {
 	steps, _ := task["steps"].([]any)
+	if steps == nil {
+		// the task of the API carries its steps in progress.steps
+		pr, _ := task["progress"].(map[string]any)
+		steps, _ = pr["steps"].([]any)
+	}
 	for _, s := range steps {
 		m, _ := s.(map[string]any)
 		if name, _ := m["name"].(string); strings.HasPrefix(name, prefix) {
@@ -294,8 +405,11 @@ func bkClusterRestore(t *testing.T, e bkEnv, point int64) (any, map[string]any) 
 func bkKeepManagersUp(t *testing.T, c *clustertest.Cluster) {
 	t.Helper()
 	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
+	exited := make(chan struct{})
+	// the cleanup waits for the loop, which logs: a test must not log after it has ended
+	t.Cleanup(func() { close(stop); <-exited })
 	go func() {
+		defer close(exited)
 		for {
 			select {
 			case <-stop:
@@ -303,7 +417,11 @@ func bkKeepManagersUp(t *testing.T, c *clustertest.Cluster) {
 			case <-time.After(time.Second):
 			}
 			for _, n := range c.Nodes {
+				if bkDumping.Load() {
+					return
+				}
 				if n.Running() && n.WaitExit(0) {
+					t.Logf("node %d: kingresd exited by itself; starting it again (as the unit does)", n.Index)
 					n.StartForExit()
 				}
 			}
@@ -377,10 +495,11 @@ func bkArchiveTimelines(repoDir string) map[string]int {
 	return out
 }
 
-// bkReviveWatchdogs: the lease watchdog of a primary ends when its instance is stopped (cmd/kingres-watchdog), and the manager starts one again only when it
-// acquires the lease (internal/lease, afterAcquired), so after the restart that archive_mode needs a primary has none and a failover or switchover is refused
-// (cluster_inconsistent, no watchdog). The same holds for any planned restart of a primary (0.3.0 too); the test restarts kingresd, which adopts the lease and
-// starts the watchdog, so that the cluster is as a failover test expects it. The finding is in the work log.
+// bkReviveWatchdogs: the lease watchdog of a primary ends when its instance is stopped (cmd/kingres-watchdog). Since 0.3.1 (ADR 0064) the instance manager's start
+// hook starts it again at once, and the lease manager ensures it after every successful lease round (internal/lease acquired, afterAcquired), not only at acquisition,
+// so a gap lasts at most one renewal. The revive still guards against the window of that renewal and against a group that was not enforced at the restart: setup waits
+// until every node has held its lock for 20 seconds in a row, and a node without one gets its kingresd restarted (which adopts the lease and starts the watchdog), so
+// that the cluster is as a failover test expects it (otherwise a failover or switchover is refused with cluster_inconsistent, no watchdog).
 func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
 	t.Helper()
 	// The restart is over when the overview says the archive is active, and a watchdog that was alive before can still end when its own instance restarts, so the locks are
@@ -420,6 +539,21 @@ func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
 		}
 	}
 	t.Fatal("the lease watchdogs of the primaries did not settle")
+}
+
+// bkLogWatchdogs logs, for every node, whether the lease watchdog lock is held and how long it took to be held (up to a minute) after a restore, without any revive of
+// the test: the lease manager ensures the watchdog of an enforced group after every successful round (internal/lease acquired), so a lock must appear within a renewal.
+// It only logs: a node without a lock is a finding for the loop runs, not a failure of the restore test.
+func bkLogWatchdogs(t *testing.T, c *clustertest.Cluster) {
+	t.Helper()
+	start := time.Now()
+	for _, n := range c.Nodes {
+		lock := filepath.Join(n.DataDir, "lease", "watchdog.1.lock")
+		for !lease.LockHeld(lock) && time.Since(start) < time.Minute {
+			time.Sleep(time.Second)
+		}
+		t.Logf("after the restore node %d: watchdog lock held %v (after %v)", n.Index, lease.LockHeld(lock), time.Since(start).Round(time.Second))
+	}
 }
 
 // bkLocal adds the rows from..to-1 to the local table t of a database (made when it is not there) through the service connection of the node: a local table lives on
