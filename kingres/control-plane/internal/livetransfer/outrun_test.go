@@ -725,3 +725,30 @@ func TestAbsentSlotIsClosedOnlyWhilePlannedOrCreated(t *testing.T) {
 		}
 	}
 }
+
+// The endpoints that a subscription is made with are handed to the recorder before it is made, once per subscription that is really made (not for one that a run finds made).
+func TestPrepareTellsTheRecorderTheEndpointsOfEachSubscriptionItMakes(t *testing.T) {
+	r, _, _, _, log := newRun()
+	r.Groups[0].Endpoints = []Endpoint{{"10.0.0.1", 5432}, {"10.0.0.3", 5432}}
+	got := map[int][]Endpoint{}
+	r.OnSubscribed = func(_ context.Context, g GroupPlan) error {
+		if index(*log, "CREATE SUBSCRIPTION") != -1 && len(got) == 0 {
+			t.Error("the first subscription was made before the recorder was told")
+		}
+		got[g.Group] = g.Endpoints
+		return nil
+	}
+	if err := r.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got[0]) != 2 || len(got[1]) != 1 {
+		t.Fatalf("recorded %v", got)
+	}
+	got = map[int][]Endpoint{}
+	if err := r.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("a subscription that was made already was recorded again: %v", got)
+	}
+}
