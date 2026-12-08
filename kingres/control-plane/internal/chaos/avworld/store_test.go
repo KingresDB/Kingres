@@ -192,11 +192,14 @@ type fakeAdmin struct {
 	calls []string
 	task  string
 	diff  float64
+	empty bool // the product answers 409: the ledger has no entry yet
 }
 
 func (a *fakeAdmin) Do(method, path string, _ any, _ map[string]string) (int, map[string]any) {
 	a.calls = append(a.calls, method+" "+path)
 	switch {
+	case method == "POST" && strings.HasSuffix(path, "/digests") && a.empty:
+		return 409, map[string]any{"detail": "The ledger is empty: there is nothing to build a digest of."}
 	case method == "POST" && strings.HasSuffix(path, "/digests"):
 		return 201, map[string]any{"chains": []any{map[string]any{"shardGroupId": 2.0, "blockHeight": 17.0}}}
 	case method == "POST" && strings.HasSuffix(path, "/verifications"):
@@ -261,5 +264,25 @@ func TestSuiteOnTheStore(t *testing.T) {
 	obs, err := suite.Finals(context.Background(), 1)
 	if err != nil || len(obs) < 3 {
 		t.Fatalf("%d observations, %v", len(obs), err)
+	}
+}
+
+// the digest before the first write is refused by the product (409, the ledger is empty): the chain has height 0, the final has nothing to verify
+func TestLedgerEmpty(t *testing.T) {
+	s, _, proto := newStore()
+	a := &fakeAdmin{task: "done", empty: true}
+	s.cfg.Admin = func() Admin { return a }
+	proto.ints["chaos_ledger"] = nil
+	if n, err := s.LedgerExport(context.Background(), 1); err != nil || n != 0 {
+		t.Fatalf("export %d %v", n, err)
+	}
+	ch, err := s.LedgerFinal(context.Background(), 1)
+	if err != nil || !ch.VerifyOK || len(ch.Values) != 0 {
+		t.Fatalf("%+v %v", ch, err)
+	}
+	for _, c := range a.calls {
+		if strings.HasSuffix(c, "/verifications") {
+			t.Fatalf("an empty chain is not verified: %v", a.calls)
+		}
 	}
 }

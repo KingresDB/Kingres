@@ -327,13 +327,16 @@ func (s *Store) chainHeight(group int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	st, body := a.Do("POST", "/databases/"+s.cfg.DB+"/ledger/digests", nil, nil)
-	if st != 201 {
-		return 0, fmt.Errorf("generating a digest: status %d: %v", st, body)
-	}
 	gids := s.cfg.Keys.Groups()
 	if group < 0 || group >= len(gids) {
 		return 0, fmt.Errorf("group %d is not in the layout", group)
+	}
+	st, body := a.Do("POST", "/databases/"+s.cfg.DB+"/ledger/digests", nil, nil)
+	if st == 409 { // no ledger entry anywhere yet (the digest before the first write): a chain of height 0
+		return 0, nil
+	}
+	if st != 201 {
+		return 0, fmt.Errorf("generating a digest: status %d: %v", st, body)
 	}
 	chains, _ := body["chains"].([]any)
 	for _, c := range chains {
@@ -343,7 +346,7 @@ func (s *Store) chainHeight(group int) (int, error) {
 			return int(h), nil
 		}
 	}
-	return 0, fmt.Errorf("the digest has no chain of group %d", gids[group])
+	return 0, nil // the group has no entry yet: its chain has height 0
 }
 
 // LedgerExport takes a digest to the client machine (it is what the
@@ -360,8 +363,13 @@ func (s *Store) LedgerFinal(ctx context.Context, group int) (chaos.LedgerChain, 
 	if err != nil {
 		return out, err
 	}
-	if _, err := s.chainHeight(group); err != nil { // closes the open block
+	height, err := s.chainHeight(group) // closes the open block
+	if err != nil {
 		return out, err
+	}
+	if height == 0 { // nothing was entered: nothing to verify
+		out.VerifyOK = true
+		return s.ledgerValues(ctx, group, out)
 	}
 	st, body := a.Do("POST", "/databases/"+s.cfg.DB+"/ledger/verifications", map[string]any{}, nil)
 	if st != 202 {
@@ -385,6 +393,11 @@ func (s *Store) LedgerFinal(ctx context.Context, group int) (chaos.LedgerChain, 
 			}
 		}
 	}
+	return s.ledgerValues(ctx, group, out)
+}
+
+// ledgerValues reads the rows of the ledger table of the group in chain order.
+func (s *Store) ledgerValues(ctx context.Context, group int, out chaos.LedgerChain) (chaos.LedgerChain, error) {
 	db, err := s.entryAt(ctx, group%s.cfg.Nodes)
 	if err != nil {
 		return out, err
