@@ -6,8 +6,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,13 +35,32 @@ import (
 // avDialer opens service connections to the instances of this server.
 type avDialer struct{ svc *cluster.Service }
 
-// Dial implements atomicvis.Dialer: the instance of a node of this server (its directory is the node id in the catalog).
+// Dial implements atomicvis.Dialer: the instance of a node of this server. The id of a node in the catalog is not the directory of its instance (the home instance of
+// every server is directory 1 and the standbys are 100 and up, whichever node ids the catalog gave), so the instance is found by the port that the catalog records for
+// the node: a port is unique on a server.
 func (d avDialer) Dial(ctx context.Context, n atomicvis.Node, db string) (atomicvis.Conn, error) {
-	c, err := d.svc.ServiceConnAt(ctx, int(n.ID), n.Port, db)
+	id, ok := instanceOfPort(d.svc.LocalInstances(), n.Port)
+	if !ok {
+		return nil, fmt.Errorf("this server runs no finished instance on port %d (node %d)", n.Port, n.ID)
+	}
+	c, err := d.svc.InstanceConn(ctx, id, db)
 	if err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// instanceOfPort is the directory id of the instance that listens on port; an instance whose copy is not finished has no port to dial and is never taken.
+func instanceOfPort(lis []cluster.LocalInstance, port int) (int, bool) {
+	if port <= 0 {
+		return 0, false
+	}
+	for _, li := range lis {
+		if li.Port == port && !li.Unfinished {
+			return li.ID, true
+		}
+	}
+	return 0, false
 }
 
 // avTopology reads the nodes of the cluster from the catalog in the system database.
@@ -109,6 +130,7 @@ func newAtomicVisibility(svc *cluster.Service, self string, log *slog.Logger, me
 	})
 	if calls != nil {
 		agent := &atomicvis.Agent{Ext: local, Self: self}
+		seen := &avSwallowed{}
 		calls.Register(atomicvis.CallKey, func(ctx context.Context, _ string, body []byte) (any, error) {
 			res, err := agent.Handle(ctx, body)
 			switch {
@@ -119,6 +141,9 @@ func newAtomicVisibility(svc *cluster.Service, self string, log *slog.Logger, me
 			}
 			if u, bad := extguard.IsUntrusted(err); bad {
 				log.Error("atomic visibility: a call was refused, the schema of the extension cannot be trusted", "error", u)
+			} else {
+				// The caller only learns that the node could not be asked; the reason stays on this server, once per change of the text and again after avSwallowedEvery.
+				seen.log(log, err)
 			}
 			return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The node could not be asked."}
 		})
@@ -153,4 +178,36 @@ func (p *avParts) schedulerJob(svc *cluster.Service) scheduler.Job {
 		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 		return monitor.ReconcileScope(ctx, c, "cluster", conds, ev, time.Now())
 	})
+}
+
+// avSwallowedEvery is how long the same reason of a refused call is not logged again.
+const avSwallowedEvery = 10 * time.Minute
+
+// avSwallowed logs the reason that the handler of the internal call keeps from the caller (the answer says only that the node could not be asked). The text of an error
+// of the local connection or the extension names the socket, the database and the object, never a password; one text is logged once and again after avSwallowedEvery,
+// because the keeper asks every node every few seconds.
+type avSwallowed struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (a *avSwallowed) log(log *slog.Logger, err error) {
+	text := err.Error()
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	now := time.Now()
+	a.mu.Lock()
+	if a.last == nil || len(a.last) > 64 {
+		a.last = map[string]time.Time{}
+	}
+	prev, seen := a.last[text]
+	fresh := !seen || now.Sub(prev) >= avSwallowedEvery
+	if fresh {
+		a.last[text] = now
+	}
+	a.mu.Unlock()
+	if fresh {
+		log.Warn("atomic visibility: a call of another server could not be answered", "error", text)
+	}
 }
