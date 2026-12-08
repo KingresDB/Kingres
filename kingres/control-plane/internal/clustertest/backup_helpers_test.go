@@ -164,6 +164,11 @@ func bkWaitState(t *testing.T, n *clustertest.Node, id any, d time.Duration, sta
 // bkStep says the state of the step of a task whose name starts with the prefix ("" when there is none).
 func bkStep(task map[string]any, prefix string) string {
 	steps, _ := task["steps"].([]any)
+	if steps == nil {
+		// the task of the API carries its steps in progress.steps
+		pr, _ := task["progress"].(map[string]any)
+		steps, _ = pr["steps"].([]any)
+	}
 	for _, s := range steps {
 		m, _ := s.(map[string]any)
 		if name, _ := m["name"].(string); strings.HasPrefix(name, prefix) {
