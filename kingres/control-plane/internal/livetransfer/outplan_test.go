@@ -185,7 +185,7 @@ func TestCreateSlotByMajor(t *testing.T) {
 
 func TestAbandonStatementsOnTheGroups(t *testing.T) {
 	d, _ := DisableRole(7)
-	if d[0].SQL != `ALTER ROLE "kingres_xfer_7" NOLOGIN` || d[1].Args[0] != "kingres_xfer_7" {
+	if !strings.Contains(d[0].SQL, `ALTER ROLE "kingres_xfer_7" NOLOGIN`) || !strings.Contains(d[0].SQL, "IF EXISTS") || d[1].Args[0] != "kingres_xfer_7" {
 		t.Errorf("%+v", d)
 	}
 	sl := DropSlot("pg_16400_sync_1_2")
@@ -196,7 +196,7 @@ func TestAbandonStatementsOnTheGroups(t *testing.T) {
 		t.Error("slot name written into the text")
 	}
 	o, err := DropObjects(7, "app")
-	if err != nil || len(o) != 4 || !strings.HasPrefix(o[3].SQL, "DROP ROLE IF EXISTS") {
+	if err != nil || len(o) != 2 || !strings.HasPrefix(o[0].SQL, "DROP PUBLICATION IF EXISTS") || !strings.Contains(o[1].SQL, "IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles") || !strings.Contains(o[1].SQL, "DROP ROLE") {
 		t.Fatalf("%+v %v", o, err)
 	}
 	if _, err := DisableRole(0); err == nil {

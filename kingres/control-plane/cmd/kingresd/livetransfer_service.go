@@ -356,7 +356,7 @@ func rotationRefusal(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, livetransfer.ErrNotFound), errors.Is(err, livetransfer.ErrNotRotatable), errors.Is(err, livetransfer.ErrSequencesNotNow), errors.Is(err, livetransfer.ErrRotationStale),
-		errors.Is(err, livetransfer.ErrOldRoleRemoved), errors.Is(err, livetransfer.ErrTargetUnreachable), errors.Is(err, livetransfer.ErrBusy):
+		errors.Is(err, livetransfer.ErrOldRoleRemoved), errors.Is(err, livetransfer.ErrOldRoleStays), errors.Is(err, livetransfer.ErrTargetUnreachable), errors.Is(err, livetransfer.ErrBusy):
 		return err
 	case livetransfer.CredentialDetail(err) != "":
 		return &livetransfer.RefusedError{Reason: "a secret of the transfer cannot be used (" + livetransfer.CredentialDetail(err) + ")"}

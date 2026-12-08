@@ -151,3 +151,14 @@ func TestSourceALostSlotCountsAsOverTheCap(t *testing.T) {
 		t.Fatalf("%v %v", ret, err)
 	}
 }
+
+func TestExecSwitchesTheRouterOffBeforeTheStatement(t *testing.T) {
+	g := &fakeGroups{}
+	s := newTestSource(g)
+	if err := s.Exec(context.Background(), 0, livetransfer.Stmt{SQL: "GRANT SELECT ON t TO r"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.log) != 2 || g.log[0] != liveRoutingOff || g.log[1] != "GRANT SELECT ON t TO r" {
+		t.Fatalf("%q", g.log)
+	}
+}
