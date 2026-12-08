@@ -57,6 +57,16 @@ func (w *World) SmokeSystems(ctx context.Context, spec chaos.WorldSpec, out io.W
 	return nil
 }
 
+// smokeCommand is the command line of rig/systems.sh: the scripts call psql and pgbench of the installation of the major, which is not on the
+// PATH of the launcher (PATH=/usr/local/bin:/usr/bin:/bin), so the PATH of the script starts with its bin directory.
+func smokeCommand(script, pgbin, pathEnv, sys, connstr, root, dir string, sec int) []string {
+	args := []string{"bash", script, "--system", sys, "--connstr", connstr, "--root", root, "--out", dir, "--seconds", strconv.Itoa(sec)}
+	if pgbin == "" {
+		return args
+	}
+	return append([]string{"env", "PATH=" + pgbin + ":" + pathEnv}, args...)
+}
+
 func (w *World) smokeOne(ctx context.Context, sys string, spec chaos.WorldSpec, sec int, run Runner, out io.Writer) error {
 	t := newTB("smoke-"+sys, func(s string) { w.logf("smoke %s: %s", sys, s) })
 	defer t.runCleanups()
@@ -71,7 +81,8 @@ func (w *World) smokeOne(ctx context.Context, sys string, spec chaos.WorldSpec, 
 	}
 	rctx, cancel := context.WithTimeout(ctx, time.Duration(sec*3*3+600)*time.Second)
 	defer cancel()
-	o, code, err := run(rctx, "bash", path.Join(filepath.ToSlash(w.Smoke.BenchDir), "rig/systems.sh"), "--system", sys, "--connstr", connstr, "--root", root, "--out", dir, "--seconds", strconv.Itoa(sec))
+	cmd := smokeCommand(path.Join(filepath.ToSlash(w.Smoke.BenchDir), "rig/systems.sh"), os.Getenv("KINGRES_PG_BIN"), os.Getenv("PATH"), sys, connstr, root, dir, sec)
+	o, code, err := run(rctx, cmd[0], cmd[1:]...)
 	fmt.Fprint(out, o)
 	if err != nil {
 		return err

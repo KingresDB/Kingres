@@ -33,3 +33,13 @@ func TestSmokeNeedsTheBenchDirAndStopsWhenAFormingFails(t *testing.T) {
 }
 
 var _ chaos.World = (*World)(nil)
+
+func TestSmokeCommandPutsThePostgreSQLBinFirst(t *testing.T) {
+	c := smokeCommand("/b/rig/systems.sh", "/pg/bin", "/usr/bin:/bin", "s3", "host=x", "/r", "/r/smoke", 30)
+	if c[0] != "env" || c[1] != "PATH=/pg/bin:/usr/bin:/bin" || c[2] != "bash" || c[3] != "/b/rig/systems.sh" || c[len(c)-1] != "30" {
+		t.Fatalf("%v", c)
+	}
+	if c := smokeCommand("/b/rig/systems.sh", "", "/usr/bin", "s3", "host=x", "/r", "/r/smoke", 30); c[0] != "bash" {
+		t.Fatalf("without an installation the command is the script alone: %v", c)
+	}
+}
