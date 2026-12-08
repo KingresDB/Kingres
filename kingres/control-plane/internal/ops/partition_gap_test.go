@@ -99,8 +99,14 @@ func TestIntegrationPolicyThatLeavesAGapIsRefused(t *testing.T) {
 		t.Fatalf("a policy that is off: %v", err)
 	}
 	// the plan, the health and the run of the stored policy
-	_, err = o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{})
-	wantCode(t, err, problem.PartitionPolicyConflict)
+	// (with the extension that has the rule in SQL the plan is not refused: it shows the range that the policy would leave bare as a row of kind gap)
+	gapPlan, err := o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{})
+	if err != nil {
+		t.Fatalf("the plan of the stored policy: %v", err)
+	}
+	if n := gapRows(gapPlan); n != 1 {
+		t.Errorf("the plan has %d rows of kind gap, want 1: %+v", n, gapPlan.Actions)
+	}
 	pol, err := o.GetPartitionPolicy(ctx, "postgres", "public", "rl")
 	if err != nil || pol.Health.PartitionsAhead == nil {
 		t.Fatalf("policy %+v %v", pol, err)
@@ -144,8 +150,25 @@ func TestIntegrationPolicyThatLeavesAGapIsRefused(t *testing.T) {
 	if _, err := o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{}); err != nil {
 		t.Fatalf("plan of the UTC policy: %v", err)
 	}
-	_, err = o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{Policy: &tehran})
-	wantCode(t, err, problem.PartitionPolicyConflict)
+	// ... and a plan with the policy of the request shows the same range as a row of kind gap
+	reqPlan, err := o.PlanPartitionPolicy(ctx, "postgres", "public", "rl", api.PlanPartitionPolicyRequest{Policy: &tehran})
+	if err != nil {
+		t.Fatalf("the plan of the policy of the request: %v", err)
+	}
+	if n := gapRows(reqPlan); n != 1 {
+		t.Errorf("the plan of the policy of the request has %d rows of kind gap, want 1: %+v", n, reqPlan.Actions)
+	}
+}
+
+// gapRows counts the rows of kind gap of a plan.
+func gapRows(p api.PartitionPlan) int {
+	n := 0
+	for _, a := range p.Actions {
+		if a.Kind == "gap" {
+			n++
+		}
+	}
+	return n
 }
 
 // Tables that the check must not refuse: no partition at all, a hand-made partition wider than a cell on the grid, only a partition far ahead, and a key

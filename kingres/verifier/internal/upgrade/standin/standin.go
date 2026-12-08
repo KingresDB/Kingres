@@ -222,7 +222,7 @@ func (r *Runner) dpkgQuery(st State, argv []string) ([]byte, error) {
 }
 
 func debVersion(p upgrade.Pkg) string {
-	return fmt.Sprintf("%s+pg%d-%d", p.Version, p.Major, p.Revision)
+	return fmt.Sprintf("%s+pg%d-%d%s", p.Version, p.Major, p.Revision, p.Dist)
 }
 
 func (r *Runner) dpkgDeb(st State, argv []string) ([]byte, error) {

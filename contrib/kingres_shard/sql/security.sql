@@ -43,6 +43,7 @@ SELECT fn AS unexpected_security_definer
   FROM ext_functions
  WHERE prosecdef
    AND fn NOT IN ('kingres.forget_dropped_tables()', 'kingres.internal_capture_trigger()', 'kingres.internal_ext_sync(text)')
+   AND fn !~ '^kingres[.](internal_)?av_'
  ORDER BY fn;
 
 -- Exactly three functions are SECURITY DEFINER: the guard of dropped tables, the mirror of an extension into kingres.extension_registry (phase 15; it reads
@@ -53,7 +54,19 @@ SELECT p.oid::regprocedure::text AS security_definer_function
   FROM pg_proc p
   JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
   JOIN pg_extension e ON e.oid = d.refobjid AND d.refclassid = 'pg_extension'::regclass
- WHERE e.extname = 'kingres_shard' AND p.prosecdef
+ WHERE e.extname = 'kingres_shard' AND p.prosecdef AND p.proname !~ '^(internal_)?av_'
+ ORDER BY 1;
+
+-- The functions of atomic visibility (phase 8) that are SECURITY DEFINER: the status, the metrics, the setters and the collector.  Every one of them is revoked
+-- from PUBLIC (a superuser, the service role of kingresd, calls them), except the two that the sessions of the reader run as the role of the user whose
+-- statement it is (av_report and av_lookup): those check the session themselves (kingres.internal_av_session_ok).  The query lists the ones that PUBLIC can
+-- execute and that are not those two, so an empty result is a pass.
+SELECT p.oid::regprocedure::text AS av_definer_callable_by_public
+  FROM pg_proc p
+  JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+  JOIN pg_extension e ON e.oid = d.refobjid AND d.refclassid = 'pg_extension'::regclass
+ WHERE e.extname = 'kingres_shard' AND p.prosecdef AND p.proname ~ '^(internal_)?av_' AND p.proname NOT IN ('av_report', 'av_lookup')
+   AND has_function_privilege('public', p.oid, 'EXECUTE')
  ORDER BY 1;
 
 -- Every function of the table operations is revoked from PUBLIC (the roles are the ones of the install: none
@@ -160,7 +173,7 @@ SELECT * FROM kingres.partitions;
 SELECT nextval('kingres.colocation_id_seq');
 SELECT * FROM kingres.table_change_report('distribute', 'sec_t', '{"column":"id"}');
 SELECT kingres.internal_copy_routed('sec_t', 'public', 'sec_t', 'every_node');
-SELECT kingres.internal_require_version('0.10');
+SELECT kingres.internal_require_version('0.12');
 SELECT kingres.create_distributed_table('sec_t', 'id');
 SELECT kingres.create_reference_table('sec_t');
 RESET ROLE;

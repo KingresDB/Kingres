@@ -21,13 +21,16 @@ const defaultMaxWalSize = int64(1) << 30
 
 // SetupWalNeed is the size the WAL device needs for the instance the setup (or the join) creates: one instance of the server with the default WAL
 // settings, the slot retention of the standbys of its group (replicas), one max_wal_size as the margin for the logical slot of a bucket move, and the
-// allowance of other features (zero in 0.3.0).
-func SetupWalNeed(replicas int) int64 {
+// allowance of other features (zero here: no feature that keeps WAL, such as a live transfer or a backup archive, can run in a cluster that is being made; the later checks add the terms, ops.WalAllowanceBytes).
+func SetupWalNeed(replicas int) int64 { return SetupWalNeedWith(replicas, 0) }
+
+// SetupWalNeedWith is SetupWalNeed with the allowance of other features for the one instance (bytes; the leader reads it at the join, backup and live transfer add theirs).
+func SetupWalNeedWith(replicas int, allowanceBytes int64) int64 {
 	if replicas < 0 {
 		replicas = 0
 	}
 	slot := config.DefaultHA().SlotLimitBytes
-	return walcheck.NeedBytes([]walcheck.InstanceNeed{{MaxWalSizeBytes: defaultMaxWalSize, Standbys: replicas}}, slot, nil)
+	return walcheck.NeedBytes([]walcheck.InstanceNeed{{MaxWalSizeBytes: defaultMaxWalSize, Standbys: replicas}}, slot, func(int) int64 { return allowanceBytes })
 }
 
 // SetWalLocal replaces the check of the WAL root of this machine (tests).
@@ -51,7 +54,12 @@ func (s *Service) CheckWalDirectory(dir string, replicas int) wire.WalCheckRespo
 // prepareWalRoot runs the checks again and writes the root marker of this cluster and server; it returns the device (the mount source and the file
 // system type) for the report, or a refusal.
 func (s *Service) prepareWalRoot(clusterID string, replicas int) (device string, err error) {
-	need := SetupWalNeed(replicas)
+	return s.prepareWalRootWith(clusterID, replicas, 0)
+}
+
+// prepareWalRootWith is prepareWalRoot with the allowance of other features for the instance that is made (the join sends it).
+func (s *Service) prepareWalRootWith(clusterID string, replicas int, allowanceBytes int64) (device string, err error) {
+	need := SetupWalNeedWith(replicas, allowanceBytes)
 	r, err := s.walLocal().Prepare(walcheck.Options{Path: walcheck.Root, ClusterID: clusterID, ServerID: s.cfg.ServerHost, NeedBytes: need})
 	if err != nil {
 		return "", err

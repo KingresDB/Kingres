@@ -47,14 +47,16 @@ func TestTheUpgradeStateExcludesTasksInTheDatabase(t *testing.T) {
 	}
 	var x *task.ExcludedError
 	for _, k := range []string{"rebalance", "bucket.split", "schema.move", "table.distribute", "table.alter", "table.import", "database.import", "database.create", "server.add", "config.restart",
-		"preload.update", "extension.install", "extension.update", "extension.remove", "ledger.upgrade"} {
+		"preload.update", "extension.install", "extension.update", "extension.remove", "ledger.upgrade",
+		"database.clone", "database.snapshot.create", "database.snapshot.revert", "database.snapshot.delete", "table.snapshot.create", "table.snapshot.revert",
+		"table.snapshot.delete", "backup.restore.table", "backup.restore.database", "backup.verify", "backup.enable"} {
 		_, err := create(k, `{}`)
 		if !errors.As(err, &x) || x.Other != "0.3.0" || x.Problem().Code != "cluster_upgrade_in_progress" {
 			t.Errorf("%s in the state mixed: %v", k, err)
 		}
 	}
 	// the allow-list
-	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "server.remove", "server.leave", "config.apply", "ledger.verify", "upgrade.fetch", "certificate.renew"} {
+	for _, k := range []string{"database.reopen", "server.failover", "replication.restorePreferredPrimaries", "server.remove", "server.leave", "config.apply", "ledger.verify", "upgrade.fetch", "certificate.renew"} {
 		tk, err := create(k, `{}`)
 		if err != nil {
 			t.Errorf("%s is on the allow-list: %v", k, err)

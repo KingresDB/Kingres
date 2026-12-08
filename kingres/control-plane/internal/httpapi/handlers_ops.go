@@ -64,6 +64,15 @@ func (s *Server) opsHandlers() map[string]handlerFunc {
 	for id, h := range s.transferHandlers() {
 		m[id] = h
 	}
+	for id, h := range s.liveOutHandlers() {
+		m[id] = h
+	}
+	for id, h := range s.liveHandlers() {
+		m[id] = h
+	}
+	for id, h := range s.adoptHandlers() {
+		m[id] = h
+	}
 	return m
 }
 
@@ -161,7 +170,12 @@ func (s *Server) deleteRole(c *call, w http.ResponseWriter, r *http.Request) err
 	if p := pp.err(); p != nil {
 		return p
 	}
-	if err := o.DeleteRole(r.Context(), c.session.Username, name); err != nil {
+	ctx, notes := ops.WithAuditNotes(r.Context())
+	err = o.DeleteRole(ctx, c.session.Username, name)
+	if d := notes.Details(); len(d) > 0 {
+		c.addDetails(d)
+	}
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -447,7 +461,7 @@ func (s *Server) distributeTable(c *call, w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	t, err := o.StartTask(r.Context(), ops.KindTableDistribute, "table", db+"/"+schema+"."+table, in, c.session.Username)
+	t, err := o.StartTask(ops.WithDeleteSnapshots(r.Context(), req.DeleteSnapshots), ops.KindTableDistribute, "table", db+"/"+schema+"."+table, in, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
@@ -553,7 +567,7 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 	if gerr != nil {
 		return s.storeProblem(r, gerr, "No such task.")
 	}
-	if cur.Kind == "cluster.upgrade" {
+	if cur.Kind == "cluster.upgrade" || cur.Kind == "cluster.upgrade.image" {
 		return problem.New(problem.UseCancelUpgrade, "An upgrade is ended with cancelUpgrade, which asks for the target version to be typed.")
 	}
 	if err := eng.Cancel(r.Context(), id); err != nil {
@@ -574,17 +588,32 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 	return nil
 }
 
-func (s *Server) getClusterSummary(_ *call, w http.ResponseWriter, r *http.Request) error {
+func (s *Server) getClusterSummary(c *call, w http.ResponseWriter, r *http.Request) error {
+	if gatheredOf(r) != nil {
+		// Asked by another server for its part of the open-alert counts (openalerts.go).
+		local, err := s.localOpenAlerts(r.Context())
+		if err != nil {
+			s.log.Warn("the open alerts of this server cannot be counted", "request_id", stateOf(r).id, "error", err)
+			return problem.New(problem.ServiceUnavailable, "The open alerts of this server cannot be counted now.").WithRetryAfter(5)
+		}
+		s.writeJSON(w, r, http.StatusOK, gatheredOpenAlerts{OpenAlerts: &local})
+		return nil
+	}
 	sum, err := s.deps.Store.ClusterSummary(r.Context())
 	if err != nil {
 		return s.storeProblem(r, err, "")
 	}
 	snap := s.deps.Setup.Snapshot()
 	servers := sum.Servers.Total
-	s.writeJSON(w, r, http.StatusOK, map[string]any{
+	alerts := s.clusterOpenAlerts(c, r)
+	out := map[string]any{
 		"clusterId": optStr(snap.ClusterID), "name": optStr(snap.ClusterName), "health": sum.Health,
-		"serverCount": servers, "databaseCount": sum.DatabaseCount, "openAlerts": 0,
-	})
+		"serverCount": servers, "databaseCount": sum.DatabaseCount, "openAlerts": alerts.Critical + alerts.Warning + alerts.Info,
+	}
+	if alerts.Partial {
+		out["openAlertsPartial"] = true
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
 
@@ -702,7 +731,23 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 			oldDT = cur.DataTransfer
 		}
 	}
-	started, err := o.UpdateClusterSettings(r.Context(), c.session.Username, req)
+	// The audit event of a change of the live transfer setting names the old and the new values too (never data; none is secret).
+	var oldLT *api.LiveTransferSettings
+	if req.LiveTransfer != nil {
+		if cur, err := s.deps.Store.ClusterSettings(r.Context()); err == nil {
+			oldLT = cur.LiveTransfer
+		}
+	}
+	// The audit event of a change of an analytics setting names the old and the new values (role names and booleans only); the names that were asked for are kept when the call
+	// is refused.
+	ctx, notes := ops.WithAuditNotes(r.Context())
+	if a := req.Analytics; a != nil && a.TrustedOwners != nil {
+		c.addDetails(map[string]any{"analytics": map[string]any{"trustedOwners": map[string]any{"requestedAdd": a.TrustedOwners.Add, "requestedRemove": a.TrustedOwners.Remove}}})
+	}
+	started, err := o.UpdateClusterSettings(ctx, c.session.Username, req)
+	if d := notes.Details(); len(d) > 0 {
+		c.addDetails(d)
+	}
 	if err != nil {
 		return err
 	}
@@ -712,6 +757,13 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 			d["new"] = cur.DataTransfer
 		}
 		c.addDetails(map[string]any{"dataTransfer": d})
+	}
+	if req.LiveTransfer != nil {
+		d := map[string]any{"old": oldLT}
+		if cur, err := s.deps.Store.ClusterSettings(r.Context()); err == nil {
+			d["new"] = cur.LiveTransfer
+		}
+		c.addDetails(map[string]any{"liveTransfer": d})
 	}
 	// An update that started a task (a new replica count starts standby.reconcile) answers 202
 	// with the Task and a Location, as every operation that starts a task does, to a client that
@@ -728,8 +780,27 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 		return s.storeProblem(r, err, "")
 	}
 	s.showMaxAtomic(&out)
+	s.showTrustedOwners(r.Context(), &out)
+	if w, ok := notes.Details()["trustedOwnersWarnings"].([]string); ok && out.Analytics != nil {
+		out.Analytics.TrustedOwnersWarnings = w
+	}
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
+}
+
+// showTrustedOwners adds the list of trusted table owners and what is true of each listed role to the analytics settings (always present; the list is empty by default).
+func (s *Server) showTrustedOwners(ctx context.Context, v *api.ClusterSettings) {
+	a := api.AnalyticsSettings{}
+	if v.Analytics != nil {
+		a = *v.Analytics
+	}
+	a.TrustedOwners = []string{}
+	if s.deps.Ops != nil {
+		if names, info, err := s.deps.Ops.TrustedOwnersView(ctx); err == nil {
+			a.TrustedOwners, a.TrustedOwnersInfo = names, info
+		}
+	}
+	v.Analytics = &a
 }
 
 // showMaxAtomic adds the cap of one import of this server to the data transfer settings (read only, not stored).

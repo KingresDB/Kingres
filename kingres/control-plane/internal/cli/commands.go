@@ -6,11 +6,12 @@ package cli
 import "sort"
 
 var (
-	serverArg = ArgSpec{Name: "SERVER-ID", Path: "serverId"}
-	dbArg     = ArgSpec{Name: "DATABASE", Kind: ArgDatabase}
-	tableArg  = ArgSpec{Name: "DB/SCHEMA.TABLE", Kind: ArgTable}
-	schemaArg = ArgSpec{Name: "DB/SCHEMA", Kind: ArgSchema}
-	taskArg   = ArgSpec{Name: "TASK-ID", Path: "taskId"}
+	serverArg   = ArgSpec{Name: "SERVER-ID", Path: "serverId"}
+	dbArg       = ArgSpec{Name: "DATABASE", Kind: ArgDatabase}
+	tableArg    = ArgSpec{Name: "DB/SCHEMA.TABLE", Kind: ArgTable}
+	schemaArg   = ArgSpec{Name: "DB/SCHEMA", Kind: ArgSchema}
+	taskArg     = ArgSpec{Name: "TASK-ID", Path: "taskId"}
+	snapshotArg = ArgSpec{Name: "SNAPSHOT-ID", Path: "snapshotId"}
 )
 
 func qs(name, query, help string) FlagSpec {
@@ -36,15 +37,30 @@ var specs = []Spec{
 		Cols: []Col{{Head: "check", Path: "name"}, {Head: "ok", Path: "ok"}, {Head: "detail", Path: "detail"}}},
 	{Name: "whoami", Short: "the signed-in role, its cluster roles and the cluster", Op: "getSession",
 		Cols: []Col{{Head: "user", Path: "username"}, {Head: "cluster roles", Path: "clusterRoles"}, {Head: "cluster", Path: "clusterName"}, {Head: "server", Path: "serverId"}, {Head: "expires", Path: "expiresAt"}}},
-	{Name: "cluster status", Short: "health, servers, rebalance and failover of the cluster", Op: "getCluster",
+	{Name: "cluster status", Short: "health, servers, rebalance, failover and open alerts of the cluster", Op: "getCluster",
+		Long: "Open alerts are counted per severity over all servers. When a server did not answer (or runs a version before 0.53.0) the line says partial and names it: the numbers may then be too low. Use --json for the members partial and missingServers; use \"alert list --state open\" to see the alerts.",
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "health", Path: "health"}, {Head: "version", Path: "version"}, {Head: "databases", Path: "databaseCount"},
-			{Head: "open alerts", Path: "openAlerts"}, {Head: "manager leader", Path: "managerLeader.serverId"}, {Head: "map group available", Path: "mapGroupAvailable"},
+			{Head: "open alerts", Path: "openAlerts", Fmt: "alerts"}, {Head: "manager leader", Path: "managerLeader.serverId"}, {Head: "map group available", Path: "mapGroupAvailable"},
 			{Head: "servers", Path: "servers"}, {Head: "rebalance needed", Path: "rebalance.needed"}, {Head: "rebalance running", Path: "rebalance.running"}, {Head: "updated", Path: "updatedAt"}}},
 	{Name: "cluster summary", Short: "the short form of the cluster status (works with the kingres_stats role)", Op: "getClusterSummary"},
 	{Name: "cluster topology", Short: "shard groups, their primaries and standbys, and the replication lag", Op: "getReplicationTopology", Items: "groups",
 		Cols: []Col{{Head: "group", Path: "id"}, {Head: "map", Path: "isMapGroup"}, {Head: "primary", Path: "primary.serverId"}, {Head: "standbys", Path: "standbys", Fmt: "count"}, {Head: "health", Path: "health"}, {Head: "preferred primary", Path: "preferredPrimaryServerId"}}},
-	{Name: "cluster settings", Short: "cluster-wide settings (replica count, automatic failover ...)", Op: "getClusterSettings"},
-
+	{Name: "cluster settings", Short: "cluster-wide settings (replica count, automatic failover ...)", Op: "getClusterSettings", Detail: renderClusterSettings},
+	{Name: "settings clone-snapshot show", Short: "the settings of clone and snapshot: the three switches (off until turned on) and every limit", Op: "getCloneSnapshotSettings"},
+	{Name: "settings clone-snapshot set", Short: "change the settings of clone and snapshot (a change applies to the next task)", Op: "updateCloneSnapshotSettings", SendBody: true,
+		Long: "Only the flags that are given are sent; the others stay as they are. A value outside its range is refused with every wrong field named.\n" +
+			"The three parts are off until switched on: --clone, --database-snapshots and --table-snapshots (use --clone=false to switch one off again).",
+		Flags: []FlagSpec{bf("clone", "clone.enabled", "bool", "switch the clone of a database on or off"), bf("clone-strategy", "clone.strategy", "string", "auto, fileCopy or walLog"),
+			bf("clone-file-copy-method", "clone.fileCopyMethod", "string", "auto, clone or copy"), bf("clone-wal-log-below-bytes", "clone.walLogBelowBytes", "int", "with auto, an instance that cannot share blocks uses WAL_LOG below this size (0 to 1 TiB)"),
+			bf("clone-require-shared-blocks", "clone.requireSharedBlocks", "bool", "refuse a clone or snapshot that would copy rather than share blocks"),
+			bf("clone-max-closed-seconds", "clone.maxClosedSeconds", "int", "the longest the source stays closed, 30 to 86400"), bf("clone-quiet-seconds", "clone.quietSeconds", "int", "how long the closure waits for the last sessions, 5 to 600"),
+			bf("clone-free-space-percent", "clone.freeSpacePercent", "int", "free space that must remain after the worst-case copy, 5 to 50"),
+			bf("clone-max-standby-replay-seconds", "clone.maxStandbyReplaySeconds", "int", "the longest a standby may replay a copy, 5 to 3600"), bf("clone-template-max-bytes", "clone.templateMaxBytes", "int", "the largest source of a structure-only clone, 0 refuses all"),
+			bf("database-snapshots", "databaseSnapshots.enabled", "bool", "switch the snapshots of a database on or off"), bf("database-snapshots-max-per-database", "databaseSnapshots.maxPerDatabase", "int", "1 to 50"),
+			bf("database-snapshots-max-bytes-percent", "databaseSnapshots.maxBytesPercent", "int", "share of the fullest data disk that snapshots may hold, 5 to 80"), bf("database-snapshots-expire-after-days", "databaseSnapshots.expireAfterDays", "int", "expiry of a manual snapshot, 0 is never"),
+			bf("table-snapshots", "tableSnapshots.enabled", "bool", "switch the snapshots of a table on or off"), bf("table-snapshots-max-per-table", "tableSnapshots.maxPerTable", "int", "1 to 20"), bf("table-snapshots-max-bytes", "tableSnapshots.maxBytes", "int", "the largest table that may be snapshotted, 1 MiB to 100 TiB"),
+			bf("table-snapshots-lock-wait-seconds", "tableSnapshots.lockWaitSeconds", "int", "how long a snapshot or going back retries for its locks, 1 to 600"), bf("table-snapshots-max-lock-hold-seconds", "tableSnapshots.maxLockHoldSeconds", "int", "the longest a going back holds the table locked, 5 to 7200"),
+			bf("table-snapshots-max-copy-seconds", "tableSnapshots.maxCopySeconds", "int", "the longest the read session of a snapshot stays open, 30 to 86400")}},
 	// Servers.
 	{Name: "server list", Short: "the servers of the cluster", Op: "listServers", Cols: serverCols,
 		Flags: []FlagSpec{qs("status", "status", "only servers in this state (live, suspect, draining, dead ...)"), qs("group", "serverGroup", "only servers of this server group")}},
@@ -77,7 +93,49 @@ var specs = []Spec{
 	{Name: "database list", Short: "databases with their status and sharding", Op: "listDatabases",
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "status", Path: "status"}, {Head: "sharded", Path: "sharding.enabled"}, {Head: "buckets", Path: "sharding.bucketCount"},
 			{Head: "durability", Path: "replication.durability"}, {Head: "ledger", Path: "ledger.mode"}, {Head: "size", Path: "stats.sizeBytes", Fmt: "bytes"}, {Head: "created", Path: "createdAt"}}},
+	// Atomic visibility of distributed transactions (phase 8, not released; contract 0.51.0).
+	{Name: "atomic-visibility status", Short: "atomic visibility of a database: stage, readiness per node, what blocks, the next stage (phase 8, not released)", Op: "getAtomicVisibility", Args: []ArgSpec{dbArg}},
+	{Name: "atomic-visibility set", Short: "change the stage of atomic visibility of a database, one stage up at a time (phase 8, not released)", Op: "setAtomicVisibility", Async: true, Args: []ArgSpec{dbArg},
+		Long: "The stages are off, record, observe and enforce. Going up is one stage at a time; going down may skip. A refusal lists every reason.\n" +
+			"--scope statements (the read-only part of explicit transactions too) is for enforce only.",
+		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "off, record, observe or enforce", Required: true}, bf("scope", "scope", "string", "autocommit (default) or statements")}},
+	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on (phase 8, not released)", Op: "killAtomicVisibility"},
+	{Name: "atomic-visibility unkill", Short: "take the kill switch of atomic visibility off (phase 8, not released)", Op: "unkillAtomicVisibility"},
 	{Name: "database show", Short: "one database with its settings, health and statistics", Op: "getDatabase", Args: []ArgSpec{dbArg}},
+	{Name: "database clone plan", Short: "what a clone of a database would do: strategy, space, closed time, refusals (the probe writes and removes a few files on every server)", Op: "getDatabaseClonePlan", Args: []ArgSpec{dbArg},
+		Long:  "A GET with a side effect: each server probes the file system below the data directory of each instance. The plan of one database can be asked once in ten seconds.\nA plan with a refusal cannot be started.",
+		Flags: []FlagSpec{qs("mode", "mode", "data (default) or structure"), qs("from", "from", "the id of a snapshot to clone from"), qs("strategy", "strategy", "auto (default), fileCopy or walLog"), qs("for", "for", "clone (default) or snapshot")}},
+	{Name: "database clone", Short: "clone a database with its data (the source is closed to every client while its files are copied)", Op: "cloneDatabase", Async: true, Args: []ArgSpec{dbArg, {Name: "NEW_NAME", Body: "name"}},
+		Long: "The source database is closed to every client on every server while the files are copied; ask for the plan first (database clone plan) and give its estimate of the closed time.\nThe command needs --acknowledge-closure and --expected-closed-seconds (the closure.estimatedSeconds of the plan, rounded up).",
+		Flags: []FlagSpec{bf("acknowledge-closure", "acknowledgeClosure", "bool", "confirm that the source is closed while it is copied"), bf("expected-closed-seconds", "expectedClosedSecondsMax", "int", "the estimated closed time of the plan, in seconds"),
+			bf("mode", "mode", "string", "data (default), or structure: a copy that is emptied, with the structure and no rows"), bf("owner", "owner", "string", "owner of the clone (default: you)"), bf("copy-grants", "copyGrants", "bool", "copy the grants on the database (default true)"), bf("copy-settings", "copySettings", "bool", "copy the settings of the database and of its roles (default true)"),
+			bf("connection-limit", "connectionLimit", "int", "connection limit of the clone (default: the source's)"), bf("strategy", "strategy", "string", "auto (default), fileCopy or walLog")}},
+	{Name: "database reopen", Short: "reopen a database that a clone or a snapshot left closed (always allowed)", Op: "reopenDatabase", Async: true, Args: []ArgSpec{dbArg},
+		Long: "Puts back the connection limit and the comment that were recorded before the closure, on every group, and reads them back. Allowed with clone and snapshot switched off.\nIt answers not_found for a database that is not closed, and closure_task_running while the task that closed it is alive (cancel that task first)."},
+	{Name: "database snapshot list", Short: "the snapshots of a database (a snapshot is kept on the same servers: it is not a backup)", Op: "listDatabaseSnapshots", Args: []ArgSpec{dbArg}, Items: "items",
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "label", Path: "label"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "size", Path: "totalBytes", Fmt: "bytes"}, {Head: "taken", Path: "takenAt"}, {Head: "expires", Path: "expiresAt"}, {Head: "can go back", Path: "canGoBack"}}},
+	{Name: "database snapshot orphans", Short: "the snapshots of databases that no longer exist (they can only be deleted: database snapshot delete)", Op: "listOrphanDatabaseSnapshots", Items: "items",
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "database", Path: "databaseName"}, {Head: "label", Path: "label"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "size", Path: "totalBytes", Fmt: "bytes"}, {Head: "taken", Path: "takenAt"}}},
+	{Name: "database snapshot show", Short: "one snapshot of a database with its sizes, topology and extensions", Op: "getDatabaseSnapshot", Args: []ArgSpec{dbArg, snapshotArg}},
+	{Name: "database snapshot create", Short: "take a snapshot of a database (the database is closed to every client while its files are copied)", Op: "createDatabaseSnapshot", Async: true, Args: []ArgSpec{dbArg},
+		Long: "The database is closed to every client on every server while the files are copied; ask for the plan first (database clone plan DATABASE --for snapshot) and give its estimate of the closed time.\nThe command needs --acknowledge-closure and --expected-closed-seconds. A snapshot is kept on the same servers and costs up to the size of the database on each of them and on every standby: it is not a backup.\nNothing expires unless --expires-in-days (or the setting databaseSnapshots.expireAfterDays) gives it a date.",
+		Flags: []FlagSpec{bf("acknowledge-closure", "acknowledgeClosure", "bool", "confirm that the database is closed while it is copied"), bf("expected-closed-seconds", "expectedClosedSecondsMax", "int", "the estimated closed time of the plan, in seconds"),
+			bf("label", "label", "string", "a short name (at most 80 characters)"), bf("note", "note", "string", "a note (at most 500 characters)"), bf("expires-in-days", "expireAfterDays", "int", "delete the snapshot after this many days; 0 is never"), bf("strategy", "strategy", "string", "auto (default), fileCopy or walLog")}},
+	{Name: "database snapshot update", Short: "change the label, the note or the expiry of a snapshot", Op: "updateDatabaseSnapshot", Args: []ArgSpec{dbArg, snapshotArg},
+		Flags: []FlagSpec{bf("label", "label", "string", "a short name"), bf("note", "note", "string", "a note"), bf("expires-at", "expiresAt", "nstring", "an RFC 3339 time at which the snapshot is deleted, or none to keep it until it is deleted")}},
+	{Name: "database snapshot delete", Short: "delete a snapshot of a database on every server", Op: "deleteDatabaseSnapshot", Async: true, Args: []ArgSpec{dbArg, {Name: "SNAPSHOT-ID", Path: "snapshotId", AlsoQuery: "confirm"}},
+		Confirm: "delete a snapshot of the database %s and the copies of it on every server",
+		Long:    "Allowed with the snapshots switched off, and never held up by a layout task, a failover or a closure. It is refused only while a going back or a clone from the snapshot is running."},
+	{Name: "database snapshot clone", Short: "clone a database from a snapshot of it (nothing is closed: the live database is not touched)", Op: "cloneDatabaseFromSnapshot", Async: true, Args: []ArgSpec{dbArg, snapshotArg, {Name: "NEW_NAME", Body: "name"}},
+		Long: "The new database is made from the snapshot, as it was when the snapshot was taken, and no confirmation of a closure is needed. It is refused when the cluster is not as it was at the snapshot (topology_changed) or when the snapshot has the ledger extension.\nWith --mode structure it is also the way to make a structure-only clone of a database that is above the size limit of a direct structure-only clone.",
+		Flags: []FlagSpec{bf("mode", "mode", "string", "data (default), or structure: a copy that is emptied, with the structure and no rows"), bf("owner", "owner", "string", "owner of the clone (default: you)"), bf("copy-grants", "copyGrants", "bool", "copy the grants on the live database (default true)"), bf("copy-settings", "copySettings", "bool", "copy the settings of the live database and of its roles (default true)"),
+			bf("connection-limit", "connectionLimit", "int", "connection limit of the clone (default: the live database's)"), bf("strategy", "strategy", "string", "auto (default), fileCopy or walLog")}},
+	{Name: "database snapshot go-back plan", Short: "what going back to a snapshot would do: the checks, what is lost, and the three methods side by side with their cost", Op: "getDatabaseSnapshotGoBackPlan", Args: []ArgSpec{dbArg, snapshotArg}},
+	{Name: "database snapshot go-back", Short: "replace the database by a snapshot of it; the state before is kept as a snapshot that never expires by itself", Op: "revertDatabaseToSnapshot", Async: true,
+		Args:    []ArgSpec{{Name: "DATABASE", Kind: ArgDatabase, AlsoBody: "confirm"}, snapshotArg},
+		Long:    "Ask for the plan first (database snapshot go-back plan DATABASE ID): it shows the three methods side by side with what each costs on this cluster, and what is lost.\n--method is required and has no default: swap (the snapshot itself becomes the database and is consumed), copy (a copy of the snapshot is made while the database is closed; the snapshot stays) or copy-open (the copy is made while the database stays in use, then a closure of seconds; refused when any database uses syncApply). The name of the database that is typed is the confirmation.\nEvery write since the snapshot is dropped; the state before is kept as a snapshot on every server and standby until you delete it.",
+		Flags:   []FlagSpec{{Name: "method", Body: "method", Kind: "gobackmethod", Help: "swap, copy or copy-open (required, no default)", Required: true}, bf("ack", "acknowledge", "list", "acknowledgements: logicalSlotsLeft")},
+		Confirm: "go back the database %s to the snapshot: every write since it is dropped (the state before is kept as a snapshot that does not expire by itself)", Explain: goBackExplain},
 	{Name: "database create", Short: "create a database", Op: "createDatabase", Async: true, Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 		Flags: []FlagSpec{bf("owner", "general.owner", "string", "owning role"), bf("encoding", "general.encoding", "string", "encoding (default UTF8)"), bf("connection-limit", "general.connectionLimit", "int", "connection limit, -1 for none"),
 			bf("sharded", "sharding.enabled", "bool", "shard the tables of the database"), bf("buckets", "sharding.bucketCount", "int", "bucket count of the database (1 to 4096, default 128)"),
@@ -98,14 +156,33 @@ var specs = []Spec{
 			{Head: "rows", Path: "estimatedRows"}, {Head: "size", Path: "sizeBytes", Fmt: "bytes"}, {Head: "storage", Path: "storage"}},
 		Flags: []FlagSpec{qs("schema", "schema", "only this schema"), qs("class", "class", "only this table class"), qs("storage", "storage", "only this storage (heap or columnar)")}},
 	{Name: "table show", Short: "one table with its distribution, colocation and operation", Op: "getTable", Args: []ArgSpec{tableArg}},
+	{Name: "table snapshot list", Short: "the snapshots of a table (a snapshot is a copy of its rows in the same database: it is not a backup)", Op: "listTableSnapshots", Args: []ArgSpec{tableArg}, Items: "items",
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "label", Path: "label"}, {Head: "state", Path: "state"}, {Head: "class", Path: "tableClass"}, {Head: "rows", Path: "rows"}, {Head: "size", Path: "bytes", Fmt: "bytes"}, {Head: "taken", Path: "takenAt"}, {Head: "expires", Path: "expiresAt"}}},
+	{Name: "table snapshot plan", Short: "what a snapshot of a table would do: its class, rows and size, the cut, the limits and the refusals", Op: "getTableSnapshotPlan", Args: []ArgSpec{tableArg}},
+	{Name: "table snapshot show", Short: "one snapshot of a table", Op: "getTableSnapshot", Args: []ArgSpec{tableArg, snapshotArg}},
+	{Name: "table snapshot create", Short: "take a snapshot of a table (its writers do not wait)", Op: "createTableSnapshot", Async: true, Args: []ArgSpec{tableArg},
+		Long:  "The rows are copied into a table of the schema kingres_snapshot of the same database, in one statement; the writers of the table do not wait. A snapshot costs the size of the rows once and stays until it is deleted: it is not a backup.\nAn ordinary table (also a columnar one, whose copy is columnar, and one you partitioned, whose copy is one plain table), a reference table and a hash-distributed table are supported; ask for the plan first (table snapshot plan).\nNothing expires unless --expires-in-days gives it a date.",
+		Flags: []FlagSpec{bf("label", "label", "string", "a short name (at most 80 characters)"), bf("note", "note", "string", "a note (at most 500 characters)"), bf("expires-in-days", "expireAfterDays", "int", "delete the snapshot after this many days; 0 is never")}},
+	{Name: "table snapshot update", Short: "change the label, the note or the expiry of a snapshot of a table", Op: "updateTableSnapshot", Args: []ArgSpec{tableArg, snapshotArg},
+		Flags: []FlagSpec{bf("label", "label", "string", "a short name"), bf("note", "note", "string", "a note"), bf("expires-at", "expiresAt", "nstring", "an RFC 3339 time at which the snapshot is deleted, or none to keep it until it is deleted")}},
+	{Name: "table snapshot delete", Short: "delete a snapshot of a table", Op: "deleteTableSnapshot", Async: true, Args: []ArgSpec{tableArg, {Name: "SNAPSHOT-ID", Path: "snapshotId", AlsoQuery: "confirm"}},
+		Confirm: "delete a snapshot of the table %s",
+		Long:    "Allowed with the snapshots of tables switched off. A snapshot whose table is gone or changed can only be deleted."},
+	{Name: "table snapshot go-back plan", Short: "what going back a table to a snapshot would do: the lock and its estimate, the kept state, what is lost and the refusals", Op: "getTableSnapshotGoBackPlan", Args: []ArgSpec{tableArg, snapshotArg},
+		Flags: []FlagSpec{{Name: "no-keep-before", Query: "keepBefore", Kind: "negbool", Help: "plan without keeping the state before as a snapshot"}}},
+	{Name: "table snapshot go-back", Short: "empty a table and fill it again from a snapshot of it (the table is locked against every reader and writer meanwhile)", Op: "revertTableToSnapshot", Async: true,
+		Args:    []ArgSpec{{Name: "DB/SCHEMA.TABLE", Kind: ArgTable, AlsoBody: "confirm"}, snapshotArg},
+		Long:    "Ask for the plan first (table snapshot go-back plan): it shows the lock, how long it is estimated to last, what is lost and what refuses the going back.\nThe table is emptied and refilled in one transaction: every change made to it since the snapshot is gone. Readers and writers wait from the lock to the commit. The state before is kept as a snapshot of the table that never expires by itself, unless --no-keep-before is given; then nothing can bring the replaced rows back. The name of the table that is typed (schema.table) is the confirmation.\nA table that is the target of a foreign key, that has a trigger or a rule, or whose columns changed since the snapshot is refused. A table that was dropped and made again needs --ack tableReplaced.",
+		Flags:   []FlagSpec{{Name: "no-keep-before", Body: "keepBefore", Kind: "negbool", Help: "do not keep the state before as a snapshot"}, bf("ack", "acknowledge", "list", "acknowledgements: tableReplaced")},
+		Confirm: "go back the table %s to the snapshot: every change made to it since is gone, and the table is locked while it is reloaded", Explain: tableGoBackExplain},
 	{Name: "table related", Short: "tables linked by foreign keys that a distribution would include", Op: "listRelatedTables", Args: []ArgSpec{tableArg}, Flags: []FlagSpec{qs("column", "distributionColumn", "the distribution column that is meant")}},
 	{Name: "table distribute", Short: "distribute a table by hash of a column", Op: "distributeTable", Async: true, Args: []ArgSpec{tableArg}, Fixed: map[string]any{"method": "hash"},
 		Flags: []FlagSpec{{Name: "column", Body: "distributionColumn", Kind: "string", Help: "column to hash", Required: true}, bf("buckets", "bucketCount", "int", "bucket count of a new colocation group"),
-			bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("colocate-with", "colocateWith", "json", `a table to join: {"schema":"s","table":"t"} or @file`)}},
+			bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("colocate-with", "colocateWith", "json", `a table to join: {"schema":"s","table":"t"} or @file`), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "table reference", Short: "make a table a reference table (a full copy on every server)", Op: "distributeTable", Async: true, Args: []ArgSpec{tableArg}, Fixed: map[string]any{"method": "reference"},
-		Flags: []FlagSpec{bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate")}},
+		Flags: []FlagSpec{bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "table undistribute", Short: "make a distributed or reference table a plain table again", Op: "undistributeTable", Async: true, Args: []ArgSpec{tableArg}, Confirm: "undistribute the table %s",
-		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qs("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys")}},
+		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qs("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys"), qs("delete-snapshots", "deleteSnapshots", "true: delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 
 	// Rebalance and buckets.
 	{Name: "rebalance status", Short: "whether a rebalance is needed or running", Op: "getRebalanceStatus",
@@ -186,6 +263,41 @@ var specs = []Spec{
 	{Name: "ledger audit-ack", Short: "accept the published ledger of a database as it is now, after an altered finding of the audit (the finding and its critical alert stay until then)", Op: "acknowledgeLedgerPublicationAlteration", Args: []ArgSpec{dbArg}, SendBody: true,
 		Confirm: "accept the publication of %s as it is now as the new baseline of the audit",
 		Flags:   []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the finding is accepted (1 to 200 characters)", Required: true}, bf("shard-group", "shardGroupId", "int", "only the chain log of this shard group")}},
+	// The witnesses and the epoch of the aggregate ledger log (multi-node ledger, phase 8, layer 1). A witness key is the public verifier key of the
+	// witness, not a secret; --vkey takes the text, @FILE or @- (standard input) so that it can be piped from the witness operator's file.
+	{Name: "ledger witness list", Short: "the witnesses of the ledger, the settings of their policy and what they add up to (--json shows the settings and the summary)", Op: "listLedgerWitnesses", Items: "items",
+		Cols: []Col{{Head: "id", Path: "id"}, {Head: "name", Path: "name"}, {Head: "status", Path: "status"}, {Head: "enabled", Path: "enabled"}, {Head: "independent", Path: "independentOfLogOperator"},
+			{Head: "cosigned", Path: "lastCosignedSize"}, {Head: "lag", Path: "lagSize"}, {Head: "operator", Path: "operator"}}},
+	{Name: "ledger witness add", Short: "add a witness (it is asked for cosignatures only when it is enabled)", Op: "addLedgerWitness",
+		Long: "NAME is a unique label. --vkey is the verifier key of the witness as its operator gave it (<name>+<hex id>+<base64>); it is public, and\n@FILE or @- reads it from a file or the standard input. --independent is your statement that a party other than the operator of the log runs the witness.",
+		Args: []ArgSpec{{Name: "NAME", Body: "name"}},
+		Flags: []FlagSpec{{Name: "submission-url", Body: "submissionUrl", Kind: "string", Help: "the prefix of the add-checkpoint call of the witness (https, or http for a loopback address)", Required: true},
+			{Name: "vkey", Body: "vkey", Kind: "text", Help: "the verifier key of the witness: the text, @FILE or @-", Required: true},
+			bf("monitor-url", "monitorUrl", "string", "the prefix of the monitoring call, when it is not the submission prefix"), bf("operator", "operator", "string", "who runs the witness"),
+			bf("independent", "independentOfLogOperator", "bool", "state that the witness is run by a party other than the operator of the log"), bf("enabled", "enabled", "bool", "ask the witness for cosignatures")}},
+	{Name: "ledger witness update", Short: "change a witness (its key cannot change; remove it and add another)", Op: "updateLedgerWitness", Args: []ArgSpec{{Name: "WITNESS-ID", Path: "witnessId"}},
+		Flags: []FlagSpec{bf("name", "name", "string", "the new label"), bf("submission-url", "submissionUrl", "string", "the new submission prefix"), bf("monitor-url", "monitorUrl", "string", "the new monitoring prefix; an empty value removes it"),
+			bf("operator", "operator", "string", "who runs the witness"), bf("independent", "independentOfLogOperator", "bool", "state that the witness is run by a party other than the operator of the log"), bf("enabled", "enabled", "bool", "ask the witness for cosignatures")}},
+	{Name: "ledger witness remove", Short: "remove a witness from the list", Op: "removeLedgerWitness", Args: []ArgSpec{{Name: "WITNESS-ID", Path: "witnessId"}}, Confirm: "remove the witness %s from the ledger"},
+	{Name: "ledger witness settings", Short: "change the witness policy: how many cosignatures a checkpoint needs and how old they may be (0 for the threshold means no policy)", Op: "updateLedgerWitnessSettings", SendBody: true,
+		Flags: []FlagSpec{bf("threshold", "threshold", "int", "k, the number of cosignatures a checkpoint needs (0 to 28; 0 means no policy)"), bf("max-age-seconds", "maxCosignatureAgeSeconds", "int", "the oldest cosignature an auditor counts, 60 to 31622400"),
+			bf("max-skew-seconds", "maxCosignatureSkewSeconds", "int", "how far apart the counted cosignatures may be before the verifier warns, 1 to 86400"), bf("assumed-colluding", "assumedColluding", "int", "f, the number of colluding witnesses the policy assumes (0 to 28)")}},
+	{Name: "ledger witness policy", Short: "the witness policy as the member of a trust file for kingres-verify", Op: "getLedgerWitnessPolicy"},
+	{Name: "ledger notary status", Short: "the notary of the ledger: the node, the process kingresd supervises, and every aggregate log with its phase at the notary", Op: "getLedgerNotary"},
+	{Name: "ledger notary on", Short: "let the manager leader submit the aggregate checkpoints to the notary", Op: "updateLedgerNotarySettings", Fixed: map[string]any{"enabled": true}, SendBody: true},
+	{Name: "ledger notary off", Short: "stop submitting the aggregate checkpoints to the notary", Op: "updateLedgerNotarySettings", Fixed: map[string]any{"enabled": false}, SendBody: true},
+	{Name: "ledger epoch show", Short: "the origin of the aggregate log of a database now and in its next epoch, and whether a start froze it", Op: "getLedgerAggregateEpoch", Args: []ArgSpec{dbArg},
+		Cols: []Col{{Head: "epoch", Path: "epoch"}, {Head: "origin", Path: "origin"}, {Head: "next epoch", Path: "nextEpoch"}, {Head: "next origin", Path: "nextOrigin"}, {Head: "witnessed", Path: "witnessed"},
+			{Head: "waiting", Path: "waiting"}, {Head: "frozen", Path: "frozen"}, {Head: "frozen head", Path: "frozenHead"}}},
+	{Name: "ledger epoch start", Short: "start a new epoch of the aggregate log, after a restore of the system database that you accepted", Op: "startLedgerAggregateEpoch",
+		Long: "The database name is also sent as the confirmation. With a witness policy that has no threshold, --confirm-head (size:root) names the head you expect to close.",
+		Args: []ArgSpec{{Name: "DATABASE", Kind: ArgDatabase, AlsoBody: "confirm"}}, Confirm: "start a new epoch of the aggregate ledger log of %s and close the old one",
+		Flags: []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "restore or other", Required: true}, {Name: "reason", Body: "reason", Kind: "string", Help: "why (1 to 200 characters)", Required: true},
+			bf("confirm-head", "confirmHead", "string", "the head you expect to close, as size:root with the root in 64 hex characters")}},
+	{Name: "ledger epoch resend", Short: "send the closing statement of a started epoch to the witnesses again", Op: "resendLedgerAggregateEpochClosing", Args: []ArgSpec{dbArg}, SendBody: false},
+	{Name: "ledger epoch abandon", Short: "give up a start of a new epoch that froze the aggregate log (refused when a witness recorded the closing statement)", Op: "abandonLedgerAggregateEpochStart",
+		Args: []ArgSpec{{Name: "DATABASE", Kind: ArgDatabase, AlsoBody: "confirm"}}, Confirm: "give up the start of a new epoch of the aggregate ledger log of %s",
+		Flags: []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the start is given up (1 to 200 characters)", Required: true}}},
 	{Name: "ledger verifications", Short: "earlier verifications", Op: "listLedgerVerifications", Args: []ArgSpec{dbArg}, Paged: true},
 	{Name: "ledger anchors", Short: "anchoring status: where digests were published", Op: "listLedgerAnchors", Args: []ArgSpec{dbArg}, Paged: true,
 		Cols:  []Col{{Head: "id", Path: "id"}, {Head: "target", Path: "targetName"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "size", Path: "aggregateSize"}, {Head: "anchored", Path: "anchoredAt"}, {Head: "attempts", Path: "attempts"}, {Head: "error", Path: "lastError"}},
@@ -199,7 +311,9 @@ var specs = []Spec{
 	{Name: "ledger client-keys", Short: "client keys registered for signed ledger entries", Op: "listLedgerClientKeys", Args: []ArgSpec{dbArg}},
 	{Name: "ledger settings", Short: "cluster-wide ledger settings", Op: "getLedgerSettings"},
 	{Name: "ledger signing", Short: "the signing keys of the ledger and their state", Op: "getLedgerSigning"},
-	{Name: "ledger trust-file", Short: "the trust file of the signing keys (what kingres-verify needs to check signatures)", Op: "getLedgerTrustFile"},
+	{Name: "ledger trust-file", Short: "the trust file of the signing keys (what kingres-verify needs to check signatures)", Op: "getLedgerTrustFile",
+		Flags: []FlagSpec{{Name: "with-witness-policy", Query: "witnessPolicy", Kind: "bool", Help: "add the member witness_policy of the witnesses of this cluster to the file"},
+			{Name: "with-notary-policy", Query: "notaryPolicy", Kind: "bool", Help: "add the member notary_policy (the validator set the notary of this cluster names; the operator's statement, not a first trust) to the file"}}},
 	{Name: "ledger anchor-retry", Short: "try an anchor again", Op: "retryLedgerAnchor", Args: []ArgSpec{dbArg, {Name: "ANCHOR-ID", Path: "anchorId"}}, SendBody: true},
 	{Name: "ledger anchor-target-test", Short: "test an anchor target", Op: "testLedgerAnchorTarget", Args: []ArgSpec{{Name: "TARGET-ID", Path: "targetId"}}, SendBody: true},
 
@@ -210,7 +324,7 @@ var specs = []Spec{
 	{Name: "table partitions", Short: "partitions of a table", Op: "listTablePartitions", Args: []ArgSpec{tableArg}},
 	{Name: "table alter", Short: "change the distribution column, the bucket count or the colocation of a table", Op: "alterTableDistribution", Async: true, Args: []ArgSpec{tableArg},
 		Flags: []FlagSpec{bf("column", "distributionColumn", "string", "new distribution column"), bf("buckets", "bucketCount", "int", "new bucket count"), bf("colocate-with", "colocateWith", "json", `a table {"schema":"s","table":"t"}, "default" or "none"`),
-			bf("cascade-colocated", "cascadeToColocated", "bool", "change the colocated tables together (blocking mode)"), bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate")}},
+			bf("cascade-colocated", "cascadeToColocated", "bool", "change the colocated tables together (blocking mode)"), bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "instance list", Short: "PostgreSQL instances of the server the CLI talks to", Op: "listThisServerInstances"},
 	{Name: "instance show", Short: "one instance of this server", Op: "getThisServerInstance", Args: []ArgSpec{{Name: "INSTANCE-ID", Path: "instanceId"}}},
 	{Name: "instance start", Short: "start a stopped instance of this server", Op: "startThisServerInstance", Async: true, Args: []ArgSpec{{Name: "INSTANCE-ID", Path: "instanceId"}}},
@@ -269,6 +383,16 @@ var specs = []Spec{
 		Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}, Confirm: "delete the stored bind password %s"},
 	{Name: "ldap-secret confirm-changed", Short: "say that the password of the service account was changed in the directory (clears the reminders of the reference)", Op: "confirmLdapBindPasswordChanged",
 		Args: []ArgSpec{{Name: "REFERENCE", Path: "secretId"}}, Flags: []FlagSpec{bf("server", "serverId", "string", "only the reminder of this server")}},
+	// The shared credential store (0.4.0, ADR 0067). No command prints or accepts a secret: the state of the store, the discard of a staged generation, the
+	// confirmation of a rotation and the new root key of a server. The write calls belong to the owner of each kind (a backup repository, a transfer connection).
+	{Name: "secret list", Short: "the secrets that KingresDB keeps for other systems (metadata only: the kind, the owner, the generations and the state on every server; never a value)", Op: "listSecrets", Items: "items",
+		Cols: []Col{{Head: "id", Path: "secretId"}, {Head: "kind", Path: "kind"}, {Head: "owner", Path: "owner.id"}, {Head: "audience", Path: "audience"}, {Head: "active", Path: "activeGeneration"}, {Head: "staged", Path: "stagedGeneration"}, {Head: "updated by", Path: "updatedBy"}, {Head: "updated at", Path: "updatedAt"}}},
+	{Name: "secret show", Short: "one secret: the generations and what every server of its audience holds (ok, behind, missing, unreadable, bindingMismatch, staged or unreachable); never a value", Op: "getSecret", Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}}},
+	{Name: "secret discard", Short: "drop a staged generation that was not activated, on every server of its audience (the active generation is not touched)", Op: "discardStagedSecret", Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}},
+		Flags: []FlagSpec{{Name: "generation", Query: "generation", Kind: "int", Help: "the staged generation to discard (default: the staged one, whichever it is)"}}, Confirm: "discard the staged generation of the secret %s"},
+	{Name: "secret confirm-rotated", Short: "say that a secret was changed at the external system after a server that held it was removed (clears the reminder of that secret, for one server or for all)", Op: "confirmSecretRotated",
+		Args: []ArgSpec{{Name: "SECRET-ID", Path: "secretId"}}, Flags: []FlagSpec{bf("server", "serverId", "string", "only the reminder of this server")}},
+	{Name: "secret rekey", Short: "move the secrets of one server to a new root key (a task); every server has its own key and no secret travels", Op: "rekeyServerStore", Async: true, Args: []ArgSpec{serverArg}},
 	{Name: "grant list", Short: "privileges on databases, schemas and tables", Op: "listGrants", Paged: true,
 		Flags: []FlagSpec{qs("grantee", "grantee", "only this role"), qs("database", "database", "only this database"), qs("schema", "schema", "only this schema"), qs("table", "table", "only this table"), qs("level", "level", "database, schema or table")}},
 	{Name: "cluster-roles", Short: "the built-in cluster roles and what they allow", Op: "listClusterRoles"},
@@ -285,9 +409,12 @@ func Commands() []*Command {
 	}
 	out = append(out, loginCommand(), logoutCommand(), versionCommand(), apiListCommand(), apiCallCommand(), taskWaitCommand())
 	out = append(out, transferCommands()...)
+	out = append(out, trustedOwnersCommands()...)
 	out = append(out, upgradeUploadCommand())
 	out = append(out, configCommands()...)
-	out = append(out, ledgerProofCommand(), queryCommand())
+	out = append(out, ledgerProofCommand(), queryCommand(), openapiCommand())
+	out = append(out, backupLocalCommands()...)
+	withLocalStatus(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

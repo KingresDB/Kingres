@@ -4,12 +4,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/apidoc"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 )
 
@@ -49,5 +55,37 @@ func TestContractRevisionIsTheVersionOfTheContract(t *testing.T) {
 	}
 	if ops.ContractRevision != contractRevision {
 		t.Errorf("the archives name contract %q, kingresd prints %q", ops.ContractRevision, contractRevision)
+	}
+}
+
+// TestEmbeddedDocumentIsTheRevision fails when the document that kingresd serves is of another revision than the one it prints and the
+// archives name (issue 61): the embedded copy was not regenerated, or the constant was not moved.
+func TestEmbeddedDocumentIsTheRevision(t *testing.T) {
+	rev, err := apidoc.Revision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev != contractRevision {
+		t.Errorf("the embedded document is revision %q, kingresd implements %q: run go generate ./internal/contract and set ops.ContractRevision", rev, contractRevision)
+	}
+}
+
+// TestPrintOpenAPI: -print-openapi prints the embedded document and stops without reading a configuration.
+func TestPrintOpenAPI(t *testing.T) {
+	old := os.Stdout
+	r, w, _ := os.Pipe()
+	os.Stdout = w
+	done := make(chan []byte)
+	go func() { b, _ := io.ReadAll(r); done <- b }()
+	err := run(context.Background(), []string{"-print-openapi"}, noEnv, &bytes.Buffer{}, nil)
+	_ = w.Close()
+	os.Stdout = old
+	got := <-done
+	if !errors.Is(err, config.ErrHelp) {
+		t.Fatalf("run: %v", err)
+	}
+	want, _ := apidoc.YAML()
+	if !bytes.Equal(got, want) {
+		t.Errorf("printed %d bytes, the embedded document has %d", len(got), len(want))
 	}
 }

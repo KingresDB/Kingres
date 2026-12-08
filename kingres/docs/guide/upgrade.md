@@ -6,6 +6,16 @@ Three things change when you upgrade: the package (the programs, including `king
 
 Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 followed, then 0.3.0, and 0.3.1 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021), [0.2.1 to 0.2.2](#from-021-to-022), [0.2.2 to 0.2.3](#from-022-to-023) and [0.2.x to 0.3.0](#from-02x-to-030).
 
+## From 0.3.x to 0.4.0: restart every instance before `secret rekey` or `secrets-key-file`
+
+The library `kingres_ldap_password` is loaded once, when an instance starts. After the package is replaced, an instance that has not been restarted still runs the library of the release before, which reads only the raw `store.key` and the files of 0.3.x. Step by step:
+
+1. Upgrade the package on the server (the rolling upgrade or the manual procedure of this page).
+2. **Restart every instance of the server** (standbys first, then primaries), whether or not a stored LDAP bind password is in use.
+3. Only then run `kingres-cli secret rekey <server>` or set `secrets-key-file` in the config file.
+
+`kingresd` checks this itself: for each running instance that has `kingres_ldap_password` in its preload list it compares the start of the postmaster with the library file (and with the mapping in `/proc/<pid>/maps`). A rekey is refused, before any file is touched, with "instance N still runs an older kingres_ldap_password library: restart the instance first". With a `secrets-key-file`, in the same case only the stored LDAP bind password is held on that server (the alert `secretSurroundingsUnsafe` with the finding `ldapLibraryStale`, a log line that names the instance, and the LDAP secret operations refuse with the reason); every other kind of secret works with your key. The check repeats every minute. `kingresd` writes `secrets-key-file` into the instance files at its start (also for a running instance, which then shows the setting as pending a restart), whatever the state of the instances. To set or change `secrets-key-file`: edit the config file, restart `kingresd`, then restart every instance once (standbys first); that one restart gives an instance the current library and the key file together. The stored LDAP bind password opens again by itself when every running instance runs with the setting. An instance that is not running is not checked.
+
 ## From 0.3.0 to 0.3.1
 
 0.3.1 makes the stored LDAP bind password of search and bind available (it was held out of 0.3.0; [ADR 0062](../adr/0062-the-stored-ldap-bind-password-is-held-out-of-0-3-0.md), [operator-guide.md](operator-guide.md), section 16.1a). What it changes is in the `[0.3.1]` section of the [CHANGELOG](../../CHANGELOG.md).
@@ -57,6 +67,10 @@ The REST contract goes from 0.37.0 (0.2.1 to 0.2.3) to **0.41.0**, **additively 
 ### Kubernetes
 
 The Helm chart and the operator are new, and **upgrades on Kubernetes are manual in 0.3.0:** the operator reports `UpgradeUnsupported`, and the procedure is the one of the [Kubernetes guide](kubernetes.md) ("What the chart alone does not do", the item "Upgrade": change the image, delete the pods one at a time with the manager leader's last, then update the extensions, which 0.3.0 does not need). A 0.2.x cluster that was made by hand is not taken over by the operator unless you follow the adoption steps of that guide.
+
+From 0.4.0 (the image run of the upgrade; decided by the owner on 2026-12-06, written on the branch `031-k8s-upgrade`; not in 0.3.0), a cluster of the operator is upgraded by changing `spec.version` and `spec.image.digest` and approving the staged revision: see "Upgrade by the operator" in the [Kubernetes guide](kubernetes.md). The step into 0.4.0 is still the manual procedure.
+
+**A failed image upgrade is rolled forward.** There is no cluster restore and no operator rollback as its exit: fix the image or the cause and run the image upgrade again for the same target (a restore of a cluster is not available in a container, and a restore is refused beside an unfinished image run). A failed upgrade by package still has the restore of the cluster from a backup taken before it as its exit.
 
 ### What cannot be undone or needs care
 

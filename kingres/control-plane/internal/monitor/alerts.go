@@ -62,6 +62,8 @@ type Readings struct {
 	// LedgerMaxAge is the age that raises ledgerPendingTooOld (0: LedgerPendingMaxAge).
 	LedgerMaxAge time.Duration
 	// ExtensionsChecked says that ExtensionsUntrusted was measured (an empty list then means that every extension of every database is trusted).
+	// Kept are the snapshots and kept states that hold disk space on this server; diskSpaceLow names them (phase 23).
+	Kept                []KeptReading
 	ExtensionsChecked   bool
 	ExtensionsUntrusted []ExtensionReading
 }
@@ -83,9 +85,9 @@ func Evaluate(r Readings) (conds []Condition, evaluated map[string]bool) {
 		evaluated["diskSpaceLow"] = true
 		switch p := *r.DiskUsedPercent; {
 		case p >= DiskCritPercent:
-			conds = append(conds, Condition{"diskSpaceLow", "critical", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.", r.Host, p)})
+			conds = append(conds, Condition{"diskSpaceLow", "critical", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.%s", r.Host, p, keptSentence(r.Kept))})
 		case p >= DiskWarnPercent:
-			conds = append(conds, Condition{"diskSpaceLow", "warning", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.", r.Host, p)})
+			conds = append(conds, Condition{"diskSpaceLow", "warning", subject, fmt.Sprintf("The data disk of server %s is %.0f%% full.%s", r.Host, p, keptSentence(r.Kept))})
 		}
 	}
 	if r.MemAvailPercent != nil {
@@ -192,10 +194,20 @@ var titles = map[string]string{
 	"ledgerPendingTooOld": "Ledger entries pending for too long", "versionMismatch": "KingresDB versions differ",
 	"certificateRenewalFailed": "Certificate renewal failed", "replicationPending": "A server is behind on role and grant changes", "leaseLost": "A group lease was lost",
 	"groupWithoutSynchronousStandby": "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
+	"clusterSlotMissing": "A slot that the cluster needs is missing", "slotHeadroomLow": "A server is short of replication slots", "foreignSlotRetainsWal": "A slot of another user holds back WAL",
+	"transferSlotUntracked": "A slot looks like one of a transfer but belongs to none", "liveTransferStructureChanged": "A published table of a transfer changed", "liveTransferConnectionHint": "A transfer needs its connection updated",
+	"liveTransferBehind": "A live transfer lags", "liveTransferSlotBehind": "A slot of a live transfer holds back WAL", "liveTransferBroken": "A live transfer is broken",
+	"liveTransferWaiting": "The target of a live transfer has not connected", "liveTransferCleanupLeft": "A live transfer left objects behind", "liveTransferSequencesFailed": "The sequences of a live transfer's target could not be set", "liveTransferExpiring": "A live transfer is running out of time",
+	"liveTransferUnusedLogin": "A target connection is not used", "liveTransferSecretUnsealed": "A server cannot hold a secret of the live transfer",
 	"walMoveIncomplete": "The move of the WAL of an instance is not finished", "walDirectoryUnrecognised": "The WAL directory of an instance is not recognised",
 	"extensionSchemaUntrusted": "The schema of a KingresDB extension cannot be trusted", "extensionSkipped": "An extension was not installed in a database on a server",
 	"oldPrimaryNotStopped": "An old primary could not be stopped", "oldPrimaryRunning": "An old primary is running", "oldPrimaryNotRebuilt": "An old primary has not been turned into a standby",
 	"ledgerPublicationAltered": "The published ledger was altered", "ledgerPublicationBehind": "The ledger publication is behind the database", "ledgerPublicationUnreadable": "The audit of the ledger publication cannot read it",
+	// Phase 8, atomic visibility (contract 0.51.0, not released); raised by internal/atomicvis, which keeps the same list.
+	"dtxMemberBacklog": "The evidence table of distributed transactions is growing", "atomicVisibilityWaitHigh": "Reads wait long for distributed transactions",
+	"inDoubtDecidedTransaction": "A decided distributed transaction is not complete everywhere", "atomicVisibilityErrorsHigh": "Atomic visibility fails many statements",
+	"atomicVisibilityGroupNotReady": "Atomic visibility cannot read a group", "dtxWindowOverrun": "A prepare phase was longer than dtx_window",
+	"dtxIncident": "A distributed transaction lost a part", "monotonicClockAnomaly": "The monotonic clock of a node is not steady",
 }
 
 func scanAlert(r pgx.Row) (api.Alert, error) {
@@ -390,6 +402,45 @@ func ListAfter(ctx context.Context, c *pgx.Conn, state, severity string, after *
 	return merged, nil
 }
 
+// maxOpenCounted bounds the open alerts that CountOpen reads. The open alerts are one per kind and subject, so the number is small; the bound
+// only keeps a damaged table from being read whole.
+const maxOpenCounted = 100000
+
+// TallyOpen counts alerts per severity. It counts what it is given; the caller passes the open alerts.
+func TallyOpen(alerts []api.Alert) api.OpenAlerts {
+	var out api.OpenAlerts
+	for _, a := range alerts {
+		switch a.Severity {
+		case "critical":
+			out.Critical++
+		case "warning":
+			out.Warning++
+		case "info":
+			out.Info++
+		}
+	}
+	return out
+}
+
+// CountOpen counts the open alerts of this server (not acknowledged, not resolved) per severity. It reads the same set as ListAfter with the
+// state "open": the table without the alerts that the local store replaces, plus the local store (ADR 0065). It is not a second query, so the
+// count and the list cannot disagree.
+func CountOpen(ctx context.Context, c *pgx.Conn, ordinal int) (api.OpenAlerts, error) {
+	open, err := ListAfter(ctx, c, "open", "", nil, maxOpenCounted, ordinal)
+	if err != nil {
+		return api.OpenAlerts{}, err
+	}
+	return tallyBounded(open, maxOpenCounted), nil
+}
+
+// tallyBounded counts the alerts read under a bound of max. When the read reached the bound the count may be truncated, so the result is marked
+// Partial (the caller names this server as not completely counted) instead of being presented as complete.
+func tallyBounded(open []api.Alert, max int) api.OpenAlerts {
+	out := TallyOpen(open)
+	out.Partial = len(open) >= max
+	return out
+}
+
 // parseSubject reads the stored subject ("server:<id>|behind:<id>|group:<n>|
 // database:<name>|task:<id>|<aspect>", segments in any order) into the typed subject of
 // the contract. A segment it does not know is the aspect; "cluster" is none.
@@ -430,4 +481,10 @@ func parseSubject(subject string) api.AlertSubject {
 		}
 	}
 	return out
+}
+
+// Title returns the title that the alert table shows for a kind, false for a kind it does not know.
+func Title(kind string) (string, bool) {
+	t, ok := titles[kind]
+	return t, ok
 }

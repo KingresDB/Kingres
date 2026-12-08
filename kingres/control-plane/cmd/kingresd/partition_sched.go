@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -76,6 +77,19 @@ func (a sysAlerts) Open(ctx context.Context, kinds []string) ([]partsched.OpenAl
 	return out, err
 }
 
+// OpenSubjects lists the subjects of the open alerts of a kind, for the tick of the schedules, which clears those whose subject is gone.
+func (a sysAlerts) OpenSubjects(ctx context.Context, kind string) ([]string, error) {
+	open, err := a.Open(ctx, []string{kind})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(open))
+	for _, o := range open {
+		out = append(out, o.Subject)
+	}
+	return out, nil
+}
+
 func (a sysAlerts) Raise(ctx context.Context, kind, severity, subject, message string) error {
 	return a.sys(ctx, func(c *pgx.Conn) error {
 		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at)
@@ -101,6 +115,9 @@ func partitionMetrics(o *ops.Ops) func(w io.Writer) {
 		if o.WarmMetrics != nil {
 			o.WarmMetrics(w)
 		}
+		if o.LiveMetrics != nil {
+			o.LiveMetrics(w)
+		}
 	}
 }
 
@@ -121,8 +138,47 @@ func addExtensionAlertJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx c
 	if o == nil {
 		return nil
 	}
+	if err := sched.Add(scheduler.Job{Name: "trusted-owner-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckTrustedOwnerAlerts(ctx, sysAlerts{sys: sys})
+	}}); err != nil {
+		return err
+	}
 	return sched.Add(scheduler.Job{Name: "extension-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
 		return o.CheckExtensionAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}
+
+// addClosureScanJob adds the job that is the startup scan of the closures of a leader (phase 23, 9.1): a closure whose task ended is put back by a task database.reopen, and
+// the alert databaseClosedStale is raised and cleared. It starts at the start of a leader and costs one read of the closure table when no database is closed.
+func addClosureScanJob(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	return sched.Add(scheduler.Job{Name: "closure-scan", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckClosureAlerts(ctx, sysAlerts{sys: sys})
+	}})
+}
+
+// addSnapshotJobs adds the two jobs of the snapshots of a database (phase 23, 12.4 and 22): the expiry, which deletes at most one snapshot that an administrator gave a date
+// and whose date has passed (and gives way while a layout task, a failover or a closure is unfinished), and the alerts snapshotIncomplete and snapshotExpiring. The expiry
+// is the one hourly job of the design; both do nothing when no snapshot has a date or is incomplete.
+func addSnapshotJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	if err := sched.Add(scheduler.Job{Name: "snapshot-expiry", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		// One snapshot per tick: a database snapshot first, a table snapshot when no database snapshot was due.
+		id, err := o.ExpireSnapshots(ctx, time.Now())
+		if err != nil || id != 0 {
+			return err
+		}
+		_, err = o.ExpireTableSnapshots(ctx, time.Now())
+		return err
+	}}); err != nil {
+		return err
+	}
+	return sched.Add(scheduler.Job{Name: "snapshot-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CheckSnapshotAlerts(ctx, sysAlerts{sys: sys}, time.Now())
 	}})
 }
 
@@ -134,6 +190,19 @@ func addSecretAlertJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx con
 		return nil
 	}
 	o.Alerts = sysAlerts{sys: sys}
+	// The shared credential store: the leader brings the servers level and raises the alerts every minute (and at its start), and checks the database roles that can
+	// read the files every hour.
+	o.SetCredAlerts(sysAlerts{sys: sys})
+	if err := sched.Add(scheduler.Job{Name: "credential-store-reconcile", Every: time.Minute, Jitter: 0.1, Run: func(ctx context.Context, term scheduler.Term) error {
+		return o.CredReconcile(ctx, int64(term))
+	}}); err != nil {
+		return err
+	}
+	if err := sched.Add(scheduler.Job{Name: "credential-store-roles", Every: time.Hour, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		return o.CredCheckRoles(ctx)
+	}}); err != nil {
+		return err
+	}
 	if err := sched.Add(scheduler.Job{Name: "ldap-secret-alerts", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
 		return o.CheckSecretAlerts(ctx, sysAlerts{sys: sys})
 	}}); err != nil {
@@ -141,5 +210,33 @@ func addSecretAlertJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx con
 	}
 	return sched.Add(scheduler.Job{Name: "ldap-role-names", Every: time.Minute, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
 		return o.CheckLdapRoleNames(ctx, sysAlerts{sys: sys})
+	}})
+}
+
+// addCloneSweepJob adds the job that drops the private clone databases that a failed clone left on a server that was down (phase 23, design section 31). It runs on the
+// manager leader every interval; a group that cannot be asked is skipped, so the first pass after a server answers again is the pass on its return.
+func addCloneSweepJob(sched *scheduler.Scheduler, o *ops.Ops, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	// The groups the sweep skipped and the number of private databases it cannot explain are logged when they change, not at every pass, so that a server
+	// that stays down gives one line and not one a minute. The lock covers the moment after a change of leadership when the pass of the old loop can still end
+	// while the new loop runs its first pass.
+	var mu sync.Mutex
+	last := ""
+	return sched.Add(scheduler.Job{Name: "clone-leftover-sweep", Every: every, Jitter: 0.1, Run: func(ctx context.Context, term scheduler.Term) error {
+		res, err := o.SweepCloneLeftovers(ctx, int64(term))
+		if err != nil || o.Log == nil {
+			return err
+		}
+		now := fmt.Sprintf("%v/%d", res.Unreachable, len(res.Unknown))
+		mu.Lock()
+		changed := now != last
+		last = now
+		mu.Unlock()
+		if changed && (len(res.Unreachable) > 0 || len(res.Unknown) > 0) {
+			o.Log.Warn("the clone leftover sweep skipped groups or keeps private databases it cannot explain", "unreachable_groups", res.Unreachable, "unexplained", len(res.Unknown))
+		}
+		return nil
 	}})
 }

@@ -19,12 +19,30 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// certDNSLabelRE is one label of a DNS name for certificate-dns-names: 1 to 63 letters, digits and hyphens, no hyphen at either end.
+var certDNSLabelRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+// validCertDNSName says that s is a DNS host name (labels as above, at most 253 characters in all) and not an IP address.
+func validCertDNSName(s string) bool {
+	if s == "" || len(s) > 253 || net.ParseIP(s) != nil {
+		return false
+	}
+	for _, l := range strings.Split(s, ".") {
+		if !certDNSLabelRE.MatchString(l) {
+			return false
+		}
+	}
+	return true
+}
 
 // Config is the complete runtime configuration of kingresd. It is parsed
 // once in main and passed to constructors; nothing reads it globally.
@@ -110,6 +128,9 @@ type Config struct {
 	// ServerHost is the host name this server registers in the cluster
 	// catalog; it is the server id. Empty means the machine's host name.
 	ServerHost string
+	// CertificateDNSNames are further DNS names that the PostgreSQL server certificate of every server carries besides its own name and localhost: on Kubernetes the names of the client Service,
+	// so that sslmode=verify-full works through it. Only the server that holds the CA uses them (it signs); at most 8, each a host name.
+	CertificateDNSNames []string
 	// CertificateLifetime is the validity of the server certificates that the
 	// CA of this server signs (it only matters on the server that holds the
 	// CA). CertificateRenewFraction is the part of the lifetime that a
@@ -138,13 +159,24 @@ type Config struct {
 	// means <DataDir>/ledger/keys. LedgerKeyPassphraseFile names the file with the passphrase that seals the key
 	// files; empty keeps them in clear text, like ca.key. The passphrase is read from the file, never from the
 	// environment or the command line.
-	LedgerKeysDir           string
+	LedgerKeysDir string
+	// SecretsKeyFile names the file that holds the root key of the secrets store of this server (the setting secrets.keyFile of the design, the key secrets-key-file of
+	// the config file): a systemd credential, a Kubernetes Secret, a file on a volume of its own. Empty: the default file <data-dir>/secrets/store.key, made by the
+	// server. A named file is never made by the server; if it is missing every secret is unreadable on this server. Config file only.
+	SecretsKeyFile          string
 	LedgerKeyPassphraseFile string
 	// LedgerPublicationListen is the address of the HTTP listener that serves the publication of the ledger (design 4.5; empty: no listener).
 	// With LedgerPublicationTLSCert and LedgerPublicationTLSKey it serves TLS; without them plain HTTP, and the console warns.
 	LedgerPublicationListen  string
 	LedgerPublicationTLSCert string
 	LedgerPublicationTLSKey  string
+	// The notary of the multi-node ledger (kingres-notary, design phase8-multinode-ledger.md 5.2 and 26). LedgerNotaryAPI is the address of the local API of the node that the
+	// manager leader submits to; LedgerNotaryBinary and LedgerNotaryHome, with it, make kingresd run that node as a child process on this server; LedgerNotaryNoTrustPoint
+	// adds -no-trust-point to its command (config file only).
+	LedgerNotaryAPI          string
+	LedgerNotaryBinary       string
+	LedgerNotaryHome         string
+	LedgerNotaryNoTrustPoint bool
 	// TransferDir is the directory of the staged files of the data transfer (design data-export-import.md); empty means
 	// <DataDir>/transfer. TransferKeyFile is the file with the master key that seals them; empty means <DataDir>/transfer.key
 	// (never inside TransferDir). TransferMaxDuration bounds one transfer task (the statement_timeout of the COPY is the time
@@ -271,12 +303,29 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.LedgerKeysDir })},
 	{key: "ledger-key-passphrase-file", env: "KINGRES_LEDGER_KEY_PASSPHRASE_FILE", usage: "file (mode 0600) with the passphrase that seals the signing key files of the ledger; without it the key files are in clear text",
 		apply: str(func(c *Config) *string { return &c.LedgerKeyPassphraseFile })},
+	{key: "secrets-key-file", env: "KINGRES_SECRETS_KEY_FILE", fileOnly: true, usage: "config file only: file that holds the root key of the secrets store of this server (the setting secrets.keyFile; a systemd credential, a mounted Secret, a file on another volume; mode 0600 owned by the service user, or a root file of mode 0640 in its group). Default: <data-dir>/secrets/store.key, made by the server. A named file is never made",
+		apply: str(func(c *Config) *string { return &c.SecretsKeyFile })},
 	{key: "ledger-publication-listen", env: "KINGRES_LEDGER_PUBLICATION_LISTEN", usage: "address (host:port) of the listener that serves the published ledger (tiles, checkpoints; public, no authentication); empty: no listener",
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationListen })},
 	{key: "ledger-publication-tls-cert", env: "KINGRES_LEDGER_PUBLICATION_TLS_CERT", usage: "TLS certificate file of the publication listener (with ledger-publication-tls-key)",
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationTLSCert })},
 	{key: "ledger-publication-tls-key", env: "KINGRES_LEDGER_PUBLICATION_TLS_KEY", usage: "TLS private key file of the publication listener",
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationTLSKey })},
+	{key: "ledger-notary-api", env: "KINGRES_LEDGER_NOTARY_API", usage: "address (http://host:port) of the local API of the notary node (kingres-notary) that the manager leader submits the aggregate checkpoints to; http only for a loopback address (it has no authentication), https for another host; empty: no notary on this server",
+		apply: str(func(c *Config) *string { return &c.LedgerNotaryAPI })},
+	{key: "ledger-notary-binary", env: "KINGRES_LEDGER_NOTARY_BINARY", usage: "path of kingres-notary: with ledger-notary-home and ledger-notary-api, kingresd starts it, restarts it when it exits and stops it with itself",
+		apply: str(func(c *Config) *string { return &c.LedgerNotaryBinary })},
+	{key: "ledger-notary-home", env: "KINGRES_LEDGER_NOTARY_HOME", usage: "home directory of the notary node (its keys, configuration and data; mode 0700; never part of a backup of the signing state)",
+		apply: str(func(c *Config) *string { return &c.LedgerNotaryHome })},
+	{key: "ledger-notary-no-trust-point", env: "KINGRES_LEDGER_NOTARY_NO_TRUST_POINT", fileOnly: true, usage: "config file only: true starts the supervised notary with -no-trust-point (the genesis document is the only anchor, for a validator that starts from the genesis; default false)",
+		apply: func(c *Config, v string) error {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return fmt.Errorf("invalid boolean %q", v)
+			}
+			c.LedgerNotaryNoTrustPoint = b
+			return nil
+		}},
 	{key: "transfer-dir", env: "KINGRES_TRANSFER_DIR", usage: "directory of the staged files of the data transfer (default <data-dir>/transfer; put it on a volume with room, not on the one of the database); kingresd refuses a directory that is not empty and not its own, or that is or holds a data directory",
 		apply: str(func(c *Config) *string { return &c.TransferDir })},
 	{key: "transfer-key-file", env: "KINGRES_TRANSFER_KEY_FILE", usage: "file (mode 0600) with the master key that encrypts the staged files of the data transfer (default <data-dir>/transfer.key; created at first use; part of file-level backups of the data directory)",
@@ -353,6 +402,23 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.InternalListen })},
 	{key: "server-host", env: "KINGRES_SERVER_HOST", usage: "host name this server registers in the cluster catalog (default: the machine's host name)",
 		apply: str(func(c *Config) *string { return &c.ServerHost })},
+	{key: "certificate-dns-names", env: "KINGRES_CERTIFICATE_DNS_NAMES", usage: "further DNS names (comma-separated, at most 8) that the PostgreSQL server certificates signed by this server carry besides the server id and localhost, for example the names of a Kubernetes client Service so that a client that verifies the server name (verify-full) works through it (default none)",
+		apply: func(c *Config, v string) error {
+			c.CertificateDNSNames = nil
+			for _, f := range strings.Split(v, ",") {
+				if f = strings.TrimSpace(f); f == "" {
+					continue
+				}
+				if !validCertDNSName(f) {
+					return fmt.Errorf("invalid DNS name %q in certificate-dns-names", f)
+				}
+				c.CertificateDNSNames = append(c.CertificateDNSNames, strings.ToLower(f))
+			}
+			if len(c.CertificateDNSNames) > 8 {
+				return fmt.Errorf("at most 8 names in certificate-dns-names")
+			}
+			return nil
+		}},
 	{key: "certificate-lifetime", env: "KINGRES_CERTIFICATE_LIFETIME", usage: "validity of the server certificates this server's CA signs (default 8760h; at least 5s, shorter values are for tests)",
 		apply: func(c *Config, v string) error {
 			if err := dur(func(c *Config) *time.Duration { return &c.CertificateLifetime })(c, v); err != nil {
@@ -524,6 +590,14 @@ func applyFile(cfg *Config, path string) error {
 // Validate checks cross-field constraints and fills derived defaults.
 func (c *Config) Validate() error {
 	var errs []error
+	if c.SecretsKeyFile != "" && !filepath.IsAbs(c.SecretsKeyFile) && !strings.HasPrefix(c.SecretsKeyFile, "/") {
+		errs = append(errs, fmt.Errorf("secrets-key-file %q must be an absolute path", c.SecretsKeyFile))
+	}
+	for _, n := range c.CertificateDNSNames {
+		if c.ServerHost != "" && strings.EqualFold(n, c.ServerHost) {
+			errs = append(errs, fmt.Errorf("certificate-dns-names names %q, which is this server's own id: the certificate carries it already", n))
+		}
+	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		errs = append(errs, fmt.Errorf("listen %q is not host:port: %w", c.Listen, err))
 	}
@@ -572,6 +646,20 @@ func (c *Config) Validate() error {
 	}
 	if c.LedgerPublicationListen == "" && c.LedgerPublicationTLSCert != "" {
 		errs = append(errs, errors.New("ledger-publication-tls-cert needs ledger-publication-listen"))
+	}
+	if (c.LedgerNotaryBinary == "") != (c.LedgerNotaryHome == "") {
+		errs = append(errs, errors.New("ledger-notary-binary and ledger-notary-home must be set together"))
+	}
+	if c.LedgerNotaryBinary != "" && c.LedgerNotaryAPI == "" {
+		errs = append(errs, errors.New("ledger-notary-binary needs ledger-notary-api (the address the supervised node listens on)"))
+	}
+	if c.LedgerNotaryNoTrustPoint && c.LedgerNotaryBinary == "" {
+		errs = append(errs, errors.New("ledger-notary-no-trust-point needs ledger-notary-binary"))
+	}
+	if c.LedgerNotaryAPI != "" {
+		if err := checkNotaryAPI(c.LedgerNotaryAPI); err != nil {
+			errs = append(errs, fmt.Errorf("ledger-notary-api: %w", err))
+		}
 	}
 	if c.SocketDir == "" {
 		c.SocketDir = filepath.Join(c.DataDir, "run")
@@ -646,6 +734,24 @@ func (c Config) ListenIsLoopback() bool {
 // terminating proxy in front of it is a valid set-up, but says so at every start.
 func (c Config) PlaintextOnNetwork() bool {
 	return c.TLSCertFile == "" && !c.ListenIsLoopback()
+}
+
+// checkNotaryAPI validates the address of the local API of the notary: http or https, a host and a port, nothing else. (internal/ledgernotary checks the
+// same again where it uses it; the configuration package imports nothing of the ledger.)
+func checkNotaryAPI(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.Port() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("must be http://HOST:PORT or https://HOST:PORT")
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return errors.New("has no user, path, query or fragment")
+	}
+	if u.Scheme == "http" {
+		if a, perr := netip.ParseAddr(u.Hostname()); u.Hostname() != "localhost" && (perr != nil || !a.IsLoopback()) {
+			return errors.New("the API has no authentication: http is for a loopback address only (127.0.0.1, ::1, localhost); another host needs https")
+		}
+	}
+	return nil
 }
 
 // PeerRefreshInterval is the interval of the refresh of peer addresses (K21-C3):

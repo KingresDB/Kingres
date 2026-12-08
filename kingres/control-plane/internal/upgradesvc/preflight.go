@@ -22,7 +22,9 @@ type ServerFacts struct {
 	ServiceRunning        bool
 	InstancesRunning      bool
 	StoppedOnPurpose      bool
-	FromImage             bool // the server runs from the container image: it has no helper and is replaced, not upgraded
+	FromImage             bool   // the server runs from the container image: it has no helper and is replaced, not upgraded
+	Orchestrator          string // none or kubernetes: what the server says of itself
+	ImageRun              bool   // the kingresd of the server has the image run (an older version does not say it, which is false)
 	HelperPresent         bool
 	HelperVersion         string
 	StoreVerified         bool     // the files of its set are in the store and its helper verified them
@@ -75,6 +77,10 @@ type Facts struct {
 	Manifest         *upgradestore.Manifest // nil: the release has no manifest, which cannot be evaluated
 	FileSizes        map[string]int64       // size of each package file of the release, by name
 	Major            int                    // the PostgreSQL major of the cluster
+	// Variant is "image" when every server runs from the container image, "packages" when none does, "mixed" otherwise; Driver is "operator" when the start is the operator's and
+	// "console" (or empty) when it is the console's or the command line's.
+	Variant string
+	Driver  string
 	// Unread names the facts that this build cannot read yet (a part of kingresd that is not connected). A check that depends on one of them cannot be answered, so the start is
 	// refused with the list, never passed on a guess.
 	Unread []string
@@ -153,8 +159,38 @@ func Evaluate(f Facts, version string) Preflight {
 		}
 	}
 
-	// P3 every platform has its set, the optional packages are the installed ones, no server runs from the image, the dry run passes, no unknown package
-	if m != nil {
+	// P3 for an image cluster: every server runs from the image, is driven by Kubernetes and has the image run, and the start is the operator's
+	if m != nil && f.Variant == VariantImage {
+		var bad []string
+		for _, s := range f.Servers {
+			switch {
+			case s.Orchestrator != "kubernetes":
+				bad = append(bad, s.ID+" does not report orchestrator kubernetes: nothing replaces its pod when the run asks")
+			case !s.ImageRun:
+				bad = append(bad, s.ID+" runs a version of kingresd that has no image run: the step into the version that has it is the manual procedure")
+			}
+		}
+		if f.Driver != DriverOperator {
+			bad = append(bad, "every server runs from the container image: change the resource of the Kubernetes operator, which starts the run (a start from the console or the command line is not offered)")
+		}
+		if len(bad) > 0 {
+			add("P3", "Files", block, strings.Join(bad, "; "))
+		} else {
+			add("P3", "Files", ok, "every server runs from the image under the operator, which starts the run; the release has its signed manifest")
+		}
+	} else if m != nil && f.Variant == VariantMixed {
+		var img, pkg []string
+		for _, s := range f.Servers {
+			if s.FromImage {
+				img = append(img, s.ID)
+			} else {
+				pkg = append(pkg, s.ID)
+			}
+		}
+		add("P3", "Files", block, "the cluster mixes servers that run from the container image ("+strings.Join(img, ", ")+") and servers that run from packages ("+strings.Join(pkg, ", ")+"): neither run is offered, use the manual procedure")
+	} else if m != nil && f.Driver == DriverOperator {
+		add("P3", "Files", block, "no operator drives this cluster: its servers run from packages, and the run is started from the console or the command line")
+	} else if m != nil {
 		var bad []string
 		for _, s := range f.Servers {
 			if s.FromImage {
@@ -300,6 +336,11 @@ func Evaluate(f Facts, version string) Preflight {
 		var bad []string
 		for _, s := range f.Servers {
 			switch {
+			case f.Variant == VariantImage:
+				// an image run copies no file: there is no store to fill and no package tree, and only the room of the data volume counts
+				if s.DataBytes > 0 && s.DiskFreeData*100 < s.DataBytes*dataFreeShare {
+					bad = append(bad, fmt.Sprintf("%s: the volume of the data has %d bytes free, less than %d percent of the data", s.ID, s.DiskFreeData, dataFreeShare))
+				}
 			case s.DiskFreeStore < need+reserveBytes:
 				bad = append(bad, fmt.Sprintf("%s: the volume of the store has %d bytes free, the files and the reserve need %d", s.ID, s.DiskFreeStore, need+reserveBytes))
 			case s.DiskFreeOpt < 2*need:
@@ -454,10 +495,23 @@ func missingOptional(installed, files []string) []string {
 	return out
 }
 
-// upgradeRefusedKinds are the task kinds that exclude an upgrade while they are unfinished (the same kinds that the exclusion by state refuses once it is mixed).
+// upgradeRefusedKinds are the task kinds that exclude an upgrade while they are unfinished (the same kinds that the exclusion by state refuses once it is mixed, and the restores of the backup feature: KX014 of migration 0054, and the table and database restores load through the cluster that the upgrade restarts).
 var upgradeRefusedKinds = map[string]bool{"rebalance": true, "bucket.split": true, "schema.distribute": true, "schema.move": true, "schema.undistribute": true,
 	"table.distribute": true, "table.undistribute": true, "table.alter": true, "table.partition": true, "table.setStorage": true, "partition.maintain": true,
 	"database.approximateAggregates": true, "table.export": true, "table.import": true, "database.export": true, "database.import": true, "database.create": true,
 	"server.add": true, "server.remove": true, "server.leave": true, "server.failover": true, "replication.restorePreferredPrimaries": true, "config.restart": true,
 	"config.apply": true, "preload.update": true, "preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true,
-	"ledger.upgrade": true, "upgrade.fetch": true}
+	"ledger.upgrade": true, "upgrade.fetch": true,
+	"database.clone": true, "database.snapshot.create": true, "database.snapshot.revert": true, "database.snapshot.delete": true,
+	"table.snapshot.create": true, "table.snapshot.revert": true, "table.snapshot.delete": true, "backup.verify": true, "backup.enable": true,
+	"backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true, "backup.restore.cleanup": true, "backup.restore.table": true, "backup.restore.database": true}
+
+// The variants of the run, as Facts.Variant says them, and the two drivers of a start.
+const (
+	VariantImage    = "image"
+	VariantPackages = "packages"
+	VariantMixed    = "mixed"
+	// DriverOperator is the driver of the start that the Kubernetes operator makes; DriverConsole is every other start (the default).
+	DriverOperator = "operator"
+	DriverConsole  = "console"
+)

@@ -16,7 +16,7 @@ import LedgerSummaryCard from '@/components/ledger/LedgerSummaryCard.vue'
 import ExtensionsSummaryCard from '@/components/extensions/ExtensionsSummaryCard.vue'
 import PartialNotice from '@/components/PartialNotice.vue'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
-import { completenessOf, mergeCompleteness } from '@/lib/partial'
+import { completenessOf, mergeCompleteness, reasonWords } from '@/lib/partial'
 import {
   useAlerts,
   useCluster,
@@ -65,6 +65,7 @@ const metricsCompleteness = computed(() =>
   mergeCompleteness([cpu, tps, lag, memory].map((q) => q.data.value)),
 )
 const alertsCompleteness = computed(() => completenessOf(alerts.data.value))
+const alertCountsCompleteness = computed(() => completenessOf(c.value?.openAlerts))
 useCompletenessAnnouncement(metricsCompleteness, 'set of charts')
 useCompletenessAnnouncement(alertsCompleteness, 'list of open alerts', canAlerts)
 // When the server has no metrics at all, say so once instead of in four cards.
@@ -104,6 +105,12 @@ const metricsUnsupported = computed(() =>
         <div class="card kpi">
           <span class="label">Open alerts</span>
           <span class="value">{{ summary.data.value.openAlerts }}</span>
+          <span
+            v-if="summary.data.value.openAlertsPartial"
+            class="muted"
+            data-testid="summary-alerts-partial"
+            >May be too low: the count of a server is missing.</span
+          >
         </div>
       </section>
     </QueryBoundary>
@@ -177,6 +184,40 @@ const metricsUnsupported = computed(() =>
               kind="text"
               :max="80"
           /></span>
+        </div>
+        <div class="card kpi" data-testid="kpi-open-alerts">
+          <span class="label">Open alerts</span>
+          <span class="value">
+            {{ c.openAlerts.critical + c.openAlerts.warning + c.openAlerts.info }}
+            <StatusBadge
+              v-if="c.openAlerts.critical > 0"
+              :meta="{ tone: 'danger', icon: '✖', label: 'Critical' }"
+            />
+            <StatusBadge
+              v-else-if="c.openAlerts.warning > 0"
+              :meta="{ tone: 'warn', icon: '▲', label: 'Needs attention' }"
+            />
+          </span>
+          <span class="muted"
+            >{{ c.openAlerts.critical }} critical, {{ c.openAlerts.warning }} warning,
+            {{ c.openAlerts.info }} info, over all servers</span
+          >
+          <span
+            v-if="alertCountsCompleteness.partial"
+            class="muted"
+            data-testid="kpi-open-alerts-partial"
+          >
+            The count is incomplete: no count from
+            <template v-if="alertCountsCompleteness.missing.length === 0">some servers</template>
+            <template
+              v-for="(m, i) in alertCountsCompleteness.missing"
+              :key="`${m.serverId}-${m.reason}`"
+              ><template v-if="i > 0">, </template
+              ><SafeName :value="m.serverId" kind="text" :max="60" /> ({{
+                reasonWords(m.reason)
+              }})</template
+            >. Alerts on these servers are not in the numbers.
+          </span>
         </div>
         <div class="card kpi" data-testid="kpi-auto-failover">
           <span class="label">Auto-failover</span>

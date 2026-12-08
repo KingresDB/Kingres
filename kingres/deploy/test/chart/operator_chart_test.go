@@ -368,7 +368,7 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 		"kingresclusters/status":     {"get", "patch", "update"},
 		"kingresclusters/finalizers": {"update"},
 		"statefulsets":               {"create", "delete", "get", "list", "patch", "update", "watch"},
-		"pods":                       {"get", "list", "watch"},
+		"pods":                       {"delete", "get", "list", "watch"},
 		"persistentvolumeclaims":     {"get", "list", "watch"},
 		"pods/log":                   {"get"},
 		"services":                   {"create", "delete", "get", "list", "patch", "update", "watch"},
@@ -393,9 +393,10 @@ func TestOperatorRoleIsExactlyWhatTheCodeDoes(t *testing.T) {
 						}
 						for _, v := range r.verbs {
 							got[res][v] = true
+							// The one exception is delete on pods: a Role cannot name a pod by a pattern, and the operator deletes only the pod that the image run awaits (UID precondition).
 							// A verb that changes an object has names; so has every verb on a Secret except create.
 							changes := v == "update" || v == "patch" || v == "delete" || v == "deletecollection"
-							if (changes || res == "secrets" && v != "create") && len(r.names) == 0 && res != "events" {
+							if (changes || res == "secrets" && v != "create") && len(r.names) == 0 && res != "events" && !(res == "pods" && v == "delete") {
 								t.Errorf("%s: %s %s without resourceNames", ns, v, res)
 							}
 						}
@@ -580,3 +581,78 @@ func TestOperatorWatchesOnlyNamespacesWhereItMayListClusters(t *testing.T) {
 		})
 	}
 }
+
+// The verb create on pods is given only with imageCheck.enabled, and then together with the admission policy that narrows what the operator's account may create to the check pod.
+func TestOperatorMayCreatePodsOnlyWithTheImageCheckPolicy(t *testing.T) {
+	canCreate := func(docs []Doc) bool {
+		for _, role := range find(docs, "Role") {
+			for _, r := range rulesOf(role) {
+				if r.has("pods") && r.can("create") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, name := range opValueSets(t) {
+		docs := mustRenderOp(t, name)
+		if canCreate(docs) {
+			t.Errorf("%s: pods/create without imageCheck.enabled", name)
+		}
+		for _, d := range docs {
+			if str(d, "kind") == "ValidatingAdmissionPolicy" && str(d, "metadata", "name") == "kingres-operator-image-check" {
+				t.Errorf("%s: the image check policy without imageCheck.enabled", name)
+			}
+		}
+	}
+	docs := mustRenderOp(t, "multi-namespace.yaml", "--set", "imageCheck.enabled=true", "--set", "imageCheck.imageRepository=registry.example/kingres")
+	for _, role := range find(docs, "Role") {
+		ns := str(role, "metadata", "namespace")
+		for _, r := range rulesOf(role) {
+			if r.has("pods") && r.can("create") && (len(r.names) != 0 || len(r.verbs) != 1) {
+				t.Errorf("%s: pods create is not a rule of its own: %v %v", ns, r.verbs, r.names)
+			}
+		}
+	}
+	if !canCreate(docs) {
+		t.Fatal("imageCheck.enabled gives no pods/create")
+	}
+	var p, b Doc
+	for _, d := range docs {
+		switch {
+		case str(d, "kind") == "ValidatingAdmissionPolicy" && str(d, "metadata", "name") == "kingres-operator-image-check":
+			p = d
+		case str(d, "kind") == "ValidatingAdmissionPolicyBinding" && str(d, "metadata", "name") == "kingres-operator-image-check":
+			b = d
+		}
+	}
+	if p == nil || b == nil {
+		t.Fatal("the image check policy or its binding is not rendered")
+	}
+	if str(b, "spec", "policyName") != "kingres-operator-image-check" || fmt.Sprint(at(b, "spec", "validationActions")) != "[Deny]" || str(p, "spec", "failurePolicy") != "Fail" {
+		t.Errorf("binding %v policy %v", at(b, "spec"), at(p, "spec", "failurePolicy"))
+	}
+	text := fmt.Sprint(at(p, "spec"))
+	for _, want := range []string{"system:serviceaccount:kingres-system:kingres-operator", "registry.example/kingres", "@sha256:", "image-check", "nodeName", "volumes", "automountServiceAccountToken", "hostNetwork", "privileged", "'Never'"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the policy does not mention %q", want)
+		}
+	}
+	if ns := fmt.Sprint(at(b, "spec", "matchResources", "namespaceSelector", "matchExpressions", 0, "values")); ns != "[db dbtest kingres-system]" {
+		t.Errorf("namespaces %s", ns)
+	}
+	// the one cluster-scoped grant: get of the binding of the policy, by name
+	cr := one(t, docs, "ClusterRole")
+	if str(cr, "metadata", "name") != "kingres-operator-image-check" {
+		t.Errorf("cluster role %v", at(cr, "metadata"))
+	}
+	rs := rulesOf(cr)
+	if len(rs) != 1 || !rs[0].has("validatingadmissionpolicybindings") || !rs[0].has("validatingadmissionpolicies") || len(rs[0].verbs) != 1 || rs[0].verbs[0] != "get" || len(rs[0].names) != 1 || rs[0].names[0] != "kingres-operator-image-check" {
+		t.Errorf("the cluster role is not get of the one binding: %+v", rs)
+	}
+	one(t, docs, "ClusterRoleBinding")
+	// a list of repositories and the single value both work
+	docs = mustRenderOp(t, "multi-namespace.yaml", "--set", "imageCheck.enabled=true", "--set", "imageCheck.imageRepository=", "--set", "imageCheck.imageRepositories[0]=a.example/x", "--set", "imageCheck.imageRepositories[1]=b.example/y")
+	if text := fmt.Sprint(at(one(t, docs, "ValidatingAdmissionPolicy"), "spec", "variables")); !strings.Contains(text, "a.example/x") || !strings.Contains(text, "b.example/y") || strings.Contains(text, "kingres/kingres") {
+		t.Errorf("repositories: %s", text)
+	}}

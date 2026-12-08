@@ -133,15 +133,27 @@ type RenderPolicy struct {
 	// a bind DN and no resolver of secrets must not become a bind without a password (an unauthenticated bind that a directory may accept as anonymous): it is a
 	// reject line, like a rule whose stored password is missing.
 	Real bool
+	// Transfer is the set of rules of the outgoing live transfers of phase 24 (their lines are written after the rules of the nodes and of the service role and
+	// before the rules of the administrator, so that a general reject earlier in the administrator's list cannot silently stop a transfer that the administrator
+	// started, and so that a transfer rule can match nothing but its own role and database). The zero value writes no line.
+	Transfer TransferRules
 	// HookReady says whether this server can turn a reference into a password at login: the library kingres_ldap_password is in its installation (nil: yes). When
 	// it is not, a rule that names a stored password is a reject line, like a rule whose secret is missing: the reference would reach the directory as a password.
 	HookReady func() bool
+}
+
+// RenderHBAFull is RenderHBAForBuild with the rules of the outgoing live transfers (phase 24); with no transfer rule the text is that of RenderHBAWithNodes.
+func RenderHBAFull(rules []HBARule, tlsRequired bool, nodes NodeTrust, transfer TransferRules) (string, error) {
+	return RenderHBAForBuildPolicy(rules, tlsRequired, nodes, nil, RenderPolicy{Transfer: transfer})
 }
 
 // RenderHBAForBuildPolicy is RenderHBAForBuildSecrets with the policy of the server.
 func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, pol RenderPolicy) (string, error) {
 	res := withHookReady(pol.Secrets, pol.HookReady)
 	if err := nodes.Validate(); err != nil {
+		return "", err
+	}
+	if err := pol.Transfer.Validate(); err != nil {
 		return "", err
 	}
 	var sb strings.Builder
@@ -155,6 +167,7 @@ func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust,
 	// kingresd (pg_ident.conf, see Manager.WriteIdent) so that kingresd can
 	// open connections as them over the unix socket without their password.
 	fmt.Fprintf(&sb, "local   all  all  peer map=%s\n", IdentMap)
+	sb.WriteString(pol.Transfer.hbaLines())
 	for i, r := range rules {
 		line, err := renderRuleWith(r, tlsRequired, res)
 		if err == nil && pol.LdapUnverified && r.Method == "ldap" {
@@ -318,6 +331,9 @@ type ManagedSettings struct {
 	// Preload is the value of shared_preload_libraries; empty means PreloadLibraries. The manager sets it, for the library of kingres_columnar that the
 	// installation does not contain (an instance with a library that is not there cannot start), and never saves it.
 	Preload string `json:"-"`
+	// Backup is the block of WAL archiving of the backup feature (design 9.1); nil while the feature is off for this instance. It is the only way that the archive
+	// parameters reach the managed file: Extra still refuses them, and the Configuration page too.
+	Backup *BackupBlock `json:",omitempty"`
 }
 
 // PreloadLibraries is the value of shared_preload_libraries of every instance. kingres_columnar is preloaded because it registers a WAL
@@ -357,7 +373,6 @@ func RenderManaged(s ManagedSettings) (string, error) {
 	if maxc < 10 || maxc > 10000 {
 		return "", invalid("max_connections %d is not in 10..10000", maxc)
 	}
-	type kv struct{ k, v string }
 	settings := []kv{
 		{"listen_addresses", listen},
 		{"port", strconv.Itoa(s.Port)},
@@ -425,6 +440,18 @@ func RenderManaged(s ManagedSettings) (string, error) {
 		}
 		settings = append(settings, kv{HookLibrary + ".store_dir", dir})
 	}
+	// The key file that the administrator provides (secrets-key-file): the library reads the key from it and not from store.key (design 18 of credential-store-040.md).
+	if kf := LdapSecretKeyFile(); kf != "" && libraryIn(preloadValue(s), HookLibrary) {
+		if err := validateConfPath(kf); err != nil {
+			return "", err
+		}
+		settings = append(settings, kv{HookLibrary + ".key_file", kf})
+	}
+	bl, err := backupSettings(s.Backup)
+	if err != nil {
+		return "", err
+	}
+	settings = append(settings, bl...)
 	reserved := map[string]bool{}
 	for _, e := range settings {
 		reserved[e.k] = true

@@ -96,6 +96,9 @@ func (s *Server) undistributeTable(c *call, w http.ResponseWriter, r *http.Reque
 	if b := pp.boolQuery("cascadeViaForeignKeys"); b != nil {
 		opt.CascadeViaForeignKeys = *b
 	}
+	if b := pp.boolQuery("deleteSnapshots"); b != nil {
+		opt.DeleteSnapshots = *b
+	}
 	if g := pp.int32Query("targetGroupId"); g != nil {
 		opt.TargetGroupID = int(*g)
 	}
@@ -106,7 +109,7 @@ func (s *Server) undistributeTable(c *call, w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	t, err := o.StartTask(r.Context(), ops.KindTableUndistribute, "table", db+"/"+schema+"."+table, in, c.session.Username)
+	t, err := o.StartTask(ops.WithDeleteSnapshots(r.Context(), opt.DeleteSnapshots), ops.KindTableUndistribute, "table", db+"/"+schema+"."+table, in, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
@@ -131,7 +134,7 @@ func (s *Server) alterTableDistribution(c *call, w http.ResponseWriter, r *http.
 	if err != nil {
 		return err
 	}
-	t, err := o.StartTask(r.Context(), ops.KindTableAlter, "table", db+"/"+schema+"."+table, in, c.session.Username)
+	t, err := o.StartTask(ops.WithDeleteSnapshots(r.Context(), req.DeleteSnapshots), ops.KindTableAlter, "table", db+"/"+schema+"."+table, in, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
@@ -161,7 +164,7 @@ func (s *Server) listTablePartitions(_ *call, w http.ResponseWriter, r *http.Req
 	return nil
 }
 
-func (s *Server) startPartitionTask(c *call, w http.ResponseWriter, r *http.Request, op, name string, create *api.CreateTablePartitionRequest, attach *api.AttachTablePartitionRequest) error {
+func (s *Server) startPartitionTask(c *call, w http.ResponseWriter, r *http.Request, op, name string, create *api.CreateTablePartitionRequest, attach *api.AttachTablePartitionRequest, deleteSnapshots bool) error {
 	o, err := s.needOps()
 	if err != nil {
 		return err
@@ -174,7 +177,7 @@ func (s *Server) startPartitionTask(c *call, w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		return err
 	}
-	t, err := o.StartTask(r.Context(), ops.KindTablePartition, "table", db+"/"+schema+"."+table, in, c.session.Username)
+	t, err := o.StartTask(ops.WithDeleteSnapshots(r.Context(), deleteSnapshots), ops.KindTablePartition, "table", db+"/"+schema+"."+table, in, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
 	}
@@ -187,7 +190,7 @@ func (s *Server) createTablePartition(c *call, w http.ResponseWriter, r *http.Re
 	if err := s.body(w, r, &req); err != nil {
 		return err
 	}
-	return s.startPartitionTask(c, w, r, "create", req.Name, &req, nil)
+	return s.startPartitionTask(c, w, r, "create", req.Name, &req, nil, req.DeleteSnapshots)
 }
 
 func (s *Server) attachTablePartition(c *call, w http.ResponseWriter, r *http.Request) error {
@@ -195,7 +198,7 @@ func (s *Server) attachTablePartition(c *call, w http.ResponseWriter, r *http.Re
 	if err := s.body(w, r, &req); err != nil {
 		return err
 	}
-	return s.startPartitionTask(c, w, r, "attach", req.Table.Table, nil, &req)
+	return s.startPartitionTask(c, w, r, "attach", req.Table.Table, nil, &req, req.DeleteSnapshots)
 }
 
 func (s *Server) detachTablePartition(c *call, w http.ResponseWriter, r *http.Request) error {
@@ -205,20 +208,21 @@ func (s *Server) detachTablePartition(c *call, w http.ResponseWriter, r *http.Re
 		return p
 	}
 	// the body is optional and has no members yet
+	var req api.DetachTablePartitionRequest
 	if r.ContentLength > 0 {
-		var req api.DetachTablePartitionRequest
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}
 	}
-	return s.startPartitionTask(c, w, r, "detach", name, nil, nil)
+	return s.startPartitionTask(c, w, r, "detach", name, nil, nil, req.DeleteSnapshots)
 }
 
 func (s *Server) dropTablePartition(c *call, w http.ResponseWriter, r *http.Request) error {
 	pp := newParams(r)
 	name := pp.pathName("partitionName")
+	del := pp.boolQuery("deleteSnapshots")
 	if p := pp.err(); p != nil {
 		return p
 	}
-	return s.startPartitionTask(c, w, r, "drop", name, nil, nil)
+	return s.startPartitionTask(c, w, r, "drop", name, nil, nil, del != nil && *del)
 }

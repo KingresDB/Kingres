@@ -301,9 +301,12 @@ func TestHeightBounds(t *testing.T) {
 		t.Errorf("upper bound %d is not a plausible bound for the end of 2026", hi)
 	}
 	// the bound grows with the clock, never shrinks
-	_, hi2 := HeightBounds(ownSubmitted, ownNow.Add(365*24*time.Hour))
-	if hi2 <= hi {
-		t.Errorf("hi %d then %d", hi, hi2)
+	// (judged after the newest checkpoint, whose time is the base of the bound)
+	_, nbt := NewestCheckpoint()
+	_, hiA := HeightBounds(ownSubmitted, nbt.Add(24*time.Hour))
+	_, hi2 := HeightBounds(ownSubmitted, nbt.Add(365*24*time.Hour))
+	if hi2 <= hiA {
+		t.Errorf("hi %d then %d", hiA, hi2)
 	}
 	// a digest made in 2017 (after 465751 and before 466906 by a week): 465751 is below, 466906 is not
 	sub := time.Date(2017, 5, 17, 0, 0, 0, 0, time.UTC)

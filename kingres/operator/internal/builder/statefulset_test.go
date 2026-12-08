@@ -25,7 +25,7 @@ func cluster(mut func(*v1.KingresCluster)) *v1.KingresCluster {
 	kc := &v1.KingresCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "rel", Namespace: "db"},
 		Spec: v1.KingresClusterSpec{
-			Servers: 3, PostgresMajor: 18, Version: "0.3.0",
+			Servers: 3, PostgresMajor: 18, Version: "0.3.1",
 			Image:       v1.ImageSpec{Repository: "kingres/kingres", Variant: "plain", PullPolicy: "IfNotPresent"},
 			Resources:   v1.ResourcesSpec{Memory: "8Gi", CPU: "1"},
 			Storage:     v1.StorageSpec{Size: "100Gi", AccessModes: []string{"ReadWriteOnce"}},
@@ -199,7 +199,7 @@ func TestBuilderDecisions(t *testing.T) {
 	if got := Image(cluster(func(c *v1.KingresCluster) {
 		c.Spec.Image.Variant = "full"
 		c.Spec.Image.Digest = "sha256:" + strings.Repeat("0", 64)
-	})); got != "kingres/kingres:0.3.0-pg18-full@sha256:"+strings.Repeat("0", 64) {
+	})); got != "kingres/kingres:0.3.1-pg18-full@sha256:"+strings.Repeat("0", 64) {
 		t.Errorf("image %s", got)
 	}
 	if _, err := StatefulSet(cluster(func(c *v1.KingresCluster) { c.Spec.Resources.Memory = "8G" })); err == nil {
@@ -320,4 +320,27 @@ func TestNetworkPolicyAdmitsTheOperatorFromItsNamespace(t *testing.T) {
 	if got.PodSelector.MatchLabels["x"] != "y" || got.NamespaceSelector != nil && got.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kingres-system" {
 		t.Errorf("%+v", got)
 	}
+}
+
+// The PostgreSQL certificate names the client Service in every form an application uses, so that sslmode=verify-full works through it.
+func TestClientServiceNamesAreInTheEnvironment(t *testing.T) {
+	kc := cluster(nil)
+	kc.Name, kc.Namespace = "kdb", "shop"
+	want := "kdb-client,kdb-client.shop,kdb-client.shop.svc,kdb-client.shop.svc.cluster.local"
+	if got := ClientServiceDNSNames(kc); got != want {
+		t.Fatalf("%q", got)
+	}
+	sts, err := StatefulSet(kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "KINGRES_CERTIFICATE_DNS_NAMES" {
+			if e.Value != want {
+				t.Errorf("%q", e.Value)
+			}
+			return
+		}
+	}
+	t.Fatal("KINGRES_CERTIFICATE_DNS_NAMES is not set")
 }

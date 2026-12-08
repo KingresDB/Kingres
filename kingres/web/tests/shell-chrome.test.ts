@@ -47,6 +47,23 @@ describe('the copyright line', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 
+  it('links the description of the API only where a session exists', async () => {
+    await renderApp('/servers')
+    await screen.findByRole('heading', { level: 1, name: 'Servers' })
+    const link = within(screen.getByRole('contentinfo')).getByTestId('openapi-link')
+    // The document is served at its own path of the API and opens in a new tab (a signed-in browser sends its cookie).
+    expect(link).toHaveAttribute('href', '/api/v1/openapi.yaml')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(link).toHaveAccessibleName(/API description.*opens in a new tab/)
+  })
+
+  it('does not link the description of the API on the sign-in page', async () => {
+    await renderApp('/login', { user: null })
+    await screen.findByRole('heading', { name: /sign in to kingresdb/i })
+    expect(within(screen.getByRole('contentinfo')).queryByTestId('openapi-link')).toBeNull()
+  })
+
   it('is on the sign-in page', async () => {
     await renderApp('/login', { user: null })
     await screen.findByRole('heading', { name: /sign in to kingresdb/i })

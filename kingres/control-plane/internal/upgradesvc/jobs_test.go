@@ -60,7 +60,9 @@ func (j *jSource) List(context.Context, int, string, string) ([]githubrel.Releas
 
 type jPlanner struct{}
 
-func (jPlanner) Preflight(context.Context, string) (Preflight, error) { return Preflight{}, nil }
+func (jPlanner) Preflight(context.Context, string, string) (Preflight, error) {
+	return Preflight{}, nil
+}
 func (jPlanner) BuildInput(context.Context, StartRequest) (clusterupgrade.Input, error) {
 	return clusterupgrade.Input{}, nil
 }

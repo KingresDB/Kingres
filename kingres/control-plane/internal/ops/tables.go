@@ -121,7 +121,7 @@ func (o *Ops) EnableLedger(ctx context.Context, db, schema, table string, req ap
 		}
 		version := info.Version
 		if !info.Present {
-			return problem.New(problem.Conflict, "The ledger is not enabled on this database.")
+			return o.ledgerNotEnabled(ctx, db)
 		}
 		if mode == "updatable" && !ledgerSupportsUpdatable(version) {
 			return problem.New(problem.UnsupportedOp, "Updatable ledger tables need kingres_ledger 0.2; version "+version+" is installed.")

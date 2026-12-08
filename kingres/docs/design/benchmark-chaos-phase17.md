@@ -72,6 +72,7 @@ The owner answered the 16 questions of this phase on 2026-11-30 and settled two 
 19. Build order
 20. Alerts, metrics, audit, roles, upgrade (nothing to add), CLI
 21. Open points (the questions are answered; what is still open)
+22. Progress notes
 
 ## 1. Sources read
 
@@ -991,3 +992,33 @@ The 16 questions of the phase are answered (the table at the top). What remains,
 18. That Go's `math/rand/v2` PCG stream is stable across Go versions (12.6): not needed for correctness.
 19. libpq's `target_session_attrs` in the tree's documentation (P5): a grep of `libpq.sgml`.
 20. Whether `pg_stat_wal` in the tree has a column for the bytes of full-page images, besides `wal_fpi` (the count, found at `system_views.sql` line 1198): a read of the view; step 9.
+
+## 22. Progress notes
+
+### 2026-12-06 (branch p17-tooling): the tooling that needs no rig
+
+Done on the developer machine, nothing run beyond unit tests and a few seconds of pgbench against one private instance (S1 shape, no cluster, no chaos, within the budget of L1). The earlier branch `p17-impl` (increments 1 to 6 of 2026-12-03) was merged whole: it already held `internal/bench` (workload registry, statistics, run descriptor, comparison, plan, report, safety limits and the real `/proc` sampler), `internal/chaos` (catalogue, schedule generator, live budget class, scheduler, history reader, checker C1 to C5 and the stale-read check, with the model-generated controls of 13.8), `cmd/kingres-bench`, and the rig and nemesis scripts with their dry-run tests.
+
+**Build order (section 19), state:**
+
+| Step | State |
+|---|---|
+| 1. Layout and common core | Done (descriptor, statistics, `compare`, `report`, documents). The settings-gate diff (H4) is new: `bench.Gate` and `kingres-bench gate`, judged offline from what the collector read. |
+| 2. Tier 0 systems and first workloads | Workloads W1, W2a, W6 written (`kingres/bench/workloads/`) and run for a few seconds on S1 shape; `systems/` (s1, s3, s4 scripts), W4 and `selftest` are not built: they need the cluster test rig. The distributed variants (`--distributed`) and `pgbench -i -I g` through the router (open point 11) are untried. |
+| 3. Trial on WSL2 (L1) | Not done: it mounts file systems, creates network namespaces and fills a disk on purpose; it is its own session with the machine free. |
+| 4. History, checker, schedule generator, in-process nemeses | Checker, schedule, scheduler: done. New: the Go client driver (`internal/chaos/driver.go`, `pgxconn.go`: open-loop clients, reconnect, ok/fail/info classification, per-second counts of M2) and the per-key linearizability checker (`linear.go`; step 14 reached early because it is a few hundred lines and needs no run). The real nemeses and the real `Env` (monitor, topology) need `clustertest` and the budget file system. |
+| 5 to 13, 15, 16 | Need the rented rig or long runs. |
+| 14. Per-key linearizability | Done, with positive and negative controls and a mutant check. Schedule minimisation (`Shrink`) exists from the earlier branch. |
+| 17. Documents | Harness documents and layout updated; the guide and wiki statements wait for measured figures. |
+
+**Honesty rules (section 4), mechanisms now present:** H1, H3, H9, H10, H11 (`report`), H2 and H6 (`compare`), H4 (`Gate`: pg_settings, `pg_db_role_setting` for durability, preload list, `compute_query_id`, TLS, `max_connections`, every allowed difference with a reason), H5 (`ClientBound`, `CPUBusy`; the collector that feeds them runs on the rig), H8 (digests in `compare`; the rows-affected check of 8.0 in the runners, with the mutant of the first W2a draft refused), H7 (descriptor), H12 (process). Not yet a mechanism: the switches of phases 20 to 24 that `CheckSwitches` compares need their exact names from the code of those phases, which are not merged into `kingres-18`.
+
+**Facts of section 3, checked against the tree of 2026-12-06 (`kingres-18`, f0ab673d7d):**
+
+- Unchanged: F3 (`-fault-dir`, `config/ha.go` lines 69 to 72 and 199 and 200; `clockOffsetMs` in `internal/fault/fault.go`), F4 (10 s, 2 s, 3 s, 30 s, 30 min, 1 GiB and 4 GiB, `config/ha.go` lines 89 and 90), F5 (`wal_level = logical`, `scram-sha-256`, `logging_collector` in `instance/render.go` lines 364 to 369), F7 and F20 (`kingres.bucket_move` columns are the same in `kingres_shard--0.10.sql` lines 1122 to 1137, still no per-phase timestamps; `move_cleanup_delay` 10 min), F16 (pgbench options at lines 953 to 956, built-in script names at 785 to 813), F17 (columnar settings, README lines 120 to 122), F21 (`pg_stat_statements` in the preload list, `instance/managed.go` line 64), P1, P3.
+- Moved: the lines of F2 (`clustertest.go` creates the nodes at line 115 and passes `-fault-dir` at 159 and `-allow-no-watchdog` at 166, so F19's "164 to 179" is now about 160 to 170), F3's `cmd/kingresd/main.go` line 187 is now 198, F21's `verify-full` for physical replication is now `instance/render.go` line 566, and the two lines of `guide/limitations.md` named in F9 are now 41 and 42.
+- Changed: F9's count of `clustertest` test files is 117 (was 92); F13 is out of date (`kingres/bench/` exists, made by phase 20; `kingres/test/` does not); F9's list of fault coverage is unchanged, but **P8-T now exists as `internal/avharness` on the branch `p8-int`** (not in `kingres-18`): two histories and two checkers will meet at integration, and `chaos` should read or share the history format of `avharness` before either is released.
+- Open points closed by this read: 15 (`packaging/build/build.sh` builds `kingresd`, `kingres-watchdog` and `kingres-cli` by name, so `kingres-bench` is not packaged), 19 (`target_session_attrs` is documented in `libpq.sgml` line 2323), 20 (`pg_stat_wal` has `wal_records`, `wal_fpi`, `wal_bytes`, `wal_buffers_full` and no column for the bytes of full-page images).
+- Found while testing: `test/scripts-test.sh` and its golden file depended on the host (the dead-man timer prints `systemd-run` on a host that has it, and the script made its scratch directory in `/tmp`); the test now forces the second form (`KINGRES_BENCH_DEADMAN=setsid`) and requires `TMPDIR`.
+
+**Needs the rig or its own session:** step 3 (WSL2 trial of L1), the systems scripts and `selftest` on `clustertest`, the real nemeses and monitors, the collector scripts, the A/A qualification, all campaigns.

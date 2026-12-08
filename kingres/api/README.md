@@ -2,8 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.42.0) is the contract between the Go backend (`kingresd`) and the
-Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). Lint it and run the mechanical rule check with:
+`openapi.yaml` (OpenAPI 3.1, version 0.53.0) is the contract between the Go backend (`kingresd`) and the
+Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
 npx --yes @redocly/cli@latest lint kingres/api/openapi.yaml     # from the repository root
@@ -156,7 +156,17 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `partition.maintain` (0.17.0) | `table` | `database/schema.table`: one run of the time-partitioning policy of the table. Steps: `Begin the run`, `Create partitions`, `Convert partitions`, `Retire partitions`, `Finish the run`. The task's `createdBy` is `system` for a scheduled run and the role for `runPartitionPolicy` |
 | `table.distribute`, `table.undistribute`, `table.alter`, `table.partition` | `table` | `database/schema.table` (0.14.0: the table the request named; one table task per colocation group) |
 | `database.export` (0.29.0) | `database` | The database name: one unfinished database task per database, and a table task of the database is refused while it runs (and the reverse). Steps: `Check the request`, `Take the structure`, `Normalise the schema`, `Write the data`, `Check the archive`, `Seal`; its `detail` is `transfer <id>` when done. Failing codes of its own: `schema_changed`, `schema_unrecognised` |
+| `database.adopt` (0.46.0) | `database` | The name of the database that is adopted: one unfinished database task per database, and (by migration 0051) no task of the same database beside it. Steps: `Check the database again`, `Change the owner` (and `... on server <id>`, only when the request names an owner), `Install the ledger` (and `... on server <id>`, only when the request asks for `optIn` and the extension is absent), `Set the durability` (and `... on server <id>`, only when the request names one), `Register the database`. It creates no database on any server and moves no data; the registry rows are written by the last step |
+| `database.snapshot.create` (0.50.0) | `database` | the database name: one unfinished database task per database. Steps: `Check the request`, `Plan the copy`, `Record the closure`, `Close the door`, `Wait for quiet`, `Copy the database`, `Open the source`, `Record the snapshot`; a failure removes the copies by their marker on every group and leaves the snapshot `failed` (`incomplete` when a copy could not be removed) |
+| `database.snapshot.delete` (0.50.0) | `snapshot` | `db:<snapshot id>`. Steps: `Check the snapshot`, `Drop the copies` (on every group; a server that has left the cluster is skipped and named in the detail), `Remove the record`; allowed with the part off |
+| `database.snapshot.revert` (0.50.0) | `database` | the database name: one unfinished database task per database. Steps: `Check the request`, `Copy the snapshot while the database is open` (method `copyOpen`), `Check the open copy`, `Record the closure`, `Close the door`, `Wait for quiet`, `Copy the database` (method `copy` copies the snapshot here, under the closure), `Check the copy`, `Verify`, `Swap the names`, `Carry the properties`, `End the sessions on the standbys`, `Check the catalog`, `Open the database`, `Finish`. The commit mark `goback-committed:<id>` is the point of no return: before it a cancel or a failure reverts the swap, removes the copy and reopens the database; after it a failure pauses the task as committed and `Resume` goes forward |
+| `table.snapshot.create` (0.50.0) | `table` | `<database>/<schema>.<table>`: one unfinished table task per table. Steps: `Check the request`, `Make the snapshot table`, `Copy the rows`, `Check the copy`, `Record the snapshot`; a failure drops the snapshot table and removes the record (the state `failed` is kept for the console to show why, deletable). The source is never changed and its writers do not wait |
+| `table.snapshot.revert` (0.50.0) | `table` | `<database>/<schema>.<table>`: one unfinished table task per table. Steps: `Check the request`, `Make the table for the state before` (with `keepBefore`), `Reload the table`, `Check the table`, `Record the going back`. The reload is one transaction: the lock first (`LOCK TABLE`, or `kingres.lock_table_everywhere` on every node), the kept copy, `TRUNCATE`, the colocated `INSERT ... SELECT`, the check of the row count against the snapshot, a marker in the comment of the snapshot table, `COMMIT`; the marker is how a step that lost its leader knows the transaction committed. The mark `reload-committed:<id>` is the point of no return: before it a cancel or a failure leaves the table as it was and drops the kept copy, after it a failure pauses the task as committed and `Resume` goes forward |
+| `table.snapshot.delete` (0.50.0) | `snapshot` | `table:<snapshot id>`. Steps: `Check the snapshot`, `Drop the snapshot table`, `Remove the record`; allowed with the part off |
+| `database.reopen` (0.50.0) | `database` | the database name: one unfinished database task per database. Step: `Reopen the database` (on every group the recorded connection limit and comment go back and are read back; idempotent; the row of a group is removed when its database is open, the closure row with the last one) |
+| `database.clone` (0.50.0) | `database` | the name of the NEW database (the work is done in `kingres_clone_<task id>_<nonce>`): one unfinished database task per database; the source is protected by the exclusion rules, not by the subject. Steps: `Check the request`, `Plan the copy`, `Copy the snapshot` (only a clone from a snapshot, input field `snapshot`: the copy is made while nothing is closed, and the five steps of the closure then do nothing), `Record the closure`, `Close the door`, `Wait for quiet`, `Copy the database`, `Open the source`, `Check the copies`, `Make the copy new`, `Take the final name and check again`, `Open the database`, `Finish`. The commit mark `clone-committed:<private name>` is written at `Open the database`; from then on the task only goes forward and a failure pauses it. Failing codes of its own: `closure_deadline`, `layout_changed`, `in_doubt_transactions`, `ledger_in_use` |
 | `database.import` (0.30.0) | `database` | The name of the new database (the final name; the work is done in `kingres_import_<task id>`): one unfinished database task per database. Steps: `Check the archive`, `Create the private database` (and `Create the private database on server <id>` for each other server), `Install the extensions`, `Check the functions`, `Create the tables`, `Distribute the tables`, `Create the views`, `Load the data`, `Create the indexes and constraints`, `Set the sequences`, `Enable the ledger and the policies`, `Verify`, `Take the final name`; its `detail` when done lists the disabled time-partition policies and the ledger chains that started again. Failing codes of its own: `archive_statement_refused`, `foreign_key_violation` |
+| `atomicVisibility.setMode` (0.51.0, phase 8, not released) | `database` | The database name: one unfinished task per database, and not while another `database.*` task runs on it. Steps depend on the stage: `Check every node and the stage`, `Mark the cluster not ready and wait for every node to acknowledge` (to and from `off`), `Set the mode <mode> at every shard group`, `Set dtx_window_action to <action> on every node`, `Push the expected settings to every node and wait for the acknowledgements`, `Wait until recording is continuous, then mark the groups and the cluster ready` (`off` to `record`), `Wait for a window without a prepare overrun` and `Check again and set the mode enforce` (`observe` to `enforce`), `Record the change`. Failures carry the `av_*` problem codes |
 | `archive.validate` (0.29.0) | `upload` | `<upload id>`. Steps: `Check the upload`, `Read the archive`, `Check the plan`, `Store the report`; the report is stored with the upload and read with `getDataUpload` |
 | `table.export`, `table.import` (0.19.0) | `table` | `database/schema.table`: one unfinished task per table. `table.export` steps: `Check the request`, `Read the table class`, `Write the file`, `Seal`; its `detail` is `transfer <id>` when done. `table.import` steps: `Check the upload`, `Check the table`, `Load rows` (load and commit), `Confirm the commit`, `Clean up`; `Task.cancellable` is false once the commit was sent |
 | `rebalance` | `cluster` | `cluster` (0.9.0; one rebalance at a time, cluster-wide; the task id is the report id): steps `Check that the cluster can rebalance`, `Compute the plan`, `Move buckets`, `Write the report`; a stopped run is `paused` |
@@ -168,12 +178,17 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `ledger.bundle.create`, `ledger.epoch.start`, `ledger.upgrade` (0.11.0; answer `unsupported_operation` until built) | `database` | the database name |
 | `replicate.apply` | `replication` | `apply:<operation>:<role or database names>:<unix nanoseconds>`: the task that brings the servers that could not be reached up to date after a role or grant change (one step per server, `TaskStep.detail` names the server it waits for) |
 | `networkAccess.apply` | `networkAccess` | `network-access` |
+| `secret.rekey` (0.43.0) | `secretStore` | the `ServerId` whose store is moved to a new root key: one rekey per server at a time. |
 | `ldapSecret.stage`, `ldapSecret.activate`, `ldapSecret.delete` (0.40.0) | `ldapSecret` | the reference name of the stored LDAP bind password: one unfinished task per reference (a second is 409 `operation_in_progress`). `ldapSecret.stage` steps: `Check the servers`, `Store the staged generation on server <id>` for each server; `ldapSecret.activate`: `Check the servers`, `Promote the staged generation on server <id>` for each server, `Record the activated generation`, `Write pg_hba.conf and reload on server <id>` for each server; `ldapSecret.delete`: `Check the rules`, `Delete on server <id>`, `Leave the reminders`. The password is never in the input or in a step. |
 | `extension.install`, `extension.update`, `extension.remove` (0.35.0) | `extension` | `database/name`: one extension task at a time per database (a second is 409 `operation_in_progress`). `extension.install` steps: `Check the registry`, `Check the packages on server <id>` and `Check the requirements on server <id>` (one each per server), `Create the extension on every node`, `Read back on server <id>` (one per server), `Record the extension`. `extension.update` adds `Take a restore point` before the create step; `extension.remove` has `Check the dependents`, `Drop the extension on every node`, `Read back on server <id>`, `Record the removal`. The create, update and drop steps need the sharding extension of phase 15; a cluster that has not got it answers 422 `unsupported_operation` at the request |
 | `preload.update`, `preload.check` (0.35.0) | `cluster` | `preload`: the cluster-wide preload list; one preload or configuration task at a time. `preload.update` steps: `Check the libraries on server <id>`, `Write the list on server <id>`, `Record the list`, `Restart instance <n> (<role>) on server <id>` (with `restart`), `Read back`. `preload.check` has the first kind of step only and ends `failed` when any server failed, after all were checked |
+| `backup.run`, `backup.expire`, `backup.repository.probe`, `backup.verify`, `backup.restorepoint`, `backup.catalog.rebuild`, `backup.enable`, `backup.disable`, `backup.restore.table`, `backup.restore.database`, `backup.repository.credentials` (0.42.0) | `cluster`, `repository`, `repository-probe`, `repository-credentials`, `backup` | `backup.run`: subject `cluster/backup`, one at a time. `backup.expire`: subject `repository/<id>`. `backup.repository.probe`: subject `repository-probe/<id>`. `backup.verify`: subject `backup/<id>`, never started by itself. `backup.restorepoint`: subject `cluster/backup-restorepoint`. `backup.catalog.rebuild`: subject `cluster/backup-catalog`, never refused by another task. `backup.enable` and `backup.disable`: subject `cluster/backup-enable`, one of the two at a time; the switch-on stages the archive parameters and never restarts an instance. `backup.restore.table` and `backup.restore.database`: subject `cluster/backup-restore`, one restore of any kind at a time; the object is restored into a scratch instance and loaded under a new name, nothing that exists is overwritten. `backup.repository.credentials`: subject `repository-credentials/<id>`, never refused by another task and never refusing one; its input holds the repository and the generation and never a key. All give way to a failover, a server operation, a configuration task and a rebalance and never refuse one of them (SQLSTATE KX013 to KX016, placeholders). |
 | `memory.run`, `memory.apply`, `warmup.install` (0.41.0) | `warmup` (`memory.run`: id `run`, one manual run at a time; `warmup.install`: id `database:<name>`), `memory` (`memory.apply`: id `apply`) | Warm-up (phase 20). `memory.run` steps: `Plan the run`, `Warm` (every server of the scope at once, inside a server its instances one after the other), `Record the run`; it only reads, so it takes part in no exclusion and a switch that is turned off ends it canceled. `memory.apply` steps: `Check the plan on server <id>`, `Stage the memory settings on server <id>`, `Record`; its input has `mode` `stage` or `revert`; it stages values that no running instance reads. `warmup.install` installs the two extensions on every node of a database and switches the database on only when every node succeeded, otherwise it undoes what it created |
 | `wal.move` (0.41.0) | `walmove` | the `ServerId` whose instances move their WAL to `/var/lib/kingres/wal`: one move per server (not `server`, which is the subject of a failover of the server). The instances of the server are stopped one at a time, their WAL is copied, and they are started again; after the first stop the task is committed and is brought to its end or to its rollback, never left half-done |
 | `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
+| `cluster.upgrade.image` (0.48.0) | `cluster` | `upgrade`, shared with `cluster.upgrade`: the run of a cluster whose servers all run from the container image, started only by the Kubernetes operator. The step list is frozen: `Preflight`, `Take a restore point`, `Switch the routing settings off`, `Await image on server <id>` and `Wait for server <id>` for every server, `Migrate the system database`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store` |
+| `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (0.52.0) | `transfer` | the numeric id of the transfer (`kingres_cp.live_transfer`); none of them is in a failover exclusion; `transfer.abandon` cannot be canceled, `transfer.out.finish` only before its first step is done, `transfer.out.prepare` until its last step starts |
+| `transfer.failoverslots.apply` (0.52.0) | `cluster` | `failover-slots`: applies the settings that make the slots of outgoing transfers follow a failover; it gives way and is in no exclusion |
 | `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
@@ -418,7 +433,277 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 - **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
+## Atomic visibility of distributed transactions (0.81.0, phase 8, not released)
+
+Tag `Atomic visibility`: four operations for phase 8, part 1 (`kingres/docs/design/phase8-atomic-visibility.md`, the seams in `kingres/docs/design/phase8-av-seams.md`). **Phase 8 is not released and the number 0.81.0 is a placeholder** of the work on the
+control plane: the other branches use their own placeholders, and the integrator renumbers this revision when it is merged. The extension side does not exist yet, and when it does it is **not recognised by a version number** (owner decision R-INT-1 of 2026-11-30: phase 8 takes the next free version of `kingres_shard` at its own merge): a server checks, on every primary, that the functions and tables that atomic visibility calls exist with the shape of the seams document, and answers `getAtomicVisibility` for a cluster whose primaries lack any of them with
+`supported: false` (the node's `detail` says what is missing) and refuses every stage above `off` with 422 `av_objects_missing`.
+
+- **`getAtomicVisibility`** (`GET /databases/{databaseName}/atomic-visibility`, `kingres_readonly`) reads what the manager keeps and what every node says: mode, scope, cluster readiness and its reason, the first group and node that block, one entry per node,
+  the effective settings with their problems, the metrics summed over the nodes, the kill switch, and `switch` (what the next stage needs now, with the reasons).
+- **`setAtomicVisibility`** (`PUT` on the same path, `kingres_admin`) starts the task `atomicVisibility.setMode` (subject `database`). Going up is one stage at a time (`off`, `record`, `observe`, `enforce`); going down may skip. Refusals carry the code of the first
+  reason and every reason in `Problem.reasons`.
+- **`killAtomicVisibility`** (`POST /atomic-visibility/kill`) and **`unkillAtomicVisibility`** (`DELETE`), `kingres_admin`: the cluster-wide kill switch, applied to every instance and repeated by the manager for the servers that were away. Not a task.
+- **Alerts** `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction`, `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady` (it names the group and the node that block), `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`
+  (subject `cluster` with `database`; the design's `clockSkew` is not raised: the existing `clockDifference` says when the wall clocks differ).
+- **Settings** are the `kingres_shard` settings of the design (`dtx_window`, `av_slop`, `av_wait_timeout`, ...); the answer shows the effective ones and whether they are valid together (`Wt = 2 * (dtx_window + av_slop)`, `av_young_wait >= Wt + dtx_window`,
+  `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
+
 ## Changelog
+
+### 0.53.0
+
+Revision for issue 66 (the open alert counts of the cluster overview; **not released**, in the 0.4.0 integration line). The number was taken at its merge into the 0.4.0 integration branch, on top of 0.52.0 of phase 24.
+0 operations added (358 operations, 280 paths), on top of the 358 of 0.52.0: `getCluster` and `getClusterSummary` answer real counts. **No change that is not additive.**
+
+#### Breaking
+
+None. The members that gain a value (`ClusterOverview.openAlerts` and `ClusterSummary.openAlerts`) were always present and always 0; a client that ignored them is not affected.
+
+#### Additive
+
+- `openAlerts` of `getCluster` counts the alerts in state `open` per severity over **all servers** of the cluster: the set that `listAlerts` with `state=open` lists, including the local alert store of a server whose system database is a standby. Before this revision `critical`, `warning` and `info` were always 0 (issue 66, since 0.1.0).
+- `openAlerts.partial` (boolean, optional, present and true only when it applies) and `openAlerts.missingServers` (an array of `MissingServer`, the same item type as `AlertPage.missingServers`): true and named when the count of at least one server is missing. A server that does not answer in time, refuses, or runs a version before 0.53.0 (during an upgrade; it does not know the gathered call) is missing, never counted as zero; the numbers are then the sum over the servers that answered and may be too low. `getCluster` never fails or waits longer than the bound of the other cluster-wide reads because of a server.
+- `getClusterSummary`: `openAlerts` is the sum of the three counts (it was always 0); the new optional `openAlertsPartial` (boolean, present and true only when it applies) says that the count of at least one server is missing.
+- Between servers the counts travel in the gathered form of `getClusterSummary` (`POST /internal/v1/gather`; not a public operation, no new path).
+
+#### Documentation
+
+- `getCluster`, `getClusterSummary`, `ClusterOverview.openAlerts`, `ClusterSummary` and `MissingServer` say that the counts span all servers and what `partial` means.
+
+### 0.52.0
+
+Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number was taken at its merge into the 0.4.0 integration branch (after 0.51.0 of phase 8). Summary for the panel:
+12 operations added (358 operations, 280 paths), on top of the 346 of 0.51.0: `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); thirteen schemas added, one member added to two existing schemas, nine problem codes and eleven audit actions added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- The connections to other servers (tag `LiveTransfer`): a `source` is read by an incoming transfer and a `target` is written to by an outgoing push. Every operation needs `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. The secrets of a connection are write-only and no response has one; the test returns a code and the checks made, never a text of the other server. A change of the host, the port or the user needs the password again.
+- Sequences (review of 2026-12-08, F4): `setLiveTransferSequences` (`POST /live-transfers/{transferId}/sequence-settings`, `kingres_admin`, 200 with the result per sequence) sets the sequences of the target ahead of the cluster's now; `LiveTransfer` has `sequencesSetAt` and `sequencesResult`; `LiveTransferAbandon` has `targetGone` (the target will never answer again: it is not contacted and not verified, and its subscriptions and the objects left on it are named in `stateDetail`; not together with `removeTargetTables`, which is 422); `AlertKind` has `liveTransferSequencesFailed`.
+- The outgoing push (tag `LiveTransfer`): `listLiveTransfers`, `getLiveTransfer`, `startLiveTransfer` (201; the preflight runs first, the request names every open acknowledgement, always `trusted_target`; 422 `preflight_failed`, 409 `preflight_stale`, 409 `transfer_in_progress`, 422 `validation_failed` with the field code `mode_not_available` for `pull`), `abandonLiveTransfer` (200, the state `abandoning`; 409 `conflict`) and `rotateLiveTransferSecret` (`POST /live-transfers/{transferId}/secret-rotations`, 200 with the transfer, no body, the new password is never returned; 409 `conflict` when the transfer is not copying or streaming, 409 `target_unreachable` when the target does not answer, nothing changed). Schemas `LiveTransfer`, `LiveTransferList`, `LiveTransferStart`, `LiveTransferAbandon`; the audit actions `startLiveTransfer`, `abandonLiveTransfer` and `rotateLiveTransferSecret`.
+- `ClusterSettings.liveTransfer` (`LiveTransferSettings`) and `ClusterSettingsUpdateRequest.liveTransfer` (`LiveTransferSettingsUpdate`): the 25 settings of the live transfer (`enabled`, `paused`, `maxActive`, `copyWorkers`, the limits of the copy and of the applier, the caps on retained WAL, the timeouts and `maxOutDays`), each with its range and default. The feature is off until `liveTransfer.enabled` is true.
+- `AuditAction` has `liveTransfer.slotDropped`, `liveTransfer.broken` and `liveTransfer.cleanup`, written by the keeper of the live transfer (actor `system`).
+- `TaskKind` has `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` and `transfer.failoverslots.apply`, and `TaskSubject.type` has `transfer`; a client that does not know them shows them as sent.
+- `AlertKind` has fourteen alerts of the live transfer (the last six are `clusterSlotMissing`, `slotHeadroomLow`, `foreignSlotRetainsWal`, `transferSlotUntracked`, `liveTransferStructureChanged` and `liveTransferConnectionHint`); the first eight are: `liveTransferBehind`, `liveTransferSlotBehind`, `liveTransferBroken`, `liveTransferWaiting`, `liveTransferCleanupLeft`, `liveTransferExpiring`, `liveTransferUnusedLogin` and `liveTransferSecretUnsealed`. The subject of a transfer alert is `transfer:<id>` (read as the `aspect`), with `group:<n>` when it is about one group; a client that does not know the kinds shows them as sent.
+- Problem codes `live_transfer_disabled` (403), `transfer_in_progress`, `connection_in_use`, `preflight_stale` (409), `target_unreachable` (409), `preflight_failed` (422), `credential_seal_unavailable`, `address_refused` and `transfer_connection_failed` (422). `updateClusterSettings` answers 422 `credential_seal_unavailable` when `liveTransfer.enabled` is switched on while a server holds no passphrase file, and 409 `transfer_in_progress` when it is switched off while a transfer is active.
+
+- The logins and the replication password are secrets of the shared credential store (kinds `transfer.connection` and `transfer.role`, [credential-store-040](../docs/design/credential-store-040.md)), so the wording of `credential_seal_unavailable` and of the alert `liveTransferSecretUnsealed` changed from "a passphrase file on every server" to "every server that can lead can open the key of the store" (the codes are the same); the acknowledgement `target_may_log_password` is asked at every start of a push whose login is not a superuser of the target (the member `acknowledge` of `LiveTransferStart` is a list of ids and gains no schema change).
+
+#### Documentation
+
+The descriptions of `updateClusterSettings`, `ProblemCode` and the two schemas say so; the console has a "Live transfer" block in Settings, and `kingres-cli live-transfer settings` and `live-transfer set` read and change it.
+
+### 0.51.0
+
+Revision for phase 8 (the multi-node ledger and atomic visibility of distributed transactions; **not released**, in the 0.4.0 integration line after phase 23). It is the one revision that two phase 8 lines held under the placeholders 0.80.0 (witnesses and notary of the ledger) and 0.81.0 (atomic visibility); the control plane and the console were built against them first. Summary for the panel and for `kingres-cli`:
+16 operations added (346 operations, 272 paths), on top of the 330 of 0.50.0: 12 of the ledger line and 4 of atomic visibility; one task kind, eleven problem codes, fifteen alert kinds, eleven audit actions and five audit events added; two optional members added to `LedgerAggregate`; two optional query parameters on `getLedgerTrustFile`; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+Atomic visibility (formerly the placeholder revision 0.81.0):
+
+- Tag `Atomic visibility` with `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`.
+- `TaskKind` has `atomicVisibility.setMode` (subject type `database`, id the database name: one unfinished task per database, and not while another `database.*` task runs on it).
+- `ProblemCode` has `av_objects_missing` (422), `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action`, `av_overrun_recent`, `av_prepared_too_old`, `av_invalid_transition` and `av_ack_timeout` (409). The refusals of `setAtomicVisibility`
+  carry every reason in `Problem.reasons` (the shape of `TableBlocker`).
+- `AlertKind` has `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction`, `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`.
+- `AuditAction` has the operation ids `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility` and the events `atomicVisibilityNotReady`, `atomicVisibilityReady`, `atomicVisibilityModeChanged`, `atomicVisibilityKillApplied` and `atomicVisibilityPromotion`.
+- Schemas: `AtomicVisibility`, `AtomicVisibilityNode`, `AtomicVisibilityBlocking`, `AtomicVisibilitySettings`, `AtomicVisibilityMetric`, `AtomicVisibilityKill`, `AtomicVisibilitySwitch`, `AtomicVisibilityReason` and `SetAtomicVisibilityRequest` (closed).
+
+Witnesses and notary of the ledger (formerly the placeholder revision 0.80.0):
+
+- `listLedgerWitnesses` (`GET /ledger/witnesses`), `addLedgerWitness` (`POST`), `updateLedgerWitness` (`PATCH /ledger/witnesses/{witnessId}`), `removeLedgerWitness` (`DELETE`), `updateLedgerWitnessSettings` (`PUT /ledger/witness-settings`) and `getLedgerWitnessPolicy` (`GET /ledger/witness-policy`). Tag `Ledger`; the reads are `kingres_readonly`, the changes `kingres_admin`; all run on the manager leader.
+- `LedgerAggregate` gains the optional `witnessCosignatures` and `witnessSummary`; they are absent when the cluster lists no witness. The checkpoint file of the publication carries the cosignature lines of the witnesses as extra signature lines after those of the log.
+- `abandonLedgerAggregateEpochStart` (`POST /databases/{databaseName}/ledger/aggregate-epoch/abandon`) and `resendLedgerAggregateEpochClosing` (`POST /databases/{databaseName}/ledger/aggregate-epoch/resend`), both `kingres_admin`: a start of a new epoch freezes the aggregate log at the head it chose; abandon removes the freeze when no witness recorded the closing statement, resend sends the statement again to the witnesses that are behind at any time. `LedgerAggregateEpoch` gains `frozen` and `frozenHead`. Alert kind `ledgerEpochStartFrozen` (a freeze that lasts more than five minutes). Audit actions `abandonLedgerAggregateEpochStart` and `resendLedgerAggregateEpochClosing`.
+- `getLedgerNotary` (`GET /ledger/notary`, `kingres_readonly`) and `updateLedgerNotarySettings` (`PUT /ledger/notary-settings`, `kingres_admin`): the state of the notary as the manager leader knows it (the node, the process kingresd supervises, every aggregate log with its phase at the notary) and the switch of the submitter, off by default. `AlertKind` gains `ledgerNotaryStalled`, `ledgerNotaryEquivocation` and `ledgerNotaryRefused`; `AuditAction` gains `updateLedgerNotarySettings`. The registration proof of the notary is a file of the publication (`notary-proof.json` beside the checkpoint of an aggregate log, and in a bundle), not an operation.
+- `getLedgerTrustFile` gains the optional query parameter `witnessPolicy` (boolean, default false): with `true` the download also has the member `witness_policy` (the value of `getLedgerWitnessPolicy`), added after the last member the signer wrote; 400 for a value that is not a boolean and `ledger_witness_policy_invalid` (422) when the threshold is 0 or the policy is not valid. `LedgerTrustFile` gains the optional member `witness_policy`. Without the parameter the file is unchanged.
+- `getLedgerTrustFile` also gains the optional query parameter `notaryPolicy` (boolean, default false): with `true` the download also has the member `notary_policy` (the chain id and the validator set that the stored registration proofs of the notary name, pinned at the time of the download, trust period 720 hours, maximum notary age 24 hours, `independent_of_log_operator` false), added after the members before it (the witness policy, when asked for too); 400 for a value that is not a boolean, 409 `conflict` when no registration proof is stored yet or the stored proofs name different sets, 422 `unsupported_operation` on a server without the notary. `LedgerTrustFile` gains the optional member `notary_policy`. The member is the operator's statement; an auditor who needs protection from the operator takes the validator set from a channel of his own.
+- `getLedgerAggregateEpoch` (`GET /databases/{databaseName}/ledger/aggregate-epoch`) and `startLedgerAggregateEpoch` (`POST`, `kingres_admin`): after a restore of the system database that the operator accepted, the witnesses refuse the forked aggregate log; the operator reads the next origin, declares it as a successor at every witness and starts a new epoch (a new aggregate log under a new origin of the same prefix, accepted by the witnesses through a closing statement). The answer of the start lists the witnesses that recorded the statement and those that did not. The problem code `ledger_epoch_refused` (409) says that nothing was changed. `AuditAction` gains `startLedgerAggregateEpoch`.
+- `AuditAction` also gains `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. `AlertKind` gains `ledgerWitnessRefused`, `ledgerWitnessBelowThreshold` and `ledgerWitnessStale`. `ProblemCode` gains `ledger_witness_policy_invalid` (422).
+
+#### Documentation
+
+- The section "Atomic visibility of distributed transactions" says what is served now and what waits for the objects of the extension (checked by their presence, not by a version number). The table "Task kinds and subjects" has the new kind.
+- What witnesses prove: a witness run by the operator or by the project is one trust domain with the operator. `LedgerWitnessSummary` counts the witnesses that are stated independent, and its `statement` is the text the console shows.
+
+### 0.50.0
+
+Revision for phase 23 (clone and snapshot of a database and of a table), written first so that the control plane, the console and the CLI are built against it; the number is a placeholder of the integration plan until the merge. Summary for the panel:
+22 operations added (330 operations, 261 paths), on top of the 41 of 0.49.0 below: `getCloneSnapshotSettings`, `updateCloneSnapshotSettings`, `getDatabaseClonePlan`, `reopenDatabase`, `cloneDatabase`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot` and `deleteDatabaseSnapshot`, `getDatabaseSnapshotGoBackPlan` and `revertDatabaseToSnapshot`, `listOrphanDatabaseSnapshots`, `cloneDatabaseFromSnapshot`, `listTableSnapshots`, `getTableSnapshotPlan`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot`, `getTableSnapshotGoBackPlan` and `revertTableToSnapshot`; thirty-one schemas, twelve audit actions, eight task kinds and 31 problem codes added; **no change that is not additive**. The other operations of the phase are added to this revision as they are built.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Tag `Settings` has `getCloneSnapshotSettings` (`GET /settings/clone-snapshot`, `kingres_readonly`) and `updateCloneSnapshotSettings` (`PUT /settings/clone-snapshot`, `kingres_admin`, audit action `updateCloneSnapshotSettings`). The three switches `clone.enabled`, `databaseSnapshots.enabled` and `tableSnapshots.enabled` are off until an administrator turns them on; every other member is a limit with its range and default in the schema. A change applies to the next task. Every member of the update is optional, a member that is not in the schema and a value outside its range are 400 `validation_failed` (every refused field is reported at once).
+- Schemas `CloneSnapshotSettings` and `CloneSnapshotSettingsUpdate` (closed). `AuditAction` has `updateCloneSnapshotSettings`.
+- Tag `Databases` has `reopenDatabase` (`POST /databases/{databaseName}/reopen`, `kingres_admin`, audit action `reopenDatabase`, 202 with the task `database.reopen`): it puts back a database that a clone or a snapshot left closed (the connection limit and the comment that were recorded before the closure, on every group), also from the stamp `kingres-closure:<task>:<nonce>:<limit>` when the record is lost. Always allowed, also while `clone.enabled` is off. 404 `not_found` when the database is not closed, 409 `closure_task_running` while the task that closed it is alive. `TaskKind` has `database.reopen` (subject `database`, the name of the database).
+- Tag `Databases` has `getDatabaseClonePlan` (`GET /databases/{databaseName}/clone-plan?mode=data|structure&from=<snapshotId>&strategy=`, `kingres_ops`): what a clone would do, per server and instance (the strategy, the space before and after the worst case, the estimated closed time and its basis, the replay of each standby, what is carried and what is left out, the warnings and the refusals). **A `GET` with a side effect**: each server writes and removes a few files below the data directory of each instance to probe the file system; the result is kept ten minutes per instance, and a plan of one database asked more than once in ten seconds is 429 `rate_limited`. 403 `clone_snapshot_disabled` while `clone.enabled` is off. Schemas `ClonePlan`, `ClonePlanServer`, `ClonePlanInstance` and `ClonePlanNote`.
+- Tag `Databases` has `cloneDatabase` (`POST /databases/{databaseName}/clone`, `kingres_admin`, audit action `cloneDatabase`, 202 with the task `database.clone`): a copy of the database by its files, the source closed on every server while they are copied. The body (`CloneDatabaseRequest`, closed) must acknowledge the closure and give the estimate of the plan (`expectedClosedSecondsMax`); only `mode: data` in this revision. `TaskKind` has `database.clone` (subject `database`, the new name).
+- Tag `Databases` has the snapshots of a database (design 12): `listDatabaseSnapshots` (`GET /databases/{databaseName}/snapshots`, `kingres_readonly`, at most 50, with the limits against what the database holds), `createDatabaseSnapshot` (`POST`, `kingres_admin`, audit action `createDatabaseSnapshot`, 202 with the task `database.snapshot.create`; the database is closed while it is copied, the body confirms it as a clone does; 409 `snapshot_limit` for the count and for the share of the fullest disk), `getDatabaseSnapshot` (`GET /databases/{databaseName}/snapshots/{snapshotId}`), `updateDatabaseSnapshot` (`PATCH`, `kingres_admin`, `label`, `note` and `expiresAt` only, null clears the date) and `deleteDatabaseSnapshot` (`DELETE`, `confirm` is the label or the id, 202 with the task `database.snapshot.delete`, subject type `snapshot`, id `db:<id>`; allowed with the part off and never held up by a layout task, a failover or a closure). A snapshot is a copy that accepts no connection, kept on the same servers: **it is not a backup**. Nothing expires unless an administrator gives a date (`expireAfterDays` of the request or of the setting, or `expiresAt` of the update). Schemas `DatabaseSnapshotRequest`, `DatabaseSnapshotUpdate`, `DatabaseSnapshot`, `DatabaseSnapshotSize`, `DatabaseSnapshotTopology`, `DatabaseSnapshotLimits` and `DatabaseSnapshotList`. `Database` has `snapshotCount`; `ClonePlanInstance` has `dataDirTotalBytes`; `getDatabaseClonePlan` has the query parameter `for` (`clone` or `snapshot`); `TaskSubject.type` has `snapshot`.
+- Tag `Databases` has going back to a snapshot (design 13): `getDatabaseSnapshotGoBackPlan` (`GET /databases/{databaseName}/snapshots/{snapshotId}/go-back-plan`, `kingres_ops`: the checks of the refusal list, what is lost and the three methods side by side with what each costs now) and `revertDatabaseToSnapshot` (`POST ./go-back`, `kingres_admin`, audit action `revertDatabaseToSnapshot`, 202 with the task `database.snapshot.revert`). The body has `method` (`swap`, `copy` or `copyOpen`: **required, no default**), `confirm` (the exact name of the database) and `acknowledge` (`logicalSlotsLeft`). The database is replaced under a closure and the old one is kept as a snapshot of kind `beforeGoBack` that never expires by itself. Schemas `GoBackRequest`, `GoBackPlan`, `GoBackMethodPlan`, `GoBackCheck` and `GoBackNote`; the reasons in `cannotGoBackBecause` grow by the checks of the plan.
+- Tag `Databases` has `cloneDatabaseFromSnapshot` (`POST /databases/{databaseName}/snapshots/{snapshotId}/clone`, `kingres_admin`, audit action `cloneDatabaseFromSnapshot`, 202 with the task `database.clone`; design 12.5): a new database made from a snapshot, the live database neither closed nor touched. The body (`CloneFromSnapshotRequest`, closed) is the one of `cloneDatabase` without the closure confirmation; the registry row comes from the snapshot. 409 `topology_changed`, `snapshot_not_ready`, `ledger_in_use` and the refusals of the plan.
+- Tag `Tables` has going back to a snapshot of a table (design 15): `getTableSnapshotGoBackPlan` (`GET .../snapshots/{snapshotId}/go-back-plan?keepBefore=`, `kingres_ops`: the refusals, the lock and its estimate, the cost of the kept state, the publications that would see a TRUNCATE, what is lost) and `revertTableToSnapshot` (`POST .../snapshots/{snapshotId}/go-back`, `kingres_admin`, audit action `revertTableToSnapshot`, 202 with the task `table.snapshot.revert`). The body has `confirm` (`schema.table`), `keepBefore` (default true) and `acknowledge` (`tableReplaced`). The table is emptied and refilled in one transaction under a lock that every reader and writer waits for; the structure and what depends on it are not touched; `canGoBack` of a table snapshot is true for a snapshot that is ready and whose table is as it was. Schemas `TableGoBackRequest`, `TableGoBackPlan`, `TableGoBackLock` and `TableGoBackKeep`.
+- Tag `Tables` has the snapshots of a table (design 14): `listTableSnapshots` (`GET .../tables/{tableName}/snapshots`, `kingres_readonly`), `getTableSnapshotPlan` (`GET .../snapshots/plan`, `kingres_ops`: reads the catalog only), `createTableSnapshot` (`POST`, `kingres_admin`, audit action `createTableSnapshot`, 202 with the task `table.snapshot.create`), `getTableSnapshot`, `updateTableSnapshot` (`PATCH`, `label`, `note` and `expiresAt` only, audit action `updateTableSnapshot`) and `deleteTableSnapshot` (`DELETE ...?confirm=`, audit action `deleteTableSnapshot`, task `table.snapshot.delete`, subject type `snapshot`, id `table:<id>`). An ordinary, a reference and a hash-distributed table are supported (the plan's `tableClass` and `cut`: `statement`, or `barrier` for a distributed table, which needs `kingres_shard` 0.11 on every group, 409 `extension_version_required`, and has the free space of the servers checked, 409 `insufficient_disk`); a user-partitioned or columnar table, a partition and the like are 409 `table_not_supported`. `Table` has the optional `snapshotCount`, and the requests of `distributeTable`, `alterTableDistribution`, `setTableStorage`, `setPartitionStorage`, `createTablePartition`, `attachTablePartition` and `detachTablePartition` have the optional `deleteSnapshots` (a query parameter of `undistributeTable` and `dropTablePartition`): true deletes the snapshots of the table first, false (the default) is 409 `table_has_snapshots`. The copy lives in the schema `kingres_snapshot` of the same database, which `listTables`, `listSchemas` and the table count of a database never show.
+- `AlertKind` has `databaseClosedStale` (`warning`; subject `database:<name>`): a database that a closure left closed and that no task is putting back. The leader scans for it at its start; `reopenDatabase` clears it.
+- `ProblemCode` has the codes of the phase: `clone_snapshot_disabled`, `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch`; `insufficient_disk` is now used.
+
+#### Documentation
+
+The descriptions of the two operations say that a change applies to the next task and that turning a part off leaves what exists.
+
+### 0.49.0
+
+Revision for phase 22 (the number was taken at its merge into the 0.4.0 integration branch, above 0.48.0 of the image run of the upgrade): the first operations of backup and restore. Summary for the panel:
+41 operations added (308 operations, 246 paths): tag `Backup`; fifteen task kinds, twenty-three audit actions and twenty-one problem codes added; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `RestorePlan.upgrade` and `BackupRestoreStartRequest.confirm.upgrade` (the unfinished upgrade of the cluster that a cluster restore names and ends; design 24).
+- Tag `Backup` has `getBackupOverview`, `getBackupSettings`, `updateBackupSettings`, `listBackupRepositories`, `createBackupRepository`, `getBackupRepository`, `probeBackupRepository`, `expireBackups` (`dryRun` answers 200 with the plan), `getBackupArchive`, `listBackupLineages`, `listBackups`, `getBackup`, `startBackupRun`, `verifyBackup` the five operations of the schedules (`listBackupSchedules`, `createBackupSchedule`, `getBackupSchedule`, `updateBackupSchedule`, `deleteBackupSchedule`), `listBackupRuns`, `getBackupRun`, `createRestorePoint`, `listRestorePoints`, `getRestorePoint`, `rebuildBackupCatalog`, `enableBackup`, `disableBackup`, `planRestore`, `startRestore`, `listRestores`, `getRestore`, `setBackupRepositoryCredentials` (write-only keys, 202 and the task) `checkBackupKey`, `getBackupRetention` and `setBackupRetention` (the retention policy of one repository: the five numbers it owns, with the two cluster settings shown beside them), and `getServerBackupSettings` and `setServerBackupSettings` (the four settings that one server may override: the push parallelism, the read rate, the scratch memory and the reserve; `getBackupSettings` shows the overrides in `servers`). While the feature is off every one of them but the overview, the settings, `enableBackup` and the three operations that make and read a repository (`listBackupRepositories`, `createBackupRepository`, `getBackupRepository`) answers 409 `backup_disabled`.
+- `TaskKind` has `backup.run`, `backup.expire`, `backup.repository.probe`, `backup.verify`, `backup.restorepoint`, `backup.catalog.rebuild`, `backup.enable`, `backup.disable`, `backup.restore.table`, `backup.restore.database`, `backup.restore.instance`, `backup.restore.cluster`, `backup.restore.rollback`, `backup.restore.cleanup` and `backup.repository.credentials`; `AuditAction` has `updateBackupSettings`, `createBackupRepository`, `probeBackupRepository`, `expireBackups`, `startBackupRun`, `verifyBackup`, `createBackupSchedule`, `updateBackupSchedule` and `deleteBackupSchedule`, `createRestorePoint`, `rebuildBackupCatalog`, `enableBackup`, `disableBackup`, `planRestore`, `startRestore`, `resumeRestore`, `rollbackRestore`, `takeOverRestore`, `cleanupRestore`, `setBackupRepositoryCredentials`, `checkBackupKey`, `setBackupRetention` and `setServerBackupSettings`; `ProblemCode` has `backup_disabled`, `backup_setting_conflict`, `repository_belongs_to_another_cluster`, `repository_unreachable` `repository_on_data_disk`, `schedule_interval_too_short`, `wal_device_choice_required`, `target_not_allowed`, `archive_gap`, `topology_changed`, `plan_stale`, `restore_in_progress`, `new_name_exists`, `scratch_no_room`, `restore_promoted`, `older_generation`, `credentials_missing`, `key_check_failed`, `key_sheet_unchecked`, `repository_full` (a directory repository under `repository.fullPercentFree` refuses a new backup run) and `engine_major_mismatch` (the plan refuses a backup of another PostgreSQL major than the servers run); `AlertKind` has `backupOverdue`, `repositoryFull`, `restoreNeedsAttention`, `restoreRunning` and `noVerifiedBackup`. The restore of an instance (`startRestore` with kind `instance`, the typed `confirm`) runs `backup.restore.instance`; `resumeRestore`, `rollbackRestore`, `takeOverRestore` and `cleanupRestore` end or continue a restore that is paused or finished.
+- The default of `archive.compression` is `gzip`; `zstd` and `lz4` are in the enum but the helper of this release refuses them.
+- `expireBackups` needs `kingres_admin` (it deletes backups and WAL for good; the other operations of a backup stay `kingres_ops`). A table or a database is restored by a person who is not `kingres_admin` only when the role may read the live object (the task fails with `forbidden`); `expireBackups`, `verifyBackup` and `planRestore` answer 409 `credentials_missing` for a repository that is encrypted to a public key (a known limit of this release: no server holds the private key). The task `backup.restore.rollback` and `backup.restore.cleanup` have the subject id `backup-restore`, the one of the restore.
+
+#### Documentation
+
+The descriptions of the operations say what each does and which 409 it answers; the design is `docs/design/backup-restore-phase22.md`.
+
+### 0.48.0
+
+The upgrade of a Kubernetes cluster by the operator (the image run of the upgrade, [ADR 0075](../docs/adr/0075-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md)). Summary for the panel:
+0 operations added (267 operations, 215 paths): the Upgrade tag gets the variant of a cluster whose servers all run from the container image. Nothing is removed and nothing that was required becomes more strict.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- All members are additive and optional. `StartUpgradeRequest` has the optional `driver` (`console`, the default, or `operator`), `approvedBy` and `imageDigest` (the last two only with `driver: operator`, and required with it); `UpgradePreflightRequest` has the optional `driver`. A cluster whose servers all run from the container image is started only by the Kubernetes operator (`driver: operator`); every other start of it is 409 `upgrade_blocked` with the check P3.
+- `UpgradeStatus` has `imageRun`, `variant` (`packages`, `image`) and `awaiting` (`UpgradeAwaiting`: `serverId` and `since`; present only while the image run waits for a server to run the new image); `UpgradeServerState` has `fromImage` and `orchestrator`.
+- `TaskKind` has `cluster.upgrade.image` (subject `cluster`/`upgrade`, one unfinished upgrade of either kind at a time). Its step list is frozen like the other's: `Preflight`, `Take a restore point`, `Switch the routing settings off`, then `Await image on server <id>` and `Wait for server <id>` for every server, and the same tail. `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade` and `declareUpgradeConsistent` serve a run of either kind; `cancelTask` refuses both kinds (422 `use_cancel_upgrade`).
+- The audit event `upgrade.start` has `variant`, `driver`, `approvedBy` and `imageDigest` in its details for an image run.
+- The system database has a migration for the exclusion codes `KX011` and `KX012` of the new kind (migration 0052, no contract effect).
+
+#### Documentation
+
+The design is `kingres/docs/design/kubernetes-upgrade-image-run.md`. The operations of the tag are the same 20; a client that does not know the new members ignores them.
+
+
+### 0.47.0
+
+The OpenAPI document served by the server (issue 61). Summary for the panel:
+2 operations added (267 operations, 215 paths): the tag `Reference` with `getOpenApiYaml` (`GET /openapi.yaml`) and `getOpenApiJson` (`GET /openapi.json`).
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `getOpenApiYaml` returns the document of record of the build of the server that answers, byte for byte (`application/yaml`); `getOpenApiJson` returns the same document converted once to JSON. Both need a sign-in, any role (`kingres_stats` and up: all four cluster roles); they are not public. `HEAD` is not offered.
+- Each representation has a strong `ETag` (`"sha256-<hex>"`, suffix `-gzip` for the gzip variant), `Cache-Control: private, no-cache`, `Vary: Accept-Encoding` and answers `If-None-Match` with 304 and a `Range` request with 206; `Accept-Encoding: gzip` receives the embedded compressed bytes with `Content-Encoding: gzip`.
+- During a rolling upgrade two servers answer with two revisions; `info.version` says which. The release page of a version carries the same YAML file (from 0.3.1) and `kingresd -print-openapi` prints it.
+- The revision is additive: no schema and no existing operation changes. `kingres-cli openapi` fetches the document (`--format`, `--out`, `--check`).
+
+#### Documentation
+
+- The operator guide says where to fetch the document and how; the limitations and the migration guide no longer say that a server does not serve it.
+
+
+### 0.46.0
+
+Adoption of an existing database (GitHub issue 59, ADR 0070). Summary for the panel:
+3 operations added (265 operations, 213 paths): `listUnmanagedDatabases` (`GET /unmanaged-databases`), `getDatabaseAdoption` (`GET /databases/{databaseName}/adoption`, the read-only preflight) and `adoptDatabase` (`POST /databases/{databaseName}/adopt`, task kind `database.adopt`); `Database.managed` and `Database.adoption`; the problem code `adoption_refused` with `Problem.checks`; the audit action `adoptDatabase`; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- The three operations above, all for `kingres_admin`. Adoption registers a database that SQL made (the row of `kingres_cp.database_setting` and the record `kingres_cp.database_adoption`); it creates no database on any server, moves no data, and installs the ledger, changes the owner or sets the durability only when the request asks. A database that already has the ledger is adopted with `ledger.mode: optIn`, after the checks `ledger_stale`, `ledger_chain_shared` and `ledger_verify_failed`. There is no way back in 0.4.0.
+- `Database.managed` (always present) and `Database.adoption` (null for a database that the control plane made); `Problem.checks` for `adoption_refused` (409).
+- The internal call `POST /internal/v1/database/inspect` (leader to server) and three kinds of `POST /internal/v1/apply` (see `control-plane/internal-api.md`); they are not part of this contract.
+
+#### Documentation
+
+- The three 409 answers of an unmanaged database (`configureApproximateAggregates`, `updateDatabase`, `enableTableLedger`) now say that the database is not managed and point to `POST /databases/{databaseName}/adopt`; their codes (`conflict`) do not change.
+
+
+### 0.45.0
+
+An empty default partition is accepted by the partition policy (issue 58, [ADR 0069](../docs/adr/0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md)), with the part of issue 55 that needs the extension. Summary for the panel:
+0 operations added (262 operations, 210 paths): fields only, additive.
+
+#### Breaking
+
+None. A table with a default partition, which `putPartitionPolicy` refused with 409 `partition_policy_conflict`, is accepted; a client that showed the refusal no longer sees it.
+
+#### Additive
+
+- `PartitionPolicy` has `defaultPartition` (`PartitionDefaultState`: `name`, `state` one of `none`, `empty`, `clear`, `hasRows`, `notEmpty`, `unknown`, `detail`), null when the table has no default partition.
+- A `PartitionAction` of a plan has `defaultPartition` for the ranges to create and the new kind `gap` (a range that the policy would leave with no partition; not an action).
+- `PartitionPolicyHealth.problems` has `defaultPartitionHasRows`, `defaultPartitionNotEmpty` and `gapAhead`; `defaultPartitionPresent` stays for a distributed table. `partitionsAhead` counts only the unbroken run of partitions that holds now.
+- The refusal of a range by the default partition is an action `failed` of the run (the detail starts with `default_partition_has_rows:` or `default_partition_not_empty:`), the ranges after it are `skipped`, the run is `partial`; retention and conversion go on.
+
+#### Documentation
+
+The design is `kingres/docs/design/empty-default-partition-issue58.md`. The new setting is `kingres_timepart.default_scan_max_mb` of the extension (default 0), not a setting of the control plane.
+### 0.44.0
+
+Trusted table owners (issue 57, [ADR 0068](../docs/adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md)). Summary for the panel:
+0 operations added (262 operations, 210 paths): fields only, additive.
+
+#### Breaking
+
+None. `ClusterSettingsUpdateRequest.analytics.allowNonSuperuserOwners` is no longer required to be present in the object (the object needs one of its two members), which only accepts more requests.
+
+#### Additive
+
+- `ClusterSettings.analytics` has `trustedOwners` (the roles whose tables the analytics operations may touch; always present, empty by default) and the read-only `trustedOwnersInfo` (`name`, `exists`, `canLogin`, `identity`, `members`). `allowNonSuperuserOwners` is **deprecated** and keeps its meaning (every role is trusted).
+- `ClusterSettingsUpdateRequest.analytics.trustedOwners` takes `add`, `remove` and `allowGroupRole`; the errors are `validation_failed` with the field `/analytics/trustedOwners/add/<index>` and the codes `not_found`, `already_trusted`, `group_role`, `too_many`, `conflict`. An entry is bound to the identity of the role on each server group, not its name.
+- `ClusterSettingsUpdateRequest.analytics.trustedOwners.confirmDifferences`, the codes `groups_differ` and `not_bound`, and, in the answer, `trustedOwnersInfo[].boundGroups` and `analytics.trustedOwnersWarnings`: an add is refused when the role of the same name has other attributes or memberships on another server group, unless the administrator confirms it by name.
+- `PartitionPolicy` and `TableStoragePreview` have `ownerTrustedBy` (`superuser`, `listed`, `switch` or null); `TableBlocker` has the optional `owner` and the codes `owner_not_trusted` and `trusted_owner_changed`.
+- `AlertKind` has `trustedOwnerMissing` (`critical`; subject `aspect` `role:<name>`).
+- Every change of an analytics setting is audited with the old and the new list (role names and booleans only), and `deleteRole` of a listed role removes it from the list first and says so in its audit event.
+
+#### Documentation
+
+The design is `kingres/docs/design/trusted-table-owners-issue57.md`.
+### 0.43.0
+
+The shared credential store of 0.4.0 (ADR 0067). Summary for the panel:
+5 operations added (262 operations, 210 paths): the tag `Secrets` with `listSecrets`, `getSecret`, `discardStagedSecret`, `confirmSecretRotated` and `rekeyServerStore`; the schemas `StoredSecret`, `StoredSecretList`, `StoredSecretKind`, `StoredSecretOwner`, `StoredSecretServerState`, `StoredSecretRotationConfirmation` and `StoredSecretRotationConfirmationResult`; the task kind `secret.rekey`; eight alert kinds (`secretMissing`, `secretBehind`, `secretUnreadable`, `secretBindingMismatch`, `secretReadableByDbRole`, `secretRotationDue`, `secretKeyLocationWarning`, `secretSurroundingsUnsafe`) and eleven audit actions (`secret.stage`, `secret.activate`, `secret.discard`, `secret.delete`, `secret.rekey`, `secret.use`, `secret.unreadable`, `secret.bindingMismatch`, `secret.pushRefused`, `discardStagedSecret`, `confirmSecretRotated`, `rekeyServerStore`).
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- **No operation of the store returns a secret.** The answers carry the kind, the owner, the audience, the generations, a random `version`, who changed the secret and when, when it was last used, and the state on every server (`ok`, `behind`, `missing`, `unreadable`, `bindingMismatch`, `staged`, `unreachable`); no member holds a value, a sealed value or a number derived from one (no fingerprint). Every answer of the store is `Cache-Control: no-store`. The write calls stay with the owner of each kind (a backup repository, a transfer connection, an LDAP rule), which calls the store; there is no generic write.
+- `discardStagedSecret` drops a staged generation that was not activated; `confirmSecretRotated` clears the reminder `secretRotationDue` of a server that held a secret and was removed; `rekeyServerStore` starts the task `secret.rekey`.
+- The problem codes `secret_servers_unavailable` (a server that cannot be reached or is not level blocks the call and is named), `secret_generation_mismatch` and `secret_in_use` (an owner still references the secret) are the existing codes of the stored LDAP bind password and are used for the same meanings. The release is additive only.
+
+#### Documentation
+
+The design is [credential-store-040.md](../docs/design/credential-store-040.md); the guide chapter is "The credential store" in `docs/guide`.
 
 ### 0.42.0
 
@@ -575,7 +860,7 @@ None.
 ### 0.35.0
 
 Revision written first for extension management of phase 15, so that the control plane and the console are built against it. Summary for the panel:
-14 operations added (192 operations, 153 paths); five task kinds, six problem codes, three alert kinds and seven audit actions added; **no change that is not additive**.
+20 operations added (192 operations, 153 paths); five task kinds, six problem codes, three alert kinds and seven audit actions added; **no change that is not additive**.
 
 #### Breaking
 

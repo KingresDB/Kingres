@@ -52,7 +52,7 @@ type schemaInput struct {
 	Colocation int32 `json:"colocation,omitempty"`
 }
 
-var systemSchemas = `n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'kingres', 'kingres_ledger')`
+var systemSchemas = `n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'kingres', 'kingres_ledger', 'kingres_snapshot')`
 
 // schemaRows reads the schemas of a database from the map group primary (this server).
 func (o *Ops) schemaRows(ctx context.Context, c *pgx.Conn, only string) ([]api.SchemaSummary, error) {

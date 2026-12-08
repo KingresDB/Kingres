@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
 
 // Task kinds and their subject (contract 0.8.0).
@@ -47,7 +48,9 @@ type Leader struct {
 	IsLeader func(ctx context.Context) bool
 	// WalDevice reads the WAL device of a server for the warning of a push of max_wal_size or wal_keep_size (nil: no warning).
 	WalDevice WalDeviceReader
-	Log       *slog.Logger
+	// WalAllowance reads the WAL allowance of other features per instance (backup, live transfer) for the same figure; nil: none.
+	WalAllowance func(ctx context.Context) walcheck.AllowanceFunc
+	Log          *slog.Logger
 	// GatherTimeout is the time each server gets to answer (default 3 s).
 	GatherTimeout time.Duration
 	// ClockEvery is how often the clocks of the other servers are measured for the alert (default 10 s).
@@ -611,4 +614,11 @@ func abs(f float64) float64 {
 		return -f
 	}
 	return f
+}
+
+func (l *Leader) allowance(ctx context.Context) walcheck.AllowanceFunc {
+	if l.WalAllowance == nil {
+		return nil
+	}
+	return l.WalAllowance(ctx)
 }

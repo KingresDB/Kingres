@@ -1,0 +1,10 @@
+# Decisions of the kingres-witness package, each explained.  The file is installed as
+# /usr/share/lintian/overrides/kingres-witness.
+#
+# kingres-witness is a Go program without libc, built as a static executable on purpose (kingres/witness/scripts/build-one.sh,
+# the flags of kingres-verify), so that it runs on any Ubuntu release.
+kingres-witness: statically-linked-binary [usr/bin/kingres-witness]
+# This is not an upload to the Debian archive; there is no bug to close.
+kingres-witness: initial-upload-closes-no-bugs [usr/share/doc/kingres-witness/changelog.Debian.gz:*]
+# The service is not enabled by the package on purpose: the key and the configuration must exist first.
+kingres-witness: maintainer-script-calls-systemctl [postinst]

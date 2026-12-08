@@ -53,7 +53,7 @@ const (
 
 // tableKinds are the task kinds that change a table of a database and are refused while a database export or import runs, and that make a database export
 // wait (design: the catalog, the schema and the data must not be taken at different structural states by the control plane's own operations).
-var tableKinds = []string{"table.distribute", "table.undistribute", "table.alter", "table.partition", "table.import", "table.setStorage", "partition.maintain"}
+var tableKinds = []string{"table.snapshot.create", "table.snapshot.revert", "table.distribute", "table.undistribute", "table.alter", "table.partition", "table.import", "table.setStorage", "partition.maintain"}
 
 type dbExportParams struct {
 	TransferID int64             `json:"transferId"`

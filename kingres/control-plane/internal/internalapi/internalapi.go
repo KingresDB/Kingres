@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
@@ -64,6 +65,10 @@ const (
 	// the leader has to be able to tell it so; the end of the freeze, the end of the hold and the state of a failover
 	// are made to it in that state too. The call proves what it needs itself (the rebuild of an old primary does).
 	LeaderOrHeldBack
+	// LeaderOrRestoreExecutor: the leader, and also the server that this server's journal of a restore names as the executor of the restore. While a cluster restore has the
+	// system database stopped nobody can read the catalog, so no server knows the leader, and the executor that was started again in the middle of the restore (it goes on from
+	// its journal) is the only server that can make the calls of the restore.
+	LeaderOrRestoreExecutor
 	// Bootstrap: no client certificate. The first contact of a join, before
 	// the two sides share a CA: authenticated by the new server's setup token
 	// or by administrator credentials, over TLS whose certificate the caller
@@ -114,6 +119,12 @@ var Calls = map[string]Policy{
 	"POST /node/reset":        LeaderOrJoining,
 	"POST /apply":             LeaderOnly,
 	"POST /preload/instances": LeaderOnly,
+	// The read of one server for the adoption of a database (issue 59): the database, its extensions, the ledger, the roles; it changes nothing.
+	"POST /database/inspect": LeaderOnly,
+	// The storage report of the instances of a server for a clone or a snapshot (phase 23, design section 16.1).
+	"POST /storage/report": LeaderOnly,
+	// One operation of the quiet state of a database on one named instance (phase 23, design section 18); the kinds that change something need the fence header of a task run.
+	"POST /clone/step": LeaderOnly,
 	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
 	"POST /host/facts": LeaderOnly,
 	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
@@ -128,6 +139,21 @@ var Calls = map[string]Policy{
 	"POST /secret/install": LeaderOnly,
 	"POST /secret/promote": LeaderOnly,
 	"POST /secret/delete":  LeaderOnly,
+
+	// The shared credential store of 0.4.0 (credential-store-040.md 7.2, ADR 0067): the manager leader PUSHES a secret to the servers of its audience; there is no
+	// call that reads a secret from a server (R-H5). Every call is LeaderOnly: the server accepts it only from the server that its catalog names as the manager
+	// leader, and every call that writes carries a fence (fenceRequired): the task run of the owner's step, or, for the reconcile loop of the leader, the term of the
+	// scheduler under the number CredReconcileFenceTask; a call of a leader whose term or run was overtaken is refused (409 fenced). On top of that a receiver
+	// compares the binding of a pushed slot with the record and refuses a push or a promotion when it cannot read the record, and only a generation above its own is
+	// accepted. The body of a call that carries a slot holds the value and is never logged. V-S1 of the design is settled by this paragraph (design 17.3).
+	"POST /secrets/put":     LeaderOnly,
+	"POST /secrets/promote": LeaderOnly,
+	"POST /secrets/discard": LeaderOnly,
+	"POST /secrets/delete":  LeaderOnly,
+	"POST /secrets/forget":  LeaderOnly,
+	"POST /secrets/wipe":    LeaderOnly,
+	"POST /secrets/report":  LeaderOnly,
+	"POST /secrets/rekey":   LeaderOnly,
 
 	// Warm-up (phase 20, internal-api.md, "Warm-up"): all from the leader, each acting on the callee's own instances only.
 	"POST /warmup/inspect":          LeaderOnly,
@@ -237,6 +263,34 @@ var Calls = map[string]Policy{
 	"POST /ledger/read":            LeaderOnly,
 	"POST /ledger/publication/get": ToLeader,
 
+	// The backup tasks (internal-api.md, "Backup and restore"): the leader asks the server that runs a primary to probe a repository, to back it up and to say how the
+	// backup goes.
+	"POST /backup/probe":              LeaderOnly,
+	"POST /backup/instance/run":       LeaderOnly,
+	"POST /backup/instance/status":    LeaderOnly,
+	"POST /backup/control/run":        LeaderOnly,
+	"POST /backup/instance/switchwal": LeaderOnly,
+	// The switch-on and the switch-off of the feature: the leader asks every server to check what it needs, to stage the archive on its instances or to switch it off.
+	"POST /backup/instance/enable-check": LeaderOnly,
+	"POST /backup/instance/enable":       LeaderOnly,
+	"POST /backup/instance/disable":      LeaderOnly,
+	// The restore of an instance: the marker and the mirror of the journal, and the steps that act on the instances of a group. Both carry the fence header of the task run.
+	"POST /backup/restore/fence":    LeaderOrRestoreExecutor,
+	"POST /backup/restore/instance": LeaderOrRestoreExecutor,
+	// The file of the archive of the cluster for a server that joins after the switch-on (internal-api.md).
+	"POST /backup/state/put": LeaderOnly,
+	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
+	// The restore of a cluster: the sequences of a primary, and the exit of a kingresd (step 10). Both carry the fence header of the task run.
+	"POST /backup/restore/sequences":      LeaderOnly,
+	"POST /backup/restore/exit":           LeaderOnly,
+	"POST /backup/credentials/put":        LeaderOnly,
+	"POST /backup/credentials/generation": LeaderOnly,
+	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
+	"POST /backup/report": ToLeader,
+	// Atomic visibility (phase 8, not released; internal-api.md, "The atomic visibility call"): the leader runs one operation of a closed set on a node that this server runs
+	// (the status, the metrics, the prepared transactions, the mode, the action, the kill switch, the readiness, the cluster state).
+	"POST /atomicvis/call": LeaderOnly,
+
 	"POST /config/state":   LeaderOnly,
 	"POST /config/apply":   LeaderOnly,
 	"POST /config/check":   LeaderOnly,
@@ -262,7 +316,9 @@ var handled = map[string]bool{
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
 	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true,
-	"POST /member/check": true, "POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	"POST /database/inspect": true, "POST /member/check": true, "POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true, "POST /secrets/wipe": true, "POST /secrets/report": true, "POST /secrets/rekey": true,
+	"POST /storage/report": true, "POST /clone/step": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,
@@ -276,6 +332,7 @@ var handled = map[string]bool{
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
 	"POST /ledger/read": true, "POST /ledger/publication/get": true,
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
+	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/control/run": true, "POST /backup/instance/switchwal": true, "POST /backup/report": true, "POST /backup/instance/enable-check": true, "POST /backup/instance/enable": true, "POST /backup/instance/disable": true, "POST /backup/restore/fence": true, "POST /backup/restore/instance": true, "POST /backup/state/put": true, "POST /backup/credentials/put": true, "POST /backup/credentials/generation": true, "POST /backup/restore/sequences": true, "POST /backup/restore/exit": true,
 	"POST /upgrade/verify": true, "GET /upgrade/status": true, "POST /upgrade/install": true, "POST /upgrade/keys": true, "POST /upgrade/clean": true,
 }
 
@@ -286,13 +343,19 @@ var fenceRequired = map[string]bool{"POST /failover/demote": true, "POST /failov
 	// is not a live run of the task cannot make them. The undo calls (unquiesce, resume) are not fenced: the repair of a switchover that a task left
 	// behind has no run to show.
 	"POST /failover/quiesce": true, "POST /failover/mark": true, "POST /failover/verify": true,
+	// The marker and the steps of a restore stop, swap and promote an instance: only a live run of the restore task may make them.
+	"POST /backup/restore/fence": true, "POST /backup/restore/instance": true, "POST /backup/restore/sequences": true, "POST /backup/restore/exit": true,
 	// The freeze blocks every commit of a group that has a dead synchronous standby: a leader whose run was superseded must not set it (phase 5 review L5).
 	// Every caller is a step of a task run; the lifting of a freeze is an undo call and stays unfenced.
 	"POST /failover/freeze": true,
 	// The WAL root (phase 20, design section 8): the preparation of the root and every phase of a move change files, so they come from a live run of the task only.
 	"POST /wal/prepare": true, "POST /wal/move": true, "POST /standby/move-sync": true,
 	// The sealed store of the stored LDAP bind password (phase 16, security review of increment 11, L1): stage, promote and delete are steps of a task run.
-	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true}
+	"POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
+	// The shared credential store (0.4.0): every call that writes carries the fence of a live task run, or of the term of the leader's reconcile loop; a call of a leader whose
+	// term was overtaken is refused. The reads (report) are not fenced.
+	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true,
+	"POST /secrets/wipe": true, "POST /secrets/rekey": true}
 
 // memberRequired are the calls of policy AnyPeer that give out or reveal a secret: a valid certificate is not enough, the caller must also be a current member of
 // the cluster (security review of increment 11, M2). A removed server whose revocation has not arrived, or a server in the middle of its join, holds a valid
@@ -484,6 +547,9 @@ type Backend struct {
 	// catalog (nil: it cannot); "" when they do not agree or do not answer. Only the calls of policy LeaderOrHeldBack
 	// use it, and only while the server is held back.
 	PeerLeader func(ctx context.Context) string
+	// RestoreExecutor is the server that the journal of a restore on this server names as its executor, "" without a restore (nil: no restore). Only the calls of policy
+	// LeaderOrRestoreExecutor use it.
+	RestoreExecutor func() string
 	// Diagnose describes, for the log line of a not_leader refusal, what this server knows about the leader and about its instance
 	// (the leader remembered, how old it is, whether the instance is down or waits for its lease); nil: nothing is added. It must be cheap.
 	Diagnose func() string
@@ -589,7 +655,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack {
+	executorCalls := policy == LeaderOrRestoreExecutor && s.be.RestoreExecutor != nil && s.be.RestoreExecutor() == peer && peer != ""
+	if (policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack || policy == LeaderOrRestoreExecutor) && !executorCalls {
 		joining := policy == LeaderOrJoining && s.be.Joining != nil && s.be.Joining()
 		heldBack := policy == LeaderOrHeldBack && s.be.PeerLeader != nil && s.notReady(r.Context())
 		// A joining server has no catalog and knows no leader: it is not asked (and not waited for).
@@ -767,10 +834,6 @@ func (s *Server) answerError(w http.ResponseWriter, key string, err error) {
 
 // handle runs one membership call through the backend.
 func (s *Server) handle(w http.ResponseWriter, r *http.Request, key, peer string) {
-	if s.be.Handle == nil {
-		fail(w, http.StatusNotImplemented, "not_available", "This server cannot do that.")
-		return
-	}
 	body, err := readBody(r)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "bad_request", "The body could not be read.")
@@ -778,6 +841,20 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, key, peer string
 	}
 	if r.Method == http.MethodGet && len(body) == 0 {
 		body = []byte(r.URL.RawQuery) // a GET carries its parameters in the query; the handler reads them from here
+	}
+	// POST /clone/step: a kind that changes something (the door, the quiet, the end of sessions, the opening, the copy) is made only for a live task run; a read does not need one.
+	if key == clonesnap.CallCloneStep && s.be.Fence != nil && r.Header.Get(fence.Header) == "" {
+		var peek struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(body, &peek) != nil || !clonesnap.ReadOnlyStep(peek.Kind) {
+			fail(w, http.StatusBadRequest, "bad_request", "A step that changes a database must carry the fence header of the task run it is made for.")
+			return
+		}
+	}
+	if s.be.Handle == nil {
+		fail(w, http.StatusNotImplemented, "not_available", "This server cannot do that.")
+		return
 	}
 	res, err := s.be.Handle(r.Context(), key, peer, body)
 	if err != nil {

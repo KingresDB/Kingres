@@ -322,7 +322,7 @@ func TestSplitPartKeyAndEstimates(t *testing.T) {
 // pg_dump is run with fixed arguments, no value of a client in them, and an environment of its own.
 func TestDumpArgumentsAndEnvironment(t *testing.T) {
 	args := strings.Join(dumpArgs("pre-data", "00000003-1"), " ")
-	for _, want := range []string{"--schema-only", "--no-owner", "--no-privileges", "--no-publications", "--section=pre-data", "--snapshot=00000003-1", "--exclude-schema=kingres", "--exclude-schema=kingres_transfer"} {
+	for _, want := range []string{"--schema-only", "--no-owner", "--no-privileges", "--no-publications", "--section=pre-data", "--snapshot=00000003-1", "--exclude-schema=kingres", "--exclude-schema=kingres_transfer", "--exclude-schema=kingres_snapshot"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("pg_dump arguments lack %s: %s", want, args)
 		}

@@ -150,6 +150,8 @@ func (o *Ops) ApplyLocal(ctx context.Context, kind string, raw json.RawMessage) 
 		return err
 	case ApplyLedgerClient:
 		return o.ledgerClientApply(ctx, raw)
+	case ApplyAdoptOwner, ApplyAdoptLedger, ApplyAdoptDurability:
+		return o.applyAdopt(ctx, kind, raw)
 	case ApplyExtensionCheck, ApplyExtensionInstall, ApplyExtensionVerify, ApplyExtensionUpgrade, ApplyDatabaseSettings, ApplyExtensionPackages, ApplyExtensionRequirements, ApplyExtensionReadBack,
 		ApplyPreloadCheck, ApplyPreloadWrite, ApplyPreloadRollback, ApplyPreloadRestart:
 		_, err := o.applyExtensionKind(ctx, kind, raw)

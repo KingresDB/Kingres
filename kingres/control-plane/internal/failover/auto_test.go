@@ -43,6 +43,9 @@ func TestEvaluateFollowsTheRulesOfTheDesign(t *testing.T) {
 		{"silent for exactly the timeout", func(v *AutoView) { v.Servers[0].Silence = 30 * time.Second }, "s1", false},
 		{"another failover is unfinished", func(v *AutoView) { v.Unfinished = true }, "", false},
 		{"a group of it was failed over a minute ago", func(v *AutoView) { v.LastEnded = map[int32]time.Time{1: v.Now.Add(-time.Minute)} }, "", false},
+		{"a restore of the cluster is under way", func(v *AutoView) { v.RestoreAll = true }, "", false},
+		{"a restore of the group of the dead server holds its failover back", func(v *AutoView) { v.RestoreGroups = []int32{1} }, "", false},
+		{"a restore of another group does not hold it", func(v *AutoView) { v.RestoreGroups = []int32{9} }, "s1", false},
 		{"no group has a standby", func(v *AutoView) { v.Servers[0].WithStandby = nil }, "", false},
 	} {
 		v := autoView()

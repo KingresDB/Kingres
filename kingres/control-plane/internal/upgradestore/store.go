@@ -450,6 +450,8 @@ type Manifest struct {
 		NewMandatory []string          `json:"new_mandatory"`
 	} `json:"conffile_changes"`
 	NotesURL string `json:"notes_url"`
+	// BuildCommit is optional and not read yet (the release after the one that ships the image run writes it; design kubernetes-upgrade-image-run.md, Q3).
+	BuildCommit *string `json:"build_commit,omitempty"`
 }
 
 // ManifestPlatform is what a platform of a major installs.
@@ -485,6 +487,13 @@ func ParseManifest(data []byte) (Manifest, error) {
 	}
 	if *head.Format != 1 {
 		return m, ErrManifestFormat
+	}
+	// a JSON null is not an absent member: build_commit is a commit id or it is not there
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err == nil {
+		if raw, ok := probe["build_commit"]; ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return Manifest{}, errors.New("the manifest has build_commit null: leave the member out, or give a commit id")
+		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

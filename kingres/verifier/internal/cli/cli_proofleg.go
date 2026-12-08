@@ -153,6 +153,7 @@ func (e *env) proofLegCore(r *result, p *pubInputs, open proof.Source, exp proof
 		}
 		spec = in.spec
 	}
+	p.chainsCovered = p.chainsCovered || a.leg == "aggregate" // the aggregate leg judges the aggregate that commits to the block's chain
 	ol, knotes, out := p.openLog(spec, nil)
 	r.notes = appendNew(r.notes, knotes)
 	if !out.ok() {

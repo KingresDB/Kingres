@@ -1,0 +1,5 @@
+# av_spike extension (research spike, not a product extension)
+comment = 'Spike of the phase 8 snapshot swap and report'
+default_version = '1.0'
+module_pathname = '$libdir/av_spike'
+relocatable = true

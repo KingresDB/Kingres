@@ -34,17 +34,22 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/storageprobe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup"
 )
 
@@ -70,6 +75,8 @@ type Ops struct {
 	ImportServerWait time.Duration
 	// failed remembers when a partition.maintain task of a table last failed (the back-off of a failure before any run exists).
 	failed failedTasks
+	// adoptList is the last answer of listUnmanagedDatabases (issue 59): every database in it is checked on every server, so it is kept for a short time.
+	adoptList adoptListCache
 	// Service opens service connections; Roles opens role connections.
 	Service ServiceConnector
 	Roles   RoleConnector
@@ -105,6 +112,13 @@ type Ops struct {
 	// OnReplicaCount is called after the cluster setting defaultReplicaCount was stored
 	// (also when the value is the same): the standby task checks the standbys at once.
 	OnReplicaCount func(ctx context.Context) (*task.Task, error)
+	// LiveGate answers the questions that decide whether liveTransfer.enabled may change (phase 24); nil reads the transfers from the system
+	// database and never finds a shared credential store, so the feature cannot be switched on until one exists.
+	LiveGate livetransfer.Gate
+	// LiveDriver does the steps of the tasks of the live transfer; nil registers the kinds with the driver that answers that the steps are not available.
+	LiveDriver livetransfer.Driver
+	// LiveRecover tells a NonIdempotent step of those tasks whether its work is there after a crash; nil: no step can be recovered.
+	LiveRecover livetransfer.RecoverFor
 	// LedgerDigest and LedgerDigests, when set, make generateLedgerDigest and listLedgerDigests work on every shard group and on the stored
 	// digests of the cluster (ledger phase 7, step 5: internal/ledgerround); nil keeps the digest of this server's own chain.
 	LedgerDigest  func(ctx context.Context, db, actor string) (api.LedgerDigest, error)
@@ -132,6 +146,8 @@ type Ops struct {
 	LedgerTerm    func() (scheduler.Term, bool)
 	LedgerReports ledgerreport.Store
 	BundleDir     string
+	// AuditSystem writes the closing audit event of a clone, a snapshot or a going back (phase 23, design 22); nil: none.
+	AuditSystem SystemAudit
 	// Transfer configures the data transfer (contract 0.19.0); nil: this server does not offer it.
 	Transfer *TransferConfig
 	// DiskFree, when set, tells the free space of the disk of a server (the table lifecycle checks the destinations before it copies); nil skips the check.
@@ -172,6 +188,9 @@ type Ops struct {
 	walOrphanUnit time.Duration
 	// WalSync reaches the primary of the group of a standby under a move (the synchronous set and the slot, T-W5 and M29); nil: not looked at.
 	WalSync WalSync
+	// WalAllowance is the WAL allowance of other features per instance for the size check of the WAL device (phase 20, design section 17): backup adds the archive backlog while it is
+	// switched on (internal/backup/walallowance). nil: none, as in 0.3.0.
+	WalAllowance func(ctx context.Context) walcheck.AllowanceFunc
 	// Host reads the huge pages and the memory settings of a server (phase 20, the host report); nil: the servers show as not reachable.
 	Host HostRemote
 	// walSyncWaitFor, walBackWaitFor and walRateWindowFor are the waits of the synchronous set and the window of the WAL rate (a minute, three minutes and a minute; tests shorten them).
@@ -187,6 +206,10 @@ type Ops struct {
 	WarmKeeperPreempt func(ctx context.Context, keys []warmup.Key)
 	// WarmMetrics writes the series of the keeper into the page of metrics; nil writes none.
 	WarmMetrics func(w io.Writer)
+	// LiveMetrics writes the series of the keeper of the live transfer into the page of metrics; nil writes none.
+	LiveMetrics func(w io.Writer)
+	// OnLiveTransferChange is called after the settings of the live transfer were written, so that the gated keeper job is started or stopped; nil does nothing.
+	OnLiveTransferChange func(ctx context.Context)
 	// OnWarmupRunChange is called when a run was paused or ended in a way that the scheduler must see (a gated job that ends a pause that lasted too long);
 	// nil does nothing.
 	OnWarmupRunChange func(ctx context.Context)
@@ -214,7 +237,13 @@ type Ops struct {
 	revokeOverride func(ctx context.Context, db, lang string) error
 	// SecretStore is the sealed store of this server (the stored LDAP bind password, phase 16; nil: this server holds none). Alerts raises and clears alerts for the
 	// jobs and the tasks of the leader (nil: none). The rest are the leader lock of the generation numbers and the seams of the tests.
-	SecretStore           *secretstore.Store
+	SecretStore *secretstore.Store
+	// Creds is the leader's side of the shared credential store of 0.4.0 (internal/credsvc; nil: the store is not run on this server) and CredRekey asks one server to move
+	// its secrets to a new root key (this server or another one over the internal API).
+	Creds *credsvc.Service
+	// CredOwners is the registry that the owners of the secrets (phases 22, 24 and 16) register their providers in.
+	CredOwners            *credsvc.OwnerRegistry
+	CredRekey             func(ctx context.Context, server string) error
 	Alerts                partsched.Alerts
 	secretMu              sync.Mutex
 	ldap                  ldapTLS
@@ -273,6 +302,18 @@ type Ops struct {
 	vals     validations
 	// imps holds what the steps of the database imports that run share in this process (dbimport.go).
 	imps imports
+	// planLimit and probes serve the plan of a clone (clonesnap_plan.go); the two overrides replace the storage report of this server and the reporter of the other servers (tests).
+	planLimit             clonePlanLimiter
+	probes                storageprobe.Cache
+	storageReportOverride func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
+	// reloadHook, when set (tests), is called at the stages of the reload transaction of a going back of a table: "locked" after the lock is held, "beforeCommit" before COMMIT.
+	reloadHook func(stage string)
+	// reloadRateOverride, when set (tests), is the assumed bytes per second of the estimate of a going back of a table.
+	reloadRateOverride      int64
+	storageReporterOverride StorageReporter
+	// cloneConnOverride replaces the connection of a step of the closure to an instance (tests); closureNetOverride replaces the cluster that the engine reaches (tests).
+	cloneConnOverride  func(ctx context.Context, instanceID int, db string) (*pgx.Conn, error)
+	closureNetOverride closureNet
 }
 
 // SetEngine installs the task engine once the system database exists.

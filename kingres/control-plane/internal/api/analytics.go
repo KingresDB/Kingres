@@ -73,6 +73,8 @@ type TableStorageRequest struct {
 	StripeRowCount   *int     `json:"stripeRowCount,omitempty"`
 	ChunkRowCount    *int     `json:"chunkRowCount,omitempty"`
 	SortBy           []string `json:"sortBy,omitempty"`
+	// DeleteSnapshots (contract 0.50.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
 }
 
 // ---------------------------------------------------------------- time partitioning (contract 0.17.0)
@@ -107,6 +109,14 @@ type PartitionPolicyHealth struct {
 	Problems        []string `json:"problems"`
 }
 
+// PartitionDefaultState is the state of the default partition of a table with a policy (issue 58; contract 0.45.0): none, empty,
+// clear, hasRows, notEmpty or unknown. Detail says what the default holds in words.
+type PartitionDefaultState struct {
+	Name   string  `json:"name"`
+	State  string  `json:"state"`
+	Detail *string `json:"detail"`
+}
+
 // PartitionPolicy is the response of getPartitionPolicy and putPartitionPolicy.
 type PartitionPolicy struct {
 	PartitionEvery      string                `json:"partitionEvery"`
@@ -125,11 +135,15 @@ type PartitionPolicy struct {
 	NextRunAt           *Time                 `json:"nextRunAt"`
 	LastRun             *PartitionRunSummary  `json:"lastRun"`
 	Health              PartitionPolicyHealth `json:"health"`
-	CreatedBy           string                `json:"createdBy"`
-	UpdatedAt           Time                  `json:"updatedAt"`
+	// DefaultPartition (0.45.0) is the state of the default partition of the table, null when it has none.
+	DefaultPartition *PartitionDefaultState `json:"defaultPartition"`
+	CreatedBy        string                 `json:"createdBy"`
+	UpdatedAt        Time                   `json:"updatedAt"`
 	// TableOwner and OwnerTrusted (optional) say who owns the table and whether runs are allowed for that owner now.
 	TableOwner   string `json:"tableOwner,omitempty"`
 	OwnerTrusted *bool  `json:"ownerTrusted,omitempty"`
+	// OwnerTrustedBy says who trusts the owner: superuser, listed or switch; nil (null) when nobody does.
+	OwnerTrustedBy *string `json:"ownerTrustedBy,omitempty"`
 }
 
 // PartitionAction is one action of a run or of a plan.
@@ -145,6 +159,8 @@ type PartitionAction struct {
 	BytesAfter  *int64  `json:"bytesAfter"`
 	StartedAt   *Time   `json:"startedAt"`
 	FinishedAt  *Time   `json:"finishedAt"`
+	// DefaultPartition (0.45.0; plans only) is the state of the default partition for the range of a create action.
+	DefaultPartition *PartitionDefaultState `json:"defaultPartition,omitempty"`
 }
 
 // PartitionRun is a run of a policy.
@@ -194,6 +210,8 @@ type TableStoragePreview struct {
 	// TableOwner and OwnerTrusted (optional) say who owns the table and whether the analytics operations may run for that owner now.
 	TableOwner   string `json:"tableOwner,omitempty"`
 	OwnerTrusted *bool  `json:"ownerTrusted,omitempty"`
+	// OwnerTrustedBy says who trusts the owner: superuser, listed or switch; nil (null) when nobody does.
+	OwnerTrustedBy *string `json:"ownerTrustedBy,omitempty"`
 }
 
 // SubjectEscape and SubjectUnescape make a name safe for a segment of the stored subject of an alert (segments are separated by "|").

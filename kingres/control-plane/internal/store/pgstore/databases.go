@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
 )
@@ -81,7 +82,7 @@ func (s *Store) probeDatabase(ctx context.Context, db string) dbProbe {
 	err = p.QueryRow(ctx, `
 SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition
-          AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'kingres', 'kingres_cp')
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'kingres', 'kingres_cp', 'kingres_snapshot')
           AND n.nspname !~ '^pg_(toast|temp)')`).Scan(&probe.tableCount)
 	if err != nil {
 		s.opts.Logger.Debug("cannot probe database", "database", db, "error", err)
@@ -167,6 +168,10 @@ func (s *Store) buildDatabases(ctx context.Context, name string) ([]api.Database
 	if err != nil {
 		return nil, err
 	}
+	adopted, err := s.dbAdoptions(ctx)
+	if err != nil {
+		return nil, err
+	}
 	replicas := cat.replicaCount()
 	out := make([]api.Database, 0, len(rows))
 	for _, r := range rows {
@@ -175,6 +180,10 @@ func (s *Store) buildDatabases(ctx context.Context, name string) ([]api.Database
 		if st, ok := recorded[r.name]; ok {
 			by, at, mode := st.createdBy, st.createdAt, st.ledgerMode
 			db.CreatedBy, db.CreatedAt = &by, &at
+			db.Managed = true
+			if a, ok := adopted[r.name]; ok {
+				db.Adoption = &a
+			}
 			db.Ledger.Mode, db.Ledger.DigestIntervalSeconds = &mode, st.digest
 			db.ApproximateAggregates = &api.DatabaseApproximate{Enabled: st.approxEnabled, CountDistinct: st.approxDistinct}
 			if st.sharding && st.bucketCnt != nil && db.Sharding.BucketCount == nil {
@@ -293,6 +302,8 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 		Analytics: &api.AnalyticsSettings{},
 	}
 	dt := transfer.DefaultSettings()
+	lt := livetransfer.Defaults()
+	out.LiveTransfer = &lt
 	out.DataTransfer = dt.API()
 	// Values the administrator set (kingres_cp.cluster_setting) win over the
 	// defaults derived from the catalogs.
@@ -302,6 +313,7 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 			return out, s.wrap("reading kingres_cp.cluster_setting", err)
 		}
 		defer rows.Close()
+		var liveProblems []error
 		for rows.Next() {
 			var k string
 			var v []byte
@@ -381,9 +393,14 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 				}
 			default:
 				dt.Apply(k, v)
+				if err := livetransfer.Apply(&lt, k, v); err != nil {
+					liveProblems = append(liveProblems, err)
+				}
 			}
 		}
 		out.DataTransfer = dt.API()
+		out.LiveTransfer = &lt
+		s.logLiveRows(liveProblems)
 		if err := rows.Err(); err != nil {
 			return out, s.wrap("reading kingres_cp.cluster_setting", err)
 		}

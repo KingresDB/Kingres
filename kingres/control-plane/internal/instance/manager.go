@@ -97,6 +97,11 @@ type Manager struct {
 	serviceStopCheck    func() bool          // SetServiceStopCheck
 	gate                func(id int) error
 	started             func(id int) // SetStartedHook
+	// beforeStart runs before every start of an instance that is not running, after the gate (SetBeforeStart).
+	beforeStart func(ctx context.Context, id int) error
+	hookMu      sync.RWMutex      // guards hookKeyFile and hookRecheck
+	hookKeyFile HookKeyFileReader // SetHookKeyFileReader
+	hookRecheck func()            // SetHookRecheck
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
@@ -435,6 +440,14 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
+	if _, held := m.Restoring(id); held && !startedByRestore(ctx) {
+		// An instance that the restore started and that runs is found running: a kingresd that was started again in the middle of a cluster restore (the claim step asks every
+		// kingresd to exit) does not start it and does not fail. Only a start of an instance that is down, going down, or of which nothing is known, is refused.
+		if up, rerr := m.Running(ctx, id); rerr == nil && up && !postmasterStopping(m.dataDirOf(id)) {
+			return nil
+		}
+		return ErrRestoring
+	}
 	up, err := m.Running(ctx, id)
 	if err != nil {
 		return err
@@ -470,6 +483,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	// when the directory is not the one its settings name (a device that is not mounted); the retry is the caller's, every 30 seconds.
 	if err := m.checkWalAtStart(id); err != nil {
 		return err
+	}
+	if m.beforeStart != nil {
+		if err := m.beforeStart(ctx, id); err != nil {
+			return fmt.Errorf("instance %d: before the start: %w", id, err)
+		}
 	}
 	// A change of the port of a standby that never ran may have been cut short: the files follow the marker before the start.
 	if err := m.reconcileStandbyPort(id); err != nil {
@@ -513,7 +531,11 @@ func (m *Manager) start(ctx context.Context, id int) error {
 			// of a start (the caller gave up, the leader ended) must not kill pg_ctl and leave a postmaster that nobody waits for.
 			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), m.startTO+startBackstop)
 			var err error
-			out, err = m.run(sctx, "pg_ctl", "start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath)
+			args := []string{"start", "-D", data, "-w", "-t", secs(m.startTO), "-l", logPath}
+			if o := startOptionsOf(ctx); o != "" {
+				args = append(args, "-o", o)
+			}
+			out, err = m.run(sctx, "pg_ctl", args...)
 			cancel()
 			if err != nil || !m.lostListenAddress(id, logPath, logFrom, logDir, logDirBefore) {
 				return out, err
@@ -590,7 +612,30 @@ func (m *Manager) start(ctx context.Context, id int) error {
 	if m.started != nil {
 		m.started(id)
 	}
+	m.recheckHook()
 	return nil
+}
+
+type startOptionsKey struct{}
+
+func startOptionsOf(ctx context.Context) string {
+	s, _ := ctx.Value(startOptionsKey{}).(string)
+	return s
+}
+
+// StartWithOptions is the start that the restore of an instance makes (it is the only one that a restoring mark lets through), with settings given on the command line of the postmaster (pg_ctl -o, each as -c name=value): they act for this run only and are
+// written to no file. The restore of an instance (design 13.2 step 6) starts the restored directory this way, so that the target of the recovery never survives in a file. The
+// names and values are the caller's own constants; a value is quoted for the shell that pg_ctl hands the options to.
+func (m *Manager) StartWithOptions(ctx context.Context, id int, options []string) error {
+	var parts []string
+	for _, o := range options {
+		if strings.ContainsAny(o, "\x00\r\n") || !strings.Contains(o, "=") {
+			return invalid("start option %q", trunc(o))
+		}
+		parts = append(parts, "-c '"+strings.ReplaceAll(o, "'", `'\''`)+"'")
+	}
+	ctx = context.WithValue(context.WithValue(ctx, startOptionsKey{}, strings.Join(parts, " ")), restoreStartKey{}, true)
+	return m.Start(ctx, id)
 }
 
 // Stop stops the instance with a fast shutdown and waits. Stopping a stopped
@@ -755,19 +800,37 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	// The trust and the settings are read, and the rules rendered, under the lock: a change of the trust that commits between the read and the write
+	// (ReplaceNodeTrust) would otherwise be written over with the old node rules.
+	defer hbaLock(data)()
 	trust, err := m.Trust(id)
 	if err != nil {
 		return err
 	}
+	// A record of the transfer rules that cannot be read fails closed for the transfers and not for everybody: the rules of the
+	// transfers are left out (the roles of the transfers cannot connect until the record is written again), the error is logged and
+	// kept visible (TransferDamaged), and every other write of pg_hba.conf goes on.
+	transfer, terr := m.Transfer(id)
+	m.noteTransfer(id, terr)
+	if terr != nil {
+		transfer = TransferRules{}
+	}
 	caps := m.BuildOptions()
-	text, err := RenderHBAForBuildPolicy(rules, tlsRequired, trust, &caps, m.policy())
+	pol := m.policy()
+	pol.Transfer = transfer
+	text, err := RenderHBAForBuildPolicy(rules, tlsRequired, trust, &caps, pol)
 	if err != nil {
 		return err
 	}
 	// A promoted standby is a copy of another server's data: its service role has that server's password, so kingresd reaches it over
 	// its private socket by peer authentication (StandbyIdentMap). The rule must survive the rewrite of the rules that a primary gets.
 	text = withStandbyAccessRule(text, m.IsCopy(id))
-	data, _ := m.DataDir(id)
+	cur, _ := m.Settings(id)
+	text = withBackupAccessRule(text, cur.Backup != nil && !cur.Backup.Off, m.IsCopy(id))
 	removeStaleHBATemps(data)
 	if !m.IsWritable(id) {
 		dropHold(data) // a standby has no hold: the rules written for it are the rules
@@ -837,6 +900,7 @@ func (m *Manager) LogDir(id int) (string, error) {
 func writeAtomic(path string, b []byte) error {
 	// A file that can hold a secret (pg_hba.conf and its copies hold the bind password of an ldap rule): a stale temp file is removed first, never written over
 	// (its mode would stay), the new one is made with O_EXCL and 0600, written and fsynced, renamed, and the directory is fsynced (design 4.3a A.5).
+	defer pathLock(path)()
 	tmp := path + ".tmp"
 	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
 		return err
@@ -929,6 +993,7 @@ func (m *Manager) run(ctx context.Context, prog string, args ...string) (string,
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(m.bin, prog), args...) //nolint:gosec // fixed program names; arguments are built from validated values
 	cmd.Env = []string{"PATH=" + m.bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LC_MESSAGES=C"}
+	cmd.Env = append(cmd.Env, testEnvList()...)
 	for _, k := range []string{"LANG", "LC_ALL", "HOME", "LD_LIBRARY_PATH"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
@@ -969,6 +1034,12 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	// pg_ident.conf is also read, compared and written by SyncAccess, and it is made from the trust that ReplaceNodeTrust changes: same lock as the rules.
+	defer hbaLock(data)()
 	trust, err := m.Trust(id)
 	if err != nil {
 		return err
@@ -978,7 +1049,6 @@ func (m *Manager) WriteIdent(id int, osUser string, roles []string) error {
 		return err
 	}
 	text = withStandbyIdentLine(text, osUser, m.IsCopy(id))
-	data, _ := m.DataDir(id)
 	return writeAtomic(filepath.Join(data, "pg_ident.conf"), []byte(text))
 }
 
@@ -993,6 +1063,11 @@ func (m *Manager) SetStartGate(f func(id int) error) { m.gate = f }
 // switchover or failover asked right after a planned restart must find it running. The hook runs with the lock of the instance held and must not
 // start, stop or restart an instance. Call it before the first Start.
 func (m *Manager) SetStartedHook(f func(id int)) { m.started = f }
+
+// SetBeforeStart installs a step that runs before every start of an instance that is not running, after the gate: the backup feature stages the archive of an instance
+// that was made after the switch-on (design 9.3). It runs with the lifecycle lock of the instance held, so it may change the managed settings (UpdateManaged) but must not
+// start, stop or restart an instance. An error refuses the start. Call it before the first Start.
+func (m *Manager) SetBeforeStart(f func(ctx context.Context, id int) error) { m.beforeStart = f }
 
 // StopImmediate stops the instance with an immediate shutdown (no checkpoint,
 // recovery on the next start) and waits. It is the fence of the lease protocol:

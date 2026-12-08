@@ -78,6 +78,13 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Database', operation: 'getDatabase' },
       },
       {
+        path: 'databases/:name/atomic-visibility',
+        name: 'atomicVisibility',
+        component: () => import('@/pages/AtomicVisibilityPage.vue'),
+        props: true,
+        meta: { title: 'Atomic visibility', operation: 'getAtomicVisibility' },
+      },
+      {
         path: 'databases/:name/tables/:schema/:table',
         name: 'table',
         component: () => import('@/pages/TableDetailPage.vue'),
@@ -113,6 +120,12 @@ export const routes: RouteRecordRaw[] = [
         name: 'ledger',
         component: () => import('@/pages/LedgerPage.vue'),
         meta: { title: 'Ledger', operation: 'listLedgerStatus', nav: 'cluster' },
+      },
+      {
+        path: 'backup',
+        name: 'backup',
+        component: () => import('@/pages/BackupPage.vue'),
+        meta: { title: 'Backup', operation: 'getBackupOverview', nav: 'cluster' },
       },
       {
         path: 'workbench',

@@ -84,8 +84,12 @@ type DatabaseLedgerSummary struct {
 type Database struct {
 	// Name is the database name.
 	Name string `json:"name"`
-	// Status is creating, ready, dropping or failed.
+	// Status is creating, ready, dropping, failed or closed (a clone or a snapshot is copying it).
 	Status string `json:"status"`
+	// Closure is set while a task has the database closed (contract 0.50.0).
+	Closure *DatabaseClosure `json:"closure,omitempty"`
+	// SnapshotCount is the number of snapshots of the database in any state but failed; absent when there is none (contract 0.50.0).
+	SnapshotCount int `json:"snapshotCount,omitempty"`
 	// General are the general settings.
 	General DatabaseGeneral `json:"general"`
 	// Sharding are the sharding settings.
@@ -104,6 +108,10 @@ type Database struct {
 	RebalanceRequired bool `json:"rebalanceRequired"`
 	// ApproximateAggregates is the approximate-aggregates setting (contract 0.17.0, optional).
 	ApproximateAggregates *DatabaseApproximate `json:"approximateAggregates,omitempty"`
+	// Managed tells whether the database has a row of the control plane (false: it was made by SQL and can be adopted; contract 0.46.0).
+	Managed bool `json:"managed"`
+	// Adoption says how the database came under the control plane; null when it was made by it or is not managed (contract 0.46.0).
+	Adoption *DatabaseAdoptionRecord `json:"adoption"`
 	// CreatedBy is the role that created the database.
 	CreatedBy *string `json:"createdBy"`
 	// CreatedAt is the creation time.
@@ -158,6 +166,8 @@ type Table struct {
 	Partitioning *TablePartitioning `json:"partitioning,omitempty"`
 	// Storage is the storage format (contract 0.17.0, optional); null when it is not known.
 	Storage *TableStorage `json:"storage,omitempty"`
+	// SnapshotCount is the number of snapshots of the table in any state but failed; absent when there is none (contract 0.50.0).
+	SnapshotCount int `json:"snapshotCount,omitempty"`
 	// Operation is the long operation that runs on the table now (contract 0.32.0); null when there is none.
 	Operation *TableOperation `json:"operation"`
 }
@@ -334,4 +344,13 @@ type DatabaseCreateOptions struct {
 	ShardingModeDefault string   `json:"shardingModeDefault,omitempty"`
 	// LedgerDigestIntervalSeconds is the ledger digest interval range.
 	LedgerDigestIntervalSeconds IntegerRange `json:"ledgerDigestIntervalSeconds"`
+}
+
+// DatabaseClosure is what a task that has closed a database says of it (contract 0.50.0, phase 23).
+type DatabaseClosure struct {
+	TaskID     int64  `json:"taskId"`
+	Reason     string `json:"reason"`
+	Stage      string `json:"stage"`
+	ClosedAt   Time   `json:"closedAt"`
+	DeadlineAt Time   `json:"deadlineAt"`
 }

@@ -99,6 +99,21 @@ if [ -n "${KINGRES_TEST_BIGRPM:-}" ]; then truncate -s 1073741825 "${out}/${name
 # the real builder writes more than the package: none of it may reach the release
 echo "lint" >"${out}/rpmlint.txt"; echo "deps" >"${out}/dependencies.txt"; echo "sums" >"${out}/SHA256SUMS"
 STUB
+cat >"${stubs}/build-deb-target.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+rev=""; out=""; revision=""; target=""
+while [ "$#" -gt 0 ]; do case "$1" in --rev) rev="$2"; shift 2 ;; --out) out="$2"; shift 2 ;; --revision) revision="$2"; shift 2 ;; --target) target="$2"; shift 2 ;; *) exit 2 ;; esac; done
+dist="$(git -c safe.directory='*' -C "${KINGRES_REL_REPO}" show "${rev}:kingres/packaging/deb/targets.txt" | awk -v t="${target}" '$1 == t {print $2}')"
+[ -n "${dist}" ] || exit 3
+major="$(git -c safe.directory='*' -C "${KINGRES_REL_REPO}" show "${rev}:meson.build" | sed -n "s/^ *version: '\([0-9]*\).*/\1/p" | head -1)"
+mkdir -p "${out}"
+echo "debt ${major} ${revision} ${rev} ${out} ${target}" >>"${KINGRES_TEST_LOG}"
+name="kingres_${KINGRES_TEST_VERSION}+pg${major}-${revision}${dist}_amd64.deb"
+printf 'fake debian package for pg%s on %s\n' "${major}" "${target}" >"${out}/${name}"
+# the real builder writes more than the package: none of it may reach the release
+echo "deps" >"${out}/dependencies.txt"; echo "sums" >"${out}/SHA256SUMS"; echo "info" >"${out}/BUILD-INFO"
+STUB
 cat >"${stubs}/build-image.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -134,6 +149,7 @@ export KINGRES_REL_REPO="${repo}"
 export KINGRES_REL_BUILD_SH="${stubs}/build.sh"
 export KINGRES_REL_DEB_SH="${stubs}/build-deb.sh"
 export KINGRES_REL_RPM_SH="${stubs}/build-rpm.sh"
+export KINGRES_REL_DEBT_SH="${stubs}/build-deb-target.sh"
 export KINGRES_REL_IMAGE_SH="${stubs}/build-image.sh"
 export KINGRES_REL_EXTRACT_SH="${stubs}/extract.sh"
 export KINGRES_REL_FETCH_SH="${stubs}/fetch.sh"
@@ -194,13 +210,24 @@ el9 .el9 almalinux:9@sha256:%s rhel
 el10 .el10 almalinux:10@sha256:%s rhel
 fc45 .fc45 fedora:45@sha256:%s fedora
 ' "${h64}" "${h64}" "${h64}" >"${repo}/kingres/packaging/rpm/targets.txt"
+# what the Debian targets need in a commit (gate 6d): the builder files and targets.txt (two targets; the images and the hashes are made up)
+mkdir -p "${repo}/kingres/packaging/deb"
+for f in deb/Dockerfile deb/build-deb.sh deb/build-deb-target.sh; do echo "stand-in" >"${repo}/kingres/packaging/${f}"; done
+printf '# Debian targets of the test repository
+deb12 +deb12 bookworm debian:12@sha256:%s 20261201T000000Z
+deb13 +deb13 trixie debian:13@sha256:%s 20261201T000000Z
+' "${h64}" "${h64}" >"${repo}/kingres/packaging/deb/targets.txt"
+printf '# minimum list of the test repository
+deb12
+deb13
+' >"${repo}/kingres/packaging/deb/targets-minimum.txt"
 # the registry of the test repository: a set of digests for every target and both majors (a line of files[] each; the hashes are made up)
 mkdir -p "${repo}/kingres/extensions"
 {
     echo "entries:"
     echo "  - name: vector"
     echo "    files:"
-    for pf in el9 el10 fc45; do for mj in 18 19; do
+    for pf in el9 el10 fc45 deb12 deb13; do for mj in 18 19; do
         printf '      - {major: %s, path: "$extdir/pgvector/vector.so", sha256: "%s", platform: "%s"}\n' "${mj}" "${h64}" "${pf}"
     done; done
 } >"${repo}/kingres/extensions/extensions.yaml"
@@ -209,11 +236,14 @@ mkdir -p "${repo}/kingres/extensions"
 mkdir -p "${repo}/kingres/packaging/release-keys" "${repo}/kingres/packaging/release" "${repo}/kingres/control-plane/internal/sysdb/migrations" \
     "${repo}/kingres/control-plane/internal/internalapi" "${repo}/kingres/control-plane/internal/instance"
 printf '%s\n' "${keystring}" >"${repo}/kingres/packaging/release-keys/${keyfp}.key"
-cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<'JSON'
+# The extension version of the fixture is the default_version of the real control file, read from it, so that it follows the tree and cannot go stale.
+shard_version="$(sed -n "s/^default_version *= *'\([0-9.]*\)'.*/\1/p" "${here}/../../../contrib/kingres_shard/kingres_shard.control")"
+[ -n "${shard_version}" ] || { echo "test-release.sh: no default_version in contrib/kingres_shard/kingres_shard.control" >&2; exit 2; }
+cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<JSON
 {
   "min_from": "0.0.1",
   "packages": {"pg18": {"deb-amd64": {"system": ["libssl3"]}}},
-  "extensions": {"kingres_shard": {"default_version": "0.10", "updates_from": "0.1"}},
+  "extensions": {"kingres_shard": {"default_version": "${shard_version}", "updates_from": "0.1"}},
   "routing_settings": ["kingres.routing"],
   "conffile_changes": {"removed": [], "renamed": {}, "new_mandatory": []},
   "notes_url": "https://example.invalid/releases"
@@ -228,7 +258,7 @@ printf 'package internalapi\n\nconst Version = "1"\n' >"${repo}/kingres/control-
 printf 'package instance\n\nconst PreloadLibraries = "kingres_shard,kingres_ledger,pg_stat_statements"\n' >"${repo}/kingres/control-plane/internal/instance/render.go"
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
 # the packaging scripts are executable in the repository, as test-modes.sh requires of a release (the hook of gate 4b)
-chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/build/*.sh
+chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/deb/*.sh "${repo}"/kingres/packaging/build/*.sh
 # the heading of the release carries the date that release.sh takes by default (the local date of the machine): it must equal --date (gate 6c)
 today="$(date +%Y-%m-%d)"
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
@@ -274,7 +304,7 @@ checks="${run}/checks.txt"
 write_checks() { # COMMIT18 COMMIT19 [CHECK_TO_LEAVE_OUT]
     {
         echo "# a record written by hand"
-        for k in tree-build core-regress extension-suites integration packaging-modes package-deb package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
+        for k in tree-build core-regress extension-suites integration packaging-modes package-deb package-deb-deb12 package-deb-deb13 package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
             [ "${k}" = "${3:-}" ] || echo "$1 18 ${k} pass"
             echo "$2 19 ${k} pass"
         done
@@ -443,6 +473,32 @@ tg checkout -q kingres-19
 tg reset -q --hard "${c19}"
 tg checkout -q kingres-18
 tg reset -q --hard "${c18}"
+# the minimum list of Debian targets: a target that the list names and deb/targets.txt lacks must not be dropped silently either
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+printf 'deb14\n' >>"${repo}/kingres/packaging/deb/targets-minimum.txt"
+tg add -A
+tg commit -q -m "kingres-18: the Debian minimum list names deb14"
+c18_dmin="$(tg rev-parse HEAD)"
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+printf 'deb14\n' >>"${repo}/kingres/packaging/deb/targets-minimum.txt"
+tg add -A
+tg commit -q -m "kingres-19: the Debian minimum list names deb14"
+c19_dmin="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18_dmin}" "${c19_dmin}"
+release --version "${version}" --commit18 "${c18_dmin}" --commit19 "${c19_dmin}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13i" --dry-run
+if [ "${rc}" -ne 0 ] && has "the Debian target deb14 is in kingres/packaging/deb/targets-minimum.txt but not in targets.txt of kingres-18" && has "--drop-deb-target deb14"; then pass "refused: a Debian target of the minimum list is missing from deb/targets.txt (no silent drop)"; else fail "deb minimum list: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_dmin}" --commit19 "${c19_dmin}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13j" --dry-run --drop-deb-target deb14
+if [ "${rc}" -eq 0 ] && has "WARNING  the Debian target deb14 is in deb/targets-minimum.txt but not in targets.txt" && has "NO deb14 package is built"; then pass "with --drop-deb-target deb14 the drop goes on with a loud warning"; else fail "deb drop flag: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_dmin}" --commit19 "${c19_dmin}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13k" --dry-run --drop-deb-target deb14 --drop-deb-target deb12
+if [ "${rc}" -ne 0 ] && has "--drop-deb-target deb12: deb12 is still in deb/targets.txt"; then pass "refused: --drop-deb-target names a Debian target that is still built"; else fail "deb drop of a present target: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+write_checks "${c18}" "${c19}"
 write_checks "${c18}" "${c19}"
 # the digest sets of the registry: a target without one is refused, unless it is named as shipping without the extensions on purpose
 tg checkout -q kingres-18
@@ -599,6 +655,16 @@ release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-
 if [ "${rc}" -ne 0 ] && has "check package-rpm-selinux-el9 on PostgreSQL 18: missing" && ! has "check package-rpm-el9 on PostgreSQL 18: missing"; then pass "refused: the SELinux analysis of one target is not recorded although its life cycle test is"; else fail "selinux check missing: rc ${rc}"; fi
 rm -f "${checks}.nosel"
 rm -f "${checks}.norpm" "${checks}.rpmfail"
+grep -v ' package-deb-deb13 ' "${checks}" >"${checks}.nodebt"
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}.nodebt" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10h" --dry-run
+if [ "${rc}" -ne 0 ] && has "check package-deb-deb13 on PostgreSQL 18: missing" && has "check package-deb-deb13 on PostgreSQL 19: missing" && ! has "check package-deb-deb12 on PostgreSQL 18: missing"; then pass "refused: the package-deb check of one Debian target is missing"; else fail "package-deb-deb13 missing: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}.nodebt" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10i" --dry-run --skip-deb-targets
+if [ "${rc}" -eq 0 ] && has "SKIP  Debian packages of the targets"; then pass "with --skip-deb-targets the package-deb-<target> checks are not required"; else fail "skip-deb-targets dry run: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10j" --dry-run --deb-without-extensions deb12
+if [ "${rc}" -ne 0 ] && has "--deb-without-extensions deb12: the registry has a set of digests for deb12"; then pass "refused: --deb-without-extensions names a Debian target that has a set"; else fail "deb without extensions for a target with a set: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --out "${run}/o10k" --dry-run --deb-without-extensions deb99
+if [ "${rc}" -ne 0 ] && has "--deb-without-extensions deb99: deb99 is not a Debian target of this release"; then pass "refused: --deb-without-extensions names a target that is not in targets.txt"; else fail "deb without extensions for an unknown target: rc ${rc}"; fi
+rm -f "${checks}.nodebt"
 
 # a missing previous tag is an error unless --first-release says this is the first release (a real run; nothing is built or tagged)
 note "the previous release"
@@ -726,10 +792,17 @@ check "the revision 2 package exists" test -f "${out2}/pg18/kingres_${version}+p
 check "the revision 2 RPM of each major and target exists, next to the package" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-2.$d.x86_64.rpm" && test -f "$1/pg19/kingres-pg19-$2-2.$d.x86_64.rpm" || exit 1; done' _ "${out2}" "${version}"
 check "the RPM builder was called for every target with the commit of each branch, a work directory of its own and the revision" bash -c 'for d in el9 el10 fc45; do grep -q "rpm 18 2 $3 $4/work/pg18-rpm-$d $d" "$1" && grep -q "rpm 19 2 $5 $4/work/pg19-rpm-$d $d" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}" "" "${c18}" "${run}" "${c19}"
 check "what the RPM builder writes besides the package does not reach the release" bash -c "! ls '${out2}'/pg*/ | grep -q 'rpmlint.txt\|dependencies.txt\|^SHA256SUMS' && test ! -e '${out2}/pg18/SHA256SUMS'"
-check_eq "kingres-SHA256SUMS has eleven lines (deb, three RPMs and image of each major, and the upgrade manifest)" 11 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
+check_eq "kingres-SHA256SUMS has fifteen lines (deb, two Debian targets, three RPMs and image of each major, and the upgrade manifest)" 15 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
 check "the sums name the RPMs of every target by their plain names" bash -c 'for d in el9 el10 fc45; do grep -q " kingres-pg18-$2-2.$d.x86_64.rpm$" "$1" && grep -q " kingres-pg19-$2-2.$d.x86_64.rpm$" "$1" || exit 1; done' _ "${out2}/kingres-SHA256SUMS" "${version}"
 for d in el9 el10 fc45; do check "the verifier accepts the ${d} RPM with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres-pg18-${version}-2.${d}.x86_64.rpm"; done
 check "the notes list the RPMs of every target, with what each is for" bash -c 'grep -q "kingres-pg19-$2-2.el9.x86_64.rpm. (RHEL 9 family" "$1" && grep -q "kingres-pg19-$2-2.el10.x86_64.rpm. (RHEL 10 family" "$1" && grep -q "kingres-pg19-$2-2.fc45.x86_64.rpm. (Fedora 45" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
+check "the Debian package of each target and major exists, next to the others, with the suffix of the target" bash -c 'for d in deb12 deb13; do test -f "$1/pg18/kingres_$2+pg18-2+${d}_amd64.deb" && test -f "$1/pg19/kingres_$2+pg19-2+${d}_amd64.deb" || exit 1; done' _ "${out2}" "${version}"
+check "the Debian builder was called for every target with the commit of each branch, a work directory of its own and the revision" bash -c 'for d in deb12 deb13; do grep -q "debt 18 2 $3 $4/work/pg18-deb-$d $d" "$1" && grep -q "debt 19 2 $5 $4/work/pg19-deb-$d $d" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}" "" "${c18}" "${run}" "${c19}"
+check "what the Debian builder writes besides the package does not reach the release" bash -c "! ls '${out2}'/pg*/ | grep -q 'dependencies.txt\|BUILD-INFO\|^SHA256SUMS'"
+check "the sums name the Debian packages of every target by their plain names" bash -c 'for d in deb12 deb13; do grep -q " kingres_$2+pg18-2+${d}_amd64.deb$" "$1" && grep -q " kingres_$2+pg19-2+${d}_amd64.deb$" "$1" || exit 1; done' _ "${out2}/kingres-SHA256SUMS" "${version}"
+for d in deb12 deb13; do check "the verifier accepts the ${d} Debian package with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres_${version}+pg18-2+${d}_amd64.deb"; done
+check "the notes list the Debian packages of every target with the apt command" bash -c 'grep -q "kingres_$2+pg19-2+deb12_amd64.deb. (Debian 12; .apt install ./kingres_$2+pg19-2+deb12_amd64.deb" "$1" && grep -q "kingres_$2+pg18-2+deb13_amd64.deb. (Debian 13; .apt install" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
+check "the Debian packages are not in the upgrade manifest (ADR 0076)" bash -c "! grep -q 'deb12\|deb13' '${out2}'/kingres-upgrade-*.json"
 check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat2' && mkdir -p \"\$d\" && cp '${out2}'/pg*/* \"\$d\"/ && cp '${out2}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out2}/kingres-SHA256SUMS'"
 check "the verifier accepts an image file with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg19/kingres-${version}-pg19-image.tar.gz"
 check "the date given with --date is in the notes" grep -q "^Date ${today}." "${out2}/RELEASE-NOTES.md"
@@ -747,7 +820,7 @@ out3="${run}/release-rpm"
 release "${good_args[@]}" --out "${out3}" --skip-images
 check_eq "the run exits 0" 0 "${rc}"
 check "the RPMs of every target, the package and no image exist" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-1.$d.x86_64.rpm" || exit 1; done; test -f "$1/pg19/kingres_$2+pg19-1_amd64.deb" && ! ls "$1"/pg*/*image* 2>/dev/null' _ "${out3}" "${version}"
-check_eq "kingres-SHA256SUMS has nine lines (deb and three RPMs of each major, and the upgrade manifest)" 9 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
+check_eq "kingres-SHA256SUMS has thirteen lines (deb, two Debian targets and three RPMs of each major, and the upgrade manifest)" 13 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
 check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cp '${out3}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out3}/kingres-SHA256SUMS'"
 check "the notes say the images were not built, and not that the RPMs were not" bash -c "grep -q 'Container images: \*\*not built' '${out3}/RELEASE-NOTES.md' && ! grep -q 'RPMs: \*\*not built' '${out3}/RELEASE-NOTES.md'"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
@@ -877,5 +950,8 @@ miss="$("${ps}" missing "${reg2}" el10 18 || true)"
 check_eq "el10 has a set of vector only: pg_cron is named as missing" "pg_cron" "${miss}"
 miss="$("${ps}" missing "${reg2}" el9 19 || true)"
 check_eq "el9 PostgreSQL 19 has both" "" "${miss}"
+
+note "the registry digests of the release images (registry-digests.sh, run after the push; its own test)"
+check "registry-digests.sh passes its test (digests of both registries, one signed list, the refusals)" bash "${here}/test-registry-digests.sh" --work "${run}"
 
 summary

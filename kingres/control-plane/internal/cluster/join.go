@@ -176,16 +176,25 @@ func (s *Service) stepJoinIntroduce(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	pw, _ := env.Secret("adminPassword")
-	prep, err := s.PrepareMember(s.cfg.Version)
-	if err != nil {
-		return err
-	}
 	var resp wire.JoinResponse
-	seen, err := peerclient.BootstrapCall(ctx, p.ExistingInternal, p.Pin, "POST", "/bootstrap/join", nil, wire.JoinRequest{
-		Username: p.AdminUser, Password: pw, ServerID: prep.ServerID, CSR: prep.CSR, PGPort: prep.PGPort,
-		InternalAddress: net.JoinHostPort(p.AdvertiseHost, strconv.Itoa(s.cfg.InternalPort)),
-		ServerGroup:     p.ServerGroup, MemoryMegabytes: p.MemoryMB, MemoryProfile: p.Profile, MemoryCustom: p.Custom, WalDirectory: p.WalDirectory,
-	}, &resp)
+	var seen string
+	err := s.AskWithNameFallback(func(base bool) error {
+		prep, err := s.PrepareMemberNames(s.cfg.Version, base)
+		if err != nil {
+			return err
+		}
+		resp = wire.JoinResponse{}
+		var sn string
+		sn, err = peerclient.BootstrapCall(ctx, p.ExistingInternal, p.Pin, "POST", "/bootstrap/join", nil, wire.JoinRequest{
+			Username: p.AdminUser, Password: pw, ServerID: prep.ServerID, CSR: prep.CSR, PGPort: prep.PGPort,
+			InternalAddress: net.JoinHostPort(p.AdvertiseHost, strconv.Itoa(s.cfg.InternalPort)),
+			ServerGroup:     p.ServerGroup, MemoryMegabytes: p.MemoryMB, MemoryProfile: p.Profile, MemoryCustom: p.Custom, WalDirectory: p.WalDirectory,
+		}, &resp)
+		if sn != "" {
+			seen = sn
+		}
+		return err
+	})
 	if seen != "" {
 		mode := "first use, not verified; compare it with the fingerprint shown on the existing server"
 		if p.Pin != "" {

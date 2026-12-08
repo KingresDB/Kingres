@@ -212,7 +212,7 @@ func (s *Scheduler) CheckAlerts(ctx context.Context) error {
 	for _, c := range checks {
 		switch c.Problem {
 		case "ahead_low":
-			want[alertKey(AlertAheadLow, c)] = fmt.Sprintf("The last partition of %s.%s in database %s ends before the lookahead floor: %s", c.Schema, c.Table, c.Database, c.Detail)
+			want[alertKey(AlertAheadLow, c)] = fmt.Sprintf("The partitions of %s.%s in database %s do not reach the lookahead floor: %s", c.Schema, c.Table, c.Database, c.Detail)
 		case "last_run_failed":
 			want[alertKey(AlertPolicyFailed, c)] = fmt.Sprintf("The last run of the partitioning policy of %s.%s in database %s did not succeed: %s", c.Schema, c.Table, c.Database, c.Detail)
 		}

@@ -11,6 +11,8 @@ install_data(
   'kingres_timepart--0.3.sql',
   'kingres_timepart--0.3--0.4.sql',
   'kingres_timepart--0.4.sql',
+  'kingres_timepart--0.4--0.5.sql',
+  'kingres_timepart--0.5.sql',
   'kingres_timepart.control',
   kwargs: contrib_data_args,
 )
@@ -37,6 +39,7 @@ tests += {
       'timepart_convert',
       'timepart_convert_more',
       'timepart_drop',
+      'timepart_default',
       'upgrade',
     ],
     'regress_args': ['--temp-config', files('kingres_timepart.conf')],
@@ -60,6 +63,8 @@ tests += {
       't/010_schema_spoof.pl',
       't/011_old_script_schema_check.pl',
       't/012_install_script_current.pl',
+      't/013_default_partition_locks.pl',
+      't/014_gap_corpus.pl',
     ],
   },
 }

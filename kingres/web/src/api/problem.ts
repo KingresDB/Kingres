@@ -492,6 +492,142 @@ const entries: Record<ProblemCode, Entry> = {
       'This database uses a feature that the extension cannot live next to, or the feature is locked by an extension that is on.',
     withDetail: true,
   },
+  backup_disabled: {
+    tone: 'warning',
+    heading: 'Backup is switched off',
+    message:
+      'Backup and restore is not switched on for this cluster, so this operation is not available.',
+  },
+  backup_setting_conflict: {
+    tone: 'danger',
+    heading: 'The stored backup settings are not valid',
+    message:
+      'The stored settings of backup and restore no longer pass their checks. Change them to valid values.',
+    withDetail: true,
+  },
+  repository_belongs_to_another_cluster: {
+    tone: 'danger',
+    heading: 'The repository belongs to another cluster',
+    message:
+      'The identity file of this repository names another cluster. Use an empty directory, or the directory of this cluster.',
+  },
+  repository_unreachable: {
+    tone: 'danger',
+    heading: 'The repository cannot be reached',
+    message: 'A server could not use the repository. Probe it to see which step failed.',
+    withDetail: true,
+  },
+  repository_on_data_disk: {
+    tone: 'warning',
+    heading: 'The repository is on the disk of the instances',
+    message:
+      'A copy beside the original is no protection against the loss of the disk or of the server. Confirm that the directory is a plain directory, or use a mounted disk or share.',
+  },
+  older_generation: {
+    tone: 'warning',
+    heading: 'A server holds newer keys',
+    message:
+      'A server of the cluster already holds the keys of this repository at a later generation. Read the repository again and set the keys once more.',
+  },
+  credentials_missing: {
+    tone: 'warning',
+    heading: 'A server holds no keys of the repository',
+    message:
+      'A server cannot reach the repository until it holds its keys. Set the keys again: the task sends them to every server.',
+    withDetail: true,
+  },
+  key_check_failed: {
+    tone: 'danger',
+    heading: 'The key does not open the repository',
+    message:
+      'The key that was typed does not open the key canary or an object of the archive. Compare it with the recovery sheet, character by character, and check that the sheet is the one of this repository.',
+  },
+  key_sheet_unchecked: {
+    tone: 'warning',
+    heading: 'The recovery sheet was never checked',
+    message:
+      'After the loss of the cluster the printed sheet is the only copy of the key of an encrypted repository. Check it against the key as printed (Backup, Repositories, Check the key sheet), then switch backup on.',
+  },
+  repository_full: {
+    tone: 'warning',
+    heading: 'The repository is full',
+    message:
+      'The repository has less free room than the setting repository.fullPercentFree, so no new backup starts. The archive of the WAL is not refused. Make room (expire old backups, or free the disk), then start the backup again.',
+  },
+  engine_major_mismatch: {
+    tone: 'danger',
+    heading: 'The backup is of another PostgreSQL major',
+    message:
+      'A backup is restored by the PostgreSQL major that made it, and there is no move between majors. Choose a backup that the major of this cluster made, or restore it on a cluster of the major that made it.',
+  },
+  schedule_interval_too_short: {
+    tone: 'warning',
+    heading: 'The schedule runs too often',
+    message:
+      'A restore point may be taken every 5 minutes at the most and a backup or an expiry every 15 minutes. Choose a longer interval.',
+    withDetail: true,
+  },
+  wal_device_choice_required: {
+    tone: 'warning',
+    heading: 'A choice is needed for the shared WAL device',
+    message:
+      'The WAL of a server is on the shared WAL device, which a repository outage can fill. Choose an automatic exit level or acknowledge the risk for each server named.',
+    withDetail: true,
+  },
+  wal_device_too_small: {
+    tone: 'danger',
+    heading: 'The shared WAL device is too small',
+    message:
+      'The WAL device of a server has not the room for the WAL of its instances plus the archive backlog that backup allows (the setting archive.walAllowanceSegments for each instance). The text gives the sizes. Make the device larger, or lower the allowance.',
+    withDetail: true,
+  },
+  target_not_allowed: {
+    tone: 'warning',
+    heading: 'The restore cannot go to that target',
+    message:
+      'A cluster is restored to a restore point, an instance to the end of its archive, and a table or a database to a restore point (or to a time when the cluster has one group). Choose a target the plan allows.',
+    withDetail: true,
+  },
+  archive_gap: {
+    tone: 'danger',
+    heading: 'The archive has a gap',
+    message:
+      'A segment of the WAL that the restore needs is not in the repository. The text names it. A restore to this point is not possible; choose an earlier point or another backup.',
+    withDetail: true,
+  },
+  plan_stale: {
+    tone: 'warning',
+    heading: 'The plan is stale',
+    message:
+      'A backup, a restore point or the topology changed since the plan was made. Plan the restore again and read the new plan.',
+    withDetail: true,
+  },
+  restore_in_progress: {
+    tone: 'warning',
+    heading: 'A restore is under way',
+    message: 'One restore runs at a time. Wait for it to end, or look at it under Restore.',
+    withDetail: true,
+  },
+  new_name_exists: {
+    tone: 'warning',
+    heading: 'The new name is taken',
+    message: 'A restore never overwrites an object. Choose a name that does not exist.',
+    withDetail: true,
+  },
+  scratch_no_room: {
+    tone: 'danger',
+    heading: 'There is no room for the scratch restore',
+    message:
+      'The server has not the disk that the restore needs and the reserve. The text gives the sizes. Free space or restore a smaller object.',
+    withDetail: true,
+  },
+  restore_promoted: {
+    tone: 'danger',
+    heading: 'The restored instance was promoted',
+    message:
+      'The restored instance of the group is already the primary, so the old data is an alternate history and cannot be put back by a rollback. A way back is a new restore.',
+    withDetail: true,
+  },
   warmup_disabled: {
     tone: 'warning',
     heading: 'Warm-up is switched off',
@@ -673,6 +809,202 @@ const entries: Record<ProblemCode, Entry> = {
       'An instance did not come back with the new preload list and got the previous one again.',
     withDetail: true,
   },
+  clone_snapshot_disabled: {
+    tone: 'warning',
+    heading: 'Clone and snapshot are turned off',
+    message:
+      'An administrator has not turned this part on (Settings, Clone and snapshots). Nothing was changed.',
+  },
+  source_busy: {
+    tone: 'warning',
+    heading: 'The database has a layout task',
+    message:
+      'A task that changes where the database lives is unfinished. Wait for it to end, then try again.',
+    withDetail: true,
+  },
+  database_task_running: {
+    tone: 'warning',
+    heading: 'Another task is running on the database',
+    message: 'Wait for it to finish, or cancel it, and try again.',
+    withDetail: true,
+  },
+  database_closed: {
+    tone: 'warning',
+    heading: 'The database is closed',
+    message:
+      'It is closed for a clone or a snapshot. Reopen it, or wait for the task that closed it.',
+    withDetail: true,
+  },
+  closure_task_running: {
+    tone: 'warning',
+    heading: 'The task that closed the database is still running',
+    message: 'Wait for it, or cancel it and then reopen the database.',
+    withDetail: true,
+  },
+  closure_deadline: {
+    tone: 'danger',
+    heading: 'The closed time passed its limit',
+    message:
+      'The copy took longer than the setting allows, so it was cancelled and the database was opened again.',
+    withDetail: true,
+  },
+  plan_changed: {
+    tone: 'warning',
+    heading: 'The plan changed',
+    message:
+      'The estimated closed time is now more than twice what the request confirmed. Read the plan again.',
+    withDetail: true,
+  },
+  shared_blocks_required: {
+    tone: 'warning',
+    heading: 'Shared blocks are required',
+    message: 'The settings require a file system that shares blocks, and an instance would copy.',
+    withDetail: true,
+  },
+  servers_mixed_versions: {
+    tone: 'warning',
+    heading: 'The servers run different versions',
+    message: 'Finish the upgrade on every server before this.',
+    withDetail: true,
+  },
+  in_doubt_transactions: {
+    tone: 'warning',
+    heading: 'There are prepared transactions in doubt',
+    message: 'The detail names them. Commit or roll them back, then try again.',
+    withDetail: true,
+  },
+  layout_changed: {
+    tone: 'danger',
+    heading: 'The layout changed during the task',
+    message:
+      'A server joined, left or moved a group while the task ran. Nothing was kept; try again.',
+    withDetail: true,
+  },
+  server_unreachable: {
+    tone: 'warning',
+    heading: 'A server cannot be reached',
+    message: 'Every server must answer before a copy is made. The detail names it.',
+    withDetail: true,
+  },
+  sync_apply_in_use: {
+    tone: 'warning',
+    heading: 'A database uses synchronous apply',
+    message:
+      'Going back by copying while open cannot be used while it does. The detail names the databases.',
+    withDetail: true,
+  },
+  ledger_in_use: {
+    tone: 'warning',
+    heading: 'The database has the ledger',
+    message:
+      'A database with the ledger cannot be cloned or gone back, because a copy would break its chain.',
+    withDetail: true,
+  },
+  extension_version_required: {
+    tone: 'warning',
+    heading: 'A newer extension version is required',
+    message: 'Update the sharding extension of the database on every server first.',
+    withDetail: true,
+  },
+  standby_replay_too_long: {
+    tone: 'warning',
+    heading: 'A standby would replay the copy for too long',
+    message:
+      'The standby replays the copy after the primary, and a failover waits for it. The detail names the standby.',
+    withDetail: true,
+  },
+  tablespace_in_use: {
+    tone: 'warning',
+    heading: 'The database has objects in a tablespace',
+    message:
+      'A copy would also copy the tablespace files. Move the objects to the default tablespace first.',
+    withDetail: true,
+  },
+  truncate_trigger_present: {
+    tone: 'warning',
+    heading: 'A table has a truncate trigger',
+    message: 'A structure-only clone empties tables by truncating them, and the trigger would run.',
+    withDetail: true,
+  },
+  snapshot_limit: {
+    tone: 'warning',
+    heading: 'The snapshot limit is reached',
+    message: 'Delete a snapshot, or raise the limit in the settings.',
+    withDetail: true,
+  },
+  snapshot_not_ready: {
+    tone: 'warning',
+    heading: 'The snapshot is not ready',
+    message: 'It is still being made, or it did not finish.',
+    withDetail: true,
+  },
+  topology_changed: {
+    tone: 'warning',
+    heading: 'The servers are not the ones of the snapshot or the restore point',
+    message:
+      'The number of groups or their servers is not what it was, or a group of the restore point has no server now. The text names the group.',
+    withDetail: true,
+  },
+  settings_changed: {
+    tone: 'warning',
+    heading: 'The settings changed since the snapshot',
+    message: 'A setting that the database depends on is not what it was.',
+    withDetail: true,
+  },
+  logical_slots_present: {
+    tone: 'warning',
+    heading: 'Logical replication ties the database',
+    message: 'A slot or a subscription names it. Remove it first, or the going back cannot run.',
+    withDetail: true,
+  },
+  table_is_ledger: {
+    tone: 'warning',
+    heading: 'The table is a ledger table',
+    message: 'A ledger table cannot be snapshotted or gone back.',
+    withDetail: true,
+  },
+  table_not_supported: {
+    tone: 'warning',
+    heading: 'The table is not supported',
+    message: 'The detail says why this table cannot be snapshotted or gone back to.',
+    withDetail: true,
+  },
+  table_has_code: {
+    tone: 'warning',
+    heading: 'The table has code that would run',
+    message: 'Triggers or rules would run during the reload. The detail lists them.',
+    withDetail: true,
+  },
+  table_referenced: {
+    tone: 'warning',
+    heading: 'The table is referenced',
+    message: 'Another table has a foreign key to it.',
+    withDetail: true,
+  },
+  table_changed: {
+    tone: 'warning',
+    heading: 'The table changed since the snapshot',
+    message: 'Its columns or its distribution are not what they were.',
+    withDetail: true,
+  },
+  table_has_snapshots: {
+    tone: 'warning',
+    heading: 'The table has snapshots',
+    message: 'Delete them, or send the option that deletes them with the change.',
+    withDetail: true,
+  },
+  restore_violates_constraints: {
+    tone: 'danger',
+    heading: 'The snapshot violates the constraints',
+    message: 'The reload was stopped before it was kept.',
+    withDetail: true,
+  },
+  restore_count_mismatch: {
+    tone: 'danger',
+    heading: 'The restored count does not match',
+    message: 'The reload was stopped before it was kept.',
+    withDetail: true,
+  },
   secret_generation_mismatch: {
     tone: 'warning',
     heading: 'The staged generation is another one',
@@ -748,6 +1080,13 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'An upgrade is ended with the cancel of the upgrade, which asks for the version to be typed.',
     withDetail: false,
+  },
+  adoption_refused: {
+    tone: 'danger',
+    heading: 'The database cannot be adopted',
+    message:
+      'A check of the adoption refuses it. The checks name what is in the way and what to do; nothing was changed.',
+    withDetail: true,
   },
   upgrade_upload_order: {
     tone: 'warning',
@@ -867,6 +1206,145 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'The ledger restart is not acknowledged',
     message:
       'The archive has ledger tables, and an import starts a new chain for them. Tick the acknowledgement and try again.',
+  },
+  ledger_epoch_refused: {
+    tone: 'warning',
+    heading: 'A new epoch of the aggregate log was not started',
+    message:
+      'Nothing was changed. Check that at least one witness is enabled, that every witness lists the new origin as a successor of the log, and that the witnesses hold the same checkpoint.',
+    withDetail: true,
+  },
+  ledger_witness_policy_invalid: {
+    tone: 'warning',
+    heading: 'The witness policy would not be valid',
+    message:
+      'The threshold must be more than half of the enabled witnesses (and, with an assumed number of colluding witnesses, 2k - n must be above it). Change the threshold or the witnesses.',
+    withDetail: true,
+  },
+  av_objects_missing: {
+    tone: 'warning',
+    heading: 'A node lacks objects of atomic visibility',
+    message:
+      'Atomic visibility needs the sharding extension to have its functions and tables on every primary. Update the extension on the nodes that are listed, then try again.',
+    withDetail: true,
+  },
+  av_node_unreachable: {
+    tone: 'warning',
+    heading: 'A node did not answer',
+    message:
+      'The change needs every node to answer. Nothing was changed. Bring the node back, or lower the stage first if you only want to go down.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_cluster_not_ready: {
+    tone: 'warning',
+    heading: 'The cluster is not ready for this stage',
+    message:
+      'A group or the cluster is not ready, a node has not taken the cluster state, a node is young or reports a clock anomaly, or recording has not run long enough. The reasons are listed. Nothing was changed.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_settings_differ: {
+    tone: 'warning',
+    heading: 'The settings of the nodes differ',
+    message:
+      'A node runs other settings than the cluster expects, or the settings are not valid together. The reasons are listed. Nothing was changed.',
+    withDetail: true,
+  },
+  av_window_action: {
+    tone: 'warning',
+    heading: 'The prepare window does not roll back on every node',
+    message:
+      'Enforce needs the action on a prepare overrun to be rollback on every node, standbys included. The mode stays at observe and the action goes back to count.',
+    withDetail: true,
+  },
+  av_overrun_recent: {
+    tone: 'warning',
+    heading: 'A prepare phase overran the window recently',
+    message:
+      'Enforce waits for a window without an overrun. Overruns kept coming. Find out why distributed commits take so long, then try again. The mode stays at observe.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_prepared_too_old: {
+    tone: 'warning',
+    heading: 'A prepared transaction is too old',
+    message:
+      'A prepared transaction older than the window or the gap exists on a node. It must end first. The mode did not change.',
+    withDetail: true,
+    retryable: true,
+  },
+  av_invalid_transition: {
+    tone: 'warning',
+    heading: 'That is not a stage change',
+    message:
+      'Go up one stage at a time (off, record, observe, enforce). Going down may skip stages. The scope statements is for enforce only.',
+    withDetail: true,
+  },
+  av_ack_timeout: {
+    tone: 'warning',
+    heading: 'A node did not acknowledge the cluster state',
+    message:
+      'The change waits for every primary to take the new cluster state before it acts. One did not within the time limit. Nothing risky was done; the cluster stays not ready until it is restored.',
+    withDetail: true,
+    retryable: true,
+  },
+  live_transfer_disabled: {
+    tone: 'warning',
+    heading: 'Live transfer is turned off',
+    message:
+      'An administrator has not turned on the live transfer of databases for this cluster. It is a cluster setting (Settings, Live transfer). Nothing was changed.',
+  },
+  transfer_in_progress: {
+    tone: 'warning',
+    heading: 'A transfer is in progress',
+    message:
+      'An active transfer of a database blocks this change. Finish or abandon the transfer first.',
+    withDetail: true,
+  },
+  credential_seal_unavailable: {
+    tone: 'warning',
+    heading: 'A server cannot seal a secret',
+    message:
+      'Every server of the cluster needs a passphrase file before a login for another server can be stored. Without one the secret would be written in clear on that server. Nothing was saved.',
+    withDetail: true,
+  },
+  address_refused: {
+    tone: 'danger',
+    heading: 'The address is refused',
+    message:
+      'The cluster does not connect to a loopback, link-local, unspecified or multicast address, nor to a server of this cluster, whether the address was typed or came from a name.',
+  },
+  connection_in_use: {
+    tone: 'warning',
+    heading: 'The connection is in use',
+    message: 'An active transfer uses this connection. End the transfer first.',
+    withDetail: true,
+  },
+  transfer_connection_failed: {
+    tone: 'warning',
+    heading: 'The connection to the other server failed',
+    message:
+      'The detail names the first check that failed. The text of the other server is never shown.',
+    withDetail: true,
+  },
+  preflight_failed: {
+    tone: 'danger',
+    heading: 'The transfer cannot start',
+    message:
+      'The preflight found a blocker or an acknowledgement that was not given. Each item is listed below; nothing was started.',
+    withDetail: true,
+  },
+  preflight_stale: {
+    tone: 'warning',
+    heading: 'The preflight is out of date',
+    message: 'The cluster or the target changed since the report was read. Read the report again.',
+  },
+  target_unreachable: {
+    tone: 'warning',
+    heading: 'The target does not answer',
+    message:
+      'The other server could not be reached, so the password was not rotated and nothing was changed. Try again when it is up.',
   },
   chain_not_diverged: {
     tone: 'info',

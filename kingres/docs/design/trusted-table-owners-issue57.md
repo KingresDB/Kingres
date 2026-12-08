@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Trusted table owners: a cluster setting that lists the roles whose tables the analytics operations may touch (issue 57)
 
-Status: design, written 2026-12-06 after the owner's decision of the same day (a cluster setting that lists the trusted table owners, empty by default, every change audited, in release 0.4.0). Nothing of it is built. It is one of four designs that come from GitHub issues (57, 58, 59, 61) and are collected in [ADR 0068](../adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md) to [ADR 0071](../adr/0071-kingresd-serves-the-openapi-document-of-its-own-version.md). The contract revision and the alert kind are placeholders that are taken at the merge from the allocation table of [releases-0.3-0.4-integration.md](releases-0.3-0.4-integration.md) (sections 2.3 and 6.3). What is marked **[Needs verification]** was not settled by reading the tree and names the test that settles it.
+Status: built on the branch `040-i57-trusted-owners` (2026-12-06; contract 0.44.0, no migration, no extension change); written 2026-12-06 after the owner's decision of the same day (a cluster setting that lists the trusted table owners, empty by default, every change audited, in release 0.4.0). It is one of four designs that come from GitHub issues (57, 58, 59, 61) and are collected in [ADR 0068](../adr/0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md) to [ADR 0071](../adr/0071-kingresd-serves-the-openapi-document-of-its-own-version.md). The contract revision (0.44.0) was taken at the merge into the 0.4.0 integration branch (releases-0.3-0.4-integration.md, section 2.4). What is marked **[Needs verification]** was not settled by reading the tree and names the test that settles it.
 
 Release 0.3.1 documents the limitation ([guide/limitations.md](../guide/limitations.md) and the operator guide, section 11, as changed on the branch `031-i57-62-docs`); this design is what 0.4.0 does about it.
 
@@ -116,7 +116,7 @@ The change is made in one transaction that first takes `pg_advisory_xact_lock` o
 
 ## 8. REST and the contract
 
-One revision of the contract (placeholder `0.x.0`, taken at merge; it adds fields and no operation).
+One revision of the contract (0.44.0; it adds fields and no operation).
 
 **`ClusterSettings.analytics`** (response, `GET /settings/cluster`, `getClusterSettings`): the object keeps `allowNonSuperuserOwners` (now described as deprecated) and gets `trustedOwners` (array of strings, always present, `[]` by default) and `trustedOwnersInfo` (array of `{ name, exists, canLogin, identity: ok|renamed|missing|changed|pending, members: string[] }`, each member a role that can become the listed role; at most 50 members, then `membersMore: true`). `required` becomes `[allowNonSuperuserOwners, trustedOwners]`; an older client ignores the new members.
 

@@ -32,6 +32,9 @@ type ServerState struct {
 	HelperPresent bool     `json:"helperPresent"`
 	StoreVerified bool     `json:"storeVerified"`
 	Keys          []string `json:"keys,omitempty"`
+	// FromImage says that the server runs from the container image; Orchestrator is none or kubernetes (what the server says of itself).
+	FromImage    bool   `json:"fromImage"`
+	Orchestrator string `json:"orchestrator,omitempty"`
 }
 
 // Release is a release that the cluster may be upgraded to.
@@ -59,6 +62,17 @@ type Status struct {
 	Available       *Release      `json:"available,omitempty"`
 	TaskID          *int64        `json:"taskId,omitempty"`
 	PointOfNoReturn bool          `json:"pointOfNoReturn"`
+	// ImageRun says that every server has the image run (the kind cluster.upgrade.image); Variant is the variant of the run that is on (packages or image), empty when none.
+	// Awaiting is set only while an image run waits for a server to run the new image.
+	ImageRun bool      `json:"imageRun"`
+	Variant  string    `json:"variant,omitempty"`
+	Awaiting *Awaiting `json:"awaiting,omitempty"`
+}
+
+// Awaiting is the server that an image run waits for and the identity of this wait (it changes with every pause and resume of the run).
+type Awaiting struct {
+	ServerID string    `json:"serverId"`
+	Since    time.Time `json:"since"`
 }
 
 // Check is one line of the preflight.
@@ -92,6 +106,11 @@ type StartRequest struct {
 	ConfirmBackup       bool    `json:"confirmBackup"`
 	AcceptOutageGroups  []int64 `json:"acceptOutageGroups"`
 	AcceptVisibilityGap bool    `json:"acceptVisibilityGap"`
+	// Driver is "console" (the default) or "operator". The operator of Kubernetes starts the run of a cluster that runs from the image and sends who approved it and the digest
+	// of the image it approved; both are kept in the audit event of the start.
+	Driver      string `json:"driver,omitempty"`
+	ApprovedBy  string `json:"approvedBy,omitempty"`
+	ImageDigest string `json:"imageDigest,omitempty"`
 }
 
 // ClearRequest is the body of declareUpgradeConsistent.

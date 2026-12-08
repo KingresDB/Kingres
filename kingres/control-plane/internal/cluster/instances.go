@@ -135,6 +135,18 @@ func (s *Service) ReplicationConninfo(host string, port int, application, dbname
 // modification checks that tell a standby supervisor to reload its instances).
 func (s *Service) PKIFile(name string) string { return s.pkiPath(name) }
 
+// AdoptSettings completes the managed settings of an instance that a restore makes again in a directory that is gone (backup design 14): the port is the one the caller
+// read from the catalogue; the listen address, the name of the cluster and the certificates are this server's own, as for an instance made at the join.
+func (s *Service) AdoptSettings(m instance.ManagedSettings) (instance.ManagedSettings, error) {
+	if m.ListenAddresses == "" {
+		m.ListenAddresses = s.cfg.PGListen
+	}
+	if m.ClusterName == "" {
+		m.ClusterName = s.setup.Snapshot().ClusterName
+	}
+	return s.withTLS(m)
+}
+
 // validGUCName accepts the plain names of settings (lower case letters, digits, underscore and dot).
 func validGUCName(k string) bool {
 	if k == "" {

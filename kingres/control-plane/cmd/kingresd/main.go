@@ -27,11 +27,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/apidoc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
+	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
@@ -90,7 +98,7 @@ func main() {
 // ready is not nil, the listen address is sent on it once the server accepts
 // connections (used by tests).
 func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, ready chan<- string) error {
-	// Two modes are not settings: -version prints and exits; -stop-instances
+	// Three modes are not settings: -version and -print-openapi print and exit; -stop-instances
 	// stops the managed instances (used as ExecStop by the service unit).
 	var rest []string
 	stopOnly := false
@@ -98,6 +106,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		switch a {
 		case "-version", "--version":
 			fmt.Fprintf(os.Stdout, "kingresd %s (contract %s, commit %s)\n", version, contractRevision, commit)
+			return config.ErrHelp
+		case "-print-openapi", "--print-openapi":
+			// The OpenAPI document of this build, as the server serves it; the release gate compares its checksum with the attached file.
+			doc, err := apidoc.YAML()
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stdout.Write(doc); err != nil {
+				return err
+			}
 			return config.ErrHelp
 		case "-stop-instances", "--stop-instances":
 			stopOnly = true
@@ -109,9 +127,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if err != nil {
 		return err
 	}
+	args, bx, err := splitBackupExit(args)
+	if err != nil {
+		return err
+	}
 	cfg, err := config.Load(args, env, stderr)
 	if err != nil {
 		return err
+	}
+	if bx.kind != "" {
+		return backupExit(cfg, bx, os.Stdout)
 	}
 	// the version that this server reports: the one of the build, and in the build of the cluster tests the one that a test gives it to stand for a server that was upgraded
 	version := effectiveVersion(version, cfg)
@@ -204,7 +229,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	svc, err := cluster.New(cluster.Config{
 		DataDir: cfg.DataDir, BinDir: binDir, SocketDir: cfg.SocketDir, PGPort: cfg.PGPort, PGListen: cfg.PGListen,
 		ServerHost: serverHost, TLSCertFile: cfg.TLSCertFile, TLSKeyFile: cfg.TLSKeyFile, Logger: log,
-		InternalPort: internalPort, Version: version, CertificateLifetime: cfg.CertificateLifetime, Fault: faultHook,
+		InternalPort: internalPort, Version: version, CertificateLifetime: cfg.CertificateLifetime, CertificateDNSNames: cfg.CertificateDNSNames, Fault: faultHook,
 	}, node)
 	if err != nil {
 		return fmt.Errorf("preparing instance management: %w", err)
@@ -216,11 +241,49 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// the system database. The render policy of the manager is set here, before any instance starts: the file of an instance is never rendered without the secrets
 	// of this server and the check of the TLS of the LDAP client library (a check that cannot be completed counts as unverified, so a start fails closed).
 	instance.SetLdapSecretDir(filepath.Join(cfg.DataDir, "secrets")) // the library of the stored bind password reads the store from here (written to every instance file)
-	secrets, serr := secretstore.Open(filepath.Join(cfg.DataDir, "secrets"))
+	// A key file that the administrator provides is always rendered into the managed files (instance.EnsureConfig). The stored LDAP bind password stays held
+	// (a finding, a log line, the gate of the stored password) while a running instance has an older library mapped or does not use the current key file; every
+	// other kind works with the external key, and the hold lifts itself, asked afresh on every check, when the instances are restarted (hookHold, design 18.1 and
+	// 18.2 of credential-store-040.md).
+	var hold *hookHold
+	if cfg.SecretsKeyFile != "" && svc.Manager() != nil {
+		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
+		if aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+		hm := svc.Manager()
+		hold = &hookHold{stale: hm.HookLibraryStale, applied: hm.HookKeyFileApplied, keyFile: kf, log: log}
+		hm.SetHookKeyFileReader(func(rctx context.Context, id int) (string, bool, error) { return runningKeyFile(rctx, svc, hm, id) })
+		hm.SetHookRecheck(hold.Request) // after a render, a reload and every start of an instance, not only at the tick; coalesced, never waits
+		sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
+		hold.Check(sctx)
+		scancel()
+		go hold.Run(ctx, time.Minute)
+	} else if cfg.SecretsKeyFile != "" {
+		kf, aerr := filepath.Abs(cfg.SecretsKeyFile)
+		if aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+		instance.SetLdapSecretKeyFile(kf)
+	}
+	secrets, serr := secretstore.OpenWith(filepath.Join(cfg.DataDir, "secrets"), secretstore.Options{KeyFile: cfg.SecretsKeyFile})
 	if serr != nil {
 		log.Error("the store of the secrets could not be opened; stored bind passwords are not available on this server", "error", serr.Error())
 	} else if err := secrets.RemoveStaleTemps(); err != nil {
 		log.Warn("stale temp files of the secret store were not removed", "error", err.Error())
+	}
+	if secrets != nil && hold != nil {
+		secrets.SetExtraFindings(hold.Findings)
+	}
+	if secrets != nil {
+		if m := svc.Manager(); m != nil {
+			// a rekey is refused, before any file is touched, while a running instance still has an older kingres_ldap_password library mapped
+			secrets.SetRekeyGuard(func() error {
+				gctx, gcancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer gcancel()
+				return m.HookLibraryStale(gctx)
+			})
+		}
 	}
 	var secretOps atomic.Pointer[ops.Ops]
 	if m := svc.Manager(); m != nil {
@@ -389,7 +452,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		opsSvc.SystemAudit = func(ctx context.Context, action string, details map[string]any) {
 			auditFn(sink, log)(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "server", Outcome: audit.OutcomeSuccess, Details: details})
 		}
+		writeAudit := auditFn(sink, log)
+		opsSvc.AuditSystem = func(ctx context.Context, action, resourceType, resourceID, actor, outcome string, taskID int64, details map[string]any) {
+			ev := audit.Event{Actor: actor, Source: "system", Action: action, ResourceType: resourceType, ResourceID: resourceID, Outcome: outcome, Details: details}
+			if taskID > 0 {
+				ev.TaskID = &taskID
+			}
+			writeAudit(ctx, ev)
+		}
 		opsSvc.ExtRegistry, opsSvc.ExtTestHook = testRegistry(log)
+		opsSvc.CleanProbeFiles()
 	}
 	deps := httpapi.Deps{
 		Logger: log, Store: pg, Setup: node, Sessions: sessions, Authenticator: checkedAuthn, Audit: sink,
@@ -402,8 +474,50 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if proxy != nil {
 		deps.Proxy = proxy
 	}
+	var bkp *backupParts
+	var bsvc *service.Service
+	credSource := &repocreds.Lazy{}
+	kf := ""
+	if cfg.SecretsKeyFile != "" {
+		var aerr error
+		if kf, aerr = filepath.Abs(cfg.SecretsKeyFile); aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+	}
+	// the archive helper is a process of its own and finds the key of the store of the secrets from its state file (also when there is none: a key file that was taken away
+	// must not stay in an older state file); the state files that were written before are rewritten now (review M2 of 2026-12-08)
+	archive.SetSecretsKeyFile(kf)
+	if n, rerr := archive.RefreshStateFiles(cfg.DataDir); rerr != nil {
+		log.Warn("the state files of the archive helper could not all be refreshed", "error", rerr.Error())
+	} else if n > 0 {
+		log.Info("the state files of the archive helper now name the key file of the store of the secrets", "files", n)
+	}
+	if svc.Enabled() && svc.Manager() != nil {
+		bs := newBackupService(svc, node, cfg.DataDir, binDir, credSource)
+		bsvc = bs
+		if opsSvc != nil {
+			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
+			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
+			bs.RestorePeers, bs.ServerID = bkp.dispatcher, serverHost
+			bs.ClusterName = func() string { return node.Snapshot().ClusterName }
+			bkp.pusher = bkp.settingsPusher(cfg.DataDir, log)
+			bs.OnSettings = func(ctx context.Context, _ backupsettings.Settings) { bkp.pusher.Changed(ctx) }
+			bkp.service = bs
+			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine)
+			svc.Manager().SetBeforeStart(bkp.switcher.Provision)
+		}
+		deps.Backup = bs
+	}
 	if opsSvc != nil {
-		deps.ExtraMetrics = partitionMetrics(opsSvc)
+		partition := partitionMetrics(opsSvc)
+		deps.ExtraMetrics = func(w io.Writer) { partition(w); opsSvc.WriteCloneSnapshotMetrics(w) }
+		if bkp != nil {
+			leaderLines := deps.ExtraMetrics
+			deps.ExtraMetrics = func(w io.Writer) {
+				leaderLines(w)
+				bkp.writeMetrics(w, svc, cfg.DataDir, serverHost)
+			}
+		}
 	}
 	if svc.Enabled() {
 		lso := localsettings.Options{
@@ -478,14 +592,66 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if walSrv != nil && stby != nil {
 			opsSvc.WalSync = walMoveSync{self: serverHost, agent: stby.agent, client: members.Client}
 		}
+		if bkp != nil {
+			members.BackupJoin = bkp.joinHook(svc, cfg.DataDir)
+			opsSvc.WalAllowance = ops.SumWalAllowances(bkp.walAllowance) // phase 24 adds its term here, beside backup's
+			members.WalAllowance = opsSvc.WalAllowanceFunc
+			bkp.wireStandbys(stby.leader, opsSvc.Engine)
+		}
 		deps.Members = members
 		deps.Gatherer, deps.GatherTimeout = membership.Gatherer{M: members}, cfg.GatherTimeout
 		deps.PeerUptime = members.PeerUptime
+	}
+	// The shared credential store (0.4.0, ADR 0067): the receiving side of this server for the internal calls, and the leader's service. The owners of the secrets
+	// (phases 22, 24 and 16) register their providers in opsSvc.CredOwners and open their kinds with secretstore.SetKindAvailable.
+	if opsSvc != nil && svc.Enabled() && secrets != nil {
+		owners := &credsvc.OwnerRegistry{}
+		var cpeers credsvc.Peers = credsvc.NoPeers{}
+		if members != nil {
+			cpeers = membership.CredPeers{M: members}
+		}
+		local, cerr := opsSvc.StartCredStore(secrets, cpeers, owners, []string{cfg.DataDir})
+		if cerr != nil {
+			log.Warn("the store of the secrets did not start cleanly", "error", cerr.Error())
+		}
+		if members != nil {
+			members.Cred = local
+		}
+		opsSvc.CredOwners = owners
+		credSource.Set(local)
+		secretstore.SetKindAvailable(secretstore.KindBackupS3, true)
+		secretstore.SetKindAvailable(secretstore.KindBackupRepoKey, true)
+		if bsvc != nil {
+			// phase 22 keeps the keys of its repositories in this store: the repository is the owner of its two secrets
+			owners.Register(repocreds.OwnerKind, bsvc.OwnerProvider())
+			bsvc.Creds = opsSvc.Creds
+		}
+		if bkp != nil {
+			bkp.tasks.SecretServers = secretServers(opsSvc.Creds)
+			bkp.credsReconcile = func(ctx context.Context) error { _, err := opsSvc.Creds.Reconcile(ctx); return err }
+		}
+		// kingres_secret_state, kingres_secret_uses_total and kingres_secret_push_seconds (the labels are kinds and states, never an id or a value)
+		prevMetrics := deps.ExtraMetrics
+		deps.ExtraMetrics = func(w io.Writer) {
+			if prevMetrics != nil {
+				prevMetrics(w)
+			}
+			opsSvc.Creds.Metrics(w)
+		}
+		opsSvc.CredRekey = func(ctx context.Context, server string) error {
+			if server == serverHost || members == nil {
+				return secrets.Rekey()
+			}
+			return membership.CredPeers{M: members}.Rekey(ctx, server)
+		}
 	}
 	var cfgp *configParts
 	if opsSvc != nil && svc.Enabled() {
 		cfgp = newConfigParts(svc, serverHost, log, members, opsSvc, faultHook)
 		deps.Config = cfgp.leader
+	}
+	if bkp != nil && members != nil {
+		bkp.connect(members.Client.Do)
 	}
 	var rbs *rebalance.Service
 	if opsSvc != nil && svc.Enabled() {
@@ -511,6 +677,19 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			wireMapGroupHandOver(rbs, fos, faultHook)
 		}
 	}
+	if opsSvc != nil {
+		deps.CloneSnapshot = opsSvc
+	}
+	// Atomic visibility of distributed transactions (phase 8, part 1; not released): the service, its internal call and the hook after a promotion.
+	var avs *avParts
+	if opsSvc != nil && svc.Enabled() {
+		avs = newAtomicVisibility(svc, serverHost, log, members, opsSvc, haCalls, auditFn(sink, log))
+		deps.AtomicVisibility = avs.svc
+		if fos != nil {
+			fos.Runner.OnPromoted = avs.promotedHook
+			fos.Runner.BeforePromote = avs.beforePromoteHook
+		}
+	}
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts
 	if opsSvc != nil && svc.Enabled() {
@@ -519,19 +698,32 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if err != nil {
 			return fmt.Errorf("preparing the signing keys of the ledger: %w", err)
 		}
+		liveSecrets, liveOut, err := wireLiveTransfer(lgs.sched, opsSvc, lgs.sys, pg, haReg, svc.PKIDir(), cfg.Orchestrator == "kubernetes", log)
+		if err != nil {
+			return fmt.Errorf("wiring the live transfer: %w", err)
+		}
+		deps.LiveSecrets = liveSecrets
+		deps.LiveOut = liveOut
 		deps.LedgerSigning = lgs.svc
 		deps.LedgerPublication = lgs.coll
 		deps.LedgerAnchoring = lgs.anchor
+		deps.LedgerWitnesses = lgs.witness
+		deps.LedgerNotary = lgs.notary
 		deps.LedgerAudit = lgs.audit
 		if prev := deps.ExtraMetrics; prev != nil {
 			deps.ExtraMetrics = func(w io.Writer) { prev(w); lgs.audit.Metrics(w) }
+		}
+		if avs != nil {
+			if err := lgs.sched.Add(avs.schedulerJob(svc)); err != nil {
+				return fmt.Errorf("preparing the keeper of atomic visibility: %w", err)
+			}
 		}
 	}
 	// The upgrade of the cluster from the console (phase 19): the service, the backend of the two task kinds and the internal calls of the leader to the helpers. A server without the
 	// internal API, or without Unix sockets, keeps the backend that says it is not built.
 	var upg *upgradeParts
 	if opsSvc != nil && svc.Enabled() {
-		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
+		if upg = newUpgradeParts(cfg.ConfigFile, cfg.DataDir, serverHost, version, cfg.Orchestrator, log, svc, members, leaders, opsSvc, cfgLeaderOf(cfgp), fos, auditFn(sink, log), haCalls); upg != nil {
 			deps.Upgrade = upg.svc
 			opsSvc.UpgradeCluster, opsSvc.UpgradeFetch = upg.cluster, upg.fetch
 		}
@@ -564,8 +756,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	// Background work has one owner (this function) that waits for it.
 	var wg sync.WaitGroup
 	bgCtx, cancelBG := context.WithCancel(ctx)
+	if bkp != nil {
+		bkp.setBackground(bgCtx)
+	}
 	wg.Add(1)
 	go func() { defer wg.Done(); sessions.Run(bgCtx, time.Minute) }()
+	if svc.Enabled() {
+		startArchiveMonitor(bgCtx, &wg, svc, cfg.DataDir, serverHost, auditFn(sink, log), log, archiveReportSender(members, leaders, serverHost))
+	}
 	var engineOnce sync.Once
 	var engSwap *swapDB
 	startEngine := func(dsn string) error {
@@ -594,6 +792,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			if cfgp != nil {
 				defs = append(defs, cfgp.leader.Definitions()...)
 			}
+			if bkp != nil {
+				defs = append(defs, bkp.definitions()...)
+			}
 			if rbs != nil {
 				defs = append(defs, rbs.Definitions()...)
 			}
@@ -603,8 +804,12 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			if lgs != nil {
 				defs = append(defs, lgs.svc.Definitions()...)
 			}
+			if avs != nil {
+				defs = append(defs, avs.svc.Definitions()...)
+			}
 			eng, err = task.NewEngine(task.NewPGStore(engSwap), defs, task.Options{
-				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps)})
+				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps),
+				SubmitGuard: restoreSubmitGuard(cfg.DataDir), TaskGate: restoreTaskGate(cfg.DataDir)})
 			if err != nil {
 				return
 			}
@@ -656,6 +861,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			if fos != nil && foDeps.mf != nil {
 				auto := newAutoFailover(foDeps.mf, fos, rbs, leaders, serverHost, cfg.HA.FailureTimeout, log)
+				if ap, ok := auto.P.(*autoPorts); ok {
+					ap.restoreMarker = func() (restorestate.Marker, bool, error) { return restorestate.ReadMarker(cfg.DataDir) }
+				}
 				wg.Add(1)
 				go func() { defer wg.Done(); auto.Run(bgCtx) }()
 				pr := newPauseRetry(foDeps.mf, fos, leaders, serverHost, log)
@@ -715,6 +923,21 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		wg.Add(1)
 		go func() { defer wg.Done(); svc.RunPeerRefresh(bgCtx, every, peerRefresh, log) }()
 	}
+	// The managed files get the current key_file line BEFORE kingresd starts any instance (svc.Resume below): an instance that starts from a file without it
+	// would come up with the old value and need a second restart (design 18.2). EnsureConfig is repeated for every instance later (configParts.start) and is then a no-op.
+	// A copy in progress is left out, as EnsureAllConfigs does: its half-made directory gets no file before the copy is finished or discarded.
+	if hold != nil {
+		if hm := svc.Manager(); hm != nil {
+			for _, id := range hm.IDs() {
+				if hm.CopyInProgress(id) {
+					continue
+				}
+				if _, eerr := hm.EnsureConfig(id); eerr != nil {
+					log.Warn("rendering the managed file of an instance before its start failed", "instance", id, "error", eerr)
+				}
+			}
+		}
+	}
 	if err := svc.Resume(bgCtx); err != nil {
 		cancelBG()
 		wg.Wait()
@@ -770,10 +993,23 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if cfgp != nil {
 		cfgp.start(hd, haCalls)
 	}
+	if bkp != nil {
+		bkp.register(haCalls)
+		if members != nil {
+			bkp.wireCluster(svc, &foPeers{self: serverHost, calls: haCalls, client: members.Client}, serverHost)
+		}
+		haCalls.Register(archmon.CallReport, newArchiveReceiver(svc).HandleCall)
+		isLeader := func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost }
+		bkp.startResumer(bgCtx, &wg, isLeader)
+		bkp.startScheduler(bgCtx, &wg, isLeader, log)
+	}
 	if err := startHA(hd); err != nil {
 		cancelBG()
 		wg.Wait()
 		return fmt.Errorf("starting high availability: %w", err)
+	}
+	if bkp != nil {
+		bkp.continueRestore(bgCtx, &wg, log)
 	}
 	if hd.MapFailover != nil {
 		hd.MapFailover.ResumeOnStart()

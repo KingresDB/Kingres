@@ -14,8 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -118,10 +120,32 @@ func (o *Ops) clusterID(ctx context.Context) (string, error) {
 	return id, nil
 }
 
+// SumWalAllowances composes the terms of the features that keep WAL into the one reader that Ops.WalAllowance is: each term is read at the moment of the check and the
+// terms are added through walcheck.SumAllowances. The phases of 0.4.0 add their term to the list given here (backup in kingresd; live transfer joins in the same call).
+func SumWalAllowances(terms ...func(ctx context.Context) walcheck.AllowanceFunc) func(ctx context.Context) walcheck.AllowanceFunc {
+	return func(ctx context.Context) walcheck.AllowanceFunc {
+		fs := make([]walcheck.AllowanceFunc, 0, len(terms))
+		for _, t := range terms {
+			if t != nil {
+				fs = append(fs, t(ctx))
+			}
+		}
+		return walcheck.SumAllowances(fs...)
+	}
+}
+
+// WalAllowanceFunc is the allowance of other features for the size checks of the WAL device now (nil when none is set or none applies).
+func (o *Ops) WalAllowanceFunc(ctx context.Context) walcheck.AllowanceFunc {
+	if o == nil || o.WalAllowance == nil {
+		return nil
+	}
+	return o.WalAllowance(ctx)
+}
+
 // walNeed is the size the WAL device of the server needs: the sum over its instances of max_wal_size, wal_keep_size and the slot retention of the
 // standbys of the group, plus the margin and the allowance of other features. The settings in force are not read per instance in this release: the
 // defaults of PostgreSQL are taken (max_wal_size 1 GiB, wal_keep_size 0), which is what the console writes unless the administrator changed them.
-func walNeed(in []walMoveInstance, hasStandby map[int]bool) int64 {
+func walNeed(in []walMoveInstance, hasStandby map[int]bool, allowance walcheck.AllowanceFunc) int64 {
 	need := make([]walcheck.InstanceNeed, 0, len(in))
 	for _, i := range in {
 		n := walcheck.InstanceNeed{MaxWalSizeBytes: 1 << 30}
@@ -130,7 +154,65 @@ func walNeed(in []walMoveInstance, hasStandby map[int]bool) int64 {
 		}
 		need = append(need, n)
 	}
-	return walcheck.NeedBytes(need, config.DefaultHA().SlotLimitBytes, nil)
+	return walcheck.NeedBytes(need, config.DefaultHA().SlotLimitBytes, allowance)
+}
+
+// WalAllowanceBytes is the term of the live transfer (phase 24, R8) in the size of the WAL device of one server: the slots that active transfers hold on
+// the instances of the server that keep their WAL below the root, times liveTransfer.maxRetainedWalBytes. The size check of a WAL move, the warning of the
+// Configuration push and the disk alert all add it; the setup does not (a cluster that is being made has no transfer). An error means that the figure was
+// not read, and the caller then neither raises nor clears what it reports.
+func (o *Ops) WalAllowanceBytes(ctx context.Context, server string) (int64, error) {
+	remote, err := o.walRemote()
+	if err != nil {
+		return 0, err
+	}
+	list, listed, err := o.serverPreloadInstances(ctx, server)
+	if err != nil || !listed {
+		return 0, fmt.Errorf("the instances of the server cannot be read")
+	}
+	var in []walMoveInstance
+	for _, p := range list {
+		r, err := remote.WalState(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
+		if err != nil || r.Marker == "" {
+			continue // this instance keeps its WAL in its data directory
+		}
+		in = append(in, walMoveInstance{ID: p.ID})
+	}
+	if len(in) == 0 {
+		return 0, nil
+	}
+	f, err := o.liveWalAllowance(ctx, in)
+	if err != nil {
+		return 0, err
+	}
+	var sum int64
+	for i := range in {
+		sum += f(i)
+	}
+	return sum, nil
+}
+
+// liveWalAllowance is the term of the live transfer (phase 24, R8) for the instances in the order of in: the slots that active transfers hold on each
+// instance times liveTransfer.maxRetainedWalBytes. A read that fails is an error and not a zero: the size check must not pass on a figure it did not read.
+func (o *Ops) liveWalAllowance(ctx context.Context, in []walMoveInstance) (walcheck.AllowanceFunc, error) {
+	var slots map[int]int
+	var set api.LiveTransferSettings
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		var err error
+		if set, err = livetransfer.Load(ctx, tx); err != nil {
+			return err
+		}
+		slots, err = livetransfer.Records{Run: func(_ context.Context, f func(pgx.Tx) error) error { return f(tx) }}.SlotsPerNode(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]int, len(in))
+	for i, w := range in {
+		nodes[i] = w.ID
+	}
+	return livetransfer.WALAllowance(set.MaxRetainedWalBytes, nodes, slots), nil
 }
 
 // planWalMove reads the instances of the server and applies the refusals of the design that the roles decide. The same function is the step Check the
@@ -190,7 +272,12 @@ func (o *Ops) planWalMove(ctx context.Context, server string, ackOutage bool) ([
 		}
 		return out[a].ID < out[b].ID
 	})
-	return out, walNeed(out, hasStandby), nil
+	live, err := o.liveWalAllowance(ctx, out)
+	if err != nil {
+		return nil, 0, problem.New(problem.ServiceUnavailable, "The WAL that the live transfers may hold cannot be read now.").WithRetryAfter(5)
+	}
+	// The terms of the other features (backup, read through Ops.WalAllowance) and the term of the live transfers (which needs the instances, so it is read here) are added.
+	return out, walNeed(out, hasStandby, walcheck.SumAllowances(o.WalAllowanceFunc(ctx), live)), nil
 }
 
 // PrepareWalMove reads the switches, checks the root on the server and the roles, and returns the task input; it is the whole of the refusals of the

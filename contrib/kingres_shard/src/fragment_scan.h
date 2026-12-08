@@ -207,4 +207,7 @@ extern const char *kingres_shard_pushdown_reason(void);
 /* Is the plan node a Fragment Scan?  EXPLAIN: the scan that feeds a repartitioned join does not say why the join was not made. */
 extern bool kingres_shard_is_fragment_scan_plan(Plan *plan);
 
+/* atomic visibility (atomic_read.c): the groups a scan reads, and for the fragment scan whether it is a repartitioned join; false when they cannot be told */
+extern bool kingres_shard_fragscan_groups(CustomScan *cs, ParamListInfo params, Bitmapset **groups, bool *repartitioned);
+
 #endif							/* KINGRES_SHARD_FRAGMENT_SCAN_H */

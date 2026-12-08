@@ -305,7 +305,7 @@ func TestUpdateIsStagedAndUnsupportedSaysSo(t *testing.T) {
 }
 
 func TestSupportedDriverClearsTheUnsupportedCondition(t *testing.T) {
-	fake := &upgrade.Fake{SupportedAnswer: true}
+	fake := &upgrade.Fake{CapabilityAnswer: upgrade.Capability{Offered: true}}
 	h := newHarness(t, fake, cluster("kdb", nil))
 	h.reconcile()
 	h.setStatus(func(s *v1.KingresClusterStatus) { s.Formation.Phase = "Complete"; s.Version = "0.3.0" })
@@ -380,5 +380,22 @@ func TestCompareVersions(t *testing.T) {
 	}
 	if _, err := compareVersions("latest", "0.3.0"); err == nil {
 		t.Errorf("a non-version is accepted")
+	}
+}
+
+func TestRangesWithHostBitsGetTheConditionAndItGoesAway(t *testing.T) {
+	h := newHarness(t, upgrade.Unsupported{}, cluster("kdb", func(kc *v1.KingresCluster) {
+		kc.Spec.Services.Console.Ingress = v1.IngressSpec{
+			Enabled: true, ClassName: "nginx", Preset: "nginx", Host: "h.example.com", TLSSecretName: "t",
+			AllowedSourceRanges: []string{"192.0.2.7/24"}, TrustedProxyRanges: []string{"10.42.0.0/16"},
+		}
+	}))
+	h.reconcile()
+	c := cond(h.get(), v1.ConditionRangesMasked)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != "HostBitsMasked" || !strings.Contains(c.Message, "192.0.2.7/24: 192.0.2.0/24") {
+		t.Fatalf("RangesMasked: %+v", c)
+	}
+	if b := cond(h.get(), v1.ConditionBlocked); b == nil || b.Status != metav1.ConditionFalse {
+		t.Errorf("the resource was marked invalid: %+v", b)
 	}
 }

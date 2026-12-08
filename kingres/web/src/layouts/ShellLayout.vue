@@ -196,7 +196,7 @@ watch(
         <RouterView v-else />
       </main>
     </div>
-    <AppFooter />
+    <AppFooter api-description />
   </div>
 </template>
 

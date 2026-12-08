@@ -233,7 +233,7 @@ func TestFactsOfAHealthyClusterAndTheEvaluation(t *testing.T) {
 	o := &observer{facts: healthyFacts()}
 	o.facts.Groups = []upgradesvc.GroupFacts{{ID: 1, SynchronousCommit: true, StandbyInSync: true, HasSynchronousStandby: true}}
 	p := newPlanner(f, threeMembers(), o, r)
-	facts, err := p.Facts(context.Background(), "0.3.0")
+	facts, err := p.Facts(context.Background(), "0.3.0", "console")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestFactsOfAHealthyClusterAndTheEvaluation(t *testing.T) {
 	if r.count("verify") != 3 {
 		t.Errorf("the dry run was asked %d times", r.count("verify"))
 	}
-	pf, err := p.Preflight(context.Background(), "0.3.0")
+	pf, err := p.Preflight(context.Background(), "0.3.0", "console")
 	if err != nil || pf.Version != "0.3.0" || len(pf.Checks) < 14 {
 		t.Fatalf("%+v %v", pf, err)
 	}
@@ -270,7 +270,7 @@ func TestFactsSayWhatIsMissing(t *testing.T) {
 	m.list[0].Reachable = false
 	p := newPlanner(f, m, &observer{facts: healthyFacts()}, r)
 	// no release in the store: the manifest is nil and the checks that need it block
-	facts, err := p.Facts(context.Background(), "0.3.0")
+	facts, err := p.Facts(context.Background(), "0.3.0", "console")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,13 +284,13 @@ func TestFactsSayWhatIsMissing(t *testing.T) {
 	if reach["10.0.0.1"] || reach["10.0.0.2"] || !reach["10.0.0.3"] {
 		t.Errorf("reachable: %v", reach)
 	}
-	pf, _ := p.Preflight(context.Background(), "0.3.0")
+	pf, _ := p.Preflight(context.Background(), "0.3.0", "console")
 	if pf.Startable {
 		t.Error("a cluster with servers that do not answer is startable")
 	}
 	// the state of the cluster cannot be read: an error, not a pass
 	p.Obs.(*observer).err = errors.New("no database")
-	if _, err := p.Facts(context.Background(), "0.3.0"); err == nil {
+	if _, err := p.Facts(context.Background(), "0.3.0", "console"); err == nil {
 		t.Error("the cluster facts failed silently")
 	}
 }
@@ -308,7 +308,7 @@ func TestADryRunThatTheHelperRefusesIsAReasonNotAPass(t *testing.T) {
 	r.verifyEr["10.0.0.2"] = &helperclient.Error{Code: "E_UNKNOWN_INSTALLED", Message: "a package of the family is installed"}
 	r.servers["10.0.0.3"].files = map[string]bool{debMain: true} // the rest was not sent
 	p := newPlanner(f, threeMembers(), &observer{facts: healthyFacts()}, r)
-	facts, _ := p.Facts(context.Background(), "0.3.0")
+	facts, _ := p.Facts(context.Background(), "0.3.0", "console")
 	by := map[string]upgradesvc.ServerFacts{}
 	for _, s := range facts.Servers {
 		by[s.ID] = s
@@ -525,7 +525,7 @@ func TestEveryVerifyOfTheBackendAsksForTheCheck(t *testing.T) {
 	}
 	obs, _, _, _ := allPorts(f)
 	p := &Planner{Repo: f.repo, Store: f.store, Members: threeMembers(), Obs: obs, Peers: r, Keys: f.keys}
-	if _, err := p.Preflight(context.Background(), "0.3.0"); err != nil {
+	if _, err := p.Preflight(context.Background(), "0.3.0", "console"); err != nil {
 		t.Fatal(err)
 	}
 	if r.count("verify") != 3 || r.count("check") != 3 {
@@ -577,7 +577,7 @@ func TestAServerThatRunsTheTargetAlreadyIsLeftOutOfTheNextRun(t *testing.T) {
 	if len(in.Servers) != 2 {
 		t.Errorf("%d servers in the run", len(in.Servers))
 	}
-	facts, _ := p.Facts(context.Background(), "0.3.0")
+	facts, _ := p.Facts(context.Background(), "0.3.0", "console")
 	for _, s := range facts.Servers {
 		if s.ID == "10.0.0.1" && (!s.DryRunOK || !s.StoreVerified) {
 			t.Errorf("a server at the target blocks P3: %+v", s)

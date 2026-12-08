@@ -17,6 +17,8 @@ type TableBlocker struct {
 	Code    string `json:"code"`
 	Object  string `json:"object"`
 	Message string `json:"message"`
+	// Owner (optional) names the role of an owner_not_trusted blocker, so that a client can offer to add it to the list of trusted owners.
+	Owner string `json:"owner,omitempty"`
 }
 
 // ColocateChoice is the colocateWith of AlterTableDistributionRequest: a table, or one of the words default and none.
@@ -65,10 +67,14 @@ type AlterTableDistributionRequest struct {
 	CascadeToColocated bool            `json:"cascadeToColocated,omitempty"`
 	Mode               string          `json:"mode,omitempty"`
 	DependentViews     string          `json:"dependentViews,omitempty"`
+	// DeleteSnapshots (contract 0.50.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
 }
 
 // UndistributeOptions are the query parameters of DELETE .../distribution.
 type UndistributeOptions struct {
+	// DeleteSnapshots is the query parameter of the same name (contract 0.50.0).
+	DeleteSnapshots       bool
 	CascadeViaForeignKeys bool
 	TargetGroupID         int
 	Mode                  string
@@ -154,16 +160,23 @@ type CreateTablePartitionRequest struct {
 	Name        string `json:"name"`
 	Bound       string `json:"bound"`
 	IfNotExists bool   `json:"ifNotExists,omitempty"`
+	// DeleteSnapshots (contract 0.50.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
 }
 
 // AttachTablePartitionRequest is the body of POST .../partitions/attach.
 type AttachTablePartitionRequest struct {
 	Table TableRef `json:"table"`
 	Bound string   `json:"bound"`
+	// DeleteSnapshots (contract 0.50.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
 }
 
-// DetachTablePartitionRequest is the (empty) body of POST .../partitions/{partitionName}/detach.
-type DetachTablePartitionRequest struct{}
+// DetachTablePartitionRequest is the optional body of POST .../partitions/{partitionName}/detach.
+type DetachTablePartitionRequest struct {
+	// DeleteSnapshots (contract 0.50.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
+}
 
 // TableOperation is the long operation that runs on a table (contract 0.32.0, Table.operation).
 type TableOperation struct {

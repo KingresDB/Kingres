@@ -99,6 +99,7 @@ func (e *env) runMonitor(args []string) int {
 	initFlag := fs.Bool("init", false, "this is the first run: the state directory holds no record and no log state, and none is expected. Without it a missing or emptied monitor.json is an error, because what was seen is what makes a rollback visible")
 	allowShared := fs.Bool("allow-shared-state-dir", false, "accept a state directory that others can write (Unix); refused by default")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -123,8 +124,12 @@ type monitorArgs struct {
 	interval             time.Duration
 	polls                int
 	init                 bool
-	allowShared          bool
-	now                  nowArg
+	// covered is set by the poll: the chain logs (by --log form) that a polled aggregate log that meets the witness policy has among its
+	// checked members (the chain is a member of its last leaf and the member was checked against the signed chain log). A chain log that is
+	// not in it is not covered, whatever else is polled (finding N8).
+	covered     map[string]bool
+	allowShared bool
+	now         nowArg
 }
 
 // sleepFn is replaced by tests.
@@ -226,6 +231,7 @@ func (e *env) monitorPoll(r *result, a monitorArgs, extra []logSpec, poll int) o
 			}
 		}
 	}
+	a.covered = e.coveredChains(a, set, slugs)
 	// events first: the chains they retired are looked for in the logs below
 	walk, eo := e.monitorEvents(r, p, meta, poll)
 	note(eo)
@@ -238,6 +244,11 @@ func (e *env) monitorPoll(r *result, a monitorArgs, extra []logSpec, poll int) o
 			info, _ := sub.Info.(map[string]any)
 			st, _ := info["state"].(map[string]any)
 			r.ok(label, fmt.Sprintf("checkpoint verified, size %v, state %v", info["size"], st["action"]))
+			for _, n := range sub.Notes {
+				if witnessNote(n) {
+					r.notes = appendNew(r.notes, []string{label + ": " + n})
+				}
+			}
 			note(e.monitorAudit(r, p, spec, filepath.Join(a.state, s+".state"), s, meta, walk, label))
 		case ExitIncomplete:
 			note(incompleteOut(label + ": " + strings.Join(sub.Missing, "; ")))
@@ -269,6 +280,71 @@ func (e *env) monitorPoll(r *result, a monitorArgs, extra []logSpec, poll int) o
 	return outcome{}
 }
 
+// coveredChains finds the chain logs of the run that a polled aggregate log covers. The aggregate is checked as the aggregate command checks
+// it (its checkpoint under the witness policy, its last leaf as an entry of the signed tree), and the member for a chain is checked against
+// the signed chain log (verifyAggregate with only set to that chain): a chain that is not a member of the last leaf, or whose member does not
+// check, is not covered, and its sub-run then fails at the step witnesses.
+func (e *env) coveredChains(a monitorArgs, set map[string]logSpec, slugs []string) map[string]bool {
+	out := map[string]bool{}
+	var aggs, chains []logSpec
+	for _, s := range slugs {
+		switch set[s].kind {
+		case "aggregate":
+			aggs = append(aggs, set[s])
+		case "chain":
+			chains = append(chains, set[s])
+		}
+	}
+	if len(aggs) == 0 || len(chains) == 0 {
+		return out
+	}
+	p, err := loadPubInputs(a.trust, a.source, a.now)
+	if err != nil {
+		return out
+	}
+	defer p.close()
+	for _, ag := range aggs {
+		// the aggregate is verified once per poll, with every member checked (finding N17); the members it checked cover their chains
+		if coverageVerifyHook != nil {
+			coverageVerifyHook()
+		}
+		if rep, o := p.verifyAggregate(&result{cmd: "monitor"}, ag.id, aggOptions{}); o.ok() && rep != nil {
+			for _, c := range chains {
+				if k, ok := memberOf(c); ok && rep.checked[k] {
+					out[c.kindID()] = true
+				}
+			}
+			continue
+		}
+		// the whole check did not pass (a member does not check, or one is stale): the chains are judged one by one, so that one bad member does not
+		// take the cover of the others, and a chain that is not shown to be a checked member stays uncovered
+		for _, c := range chains {
+			k, ok := memberOf(c)
+			if !ok || out[c.kindID()] {
+				continue
+			}
+			if rep, o := p.verifyAggregate(&result{cmd: "monitor"}, ag.id, aggOptions{only: &k}); o.ok() && rep != nil && rep.checked[k] {
+				out[c.kindID()] = true
+			}
+		}
+	}
+	return out
+}
+
+// coverageVerifyHook is called before each whole check of an aggregate for coverage (tests count them).
+var coverageVerifyHook func()
+
+// memberOf is the key of a chain log in the members of an aggregate leaf.
+func memberOf(c logSpec) (memberKey, bool) {
+	cid, err := hex.DecodeString(c.id)
+	if err != nil || len(cid) != 32 {
+		return memberKey{}, false
+	}
+	k := memberKey{epoch: uint32(c.epoch)} // #nosec G115 -- range checked at parse
+	copy(k.chain[:], cid)
+	return k, true
+}
+
 func (l logSpec) kindAndShort() string {
 	if l.kind == "aggregate" {
 		return "aggregate:" + l.id[:8]
@@ -279,10 +355,19 @@ func (l logSpec) kindAndShort() string {
 // checkpointSub runs `checkpoint --state` for one log and returns its JSON result.
 func (e *env) checkpointSub(a monitorArgs, p *pubInputs, spec logSpec, state string) (int, jsonOutput, string) {
 	var out, errb bytes.Buffer
-	sub := &env{stdout: &out, stderr: &errb, version: e.version}
+	sub := &env{stdout: &out, stderr: &errb, version: e.version, chainCovered: a.covered[spec.kindID()]}
 	args := []string{"--trust", a.trust, "--log", spec.kindID(), "--source", a.source, "--state", state, "--json"}
 	if a.now.given {
 		args = append(args, "--now", a.now.val)
+	}
+	if a.now.wit.require {
+		args = append(args, "--require-witnesses")
+	}
+	if a.now.wit.maxAgeGiven {
+		args = append(args, "--max-age", a.now.wit.maxAge)
+	}
+	if a.now.wit.asOfGiven {
+		args = append(args, "--as-of", a.now.wit.asOf)
 	}
 	if a.allowShared {
 		args = append(args, "--allow-shared-state-dir")

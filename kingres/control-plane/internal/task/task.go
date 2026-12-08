@@ -168,10 +168,11 @@ func (e *ExcludedError) Error() string {
 	return "task of kind " + e.Kind + " excluded by " + e.Other
 }
 
-// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises: the class KX followed by three
-// digits (KX001 to KX009 since migration 0009; KX012 and later codes are added by the phases that need them).
+// IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises: the class KX and three digits (KX001 to KX009 of the
+// base, the codes that later phases take in merge order; the placeholders of phase 23 are KX017 to KX019). A closed list would turn a code that a phase forgot
+// to add into an HTTP 500 in the resume of a failover; the class rule means that no later phase touches this function.
 func IsExclusionCode(code string) bool {
-	if len(code) != 5 || code[0] != 'K' || code[1] != 'X' {
+	if len(code) != 5 || code[:2] != "KX" {
 		return false
 	}
 	for _, c := range code[2:] {
@@ -263,6 +264,8 @@ type Env struct {
 	eng     *Engine
 	lease   Lease
 	guard   *leaseGuard
+	// detachedLease is the length of the lease of the row that a run with no engine writes (NewDetachedEnv).
+	detachedLease time.Duration
 }
 
 // leaseSlack is added to the length that ExtendLease derives, so that the time the run trusts its lease covers what was asked with some room.
@@ -286,6 +289,15 @@ func (e *Env) ExtendLease(ctx context.Context, cover time.Duration) (func(), err
 		d = e.eng.lease
 	}
 	return e.guard.extend(ctx, e.lease, e.Task.ID, d)
+}
+
+// ExpectNoRow says, while on is true, that a renewal of the lease that finds no row of the task does not end the run: the step has made the store a database that does not
+// have the row yet and is about to write it (a cluster restore writes the row of its own task into the restored system database). Without it the renewal that comes between
+// the two would take the row for gone and stop the step.
+func (e *Env) ExpectNoRow(on bool) {
+	if e.guard != nil {
+		e.guard.notFoundOK.Store(on)
+	}
 }
 
 // DetailStore is implemented by stores that can keep a task's Detail.
@@ -568,10 +580,13 @@ type Engine struct {
 	// cancelPoll is how often a running interruptible step looks for a cancel (default 1 s; tests).
 	cancelPoll time.Duration
 	// gate, when set and false, keeps the engine from claiming or running (Options.Gate).
-	gate    func() bool
-	log     *slog.Logger
-	tries   int
-	faultFn FaultFunc
+	gate func() bool
+	// submitGuard and taskGate are the guards of Options.SubmitGuard and Options.TaskGate.
+	submitGuard func(kind string, input json.RawMessage) error
+	taskGate    func(Task) bool
+	log         *slog.Logger
+	tries       int
+	faultFn     FaultFunc
 	// fenced counts, per task, the runs in a row that a callee refused (see MaxFencedRuns).
 	fencedMu sync.Mutex
 	fenced   map[int64]int
@@ -602,6 +617,13 @@ type Options struct {
 	// map group's standby but is not yet the recognised primary of the map group keeps it
 	// closed (design ha-phase5-part2.md, 3.4).
 	Gate func() bool
+	// SubmitGuard, when set, is asked before a task is created: an error refuses the task and is returned as it is (an *ExcludedError becomes the 409 of its own problem). The
+	// restore of a cluster or of an instance holds a marker on the server, and the guard refuses with it the kinds that the exclusion rows of the system database refuse (the
+	// second line of the fence: that database is the one the restore replaces).
+	SubmitGuard func(kind string, input json.RawMessage) error
+	// TaskGate, when set, is asked for a task that was claimed and between its steps: while it returns false the task is not run here (it stands down as a closed Gate does,
+	// its lease lapses, and it is claimed again once the gate is open). It is how a server that holds a restore marker keeps a task that the marker forbids from running.
+	TaskGate func(Task) bool
 	// Fault, when set, is called at the named crash points (see FaultFunc).
 	// Production code leaves it nil; the crash-injection tests set it.
 	Fault FaultFunc
@@ -610,7 +632,7 @@ type Options struct {
 // NewEngine builds an engine. Definitions must have at least one step each.
 func NewEngine(s Store, defs []Definition, o Options) (*Engine, error) {
 	e := &Engine{store: s, defs: map[string]Definition{}, holder: o.Holder, lease: o.Lease, poll: o.Poll,
-		now: o.Now, log: o.Logger, tries: o.StoreTries, faultFn: o.Fault, renewEvery: o.RenewEvery, cancelPoll: o.CancelPoll, gate: o.Gate}
+		now: o.Now, log: o.Logger, tries: o.StoreTries, faultFn: o.Fault, renewEvery: o.RenewEvery, cancelPoll: o.CancelPoll, gate: o.Gate, submitGuard: o.SubmitGuard, taskGate: o.TaskGate}
 	if e.holder == "" {
 		return nil, errors.New("task: a holder id is required")
 	}
@@ -655,6 +677,11 @@ func (e *Engine) Submit(ctx context.Context, kind string, subj Subject, input an
 	if err != nil {
 		return Task{}, fmt.Errorf("task: encoding input: %w", err)
 	}
+	if e.submitGuard != nil {
+		if err := e.submitGuard(kind, raw); err != nil {
+			return Task{}, err
+		}
+	}
 	defSteps, err := def.steps(raw)
 	if err != nil {
 		return Task{}, fmt.Errorf("task: building the steps: %w", err)
@@ -682,6 +709,9 @@ func (e *Engine) RunNow(ctx context.Context, id int64, secrets map[string]string
 	}
 	if t == nil {
 		return nil // somebody else runs it
+	}
+	if e.taskGateClosed(*t) {
+		return nil // the task stays as it is; its lease lapses and it is claimed once the gate is open
 	}
 	return e.run(ctx, *t, started, secrets)
 }
@@ -753,6 +783,9 @@ func (e *Engine) RunOnce(ctx context.Context) (bool, error) {
 	e.claimMu.RUnlock()
 	if err != nil || t == nil {
 		return false, err
+	}
+	if e.taskGateClosed(*t) {
+		return false, nil
 	}
 	return true, e.run(ctx, *t, started, nil)
 }
@@ -954,7 +987,7 @@ func (e *Engine) run(ctx context.Context, t Task, started time.Time, secrets map
 		if runCtx.Err() != nil || guard.expired() {
 			return runCtx.Err() // lease lost or shutdown: the next leader resumes here
 		}
-		if e.gateClosed() {
+		if e.gateClosed() || e.taskGateClosed(t) {
 			e.log.Info("task engine: the gate is closed; the run stands down at a step boundary", "task", t.ID, "kind", t.Kind, "step", i)
 			return nil
 		}
@@ -1146,6 +1179,8 @@ type leaseGuard struct {
 	// that a renewal sent before an extension cannot land after it and shorten the lease that the run trusts.
 	dur     time.Duration
 	renewMu sync.Mutex
+	// notFoundOK says that a renewal that finds no row of the task is not the loss of the lease (see Env.ExpectNoRow).
+	notFoundOK atomic.Bool
 }
 
 // extend renews the lease in the store with the length d and, only when the store accepted it, makes the run trust it that long.
@@ -1262,6 +1297,10 @@ func (e *Engine) renewLoop(ctx context.Context, g *leaseGuard, l Lease, id int64
 			}
 			g.renewMu.Unlock()
 			if err != nil {
+				if errors.Is(err, ErrNotFound) && g.notFoundOK.Load() {
+					// the store is a database that does not have the row of the task yet: the run writes it itself (the restore of a cluster)
+					continue
+				}
 				if errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrNotFound) {
 					e.log.Warn("task lease lost", "task", id)
 					g.cancel()
@@ -1541,6 +1580,17 @@ func (e *ExcludedError) Problem() *problem.Problem {
 	case upgradeTargetRE.MatchString(e.Other):
 		// KX010 and KX011 (migration 0048, phase 19): the detail is the target version of the upgrade that left the cluster mixed
 		return problem.New(problem.ClusterUpgradeInProgress, "The cluster is mixed after an upgrade to "+e.Other+": this operation waits until the servers run one version again (finish the upgrade, or clear the state after the versions agree).")
+	case strings.HasPrefix(e.Other, "backup.restore.") && !strings.HasPrefix(e.Kind, "backup."):
+		return problem.New(problem.RestoreInProgress, "A restore ("+e.Other+") is under way and holds back what changes the servers, the configuration and the primaries; wait until it has finished.")
+	case strings.HasPrefix(e.Kind, "backup."):
+		return problem.New(problem.OperationInProgress, "A task of the backup feature gives way to another operation ("+e.Other+"); wait until it has finished.")
+	case strings.HasPrefix(e.Other, "backup."):
+		return problem.New(problem.OperationInProgress, "A backup or a restore ("+e.Other+") is unfinished; this operation waits until it has finished.")
+	case e.Kind == KindDatabaseAdopt:
+		// KX-I59-B (the adoption gives way) and KX-I59-A (another task of the same database): migration 0051, placeholder codes
+		return problem.New(problem.OperationInProgress, "The adoption waits: a task of kind "+e.Other+" is unfinished (a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of this database); start it again when that has ended.")
+	case e.Other == KindDatabaseAdopt:
+		return problem.New(problem.OperationInProgress, "The database is being adopted into the control plane; wait until the adoption has ended.")
 	case e.Kind == "database.import":
 		return problem.New(problem.OperationInProgress, "A rebalance, a drain or the addition or removal of a server ("+e.Other+") is unfinished; the import starts when it has ended.")
 	case e.Other == "database.import":
@@ -1563,6 +1613,9 @@ func (e *ExcludedError) Problem() *problem.Problem {
 var guards sync.Map // kind -> func(Task) bool
 
 func (e *Engine) gateClosed() bool { return e.gate != nil && !e.gate() }
+
+// taskGateClosed says that the gate of the task is closed (Options.TaskGate).
+func (e *Engine) taskGateClosed(t Task) bool { return e.taskGate != nil && !e.taskGate(t) }
 
 // honourCancel decides, at a step boundary, whether the mark of a cancel request is followed. A kind with a guard
 // (Definition.Cancellable) is asked again with the task as it is now: the request was accepted by the guard and then

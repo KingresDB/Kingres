@@ -15,7 +15,7 @@ import (
 
 // The warning of the Configuration push about the WAL device (phase 20, design section 17): the instances of a server share one WAL device, so a value of
 // max_wal_size or wal_keep_size that makes the sum larger than the device is a warning (never a refusal: the push is the administrator's, and the figure
-// is the one the size check of the setup uses, so that both say the same).
+// is the one the size check of the setup uses, so that both say the same; the allowance of the features that keep WAL, backup among them, is in it).
 
 // WarnWalDeviceTooSmall is the code of that warning.
 const WarnWalDeviceTooSmall = "config_wal_device_too_small"
@@ -26,6 +26,8 @@ type WalDeviceFacts struct {
 	FreeBytes int64
 	Instances int
 	Standbys  int
+	// AllowanceBytes is the WAL that other features may hold on the device (phase 24: the slots of live transfers), added to the need as the setup check adds it.
+	AllowanceBytes int64
 }
 
 // WalDeviceReader reads the facts of the WAL device of a server; ok is false for a server that has no WAL root (no instance of it keeps its WAL there) or
@@ -38,7 +40,7 @@ func isWalName(name string) bool {
 
 // walDeviceWarnings reports the first server whose WAL device would be too small for the values after the change. It is attached to the last change of the
 // request that touches one of the two parameters.
-func walDeviceWarnings(ctx context.Context, read WalDeviceReader, sn *snapshot, after []valueRow, cs []change, indexes []int) []api.ConfigWarning {
+func walDeviceWarnings(ctx context.Context, read WalDeviceReader, allowance walcheck.AllowanceFunc, sn *snapshot, after []valueRow, cs []change, indexes []int) []api.ConfigWarning {
 	if read == nil {
 		return nil
 	}
@@ -74,7 +76,7 @@ func walDeviceWarnings(ctx context.Context, read WalDeviceReader, sn *snapshot, 
 				in[i].Standbys = 1
 			}
 		}
-		need := walcheck.NeedBytes(in, slot, nil)
+		need := walcheck.NeedBytes(in, slot, allowance) + f.AllowanceBytes // the term of the live transfers (phase 24) comes with the facts, the other terms through allowance
 		if f.FreeBytes < need {
 			if first == "" {
 				first = fmt.Sprintf("On server %s the WAL device has %d MiB free and the %d instance(s) there would need %d MiB with these values (max_wal_size %d MiB, wal_keep_size %d MiB).",

@@ -77,6 +77,55 @@ func (e *Engine) ReserveID(ctx context.Context) int64 {
 	return rs.ReserveID(ctx)
 }
 
+// RecordRunning writes into db the row of a task that this engine is running, in a database that has none of it: the task of a restore of a cluster was made in the system
+// database that the restore then replaced by the one of the restore point, which was written before the task existed. The row is written with the lease this run holds, so
+// that its renewals and the records of its steps go on as before, and, when the run ends with the process (the managers are restarted after the claim), the lease runs out and
+// the next leader claims the task and goes on from the steps that are done. A row of that id that is there already is left as it is (the step that writes it is repeatable). The
+// numbers of the tasks of the database go on from this id. It reports whether the row was written.
+func RecordRunning(ctx context.Context, db DB, t Task, l Lease, lease time.Duration) (bool, error) {
+	if t.ID <= 0 {
+		return false, errors.New("task: a recorded task has an id")
+	}
+	if len(t.Input) == 0 {
+		t.Input = json.RawMessage(`{}`)
+	}
+	prog, _ := progressOf(t)
+	tag, err := db.Exec(ctx, `INSERT INTO kingres_cp.task
+		(id, kind, state, subject_type, subject_id, input, progress, created_at, updated_at, created_by, lease_holder, lease_expires_at, lease_epoch)
+		OVERRIDING SYSTEM VALUE
+		VALUES ($1, $2, 'running', $3, $4, $5, $6, $7, clock_timestamp(), $8, $9, clock_timestamp() + make_interval(secs => $10::float8), $11)
+		ON CONFLICT (id) DO NOTHING`,
+		t.ID, t.Kind, t.SubjectType, t.SubjectID, []byte(t.Input), prog, t.CreatedAt, t.CreatedBy, l.Holder, lease.Seconds(), l.Epoch)
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return false, ErrSubjectBusy
+	}
+	if x := excluded(t.Kind, err); x != nil {
+		return false, x
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := db.Exec(ctx, `SELECT setval(pg_get_serial_sequence('kingres_cp.task', 'id'), GREATEST($1::bigint, (SELECT last_value FROM pg_sequences WHERE schemaname = 'kingres_cp' AND sequencename = 'task_id_seq')), true)`, t.ID); err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// Lease is the lease this run holds (the holder and the epoch of the claim), for RecordRunning.
+func (e *Env) Lease() Lease { return e.lease }
+
+// LeaseLength is how long the renewals of the engine of this run make the lease last, for RecordRunning.
+func (e *Env) LeaseLength() time.Duration {
+	if e.eng == nil {
+		if e.detachedLease > 0 {
+			return e.detachedLease
+		}
+		return RecordLease
+	}
+	return e.eng.lease
+}
+
 func progressOf(t Task) ([]byte, error) {
 	return json.Marshal(progressJSON{Detail: t.Detail, Mark: t.Mark, Percent: t.Percent, Steps: t.Steps})
 }
@@ -220,3 +269,14 @@ func Cancellable(t Task) bool {
 	}
 	return true
 }
+
+// NewDetachedEnv is the environment of a run that no engine holds: a task that is continued from a journal on the disk while the task store is stopped (the restore of a
+// cluster after kingresd was started again in the middle of it). It has no store: marks, details and lease extensions do nothing or say so, and the lease is the one that is
+// handed in (the row that the run writes for the task, once the store is back, carries it).
+// The row that the run writes for the task keeps its lease for DetachedLease: the leader takes the task over after it (a recorded task that nobody settles waits RecordLease).
+func NewDetachedEnv(t Task, l Lease) *Env {
+	return &Env{Task: t, lease: l, detachedLease: DetachedLease}
+}
+
+// DetachedLease is how long the row of a task that a detached run wrote stays unclaimed.
+const DetachedLease = 30 * time.Second

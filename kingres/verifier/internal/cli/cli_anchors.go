@@ -67,6 +67,7 @@ func (e *env) runAnchors(args []string) int {
 	fs.Var(&headers, "btc-header", "HEIGHT:HEX of a Bitcoin block header (80 bytes, 160 hex digits) you obtained yourself (repeatable)")
 	fs.Var(&targets, "target", "an anchor target id whose evidence file to read (repeatable; needed for an HTTP source)")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -329,7 +330,7 @@ func (e *env) checkWORM(r *result, p *pubInputs, st *anchorsState, id string, f 
 		}
 	}
 	in := p.logIn(aggSpec(aggID), nil)
-	cp, _, _, verr := in.verifyNote(obj.Body)
+	cp, _, _, verr := in.verifyNoteBare(obj.Body)
 	if verr != nil {
 		return failedOut("anchor-worm", fmt.Errorf("%s: the object fetched is not a checkpoint of this aggregate signed by a key of your trust file: %w", id, verr))
 	}

@@ -72,6 +72,15 @@ func (s *Service) SetupBusy(ctx context.Context) bool {
 // key (once; it never leaves this directory) and a certificate request for
 // its server id. internalPort is the port of its internal API.
 func (s *Service) PrepareMember(version string) (wire.PrepareResponse, error) {
+	return s.PrepareMemberNames(version, false)
+}
+
+// PrepareMemberNames is PrepareMember; base asks for the names of ServerNames only (no further names of certificate-dns-names), which a CA of an older version accepts.
+func (s *Service) PrepareMemberNames(version string, base bool) (wire.PrepareResponse, error) {
+	names := s.RequestNames()
+	if base {
+		names = s.ServerNames()
+	}
 	if !s.Enabled() {
 		return wire.PrepareResponse{}, ErrDisabled
 	}
@@ -87,11 +96,11 @@ func (s *Service) PrepareMember(version string) (wire.PrepareResponse, error) {
 	keyPath := filepath.Join(dir, pki.ServerKeyFile)
 	var csr []byte
 	if key, err := os.ReadFile(keyPath); err == nil { //nolint:gosec // fixed name below the pki directory
-		if csr, err = pki.CSRFromKey(key, s.ServerNames()); err != nil {
+		if csr, err = pki.CSRFromKey(key, names); err != nil {
 			return wire.PrepareResponse{}, err
 		}
 	} else {
-		key, c, err := pki.NewKeyAndCSR(s.ServerNames())
+		key, c, err := pki.NewKeyAndCSR(names)
 		if err != nil {
 			return wire.PrepareResponse{}, err
 		}
@@ -333,7 +342,7 @@ func (s *Service) ApplyTrust(ctx context.Context, req wire.TrustRequest) error {
 		}
 	}
 	for _, id := range s.ruleIDs() {
-		// The managed settings of an instance hold its own port and its own recovery settings: only the certificate paths and the ones the cluster sets are
+		// The managed settings of an instance hold its own port and its own recovery settings (and, while backup is on, its archive block): only the certificate paths and the ones the cluster sets are
 		// written, on the settings as they are now, under the lock of the managed settings.
 		withTLS := func(m *instance.ManagedSettings) error {
 			w, err := s.withTLS(*m)
@@ -394,7 +403,7 @@ func (s *Service) CreateInstance(ctx context.Context, req wire.CreateInstanceReq
 			if req.WalDirectory != walcheck.Root || req.ClusterID == "" {
 				return errors.New("the WAL directory of the join is not the WAL root or the cluster is not named")
 			}
-			if _, err := s.prepareWalRoot(req.ClusterID, 1); err != nil {
+			if _, err := s.prepareWalRootWith(req.ClusterID, 1, req.WalAllowanceBytes); err != nil {
 				return err
 			}
 		}

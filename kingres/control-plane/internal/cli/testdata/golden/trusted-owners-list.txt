@@ -1,0 +1,5 @@
+ROLE             EXISTS  CAN LOG IN  IDENTITY  MEMBERS
+wallet_migrator  true    true        ok        alice
+old_role         false   false       missing   -
+
+the deprecated global switch analytics.allowNonSuperuserOwners is on: every owner is trusted and the list has no effect

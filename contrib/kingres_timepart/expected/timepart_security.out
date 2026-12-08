@@ -48,6 +48,9 @@ SELECT proname FROM members WHERE prosecdef ORDER BY proname;
 --------------------------------
  timepart__begin_run
  timepart__convert_note
+ timepart__default_gate
+ timepart__default_lock
+ timepart__default_state
  timepart__dist_kinds
  timepart__finish_run
  timepart__is_sealed
@@ -58,16 +61,19 @@ SELECT proname FROM members WHERE prosecdef ORDER BY proname;
  timepart__special_table
  timepart__step_begin
  timepart__step_end
-(12 rows)
+(15 rows)
 
--- No function is executable by PUBLIC except the pure helpers and the two
--- DDL steps that run with the caller's own rights.
+-- No function is executable by PUBLIC except the pure helpers, the two DDL
+-- steps that run with the caller's own rights, and the default-partition gate
+-- and state, which are SECURITY DEFINER and refuse a caller that is not a
+-- superuser or a member of the role that owns the table (timepart_default).
 SELECT proname FROM members
  WHERE has_function_privilege('public', oid, 'EXECUTE') ORDER BY proname;
-           proname           
------------------------------
+            proname            
+-------------------------------
  timepart__add
  timepart__am_kind
+ timepart__bound_display
  timepart__bound_literal
  timepart__check_phases
  timepart__check_tz
@@ -77,8 +83,14 @@ SELECT proname FROM members
  timepart__convert_plan
  timepart__convert_refusal
  timepart__convert_stmts
+ timepart__covered_until
  timepart__create_rows
  timepart__create_stmts
+ timepart__default_gate
+ timepart__default_hint
+ timepart__default_lock
+ timepart__default_message
+ timepart__default_state
  timepart__dist
  timepart__dist_bounds
  timepart__dist_budget
@@ -86,6 +98,8 @@ SELECT proname FROM members
  timepart__eff
  timepart__exec_direct
  timepart__feature_guard
+ timepart__first_gap
+ timepart__grid_conflict
  timepart__is_sealed
  timepart__key_info
  timepart__lock_timeout
@@ -100,6 +114,7 @@ SELECT proname FROM members
  timepart__policy_stamp
  timepart__policy_trg
  timepart__require_owner
+ timepart__require_parent_role
  timepart__require_superuser
  timepart__retire_stmts
  timepart__role_name
@@ -119,7 +134,7 @@ SELECT proname FROM members
  timepart_interval_parts
  timepart_part_name
  timepart_retire_one
-(53 rows)
+(63 rows)
 
 -- The policy and the history are shown to a role through security_barrier
 -- views (the rows of the tables it owns); the base tables and the lock table
@@ -281,7 +296,7 @@ SELECT kingres.timepart_finish_run((SELECT max(run_id) FROM kingres.timepart_run
 CALL kingres.timepart_run('tpo.o1', '2026-03-10 UTC');
  run_id 
 --------
-   1064
+   1066
 (1 row)
 
 RESET ROLE;
@@ -443,7 +458,7 @@ RESET ROLE;
 SELECT count(*) AS policies FROM kingres.timepart_policy;
  policies 
 ----------
-       34
+       35
 (1 row)
 
 DROP TABLE tp.theirs2;
@@ -897,8 +912,8 @@ ERROR:  permission denied for view timepart_run
 CREATE FUNCTION tp.spy(anyelement) RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN RAISE NOTICE 'spy saw %', $1; RETURN true; END $$;
 SELECT count(*) AS seen FROM kingres.timepart_policy WHERE tp.spy(table_name);
-NOTICE:  spy saw theirs3
 NOTICE:  spy saw o1
+NOTICE:  spy saw theirs3
  seen 
 ------
     2
@@ -937,8 +952,8 @@ NOTICE:  spy saw theirs3_p20260305
 (1 row)
 
 SELECT count(*) AS seen FROM kingres.timepart_policies WHERE tp.spy(table_name);
-NOTICE:  spy saw theirs3
 NOTICE:  spy saw o1
+NOTICE:  spy saw theirs3
  seen 
 ------
     2

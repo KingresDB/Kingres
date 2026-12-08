@@ -22,7 +22,10 @@ CREATE TABLE tp.p_int (n int NOT NULL) PARTITION BY RANGE (n);
 SELECT kingres.timepart_set_policy('tp.p_int', '1 day');
 CREATE TABLE tp.p_def (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
 CREATE TABLE tp.p_def_default PARTITION OF tp.p_def DEFAULT;
+-- a default partition does not stop a policy: whether a range can be created is decided when it is created (timepart_default)
 SELECT kingres.timepart_set_policy('tp.p_def', '1 day');
+SELECT count(*) AS p_def_policies FROM kingres.timepart_policy WHERE table_name = 'p_def';
+SELECT kingres.timepart_unset_policy('tp.p_def');
 CREATE TABLE tp.p_date (d date NOT NULL) PARTITION BY RANGE (d);
 SELECT kingres.timepart_set_policy('tp.p_date', '6 hours');
 
@@ -135,6 +138,7 @@ SELECT * FROM kingres.timepart_check(as_of => '2026-03-10 05:30 UTC');
 SELECT * FROM kingres.timepart_check('1 hour', '2026-03-10 05:30 UTC');
 CREATE TABLE tp.chk_def (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
 SELECT kingres.timepart_set_policy('tp.chk_def', '1 day');
+-- an empty default partition is not a finding
 CREATE TABLE tp.chk_def_default PARTITION OF tp.chk_def DEFAULT;
 SELECT * FROM kingres.timepart_check('1 hour', '2026-03-10 05:30 UTC') WHERE table_name = 'chk_def';
 -- an orphan: the schema was renamed, so the policy names a table that is gone

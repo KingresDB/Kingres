@@ -49,6 +49,9 @@ func platformsOf(servers []clusterupgrade.Server) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, s := range servers {
+		if s.Platform == "" {
+			continue // an image server has none: its release is the signed files only
+		}
 		if !seen[s.Platform] {
 			seen[s.Platform] = true
 			out = append(out, s.Platform)

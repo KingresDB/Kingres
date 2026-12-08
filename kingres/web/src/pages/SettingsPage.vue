@@ -13,6 +13,11 @@ import FormField from '@/components/FormField.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AutoFailoverCounter from '@/components/AutoFailoverCounter.vue'
 import AnchorSettings from '@/components/ledger/AnchorSettings.vue'
+import LiveTransferSettings from '@/components/livetransfer/LiveTransferSettings.vue'
+import TransferConnections from '@/components/livetransfer/TransferConnections.vue'
+import OutgoingTransfers from '@/components/livetransfer/OutgoingTransfers.vue'
+import TrustedOwnersCard from '@/components/settings/TrustedOwnersCard.vue'
+import CloneSnapshotSettings from '@/components/clone/CloneSnapshotSettings.vue'
 import { AUTO_FAILOVER_REQUIREMENTS } from '@/lib/failover'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import { endpoints } from '@/api/endpoints'
@@ -343,8 +348,14 @@ function submit(): void {
         >
         <p class="hint muted">The first time a feature is enabled, every server needs a restart.</p>
       </fieldset>
+      <TrustedOwnersCard />
       <fieldset data-testid="analytics-settings">
-        <legend>Analytics</legend>
+        <legend>Analytics: global switch (deprecated)</legend>
+        <p class="hint muted" data-testid="allow-non-superuser-owners-deprecated">
+          Deprecated: trusts every role. Prefer the list of trusted table owners above. The switch
+          stays for a cluster that had it on before the list existed; with it on, the list has no
+          effect.
+        </p>
         <label class="check"
           ><input
             v-model="form.nonSuperuserOwners"
@@ -463,6 +474,18 @@ function submit(): void {
   </QueryBoundary>
   <div style="max-width: 720px; margin-top: var(--s-5)">
     <AnchorSettings />
+  </div>
+  <div style="max-width: 720px; margin-top: var(--s-5)">
+    <CloneSnapshotSettings />
+  </div>
+  <div style="max-width: 720px; margin-top: var(--s-5)">
+    <LiveTransferSettings />
+  </div>
+  <div v-if="s?.liveTransfer?.enabled" style="max-width: 720px; margin-top: var(--s-5)">
+    <TransferConnections />
+  </div>
+  <div v-if="s?.liveTransfer?.enabled" style="max-width: 960px; margin-top: var(--s-5)">
+    <OutgoingTransfers />
   </div>
   <ConfirmDialog
     v-if="confirmingOwners"

@@ -224,3 +224,16 @@ func Find(entries []Entry, name string) (Entry, bool) {
 	}
 	return Entry{}, false
 }
+
+// ImageDigestsMarker is the name of the first line of a signed list of registry digests of the release images (packaging/release/registry-digests.sh): the line says what the list is, so
+// that it cannot be taken for the checksums of the files of a release. Its hash is the SHA-256 of ImageDigestsMarkerText.
+const (
+	ImageDigestsMarker     = "kingres-image-digests-v1"
+	ImageDigestsMarkerText = "kingres image digests, format 1\n"
+)
+
+// IsImageDigests says that the sums are a list of image digests (they carry the marker line with its hash).
+func IsImageDigests(entries []Entry) bool {
+	e, ok := Find(entries, ImageDigestsMarker)
+	return ok && e.Hash == sha256.Sum256([]byte(ImageDigestsMarkerText))
+}

@@ -147,3 +147,94 @@ seccompProfile:
 {{- if and .old .old.data -}}{{- $v = (get .old.data .key) | default "" -}}{{- end -}}
 {{- if $v -}}{{- $v -}}{{- else -}}{{- randAlphaNum (int .len) | b64enc -}}{{- end -}}
 {{- end -}}
+
+{{- /*
+kingres.cidrHostBits: the argument is a network in CIDR form that has already passed the shape check. It prints the network that
+the person meant (the host bits cleared, for example 10.1.0.0/16 for 10.1.2.3/16) when the address has host bits set, and nothing
+when it has none. IPv4 and IPv6 are done by arithmetic on the octets and the groups (Helm has no network functions). An IPv6 address
+with an IPv4 tail (::ffff:1.2.3.4) is not judged (the value is passed on as written; kingresd still masks it). Every CIDR value of the chart goes through this one helper (validate.yaml).
+*/ -}}
+{{- define "kingres.cidrHostBits" -}}
+{{- $parts := splitList "/" . -}}
+{{- $addr := index $parts 0 -}}
+{{- $n := int (atoi (index $parts 1)) -}}
+{{- $pow2 := list 1 2 4 8 16 32 64 128 256 512 1024 2048 4096 8192 16384 32768 65536 -}}
+{{- $v6 := contains ":" $addr -}}
+{{- $groups := list -}}
+{{- if and $v6 (not (contains "." $addr)) -}}
+{{- if contains "::" $addr -}}
+{{- $lr := splitList "::" $addr -}}
+{{- if eq (len $lr) 2 -}}
+{{- $l := list -}}{{- if index $lr 0 -}}{{- $l = splitList ":" (index $lr 0) -}}{{- end -}}
+{{- $r := list -}}{{- if index $lr 1 -}}{{- $r = splitList ":" (index $lr 1) -}}{{- end -}}
+{{- if lt (add (len $l) (len $r)) 8 -}}
+{{- $groups = $l -}}
+{{- range until (int (sub 8 (add (len $l) (len $r)))) -}}{{- $groups = append $groups "0" -}}{{- end -}}
+{{- range $r -}}{{- $groups = append $groups . -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- $groups = splitList ":" $addr -}}
+{{- end -}}
+{{- else if not $v6 -}}
+{{- $groups = splitList "." $addr -}}
+{{- end -}}
+{{- $width := 8 -}}{{- $count := 4 -}}
+{{- if $v6 -}}{{- $width = 16 -}}{{- $count = 8 -}}{{- end -}}
+{{- if eq (len $groups) $count -}}
+{{- $masked := list -}}
+{{- $changed := false -}}
+{{- range $i, $g := $groups -}}
+{{- $val := 0 -}}
+{{- if $v6 -}}{{- $val = int (printf "0x%s" $g) -}}{{- else -}}{{- $val = int (atoi $g) -}}{{- end -}}
+{{- $keep := int (max 0 (min $width (sub $n (mul $width $i)))) -}}
+{{- $block := int (index $pow2 (int (sub $width $keep))) -}}
+{{- $m := int (mul (div $val $block) $block) -}}
+{{- if ne $m $val -}}{{- $changed = true -}}{{- end -}}
+{{- $masked = append $masked $m -}}
+{{- end -}}
+{{- if $changed -}}
+{{- if $v6 -}}
+{{- $bestStart := 0 -}}{{- $bestLen := 0 -}}{{- $curStart := 0 -}}{{- $curLen := 0 -}}
+{{- range $i, $m := $masked -}}
+{{- if eq (int $m) 0 -}}
+{{- if eq $curLen 0 -}}{{- $curStart = $i -}}{{- end -}}
+{{- $curLen = add $curLen 1 -}}
+{{- if gt $curLen $bestLen -}}{{- $bestStart = $curStart -}}{{- $bestLen = $curLen -}}{{- end -}}
+{{- else -}}{{- $curLen = 0 -}}{{- end -}}
+{{- end -}}
+{{- $hex := list -}}
+{{- range $masked -}}{{- $hex = append $hex (printf "%x" (int .)) -}}{{- end -}}
+{{- if ge (int $bestLen) 2 -}}
+{{- printf "%s::%s/%d" (join ":" (slice $hex 0 (int $bestStart))) (join ":" (slice $hex (int (add $bestStart $bestLen)) 8)) $n -}}
+{{- else -}}
+{{- printf "%s/%d" (join ":" $hex) $n -}}
+{{- end -}}
+{{- else -}}
+{{- $dec := list -}}
+{{- range $masked -}}{{- $dec = append $dec (toString .) -}}{{- end -}}
+{{- printf "%s/%d" (join "." $dec) $n -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+kingres.cidrNet: the network to use for one range value. A CIDR with host bits set (10.42.7.9/16) gives the network (10.42.0.0/16);
+anything else (a network without host bits, a bare address) is returned as it is. kingresd masks KINGRES_TRUSTED_PROXIES and nginx
+masks its source ranges, so a value with host bits has always worked: the chart does not refuse it (the refusal is for
+initial.networkRules, which kingresd refuses) but renders the network and says so in NOTES.txt.
+*/ -}}
+{{- define "kingres.cidrNet" -}}
+{{- $v := toString . -}}
+{{- $fix := "" -}}
+{{- if regexMatch "^[0-9a-fA-F:.]+/[0-9]+$" $v -}}{{- $fix = include "kingres.cidrHostBits" $v -}}{{- end -}}
+{{- if $fix -}}{{- $fix -}}{{- else -}}{{- $v -}}{{- end -}}
+{{- end -}}
+
+{{- /* kingres.netsJoined: the networks of a list of range values, comma separated (see kingres.cidrNet). */ -}}
+{{- define "kingres.netsJoined" -}}
+{{- $o := list -}}
+{{- range . -}}{{- $o = append $o (include "kingres.cidrNet" .) -}}{{- end -}}
+{{- join "," $o -}}
+{{- end -}}

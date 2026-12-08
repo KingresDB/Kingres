@@ -58,6 +58,8 @@ func requiredFlags(s Spec) []string {
 			v = "-"
 		case "json":
 			v = `{"a":1}`
+		case "gobackmethod":
+			v = "swap"
 		}
 		out = append(out, "--"+f.Name+"="+v)
 	}
@@ -77,6 +79,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			f := newFake(t, nil)
 			e := newEnv(t, f)
 			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
+			e.vars["KINGRES_BACKUP_KEY"] = "sheet-secret"
 			e.vars["KINGRES_LDAP_BIND_PASSWORD"] = "bind-secret-value"
 			words := strings.Fields(s.Name)
 			args := append(append(append([]string{}, words...), dummyArgs(s)...), requiredFlags(s)...)
@@ -96,7 +99,7 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			if !op.Public() && r.Header.Get("Authorization") != "Bearer tok-123" {
 				t.Errorf("authorization %q", r.Header.Get("Authorization"))
 			}
-			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") || strings.Contains(out+errs, "bind-secret-value") {
+			if strings.Contains(out+errs, "tok-123") || strings.Contains(out+errs, "setup-secret") || strings.Contains(out+errs, "bind-secret-value") || strings.Contains(out+errs, "sheet-secret") {
 				t.Errorf("a secret is in the output:\n%s\n%s", out, errs)
 			}
 		})
@@ -114,11 +117,26 @@ func TestBodiesAndQueries(t *testing.T) {
 	cases := []tc{
 		{"database create", []string{"database", "create", "sales", "--sharded", "--buckets", "256", "--durability", "syncApply", "--ledger-mode", "appendOnly", "--owner", "app"},
 			"/api/v1/databases", `{"name":"sales","sharding":{"enabled":true,"bucketCount":256},"replication":{"durability":"syncApply"},"ledger":{"mode":"appendOnly"},"general":{"owner":"app"}}`, ""},
+		{"atomic-visibility set", []string{"atomic-visibility", "set", "sales", "--mode", "enforce", "--scope", "statements"}, "/api/v1/databases/sales/atomic-visibility", `{"mode":"enforce","scope":"statements"}`, ""},
+		{"atomic-visibility status", []string{"atomic-visibility", "status", "sales"}, "/api/v1/databases/sales/atomic-visibility", "", ""},
+		{"atomic-visibility kill", []string{"atomic-visibility", "kill"}, "/api/v1/atomic-visibility/kill", "", ""},
+		{"atomic-visibility unkill", []string{"atomic-visibility", "unkill"}, "/api/v1/atomic-visibility/kill", "", ""},
 		{"database drop", []string{"database", "drop", "sales", "--yes"}, "/api/v1/databases/sales?confirm=sales", "", ""},
+		{"database unmanaged", []string{"database", "unmanaged"}, "/api/v1/unmanaged-databases", "", ""},
+		{"database adopt", []string{"database", "adopt", "kexp", "--confirm", "kexp"}, "/api/v1/databases/kexp/adopt", `{"confirm":"kexp"}`, ""},
+		{"database adopt full", []string{"database", "adopt", "kexp", "--confirm", "kexp", "--owner", "app", "--ledger-mode", "optIn", "--ledger-digest-seconds", "600", "--durability", "sync", "--ack", "search_path_objects,owner_superuser"},
+			"/api/v1/databases/kexp/adopt", `{"confirm":"kexp","general":{"owner":"app"},"ledger":{"mode":"optIn","digestIntervalSeconds":600},"replication":{"durability":"sync"},"acknowledge":["search_path_objects","owner_superuser"]}`, ""},
+		{"database adopt needs the typed name", []string{"database", "adopt", "kexp"}, "", "", ""},
 		{"table distribute", []string{"table", "distribute", "sales/public.orders", "--column", "customer_id", "--buckets", "64", "--mode", "online"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"customer_id","bucketCount":64,"mode":"online"}`, ""},
 		{"table reference", []string{"table", "reference", "sales/public.countries"},
 			"/api/v1/databases/sales/schemas/public/tables/countries/distribution", `{"method":"reference"}`, ""},
+		{"table distribute delete snapshots", []string{"table", "distribute", "sales/public.orders", "--column", "id", "--delete-snapshots"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"id","deleteSnapshots":true}`, ""},
+		{"table alter delete snapshots", []string{"table", "alter", "sales/public.orders", "--buckets", "128", "--delete-snapshots"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"bucketCount":128,"deleteSnapshots":true}`, ""},
+		{"table undistribute delete snapshots", []string{"table", "undistribute", "sales/public.orders", "--yes", "--delete-snapshots", "true"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?deleteSnapshots=true", "", ""},
 		{"table undistribute", []string{"table", "undistribute", "sales/public.orders", "--yes", "--mode", "blocking"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?mode=blocking", "", ""},
 		{"schema move", []string{"schema", "move", "sales/audit", "--to-group", "3"}, "/api/v1/databases/sales/schemas/audit/moves", `{"targetShardGroupId":3}`, ""},
@@ -143,7 +161,64 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"ledger audit-ack", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored"}`, ""},
 		{"ledger audit-ack one group", []string{"ledger", "audit-ack", "sales", "--reason", "restored", "--shard-group", "1", "--yes"}, "/api/v1/databases/sales/ledger/publication/audit/acknowledge", `{"reason":"restored","shardGroupId":1}`, ""},
 		{"ledger audit-ack needs a reason", []string{"ledger", "audit-ack", "sales", "--yes"}, "", "", ""},
+		{"clone-snapshot settings set", []string{"settings", "clone-snapshot", "set", "--clone", "--clone-quiet-seconds", "90", "--table-snapshots=false"}, "/api/v1/settings/clone-snapshot", `{"clone":{"enabled":true,"quietSeconds":90},"tableSnapshots":{"enabled":false}}`, ""},
+		{"database clone plan", []string{"database", "clone", "plan", "sales", "--mode", "structure", "--strategy", "walLog"}, "/api/v1/databases/sales/clone-plan?mode=structure&strategy=walLog", "", ""},
+		{"database reopen", []string{"database", "reopen", "sales"}, "/api/v1/databases/sales/reopen", "", ""},
+		{"database clone plan for snapshot", []string{"database", "clone", "plan", "sales", "--for", "snapshot"}, "/api/v1/databases/sales/clone-plan?for=snapshot", "", ""},
+		{"database snapshot list", []string{"database", "snapshot", "list", "sales"}, "/api/v1/databases/sales/snapshots", "", ""},
+		{"database snapshot orphans", []string{"database", "snapshot", "orphans"}, "/api/v1/orphan-snapshots", "", ""},
+		{"database snapshot show", []string{"database", "snapshot", "show", "sales", "7"}, "/api/v1/databases/sales/snapshots/7", "", ""},
+		{"database snapshot create", []string{"database", "snapshot", "create", "sales", "--label", "before-release", "--expires-in-days", "30", "--acknowledge-closure", "--expected-closed-seconds", "40"}, "/api/v1/databases/sales/snapshots", `{"acknowledgeClosure":true,"expectedClosedSecondsMax":40,"expireAfterDays":30,"label":"before-release"}`, ""},
+		{"database snapshot update", []string{"database", "snapshot", "update", "sales", "7", "--label", "x", "--expires-at", "2027-03-01T00:00:00Z"}, "/api/v1/databases/sales/snapshots/7", `{"expiresAt":"2027-03-01T00:00:00Z","label":"x"}`, ""},
+		{"database snapshot update clears the expiry", []string{"database", "snapshot", "update", "sales", "7", "--expires-at", "none"}, "/api/v1/databases/sales/snapshots/7", `{"expiresAt":null}`, ""},
+		{"database snapshot delete", []string{"database", "snapshot", "delete", "sales", "7", "--yes"}, "/api/v1/databases/sales/snapshots/7?confirm=7", "", ""},
+		{"table snapshot list", []string{"table", "snapshot", "list", "shop/public.orders"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots", "", ""},
+		{"table snapshot plan", []string{"table", "snapshot", "plan", "shop/public.orders"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/plan", "", ""},
+		{"table snapshot create", []string{"table", "snapshot", "create", "shop/public.orders", "--label", "x", "--expires-in-days", "30"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots", `{"label":"x","expireAfterDays":30}`, ""},
+		{"table snapshot update", []string{"table", "snapshot", "update", "shop/public.orders", "7", "--expires-at", "none"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7", `{"expiresAt":null}`, ""},
+		{"table snapshot delete", []string{"table", "snapshot", "delete", "shop/public.orders", "7", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7?confirm=7", "", ""},
+		{"table snapshot go-back plan", []string{"table", "snapshot", "go-back", "plan", "shop/public.orders", "7"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back-plan", "", ""},
+		{"table snapshot go-back plan without the kept state", []string{"table", "snapshot", "go-back", "plan", "shop/public.orders", "7", "--no-keep-before"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back-plan?keepBefore=false", "", ""},
+		{"table snapshot go-back", []string{"table", "snapshot", "go-back", "shop/public.orders", "7", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back", `{"confirm":"public.orders"}`, ""},
+		{"table snapshot go-back without the kept state", []string{"table", "snapshot", "go-back", "shop/public.orders", "7", "--no-keep-before", "--ack", "tableReplaced", "--yes"}, "/api/v1/databases/shop/schemas/public/tables/orders/snapshots/7/go-back", `{"acknowledge":["tableReplaced"],"confirm":"public.orders","keepBefore":false}`, ""},
+		{"database snapshot clone", []string{"database", "snapshot", "clone", "sales", "7", "sales_then", "--mode", "structure", "--copy-grants=false"}, "/api/v1/databases/sales/snapshots/7/clone", `{"name":"sales_then","mode":"structure","copyGrants":false}`, ""},
+		{"database snapshot go-back plan", []string{"database", "snapshot", "go-back", "plan", "sales", "7"}, "/api/v1/databases/sales/snapshots/7/go-back-plan", "", ""},
+		{"database snapshot go-back swap", []string{"database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"}, "/api/v1/databases/sales/snapshots/7/go-back", `{"confirm":"sales","method":"swap"}`, ""},
+		{"database snapshot go-back copy-open", []string{"database", "snapshot", "go-back", "sales", "7", "--method", "copy-open", "--ack", "logicalSlotsLeft", "--yes"}, "/api/v1/databases/sales/snapshots/7/go-back", `{"acknowledge":["logicalSlotsLeft"],"confirm":"sales","method":"copyOpen"}`, ""},
+		{"database clone", []string{"database", "clone", "sales", "sales_test", "--acknowledge-closure", "--expected-closed-seconds", "40", "--copy-grants=false"}, "/api/v1/databases/sales/clone", `{"name":"sales_test","acknowledgeClosure":true,"expectedClosedSecondsMax":40,"copyGrants":false}`, ""},
+		{"clone-snapshot settings show", []string{"settings", "clone-snapshot", "show"}, "/api/v1/settings/clone-snapshot", "", ""},
 		{"ledger audit-set", []string{"ledger", "audit-set", "--enabled=false", "--interval-seconds", "600"}, "/api/v1/ledger/publication/audit", `{"enabled":false,"intervalSeconds":600}`, ""},
+		{"ledger witness list", []string{"ledger", "witness", "list"}, "/api/v1/ledger/witnesses", "", ""},
+		{"ledger witness add", []string{"ledger", "witness", "add", "w1", "--submission-url", "https://w1.example:8443/", "--vkey", "w1+0a0b0c0d+AAAA", "--operator", "Acme", "--independent", "--enabled"},
+			"/api/v1/ledger/witnesses", `{"name":"w1","submissionUrl":"https://w1.example:8443/","vkey":"w1+0a0b0c0d+AAAA","operator":"Acme","independentOfLogOperator":true,"enabled":true}`, ""},
+		{"ledger witness add key from stdin", []string{"ledger", "witness", "add", "w2", "--submission-url", "https://w2.example/", "--vkey", "@-"},
+			"/api/v1/ledger/witnesses", `{"name":"w2","submissionUrl":"https://w2.example/","vkey":"w2+0a0b0c0d+BBBB"}`, "w2+0a0b0c0d+BBBB\n"},
+		{"ledger witness add needs the key", []string{"ledger", "witness", "add", "w3", "--submission-url", "https://w3.example/"}, "", "", ""},
+		{"ledger witness add needs the url", []string{"ledger", "witness", "add", "w3", "--vkey", "k"}, "", "", ""},
+		{"ledger witness update", []string{"ledger", "witness", "update", "4", "--enabled=false", "--monitor-url", "", "--name", "w9"},
+			"/api/v1/ledger/witnesses/4", `{"enabled":false,"monitorUrl":"","name":"w9"}`, ""},
+		{"ledger witness remove", []string{"ledger", "witness", "remove", "4", "--yes"}, "/api/v1/ledger/witnesses/4", "", ""},
+		{"ledger witness settings", []string{"ledger", "witness", "settings", "--threshold", "3", "--max-age-seconds", "7200", "--max-skew-seconds", "60", "--assumed-colluding", "1"},
+			"/api/v1/ledger/witness-settings", `{"threshold":3,"maxCosignatureAgeSeconds":7200,"maxCosignatureSkewSeconds":60,"assumedColluding":1}`, ""},
+		{"ledger trust-file", []string{"ledger", "trust-file"}, "/api/v1/ledger/signing/trust-file", "", ""},
+		{"ledger trust-file with the witness policy", []string{"ledger", "trust-file", "--with-witness-policy"}, "/api/v1/ledger/signing/trust-file?witnessPolicy=true", "", ""},
+		{"ledger notary status", []string{"ledger", "notary", "status"}, "/api/v1/ledger/notary", "", ""},
+		{"ledger notary on", []string{"ledger", "notary", "on"}, "/api/v1/ledger/notary-settings", `{"enabled":true}`, ""},
+		{"ledger notary off", []string{"ledger", "notary", "off"}, "/api/v1/ledger/notary-settings", `{"enabled":false}`, ""},
+		{"ledger trust-file with the notary policy", []string{"ledger", "trust-file", "--with-notary-policy"}, "/api/v1/ledger/signing/trust-file?notaryPolicy=true", "", ""},
+		{"ledger trust-file with both", []string{"ledger", "trust-file", "--with-witness-policy", "--with-notary-policy"}, "/api/v1/ledger/signing/trust-file?notaryPolicy=true&witnessPolicy=true", "", ""},
+		{"ledger witness policy", []string{"ledger", "witness", "policy"}, "/api/v1/ledger/witness-policy", "", ""},
+		{"ledger epoch show", []string{"ledger", "epoch", "show", "sales"}, "/api/v1/databases/sales/ledger/aggregate-epoch", "", ""},
+		{"ledger epoch start", []string{"ledger", "epoch", "start", "sales", "--kind", "restore", "--reason", "restored", "--yes"},
+			"/api/v1/databases/sales/ledger/aggregate-epoch", `{"kind":"restore","reason":"restored","confirm":"sales"}`, ""},
+		{"ledger epoch start with the head", []string{"ledger", "epoch", "start", "sales", "--kind", "other", "--reason", "x", "--confirm-head", "5:" + strings.Repeat("ab", 32), "--yes"},
+			"/api/v1/databases/sales/ledger/aggregate-epoch", `{"kind":"other","reason":"x","confirm":"sales","confirmHead":"5:` + strings.Repeat("ab", 32) + `"}`, ""},
+		{"ledger epoch start needs the kind", []string{"ledger", "epoch", "start", "sales", "--reason", "x", "--yes"}, "", "", ""},
+		{"ledger epoch start asks without a terminal", []string{"ledger", "epoch", "start", "sales", "--kind", "restore", "--reason", "x"}, "", "", ""},
+		{"ledger epoch resend", []string{"ledger", "epoch", "resend", "sales"}, "/api/v1/databases/sales/ledger/aggregate-epoch/resend", "", ""},
+		{"ledger epoch abandon", []string{"ledger", "epoch", "abandon", "sales", "--reason", "gave up", "--yes"},
+			"/api/v1/databases/sales/ledger/aggregate-epoch/abandon", `{"reason":"gave up","confirm":"sales"}`, ""},
+		{"ledger epoch abandon needs a reason", []string{"ledger", "epoch", "abandon", "sales", "--yes"}, "", "", ""},
 		{"ledger check-reports", []string{"ledger", "check-reports", "sales", "--kind", "anchors", "--task", "41"}, "/api/v1/databases/sales/ledger/check-reports?kind=anchors&taskId=41", "", ""},
 		{"role create no secret", []string{"role", "create", "app", "--cluster-roles", "kingres_readonly", "--no-such"}, "", "", ""},
 		{"role set-cluster-roles", []string{"role", "set-cluster-roles", "app", "--roles", "kingres_ops,kingres_readonly"}, "/api/v1/roles/app/cluster-roles", `{"clusterRoles":["kingres_ops","kingres_readonly"]}`, ""},
@@ -151,6 +226,72 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"query from stdin", []string{"query", "--database", "sales", "--file", "-"}, "/api/v1/query", `{"database":"sales","sql":"SELECT 2"}`, "SELECT 2\n"},
 		{"ledger proof", []string{"ledger", "proof", "sales", "--schema", "public", "--table", "t", "--key", "id=42", "--key", "code=\"007\"", "--key", "name=bob"},
 			"/api/v1/databases/sales/ledger/inclusion-proofs", `{"schema":"public","table":"t","primaryKey":{"id":42,"code":"007","name":"bob"}}`, ""},
+		{"backup status", []string{"backup", "status"}, "/api/v1/backup", "", ""},
+		{"backup settings show", []string{"backup", "settings", "show"}, "/api/v1/backup/settings", "", ""},
+		{"backup settings set", []string{"backup", "settings", "set", "--archive", `{"timeoutSeconds":600}`, "--barrier", `{"capSecondsPerMinute":20}`}, "/api/v1/backup/settings", `{"archive":{"timeoutSeconds":600},"barrier":{"capSecondsPerMinute":20}}`, ""},
+		{"backup settings set refuses a flag that is no group", []string{"backup", "settings", "set", "--timeout", "5"}, "", "", ""},
+		{"backup repository list", []string{"backup", "repository", "list"}, "/api/v1/backup/repositories", "", ""},
+		{"backup repository show", []string{"backup", "repository", "show", "3"}, "/api/v1/backup/repositories/3", "", ""},
+		{"backup repository create", []string{"backup", "repository", "create", "main", "--directory", "/var/lib/kingres/repositories/main", "--acknowledge-plain-directory"}, "/api/v1/backup/repositories", `{"name":"main","kind":"directory","directory":"/var/lib/kingres/repositories/main","acknowledgePlainDirectory":true}`, ""},
+		{"backup repository create needs the directory", []string{"backup", "repository", "create", "main"}, "", "", ""},
+		{"backup repository create encrypted", []string{"backup", "repository", "create", "main", "--directory", "/var/lib/kingres/repositories/main", "--encryption", "public-key", "--public-key", "kingres-public-key-v1:AAAAA"},
+			"/api/v1/backup/repositories", `{"name":"main","kind":"directory","directory":"/var/lib/kingres/repositories/main","encryption":"public-key","publicKey":"kingres-public-key-v1:AAAAA"}`, ""},
+		{"backup repository create-s3", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.eu-west-1.amazonaws.com", "--region", "eu-west-1", "--bucket", "kingres-backups", "--prefix", "prod", "--path-style", "--encryption", "shared-key"},
+			"/api/v1/backup/repositories", `{"name":"offsite","kind":"s3","s3":{"endpoint":"https://s3.eu-west-1.amazonaws.com","region":"eu-west-1","bucket":"kingres-backups","prefix":"prod","pathStyle":true},"encryption":"shared-key"}`, ""},
+		{"backup repository create-s3 needs the bucket", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.example", "--region", "r"}, "", "", ""},
+		{"backup repository credentials from stdin", []string{"backup", "repository", "credentials", "3", "--data", "@-"}, "/api/v1/backup/repositories/3/credentials", `{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`,
+			`{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`},
+		{"backup repository check-key from stdin", []string{"backup", "repository", "check-key", "3", "--key-file", "-"}, "/api/v1/backup/repositories/3/check-key", `{"key":"kingres-shared-key-v1:AAAAA-BBBBB"}`, "kingres-shared-key-v1:AAAAA-BBBBB\n"},
+		{"backup repository probe", []string{"backup", "repository", "probe", "3"}, "/api/v1/backup/repositories/3/probe", "", ""},
+		{"backup archive status", []string{"backup", "archive", "status"}, "/api/v1/backup/archive", "", ""},
+		{"backup lineage list", []string{"backup", "lineage", "list"}, "/api/v1/backup/lineages", "", ""},
+		{"backup list", []string{"backup", "list", "--lineage", "2", "--kind", "full"}, "/api/v1/backup/backups?kind=full&lineageId=2", "", ""},
+		{"backup show", []string{"backup", "show", "9"}, "/api/v1/backup/backups/9", "", ""},
+		{"backup server-settings show", []string{"backup", "server-settings", "show", "s2"}, "/api/v1/backup/servers/s2/settings", "", ""},
+		{"backup server-settings set", []string{"backup", "server-settings", "set", "s2", "--rate-limit", "20", "--push-parallelism", "null"}, "/api/v1/backup/servers/s2/settings", `{"pushParallelism":null,"rateLimitMegabytesPerSecond":20}`, ""},
+		{"backup retention show", []string{"backup", "retention", "show", "3"}, "/api/v1/backup/repositories/3/retention", "", ""},
+		{"backup retention set", []string{"backup", "retention", "set", "3", "--full-count", "4", "--full-days", "30", "--incremental-per-full", "6", "--archive-days", "0", "--keep-restore-points", "10"}, "/api/v1/backup/repositories/3/retention", `{"archiveDays":0,"fullCount":4,"fullDays":30,"incrementalPerFull":6,"keepRestorePoints":10}`, ""},
+		{"backup retention set needs every number", []string{"backup", "retention", "set", "3", "--full-count", "4"}, "", "", ""},
+		{"backup run", []string{"backup", "run", "--kind", "incremental", "--groups", "0,1", "--fallback-to-full"}, "/api/v1/backup/runs", `{"kind":"incremental","groups":[0,1],"fallbackToFull":true}`, ""},
+		{"backup enable", []string{"backup", "enable", "--restore-points", "interval", "--every-minutes", "30", "--repository", "2", "--acknowledge-reload", "--wal-device", "[{\"serverId\":\"s1\",\"autoAbandonPercent\":80}]"}, "/api/v1/backup/enable", `{"acknowledgeReload":true,"repositoryId":2,"restorePointSchedule":{"everyMinutes":30,"mode":"interval"},"walDevicePolicy":[{"autoAbandonPercent":80,"serverId":"s1"}]}`, ""},
+		{"backup enable needs the restore point choice", []string{"backup", "enable", "--acknowledge-reload"}, "", "", ""},
+		{"backup enable needs the acknowledgement", []string{"backup", "enable", "--restore-points", "aroundBackupsOnly"}, "", "", ""},
+		{"backup disable", []string{"backup", "disable", "--confirm", "disable", "--acknowledge-chain-break"}, "/api/v1/backup/disable", `{"acknowledgeChainBreak":true,"confirm":"disable"}`, ""},
+		{"backup disable needs the word", []string{"backup", "disable", "--acknowledge-chain-break"}, "", "", ""},
+		{"backup run needs the kind", []string{"backup", "run"}, "", "", ""},
+		{"backup expire dry run", []string{"backup", "expire", "3", "--dry-run"}, "/api/v1/backup/repositories/3/expire?dryRun=true", "", ""},
+		{"backup run list", []string{"backup", "run", "list"}, "/api/v1/backup/runs", "", ""},
+		{"backup run show", []string{"backup", "run", "show", "5"}, "/api/v1/backup/runs/5", "", ""},
+		{"backup restore-point list", []string{"backup", "restore-point", "list"}, "/api/v1/backup/restore-points", "", ""},
+		{"backup restore-point show", []string{"backup", "restore-point", "show", "3"}, "/api/v1/backup/restore-points/3", "", ""},
+		{"backup restore-point create", []string{"backup", "restore-point", "create", "--repository", "2"}, "/api/v1/backup/restore-points", `{"repositoryId":2}`, ""},
+		{"backup restore-point create without a repository", []string{"backup", "restore-point", "create"}, "/api/v1/backup/restore-points", `{}`, ""},
+		{"backup catalog rebuild", []string{"backup", "catalog", "rebuild"}, "/api/v1/backup/catalog/rebuild", `{}`, ""},
+		{"backup verify", []string{"backup", "verify", "9", "--level", "restore"}, "/api/v1/backup/backups/9/verify", `{"level":"restore"}`, ""},
+		{"backup verify needs the level", []string{"backup", "verify", "9"}, "", "", ""},
+		{"backup restore plan", []string{"backup", "restore", "plan", "--kind", "table", "--target", "restorePoint", "--restore-point", "3", "--database", "shop", "--table", "public.orders", "--new-name", "orders_old"}, "/api/v1/backup/restores/plan", `{"database":"shop","kind":"table","newName":"orders_old","table":"public.orders","target":{"restorePointId":3,"type":"restorePoint"}}`, ""},
+		{"backup restore plan to a time", []string{"backup", "restore", "plan", "--kind", "database", "--target", "time", "--time", "2026-12-01T10:30:00Z", "--database", "shop", "--new-name", "shop_old", "--group", "0"}, "/api/v1/backup/restores/plan", `{"database":"shop","groupId":0,"kind":"database","newName":"shop_old","target":{"time":"2026-12-01T10:30:00Z","type":"time"}}`, ""},
+		{"backup restore plan needs the kind", []string{"backup", "restore", "plan", "--target", "latest"}, "", "", ""},
+		{"backup restore table", []string{"backup", "restore", "table", "--target", "restorePoint", "--restore-point", "3", "--database", "shop", "--table", "orders", "--new-name", "orders_old", "--plan-digest", "abc"}, "/api/v1/backup/restores", `{"database":"shop","kind":"table","newName":"orders_old","planDigest":"abc","table":"orders","target":{"restorePointId":3,"type":"restorePoint"}}`, ""},
+		{"backup restore table needs the plan digest", []string{"backup", "restore", "table", "--target", "latest", "--database", "shop", "--table", "orders", "--new-name", "o2"}, "", "", ""},
+		{"backup restore database", []string{"backup", "restore", "database", "--target", "restorePoint", "--restore-point", "3", "--database", "shop", "--new-name", "shop_old", "--plan-digest", "abc"}, "/api/v1/backup/restores", `{"database":"shop","kind":"database","newName":"shop_old","planDigest":"abc","target":{"restorePointId":3,"type":"restorePoint"}}`, ""},
+		{"backup restore instance", []string{"backup", "restore", "instance", "--group", "2", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-group", "2", "--last-archived-time", "2026-12-01T10:00:00Z", "--acknowledge-data-loss"}, "/api/v1/backup/restores", `{"acknowledgeDataLoss":true,"confirm":{"groupId":2,"lastArchivedTime":"2026-12-01T10:00:00Z","word":"restore"},"groupId":2,"kind":"instance","planDigest":"abc","target":{"type":"latest"}}`, ""},
+		{"backup restore instance needs the typed word", []string{"backup", "restore", "instance", "--group", "2", "--plan-digest", "abc", "--confirm-group", "2", "--last-archived-time", "2026-12-01T10:00:00Z", "--acknowledge-data-loss"}, "", "", ""},
+		{"backup restore instance needs the acknowledgement", []string{"backup", "restore", "instance", "--group", "2", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-group", "2", "--last-archived-time", "2026-12-01T10:00:00Z"}, "", "", ""},
+		{"backup restore cluster", []string{"backup", "restore", "cluster", "--restore-point", "4", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-cluster", "prod", "--confirm-restore-point", "rp1", "--acknowledge-data-loss", "--acknowledge-downtime", "--acknowledge-ledger", "--acknowledge-sequences", "--acknowledge-standbys"}, "/api/v1/backup/restores", `{"acknowledgeDataLoss":true,"acknowledgeDowntime":true,"acknowledgeLedger":true,"acknowledgeSequences":true,"acknowledgeStandbys":true,"confirm":{"clusterName":"prod","restorePoint":"rp1","word":"restore"},"kind":"cluster","planDigest":"abc","target":{"restorePointId":4,"type":"restorePoint"}}`, ""},
+		{"backup restore cluster needs every acknowledgement", []string{"backup", "restore", "cluster", "--restore-point", "4", "--plan-digest", "abc", "--confirm-word", "restore", "--confirm-cluster", "prod", "--confirm-restore-point", "rp1", "--acknowledge-data-loss"}, "", "", ""},
+		{"backup restore resume", []string{"backup", "restore", "resume", "5"}, "/api/v1/backup/restores/5/resume", "", ""},
+		{"backup restore rollback", []string{"backup", "restore", "rollback", "5", "--yes"}, "/api/v1/backup/restores/5/rollback", `{"confirm":"rollback"}`, ""},
+		{"backup restore takeover", []string{"backup", "restore", "takeover", "5", "--yes"}, "/api/v1/backup/restores/5/takeover", `{"confirm":"takeover"}`, ""},
+		{"backup restore cleanup", []string{"backup", "restore", "cleanup", "5", "--yes"}, "/api/v1/backup/restores/5/cleanup", `{"confirm":"cleanup"}`, ""},
+		{"backup restore list", []string{"backup", "restore", "list"}, "/api/v1/backup/restores", "", ""},
+		{"backup restore show", []string{"backup", "restore", "show", "5"}, "/api/v1/backup/restores/5", "", ""},
+		{"backup schedule list", []string{"backup", "schedule", "list"}, "/api/v1/backup/schedules", "", ""},
+		{"backup schedule show", []string{"backup", "schedule", "show", "4"}, "/api/v1/backup/schedules/4", "", ""},
+		{"backup schedule create", []string{"backup", "schedule", "create", "nightly", "--kind", "incremental", "--cron", "0 2 * * *", "--timezone", "Europe/Berlin", "--fallback-to-full"}, "/api/v1/backup/schedules", `{"name":"nightly","kind":"incremental","cron":"0 2 * * *","timezone":"Europe/Berlin","options":{"fallbackToFull":true}}`, ""},
+		{"backup schedule create needs the cron", []string{"backup", "schedule", "create", "nightly", "--kind", "full"}, "", "", ""},
+		{"backup schedule update", []string{"backup", "schedule", "update", "4", "nightly", "--kind", "full", "--cron", "0 3 * * 0", "--enabled=false"}, "/api/v1/backup/schedules/4", `{"name":"nightly","kind":"full","cron":"0 3 * * 0","enabled":false}`, ""},
+		{"backup schedule delete", []string{"backup", "schedule", "delete", "4", "--yes"}, "/api/v1/backup/schedules/4", "", ""},
 		{"extension show", []string{"extension", "show", "pg_trgm"}, "/api/v1/extensions/pg_trgm", "", ""},
 		{"extension catalog", []string{"extension", "catalog"}, "/api/v1/extensions", "", ""},
 		{"extension packages", []string{"extension", "packages"}, "/api/v1/extensions/packages", "", ""},
@@ -270,6 +411,8 @@ func TestUsageErrors(t *testing.T) {
 		{"server", "failover", "s1"},
 		{"login", "--password", "hunter2"},
 		{"database", "list", "--no-such-flag"},
+		{"database", "snapshot", "go-back", "sales", "7", "--yes"},
+		{"database", "snapshot", "go-back", "sales", "7", "--method", "sideways", "--yes"},
 		{"config", "apply"},
 		{"config", "apply", "--set", "bogus"},
 		{"config", "apply", "--set", "cluster:a"},
@@ -425,7 +568,7 @@ func TestGoldenOutputs(t *testing.T) {
  "subject":{"type":"database","id":"sales"},"detail":null,"cancellable":false,"createdAt":"2026-11-28T10:00:00Z","updatedAt":"2026-11-28T10:01:00Z","createdBy":"root_admin"}`,
 		"/api/v1/tasks": `{"items":[{"id":9,"kind":"database.create","state":"running","progress":{"percent":40},"subject":{"id":"sales"},"createdBy":"root_admin","updatedAt":"2026-11-28T10:01:00Z"},
  {"id":8,"kind":"rebalance","state":"done","progress":{"percent":100},"subject":null,"createdBy":"system","updatedAt":"2026-11-28T09:00:00Z"}],"nextCursor":null}`,
-		"/api/v1/cluster": `{"name":"prod","health":"degraded","version":"0.1.0","databaseCount":2,"openAlerts":1,"managerLeader":{"serverId":"10.0.0.2","address":"10.0.0.2:8091"},"mapGroupAvailable":true,
+		"/api/v1/cluster": `{"name":"prod","health":"degraded","version":"0.1.0","databaseCount":2,"openAlerts":{"critical":1,"warning":2,"info":0,"partial":true,"missingServers":[{"serverId":"10.0.0.3","reason":"timeout"}]},"managerLeader":{"serverId":"10.0.0.2","address":"10.0.0.2:8091"},"mapGroupAvailable":true,
  "servers":{"live":1,"draining":1},"rebalance":{"needed":true,"running":false,"reasons":["serverAdded"]},"updatedAt":"2026-11-28T10:00:00Z"}`,
 		"/api/v1/extensions": `{"revision":"abc","items":[{"name":"pg_trgm","summary":"Trigram similarity with GiST and GIN operator classes.","status":"supported","placement":"everywhere","bundled":true,"testedVersion":"1.6"},
  {"name":"dblink","summary":"Queries on other PostgreSQL servers from SQL.","status":"refused","placement":"everywhere","bundled":false,"testedVersion":null}]}`,
@@ -469,6 +612,73 @@ func TestGoldenOutputs(t *testing.T) {
 			}
 			golden(t, c.name+".json", out)
 		})
+	}
+}
+
+// The question of a going back is preceded by the text of the chosen method and by what is lost, from the plan (design 13.5), and only when the operator is asked: with
+// --yes no plan is asked for (the plan makes every server write a few files).
+func TestGoBackSaysTheLossOfTheChosenMethodBeforeItAsks(t *testing.T) {
+	plan := `{"methods":[{"method":"swap","text":"snapshot 7 becomes the live database"},{"method":"copy","text":"a full copy of snapshot 7 becomes the live database"},{"method":"copyOpen","text":"the copy is made while the database stays in use"}],"lost":["Every write since the snapshot disappears."]}`
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.HasSuffix(r.URL.Path, "/go-back-plan") {
+			writeJSONBody(w, 200, plan)
+			return
+		}
+		writeJSONBody(w, 202, `{"id":5,"kind":"database.snapshot.revert","state":"queued"}`)
+	})
+	e := newEnv(t, f)
+	e.tty = true
+	e.stdin = "n\n"
+	code, _, errs := e.run("database", "snapshot", "go-back", "sales", "7", "--method", "copy-open")
+	if code != ExitCanceled {
+		t.Fatalf("declined: exit %d %q", code, errs)
+	}
+	for _, want := range []string{"Method copyOpen: the copy is made while the database stays in use", "Every write since the snapshot disappears", "Continue?"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("the output lacks %q:\n%s", want, errs)
+		}
+	}
+	if strings.Contains(errs, "snapshot 7 becomes the live database") {
+		t.Errorf("the text of another method is shown:\n%s", errs)
+	}
+	if f.count() != 1 || !strings.HasSuffix(f.last().Path, "/go-back-plan") {
+		t.Fatalf("only the plan may be asked for before the answer: %d requests, last %s", f.count(), f.last().Path)
+	}
+	// With --yes nothing but the going back is sent.
+	e.tty = false
+	e.stdin = ""
+	f2 := newFake(t, nil)
+	e2 := newEnv(t, f2)
+	if code, _, errs := e2.run("database", "snapshot", "go-back", "sales", "7", "--method", "swap", "--yes"); code != ExitOK || f2.count() != 1 {
+		t.Fatalf("--yes: exit %d requests %d %q", code, f2.count(), errs)
+	}
+}
+
+// The question of the going back of a table is preceded by what the plan says is lost, its refusals and its notes, and only when the operator is asked: with --yes no plan is
+// asked for.
+func TestTableGoBackSaysWhatIsLostBeforeItAsks(t *testing.T) {
+	plan := `{"lost":["Every change made to public.orders since the snapshot is gone."],"warnings":["the estimate uses the slower speed"],"refusals":[{"code":"table_referenced","detail":"public.orders is referenced by a foreign key of public.items"}]}`
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.HasSuffix(r.URL.Path, "/go-back-plan") {
+			writeJSONBody(w, 200, plan)
+			return
+		}
+		writeJSONBody(w, 202, `{"id":5,"kind":"table.snapshot.revert","state":"queued"}`)
+	})
+	e := newEnv(t, f)
+	e.tty = true
+	e.stdin = "n\n"
+	code, _, errs := e.run("table", "snapshot", "go-back", "shop/public.orders", "7", "--no-keep-before")
+	if code != ExitCanceled {
+		t.Fatalf("declined: exit %d %q", code, errs)
+	}
+	for _, want := range []string{"Every change made to public.orders since the snapshot is gone", "table_referenced", "the estimate uses the slower speed", "Continue?"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("the output lacks %q:\n%s", want, errs)
+		}
+	}
+	if f.count() != 1 || !strings.Contains(f.last().Path, "/go-back-plan") || !strings.Contains(f.last().Path, "keepBefore=false") {
+		t.Fatalf("only the plan, for the going back that was asked, may be requested before the answer: %d requests, last %+v", f.count(), f.last())
 	}
 }
 

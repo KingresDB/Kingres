@@ -27,7 +27,6 @@ import (
 
 	v1 "github.com/KingresDB/Kingres/kingres/operator/api/v1alpha1"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/controller"
-	"github.com/KingresDB/Kingres/kingres/operator/internal/upgrade"
 )
 
 // version is set by the build (-X main.version=...).
@@ -114,7 +113,7 @@ func runManager(args []string) int {
 		b, err := cs.CoreV1().Pods(ns).GetLogs(pod, &corev1.PodLogOptions{Container: "kingresd", LimitBytes: &limit}).DoRaw(ctx)
 		return string(b), err
 	}
-	r := &controller.Reconciler{Client: mgr.GetClient(), Scheme: scheme, Upgrade: upgrade.Unsupported{},
+	r := &controller.Reconciler{Client: mgr.GetClient(), Scheme: scheme,
 		Connect: controller.NewConnector(mgr.GetClient(), mgr.GetAPIReader(), logs),
 		Reader:  mgr.GetAPIReader(), Recorder: mgr.GetEventRecorderFor("kingres-operator"), OperatorNamespace: *opNS}
 	if err := r.SetupWithManager(mgr); err != nil {

@@ -73,8 +73,8 @@ func (p *Planner) keys(ctx context.Context) ([]upgradestore.Key, error) {
 
 // Preflight gathers the facts and evaluates them. A fact that cannot be read is a blocked check that says so, never a silent pass: Evaluate sees the zero value of a server that
 // did not answer, and P1 names it.
-func (p *Planner) Preflight(ctx context.Context, version string) (upgradesvc.Preflight, error) {
-	f, err := p.Facts(ctx, version)
+func (p *Planner) Preflight(ctx context.Context, version, driver string) (upgradesvc.Preflight, error) {
+	f, err := p.Facts(ctx, version, driver)
 	if err != nil {
 		return upgradesvc.Preflight{}, err
 	}
@@ -82,8 +82,9 @@ func (p *Planner) Preflight(ctx context.Context, version string) (upgradesvc.Pre
 }
 
 // Facts reads everything that the preflight evaluates.
-func (p *Planner) Facts(ctx context.Context, version string) (upgradesvc.Facts, error) {
+func (p *Planner) Facts(ctx context.Context, version, driver string) (upgradesvc.Facts, error) {
 	var f upgradesvc.Facts
+	f.Driver = driver
 	major, err := p.Members.Major(ctx)
 	if err != nil {
 		return f, err
@@ -132,6 +133,7 @@ func (p *Planner) Facts(ctx context.Context, version string) (upgradesvc.Facts, 
 	if err != nil {
 		return f, err
 	}
+	f.Variant = variantOf(reads)
 	for _, r := range reads {
 		f.Servers = append(f.Servers, p.serverFacts(ctx, r, rel, relErr == nil, major, version, cf.Servers[r.m.ID]))
 	}
@@ -149,6 +151,7 @@ func (p *Planner) serverFacts(ctx context.Context, r serverRead, rel Release, ha
 	s.Reachable = true
 	st := r.status
 	s.Platform, s.FromImage, s.HelperPresent, s.HelperVersion = st.Platform, st.FromImage, st.HelperPresent, st.HelperVersion
+	s.Orchestrator, s.ImageRun = st.Orchestrator, st.ImageRun
 	if len(s.ConfigKeys) == 0 {
 		s.ConfigKeys = st.ConfigKeys
 	}
@@ -222,12 +225,17 @@ func (p *Planner) BuildInput(ctx context.Context, req upgradesvc.StartRequest) (
 	if err != nil {
 		return in, err
 	}
+	image := variantOf(reads) == upgradesvc.VariantImage
 	for _, r := range reads {
 		if r.err != nil || !r.m.Reachable {
 			return in, fmt.Errorf("server %s does not answer: the run is built from what every server says of itself", r.m.ID)
 		}
 		if r.m.Version == req.Version {
 			continue // the next run to the same target leaves out a server that runs it already
+		}
+		if image {
+			in.Servers = append(in.Servers, clusterupgrade.Server{ID: r.m.ID}) // an image has no platform and no files
+			continue
 		}
 		_, parts, _ := upgradepeer.Inventory(r.status.Installed)
 		files, err := SetFor(rel.Manifest, major, r.status.Platform, parts)
@@ -244,6 +252,9 @@ func (p *Planner) BuildInput(ctx context.Context, req upgradesvc.StartRequest) (
 	in.Servers = clusterupgrade.OrderServers(in.Servers, leader)
 	in.SysdbVersion = rel.Manifest.SysdbVersion
 	in.AcceptOutageGroups, in.AcceptVisibilityGap = req.AcceptOutageGroups, req.AcceptVisibilityGap
+	if image {
+		in.Variant, in.Driver, in.ApprovedBy, in.ImageDigest = clusterupgrade.VariantImage, req.Driver, req.ApprovedBy, req.ImageDigest
+	}
 	return in, in.Validate()
 }
 
@@ -258,13 +269,21 @@ func (p *Planner) FetchInput(ctx context.Context, version string) (clusterupgrad
 	if err != nil {
 		return in, err
 	}
+	image := variantOf(reads) == upgradesvc.VariantImage
 	for _, r := range reads {
+		if image && r.err == nil && r.m.Reachable {
+			in.Servers = append(in.Servers, clusterupgrade.Server{ID: r.m.ID})
+			continue
+		}
 		if r.err != nil || !r.m.Reachable || r.status.Platform == "" {
 			return in, fmt.Errorf("server %s does not answer or has a platform that no release is built for", r.m.ID)
 		}
 		in.Servers = append(in.Servers, clusterupgrade.Server{ID: r.m.ID, Platform: r.status.Platform})
 	}
 	in.Version, in.Major = version, major
+	if image {
+		in.Variant = clusterupgrade.VariantImage
+	}
 	return in, in.Validate()
 }
 
@@ -306,6 +325,7 @@ func (t Topology) Servers(ctx context.Context) ([]upgradesvc.ServerInfo, error) 
 		if r.err == nil {
 			st := r.status
 			info.Platform, info.HelperVersion, info.HelperPresent = st.Platform, st.HelperVersion, st.HelperPresent
+			info.FromImage, info.Orchestrator, info.ImageRun = st.FromImage, st.Orchestrator, st.ImageRun
 			info.Packages = packagesOf(st.Installed)
 			info.StoreVerified = ref != nil && len(st.Files) > 0
 			for _, k := range st.Keys {
@@ -327,4 +347,27 @@ func packagesOf(text string) []string {
 		}
 	}
 	return out
+}
+
+// variantOf says what the servers that answered run from: "image" when every one of them runs from the container image, "packages" when none does, "mixed" otherwise. A server
+// that does not answer is not counted (P1 blocks it); with no answer at all the variant is "packages", which is what the cluster of a build without images has.
+func variantOf(reads []serverRead) string {
+	img, pkg := 0, 0
+	for _, r := range reads {
+		if r.err != nil || !r.m.Reachable {
+			continue
+		}
+		if r.status.FromImage {
+			img++
+		} else {
+			pkg++
+		}
+	}
+	switch {
+	case img > 0 && pkg == 0:
+		return upgradesvc.VariantImage
+	case img > 0:
+		return upgradesvc.VariantMixed
+	}
+	return upgradesvc.VariantPackages
 }

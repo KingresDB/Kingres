@@ -106,7 +106,7 @@ func TestTheUnreadListIsEmptyForANormalCluster(t *testing.T) {
 		t.Fatalf("unread %v, error %v", cf.Unread, err)
 	}
 	p := &Planner{Repo: f.repo, Store: f.store, Members: threeMembers(), Obs: obs, Peers: r, Keys: f.keys}
-	pf, err := p.Preflight(context.Background(), "0.3.0")
+	pf, err := p.Preflight(context.Background(), "0.3.0", "console")
 	if err != nil {
 		t.Fatal(err)
 	}

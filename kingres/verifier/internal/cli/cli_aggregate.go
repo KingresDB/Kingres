@@ -89,6 +89,7 @@ func flagNames(m aggregate.Member) []string {
 // member of that leaf against its chain log; with a previous checkpoint, the continuity of the
 // aggregate log and of every chain. Steps are added to r as they pass.
 func (p *pubInputs) verifyAggregate(r *result, id string, o aggOptions) (*aggReport, outcome) {
+	p.chainsCovered = true // the member chain logs are opened below and checked against this aggregate, which the policy judges
 	ol, knotes, out := p.openLog(aggSpec(id), nil)
 	r.notes = appendNew(r.notes, knotes)
 	if !out.ok() {
@@ -436,6 +437,7 @@ func (e *env) runAggregate(args []string) int {
 	fs.Var(&acceptEpoch, "accept-epoch-closed", "the number of an epoch-closed event whose finding you accept (repeatable)")
 	chainsFrom := fs.String("chains-from", "", "where the chain logs are read when not in --source")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}

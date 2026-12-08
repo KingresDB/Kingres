@@ -1,3 +1,4 @@
+| `certificate-dns-names` | `KINGRES_CERTIFICATE_DNS_NAMES` | empty | further DNS names (comma separated, at most 8) that the PostgreSQL server certificates signed by this server's CA carry besides the server id and `localhost`; the operator and the chart set the four names of the client Service so that `sslmode=verify-full` works through it. Every server of a cluster has the same value; a request for a name that the CA's server does not have is refused |
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingresd: the KingresDB control plane
@@ -162,6 +163,9 @@ server at start. The DSN is never logged.
 | `ledger-key-passphrase-file` | `KINGRES_LEDGER_KEY_PASSPHRASE_FILE` | none | file (mode 0600, one line) with the passphrase that seals the signing key files (PBKDF2-HMAC-SHA256, AES-256-GCM). Read at the start and whenever a key file is read or written, never from the environment or the command line. Without it the key files are in clear text, like `ca.key`; every server that holds keys needs the same passphrase |
 | `ledger-publication-listen` | `KINGRES_LEDGER_PUBLICATION_LISTEN` | empty (off) | `host:port` of the HTTP listener that serves the published ledger (checkpoints, tiles, entry bundles, events, the key ring) to anybody, with no authentication; every server can run one (a follower asks the leader). Empty: no listener |
 | `ledger-publication-tls-cert`, `ledger-publication-tls-key` | `KINGRES_LEDGER_PUBLICATION_TLS_CERT`, `KINGRES_LEDGER_PUBLICATION_TLS_KEY` | none | certificate and key files of the publication listener, set together and only with `ledger-publication-listen`; without them it is plain HTTP |
+| `ledger-notary-api` | `KINGRES_LEDGER_NOTARY_API` | empty (none) | `http://host:port` of the local API of the notary node (`kingres-notary`) that the manager leader submits the aggregate checkpoints to; the API has no authentication: `http` is accepted for a loopback address only, another host needs `https`. Empty: no notary on this server |
+| `ledger-notary-binary`, `ledger-notary-home` | `KINGRES_LEDGER_NOTARY_BINARY`, `KINGRES_LEDGER_NOTARY_HOME` | none | with `ledger-notary-api`, `kingresd` starts `kingres-notary start -home ... -api ...` as a child process on this server, starts it again (after 1 s, doubling to 1 minute) when it exits and stops it with itself; set together. The home directory (keys, signing state) is never part of a backup |
+| `ledger-notary-no-trust-point` | (config file only) | `false` | `true` adds `-no-trust-point` to the command of the supervised notary: the genesis document is its only anchor (a validator that starts from the genesis) |
 | `socket-dir` | `KINGRES_SOCKET_DIR` | `<data-dir>/run` | base directory of the instances' unix sockets (the package sets `/run/kingres`); never `/tmp` |
 | `pg-port`, `pg-listen` | `KINGRES_PG_PORT`, `KINGRES_PG_LISTEN` | `5432`, `127.0.0.1` | port and `listen_addresses` of the managed instance. In a cluster of several servers `pg-listen` must include the address the other servers reach this one at (the `server-host`), and `127.0.0.1` for kingresd itself, for example `127.0.0.1,10.0.0.12` |
 | `internal-listen` | `KINGRES_INTERNAL_LISTEN` | empty (off) | host:port of the mutual-TLS listener of the internal server-to-server API. **Required to join, add or remove servers and for forwarding.** By convention it is the port above the REST API (`listen` 8091, `internal-listen` 8092): the contract names only the REST address of a server, and the internal API of that server is found at the next port (kingresd warns when it is not) |
@@ -469,24 +473,26 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.42.0** of the contract (257 operations, 205
+The server implements revision **0.52.0** of the contract (358 operations, 280
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **257 of 257 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **358 of 358 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
 | Alerts | `listAlerts`, `acknowledgeAlert` |  |
+| Backup | `getBackupOverview`, `getBackupSettings`, `updateBackupSettings`, `listBackupRepositories`, `createBackupRepository`, `getBackupRepository`, `getBackupArchive`, `listBackupLineages`, `listBackups`, `getBackup`, `probeBackupRepository`, `expireBackups`, `startBackupRun`, `verifyBackup`, `listBackupSchedules`, `createBackupSchedule`, `getBackupSchedule`, `updateBackupSchedule`, `deleteBackupSchedule`, `listBackupRuns`, `getBackupRun`, `createRestorePoint`, `listRestorePoints`, `getRestorePoint`, `rebuildBackupCatalog`, `enableBackup`, `disableBackup`, `planRestore`, `startRestore`, `listRestores`, `getRestore`, `resumeRestore`, `rollbackRestore`, `takeOverRestore`, `cleanupRestore`, `setBackupRepositoryCredentials`, `checkBackupKey`, `getBackupRetention`, `setBackupRetention`, `getServerBackupSettings`, `setServerBackupSettings` |  |
 | Audit | `listAuditEvents` |  |
 | Auth | `login`, `logout`, `getSession` |  |
 | Cluster | `getCluster`, `getClusterSummary` |  |
 | Roles | `listClusterRoles`, `listRoles`, `createRole`, `getRole`, `deleteRole`, `updateRole`, `setRoleClusterRoles`, `setRoleMemberships` |  |
 | Extensions (0.35.0) | `listExtensionCatalog`, `getExtensionCatalogEntry`, `getExtensionPackages`, `listDatabaseExtensions`, `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `getDatabaseExtensionCatalogue`, `planDatabaseExtensionSwitch`, `getDatabaseFeatureSet`, `getPreloadLibraries`, `setPreloadLibraries`, `checkPreloadLibraries`, `planPreloadLibraries` |  |
-| Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates` |  |
+| Databases | `getDatabaseCreateOptions`, `listDatabases`, `createDatabase`, `getDatabase`, `dropDatabase`, `updateDatabase`, `getApproximateAggregates`, `configureApproximateAggregates`, `listUnmanagedDatabases`, `getDatabaseAdoption`, `adoptDatabase`, `getDatabaseClonePlan`, `cloneDatabase`, `reopenDatabase`, `cloneDatabaseFromSnapshot`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot`, `deleteDatabaseSnapshot`, `getDatabaseSnapshotGoBackPlan`, `revertDatabaseToSnapshot`, `listOrphanDatabaseSnapshots` |  |
 | Schemas | `listSchemas`, `getSchema`, `distributeSchema`, `undistributeSchema`, `moveSchema` |  |
 | Shards | `getBucketDistribution`, `listColocationGroups`, `listBuckets`, `previewBucketSplit`, `splitBucket` |  |
-| Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence`, `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports`, `getLedgerCheckReport` | |
-| Tables | `getTable`, `distributeTable`, `enableTableLedger`, `listTables`, `previewTableChange`, `listRelatedTables`, `undistributeTable`, `alterTableDistribution`, `listTablePartitions`, `createTablePartition`, `attachTablePartition`, `detachTablePartition`, `dropTablePartition`, `setTableStorage`, `setPartitionStorage`, `getPartitionPolicy`, `putPartitionPolicy`, `deletePartitionPolicy`, `runPartitionPolicy`, `listPartitionPolicyRuns`, `getPartitionPolicyRun`, `planPartitionPolicy` |  |
+| Atomic visibility | `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility`, `unkillAtomicVisibility` |  |
+| Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence`, `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports`, `getLedgerCheckReport`, `getLedgerAggregateEpoch`, `startLedgerAggregateEpoch`, `abandonLedgerAggregateEpochStart`, `resendLedgerAggregateEpochClosing`, `listLedgerWitnesses`, `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness`, `updateLedgerWitnessSettings`, `getLedgerWitnessPolicy`, `getLedgerNotary`, `updateLedgerNotarySettings` | |
+| Tables | `listTableSnapshots`, `getTableSnapshotPlan`, `getTableSnapshotGoBackPlan`, `revertTableToSnapshot`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot`, `getTable`, `distributeTable`, `enableTableLedger`, `listTables`, `previewTableChange`, `listRelatedTables`, `undistributeTable`, `alterTableDistribution`, `listTablePartitions`, `createTablePartition`, `attachTablePartition`, `detachTablePartition`, `dropTablePartition`, `setTableStorage`, `setPartitionStorage`, `getPartitionPolicy`, `putPartitionPolicy`, `deletePartitionPolicy`, `runPartitionPolicy`, `listPartitionPolicyRuns`, `getPartitionPolicyRun`, `planPartitionPolicy` |  |
 | Grants | `listGrants`, `createGrant`, `revokeGrants`, `applyGrantTemplate` |  |
 | Health | `getHealth`, `getReadiness` |  |
 | Logs | `listLogs` |  |
@@ -497,12 +503,15 @@ state. An operation that a server does not implement answers, after authenticati
 | Server groups | `listServerGroups`, `createServerGroup`, `deleteServerGroup` |  |
 | Servers | `listServers`, `getServer`, `addServer`, `removeServer`, `updateServer`, `renewServerCertificates`, `revokeServerCertificates`, `failoverServer`, `drainServer`, `previewServerDrain`, `getCaEscrow`, `setCaEscrow`, `rotateCaEscrow`, `getServerPackages` |  |
 | Configuration | `listConfigParameters`, `getConfigParameter`, `previewConfigChange`, `applyConfigChange`, `listConfigChanges`, `revertConfigChange`, `listConfigServers`, `getConfigSummary`, `getClusterTime`, `listTimeZones`, `restartPendingInstances` |  |
-| Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter` |  |
+| Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter`, `getCloneSnapshotSettings`, `updateCloneSnapshotSettings` |  |
+| Secrets (0.43.0) | `listSecrets`, `getSecret`, `discardStagedSecret`, `confirmSecretRotated`, `rekeyServerStore` |  |
 | Network access | `getNetworkAccess`, `replaceNetworkAccess`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `deleteLdapBindSecret`, `activateLdapBindSecret`, `confirmLdapBindPasswordChanged` |  |
+| LiveTransfer (0.52.0) | `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection`, `listLiveTransfers`, `getLiveTransfer`, `startLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
 | Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
 | Warm-up (0.41.0) | `getWarmup`, `getWarmupSettings`, `updateWarmupSettings`, `pauseAllWarming`, `setServerWarmupSettings`, `listWarmupDatabases`, `listWarmTables`, `getWarmPolicy`, `deleteWarmPolicy`, `listWarmupRuns`, `getWarmupRun`, `checkSetupMemory`, `setWarmupDatabase`, `putWarmPolicy`, `previewWarmPolicy`, `adoptWarmPolicy`, `getWarmupReport`, `refreshWarmupReport`, `startWarmupRun`, `pauseWarmupRun`, `resumeWarmupRun`, `computeMemoryAdvice`, `calculateMemory`, `applyMemoryAdvice`, `revertStagedMemory`, `getAutoPrewarm`, `stopAutoPrewarm`, `moveWalDirectory`, `getWalDirectory`, `getHostReport`, `refreshHostReport` |  |
+| Reference (0.47.0) | `getOpenApiYaml`, `getOpenApiJson` |  |
 | Tasks | `listTasks`, `getTask`, `cancelTask`, `resumeTask` |  |
 | This server | `getThisServer`, `listThisServerInstances`, `getThisServerInstance`, `restartThisServerInstance`, `listThisServerLogs`, `getThisServerResources`, `startThisServerInstance`, `stopThisServerInstance`, `leaveCluster`, `getThisServerSettings`, `updateThisServerSettings` |  |
 
@@ -3678,6 +3687,66 @@ The review ([report](../docs/reviews/2026-11-20-kingresd-anchoring-wiring-and-pu
 * **The record of what was published (P7A-11, P7A-14).** A write that fails (disk full, directory gone, more than 32 MiB) leaves the record in memory current and the file behind; nothing is signed, and the critical alert stands, until it is written (it is tried before the next signature). The rename is followed by a sync of the directory.
 * **Decisions (P7A-15).** Written in correction 244 of the design: paths of `credentialsPath` and `caBundlePath`, addresses as IPs, what `kingres_readonly` reads, the probe objects of the Test in a bucket with a compliance retention, and `anchor_minimum`. They are decisions that stand, not defects.
 * **Not done:** a recovery of the lost rows of the aggregate log and the events from a mirror (it would keep the history unbroken; ADR 0025 names it); a console action for the acceptance; a cluster test of a restore of `kingres_cp` from a backup.
+
+## Witnesses of the aggregate log (multi-node ledger, increment L-3; contract 0.51.0)
+
+Design: `docs/design/phase8-multinode-ledger.md` (3.3, 5.1, 7, 18) and ADR 0033. Package `internal/ledgerwitness`; the library that reads and writes the
+formats is the public package `kingres/verifier/witness` (C2SP tlog-cosignature, Ed25519, signed-note signature type 0x04; C2SP tlog-witness), which
+`kingres-witness` (the service, `kingres/witness`) and `kingres-verify` use too.
+
+- **What it is.** The operator lists witnesses (`addLedgerWitness`: a name, the submission URL, the verifier key that the witness's operator gave, an
+  operator text, the statement that the witness is independent of the operator of the log). The manager leader asks every enabled witness for a
+  cosignature of the newest checkpoint of every **aggregate** log (chain logs are not cosigned in this increment) with a consistency proof from the
+  size the witness cosigned last. The witness cosigns only an extension of what it holds, so a log that was rewritten, restored from an old backup or
+  forked is refused.
+- **The job `ledger.witness`** runs on the leader every 30 seconds. A pass reads the witnesses, the states and the newest checkpoints, asks the witnesses
+  side by side (up to 8; the logs of one witness one after the other), and then makes the alerts equal to the state. A witness is asked when it has not
+  cosigned the newest size, when it holds a larger tree than the checkpoint (a rollback shows at once), when it refused last time (one try a minute), and
+  when its cosignature is a quarter of `maxCosignatureAgeSeconds` old (the same checkpoint gets a cosignature of a later time, so that a log that does
+  not grow does not go stale for an auditor). Everything is idempotent: the witness holds a size, the store holds the cosignatures, a leader that takes
+  over asks for what is missing (a witness answers the size it holds with a 409 and the client goes on from it), and a request that is repeated gets a
+  cosignature of the same checkpoint, which replaces the stored one only when its time is newer.
+- **What is stored.** What a witness answers is data until it verifies: the line must verify under the key of the witness over the text of the checkpoint
+  that was sent, and its time must not be more than ten minutes in the future. Only then the cosignature (`kingres_cp.ledger_cosignature`, one for each
+  witness, log and size) and the state (`ledger_witness_state`) are written, in one transaction under the term of the leader and the revision of the
+  witness row (an answer to a request made for an old configuration, or for a witness that was removed, is dropped). Migration 0056.
+- **What is served.** The checkpoint of the publication (`<origin>/checkpoint`, the HTTP listener and `ledger.bundle.create`) carries the cosignature
+  lines after the lines of the log. The note in `ledger_checkpoint` is not changed (anchors, the state files and a re-signing at a key rotation work on
+  those bytes); the lines are added when the file is served. A note has room for 32 signature lines: the cosignatures with the oldest times are left out
+  first. `getLedgerAggregate` gains `witnessCosignatures` and `witnessSummary`.
+- **Failure.** A witness that does not answer keeps its old state, gets the error in `lastError` and is asked again after a backoff of 30 seconds that
+  doubles to ten minutes. A witness that **refuses** (400 or 422: the checkpoint is not an extension of what it holds, or smaller) is marked refused with
+  the kind `fork` or `rollback` and the alert `ledgerWitnessRefused` (critical) is raised; the log is **not** stopped in this increment. The alert clears
+  when the witness accepts. A refusal is what a restored backup of the system database looks like to a witness (ADR 0025): the way out for the
+  operator is a new epoch of the aggregate log with the closing statement of `kingres/verifier/witness` (epoch.go); the publisher does not start one
+  yet.
+- **Alerts** (contract 0.51.0): `ledgerWitnessRefused`; `ledgerWitnessBelowThreshold` (warning: the newest checkpoint is older than ten minutes or three
+  passes and has fewer counted cosignatures than the threshold); `ledgerWitnessStale` (warning: the newest cosignature is at 80 percent of the maximum
+  age). The last two are judged only with a threshold above 0 and a valid policy.
+- **Settings** (`updateLedgerWitnessSettings`): `threshold` (k, 0 = no policy; the witnesses are still asked), `maxCosignatureAgeSeconds` (default 86400),
+  `maxCosignatureSkewSeconds` (300) and `assumedColluding` (f). A policy that `kingres-verify` would not accept is refused with 422
+  `ledger_witness_policy_invalid`: k must be more than half of the enabled witnesses (two disjoint sets of k witnesses can each cosign another history),
+  and with f above 0, 2k - n must be above f; a k below floor(2n/3) + 1 is a warning. Adding or enabling a witness and changing the settings are
+  checked; removing or disabling one is not (it could lock the operator out), and the summary of `listLedgerWitnesses` then says the policy is not valid.
+  `getLedgerWitnessPolicy` gives the member `witness_policy` for the trust file of an auditor.
+- **The notary (layer 2).** `getLedgerNotary` shows what the manager leader knows of the notary (`kingres-notary`, a network of validators that records the
+  signed aggregate checkpoints in one order): the status of the node it submits to, the process `kingresd` supervises on this server, and for each aggregate
+  log the size here and at the notary with a phase. `updateLedgerNotarySettings` is the switch of the submitter (off by default). With the switch on the job
+  `ledger.notary` (every 30 s, on the leader) reads `/v1/logs` of the node, and for each aggregate log that is not frozen it submits the newest signed
+  checkpoint with the consistency proof from the registered head (the same transaction spelling that the notary writes and accepts; a test pins the bytes),
+  then asks for the registration proof and keeps the newest in `kingres_cp.ledger_notary_proof`; the publication serves it as `notary-proof.json` beside the
+  checkpoint and a bundle carries it, only for the size of the newest checkpoint. A log that the notary does not know (`notRegistered`: the members register it
+  with a `register_log` transaction signed by more than two thirds of them), a notary that holds a larger tree, another root or a frozen log are shown and are
+  never overwritten from here. Alerts: `ledgerNotaryStalled`, `ledgerNotaryEquivocation` (critical) and `ledgerNotaryRefused`. The proof is refreshed every ten
+  minutes, because a verifier judges the age of its block. A validator-set change is a coordinated restart of the network, not an operation of this API (design
+  section 26, choice I-5). The validators run by the project are one trust domain with the operator: the console says so.
+- **What project-run witnesses prove.** In this release every witness is run by the project or by the operator of the cluster: **one trust domain** with
+  the party the witnesses are meant to constrain. They show that the formats, the quorum and freshness rules and the failure handling work. They do not
+  protect against the operator of the cluster. `listLedgerWitnesses` counts the enabled witnesses and those stated independent (`summary.independent`);
+  with none the console says "no independent witness". The shipped trust file has no witness policy.
+- **Egress.** A request goes to the host and port of the witness's URL and no other; it follows no redirect; the URL is https, or http for a loopback IP
+  address; a host name that resolves to a loopback, link-local or unspecified address is refused (the rule of the anchoring, `ledgeranchor.Egress`).
+
 ## Table lifecycle (contract 0.14.0, increment 9.6 of the shard design)
 
 `distributeTable` (changed: a table with rows can be distributed), `undistributeTable`, `alterTableDistribution` and the five partition operations
@@ -3974,7 +4043,7 @@ The review is in `kingres/docs/reviews/2026-11-22-control-plane-phase12.md`; its
   its primary, and the restart by hand follows it); a primary that was restarted first and then wrote columnar WAL would be ahead of a standby that cannot replay it. A conversion to columnar is therefore refused (`extension_missing`) until **every server of the cluster** has loaded the library (the leader asks each server with `extension.check`, with the library check), and says to restart the instance of the server it names.
 - **One rule for the owners of tables (P12C-04, P12C-05).** The conversion of a table or a partition and the runs of a policy both open the service connection with `kingres_timepart.trust_table_owners = on` (`trustedConn`). The owner of the table is a role of
   this cluster; the code it can cause to run while a partition is made, attached or converted (an index expression, a default, a trigger) runs as the service role for the time of the call, and the connection is closed
-  at its end. The owner needs `CREATE` on the schema of the partition. Since the second review this is open only for tables of superusers unless the cluster setting `analytics.allowNonSuperuserOwners` is on (P12D-04); the contract text says so. A refusal by PostgreSQL privileges (42501) is `conversion_refused`, not a retryable step failure.
+  at its end. The owner needs `CREATE` on the schema of the partition. Since the second review this is open only for tables of superusers unless the owner is on the list of trusted owners (`analytics.trustedOwners`, issue 57, contract 0.44.0) or the deprecated cluster setting `analytics.allowNonSuperuserOwners` is on (P12D-04); the contract text says so. A refusal by PostgreSQL privileges (42501) is `conversion_refused`, not a retryable step failure.
 - **Conversion (P12C-06, P12C-07, P12C-15).** A table that is columnar already gets new options through `columnar_set_options` (for the stripes to come; the step says so) instead of a silent no-op. The `ALTER TABLE ... SET ACCESS METHOD` and the `ANALYZE` ask for their lock
   with `lock_timeout` (200 ms since P12D-05, 3 s at first) and try again, saying "Waiting for a lock held by another session" in the detail, for ten minutes at most, then fail with the retryable `operation_in_progress`; a reader of the table is never queued behind a conversion
   that waits for a long transaction. The claim of another run of the table (55P03 of the extension) is `operation_in_progress` too, and a conversion of a partition is refused while a `partition.maintain` task of its table is unfinished.
@@ -4075,3 +4144,26 @@ Everything read-only is served through one interface, `extReader` (`ops/ext_stat
 ### What is left (for the extension side and for later)
 
 The sharding extension's `kingres.switch_extension_on`/`off`, `update_extension`, `feature_set`, `extension_registry`, `check_cluster` kinds and the `KE` SQLSTATEs; the packages that put the files into the extensions directory (until then every entry that is not contrib is `notBundled`); the console.
+
+## Atomic visibility of distributed transactions (phase 8, part 1; not released)
+
+The control-plane side of `kingres/docs/design/phase8-atomic-visibility.md`, built against an interface before the extension exists (increment P8-4, branch `p8-cp`). The seam is `internal/atomicvis` (`Ext`, the SQL contract in `kingres/docs/design/phase8-av-seams.md`); the extension
+side is not built, so nothing here runs in a real cluster yet. The contract is 0.51.0 and the migration is 0058. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
+
+| File | What it holds |
+|---|---|
+| `internal/atomicvis/seam.go`, `fake.go` | the interface to the extension, and an in-memory extension for the tests (a gap when recording changes, a push acknowledged by the node, a mode that follows to the standbys) |
+| `internal/atomicvis/pgext.go`, `remote.go` | the PostgreSQL implementation (one statement per method, extguard before any call, nothing into a schema of a node whose extension is absent, older or untrusted) and the internal call to the server that runs a node (`POST /internal/v1/atomicvis/call`, a closed set of operations) |
+| `internal/atomicvis/capability.go` | the objects that make a node capable (eight functions with their argument types and, for three, their result columns; four tables), the one catalogue statement that looks them up, `av_objects_missing`: the gate of the mode, with no version number (R-INT-1) |
+| `internal/atomicvis/settings.go` | the settings of the design with their defaults and checks (`Wt` is derived; `av_young_wait >= Wt + dtx_window`; `dtx_member_retention >= 2 * Wt`) and the settings hash |
+| `internal/atomicvis/service.go`, `ready.go`, `tasks.go` | the request and its refusals (the reasons), the stage rules, the task `atomicVisibility.setMode` |
+| `internal/atomicvis/keeper.go` | the cluster readiness (stored, pushed, acknowledged; a gap is entered only after the acknowledgement), the restore after a gap, the convergence of the nodes, the keeper job, the hook after a promotion |
+| `internal/atomicvis/kill.go`, `alerts.go`, `metrics.go`, `status.go` | the kill switch, the eight alerts, the metrics and their change between passes, the answer of `getAtomicVisibility` |
+| `internal/atomicvis/pgstore.go`, `internal/sysdb/migrations/0982_p8_atomic_visibility.sql` | the state in `kingres_cp` |
+| `internal/failover/steps.go` (`OnPromoted`) | the hook after a promotion, with what the failover proved |
+| `cmd/kingresd/atomicvis.go` | the wiring: the catalog as the topology, the connections of this server, the internal call, the scheduler job, the failover hook |
+
+Tests: the unit tests of `internal/atomicvis` run on the fake (every rule: the refusals, the order of gap and action, the acknowledgement, the restore after Wt and with no older prepared transaction, enforce with the action on every node and the window, the second gate, lowering, going to off, the keeper,
+the kill switch with a node that was away, the hook, the alerts and their counters, the status, the statements against the seams document); `internal/httpapi/atomicvis_http_test.go` validates the answers against the contract and checks the roles; `internal/failover/promoted_hook_test.go` the hook. The test of the
+store against a real PostgreSQL (`TestPGStore`) skips without `KINGRES_PG_BIN`. **Mutants checked** (the change was made, the test failed, the change was taken back): no wait for the acknowledgement; the restore without the prepared-transaction check; the restore without the Wt wait; the last gate of enforce left out; enforce
+without the action on the standbys; the hook that marks nothing; a quiet window of zero; no reset of the action after a failed switch.

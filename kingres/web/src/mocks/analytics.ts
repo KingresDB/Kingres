@@ -13,6 +13,7 @@ import { isoSeconds, splitIso, type DurationUnit } from '@/lib/analytics'
 import { accepted, noContent, ok, paginate, problem, validationFailed, type Handler } from './http'
 import type { OperationId } from '@/api/operations.generated'
 import { COLUMN_DEFS, columnDefsOf, partitionsOf, setPartitionList } from './tables'
+import { tableSnapshotCount } from './tablesnaps'
 import { createTask, mockConfig, nowIso, tickTasks, type DbRec, type MockState } from './state'
 
 type S = components['schemas']
@@ -54,6 +55,8 @@ export interface AnalyticsState {
     publication: boolean
     /** The tables are owned by a role that is not a superuser (`tableOwner` analyst); trusted only when the cluster setting is on. */
     untrustedOwner: boolean
+    /** The roles have other attributes on another server group (switch `owner:differs`): adding one is refused with `groups_differ` unless `confirmDifferences` names it. */
+    rolesDiffer: boolean
   }
 }
 
@@ -72,6 +75,7 @@ export function analyticsOf(s: MockState): AnalyticsState {
       runFails: false,
       publication: false,
       untrustedOwner: false,
+      rolesDiffer: false,
     },
   }
   return s.analytics
@@ -166,6 +170,12 @@ function columnarStats(p: S['TablePartition'][]): S['ColumnarStats'] | null {
 
 /** A table with what 0.18.0 adds: its `storage`, and the time key, policy and default partition of its `partitioning`. */
 export function describeTable(s: MockState, rec: DbRec, t: Table): Table {
+  const n = tableSnapshotCount(s, rec.info.name, t.schema, t.name)
+  const base = describeTableBase(s, rec, t)
+  return n > 0 ? { ...base, snapshotCount: n } : base
+}
+
+function describeTableBase(s: MockState, rec: DbRec, t: Table): Table {
   const a = analyticsOf(s)
   if (!t.partitioning) {
     return {
@@ -438,18 +448,29 @@ function blockersFor(s: MockState, t: Table): Blocker[] {
 }
 
 /** The owner of the tables and whether runs and conversions are allowed for it now (contract 0.18.0). */
-function ownerInfo(s: MockState): { tableOwner: string; ownerTrusted: boolean } {
+function ownerInfo(s: MockState): {
+  tableOwner: string
+  ownerTrusted: boolean
+  ownerTrustedBy: 'superuser' | 'listed' | 'switch' | null
+} {
   const untrusted = analyticsOf(s).knobs.untrustedOwner
-  return {
-    tableOwner: untrusted ? 'analyst' : 'postgres',
-    ownerTrusted: !untrusted || s.settings.analytics?.allowNonSuperuserOwners === true,
-  }
+  const tableOwner = untrusted ? 'analyst' : 'postgres'
+  const by = !untrusted
+    ? 'superuser'
+    : (s.settings.analytics?.trustedOwners ?? []).includes(tableOwner)
+      ? 'listed'
+      : s.settings.analytics?.allowNonSuperuserOwners === true
+        ? 'switch'
+        : null
+  return { tableOwner, ownerTrusted: by !== null, ownerTrustedBy: by }
 }
 const OWNER_TEXT =
-  'The owner of the table is not a superuser, and the code of an owner (an index expression, a check, a default) would run as the service role. Turn on the cluster setting analytics.allowNonSuperuserOwners if you trust this owner.'
+  'The owner of the table is not a superuser, and the code of an owner (an index expression, a check, a default) would run as the service role. Add the owner to the list of trusted owners (cluster setting analytics.trustedOwners) if you trust this owner.'
 function ownerBlockers(s: MockState, object: string): Blocker[] {
   const o = ownerInfo(s)
-  return o.ownerTrusted ? [] : [blocker('owner_not_trusted', object, OWNER_TEXT)]
+  return o.ownerTrusted
+    ? []
+    : [{ ...blocker('owner_not_trusted', object, OWNER_TEXT), owner: o.tableOwner }]
 }
 /** 409 `partition_policy_conflict` for a policy that would run for an owner that is not trusted. */
 function refuseUntrustedOwner(s: MockState): void {
@@ -476,7 +497,7 @@ function storagePreview(
   target: 'heap' | 'columnar',
   blockers: Blocker[],
   partition: boolean,
-  owner: { tableOwner: string; ownerTrusted: boolean },
+  owner: ReturnType<typeof ownerInfo>,
 ): S['TableStoragePreview'] {
   const notes: string[] = []
   const options = !partition && target === 'columnar'
@@ -786,6 +807,18 @@ function lastRunSummary(s: MockState, key: string): S['PartitionRunSummary'] | n
   return r ? { id: r.id, state: r.state, startedAt: r.startedAt, finishedAt: r.finishedAt } : null
 }
 
+/** The state of the default partition of a mock table: empty when it has no size, otherwise it holds rows (more than the setting allows). */
+function defaultStateOfMock(def: S['TablePartition']): S['PartitionDefaultState'] {
+  const empty = (def.sizeBytes ?? 0) === 0
+  return {
+    name: def.name,
+    state: empty ? 'empty' : 'notEmpty',
+    detail: empty
+      ? `The default partition ${def.name} is empty.`
+      : `The default partition ${def.name} holds rows and is larger than kingres_timepart.default_scan_max_mb allows: no range is created beside it until it is emptied or the setting is raised.`,
+  }
+}
+
 function policyView(s: MockState, rec: DbRec, t: Table): Policy {
   const a = analyticsOf(s)
   const key = keyOf(rec, t)
@@ -802,7 +835,10 @@ function policyView(s: MockState, rec: DbRec, t: Table): Policy {
   if (ahead !== null && (last - now) / 1000 < floor) problems.push('aheadLow')
   if (ahead === null) problems.push('aheadLow')
   if (lastRun?.state === 'failed') problems.push('lastRunFailed')
-  if (list.some((x) => x.isDefault)) problems.push('defaultPartitionPresent')
+  // The extension that accepts a default partition (issue 58): the state of the default is shown, and only a default that holds rows blocks.
+  const def = list.find((x) => x.isDefault)
+  const defaultPartition = def ? defaultStateOfMock(def) : null
+  if (defaultPartition?.state === 'notEmpty') problems.push('defaultPartitionNotEmpty')
   const type = timeColumnType(t) ?? 'timestamptz'
   return {
     ...p.req,
@@ -816,6 +852,7 @@ function policyView(s: MockState, rec: DbRec, t: Table): Policy {
       : null,
     lastRun,
     health: { partitionsAhead: ahead, ok: problems.length === 0, problems },
+    defaultPartition,
     createdBy: p.createdBy,
     updatedAt: p.updatedAt,
     ...ownerInfo(s),
@@ -860,7 +897,9 @@ export function planActions(
 ): Action[] {
   const sp = splitIso(p.partitionEvery)
   if (!sp) return []
-  const list = partitionsOf(s, rec, t).filter((x) => !x.isDefault)
+  const all = partitionsOf(s, rec, t)
+  const defaultOf = all.find((x) => x.isDefault)
+  const list = all.filter((x) => !x.isDefault)
   const actions: Action[] = []
   const add = (a: Omit<Action, 'seq' | 'state'> & { state?: Action['state'] }) =>
     actions.push({ seq: actions.length + 1, state: 'planned', ...a })
@@ -883,6 +922,7 @@ export function planActions(
       rangeFrom: iso(from),
       rangeTo: iso(to),
       ...(conflict ? { state: 'skipped' as const, detail: 'name_conflict' } : {}),
+      ...(defaultOf ? { defaultPartition: defaultStateOfMock(defaultOf) } : {}),
       bytesBefore: null,
       bytesAfter: null,
     })
@@ -1332,6 +1372,7 @@ export function applyAnalyticsSwitch(entry: string, s: MockState): void {
   if (entry === 'run:fail') k.runFails = true
   if (entry === 'publication') k.publication = true
   if (entry === 'owner:untrusted') k.untrustedOwner = true
+  if (entry === 'owner:differs') k.rolesDiffer = true
   if (entry === 'old') for (const op of PHASE12_OPERATIONS) mockConfig.unsupported.add(op)
 }
 

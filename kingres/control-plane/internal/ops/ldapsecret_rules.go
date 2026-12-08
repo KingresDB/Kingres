@@ -98,7 +98,7 @@ func (o *Ops) checkLdapRules(ctx context.Context, next, cur []api.NetworkAccessR
 			continue
 		}
 		if !secretstore.StoredPasswordAvailable() {
-			fields = append(fields, field(fmt.Sprintf("/rules/%d/options/bindPasswordRef", i), secretstore.HeldOutMessage, "unsupported"))
+			fields = append(fields, field(fmt.Sprintf("/rules/%d/options/bindPasswordRef", i), secretstore.HeldMessage(), "unsupported"))
 			continue
 		}
 		path := fmt.Sprintf("/rules/%d/options", i)

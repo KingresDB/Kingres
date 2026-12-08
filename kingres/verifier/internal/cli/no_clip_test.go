@@ -47,7 +47,7 @@ func TestValuesAreNotClippedBeforeTheyAreEscaped(t *testing.T) {
 		errs = append(errs, e)
 	}
 	if errs[0] == errs[1] {
-		t.Errorf("two state paths that differ after byte 100 print alike:\n%s", errs[0])
+		t.Errorf("two state paths that differ after byte 100 print alike:\nfirst:\n%s\nsecond:\n%s", errs[0], errs[1])
 	}
 	for _, tail := range []string{"A", "B"} {
 		note := writeNote(t, "\n"+strings.Repeat("o", 70)+tail+"\n1\nAAAA\n\n\xe2\x80\x94 x y\n")
@@ -55,7 +55,8 @@ func TestValuesAreNotClippedBeforeTheyAreEscaped(t *testing.T) {
 		errs = append(errs, o+e)
 	}
 	if errs[2] == errs[3] {
-		t.Errorf("two notes that differ after byte 60 print alike:\n%s", errs[2])
+		// both outputs are printed (a failure of this comparison was seen once and not reproduced: the text shows which case it was)
+		t.Errorf("two notes that differ after byte 60 print alike:\nfirst (tail A):\n%s\nsecond (tail B):\n%s", errs[2], errs[3])
 	}
 	// a name that is cut by the output layer says so and cannot be forged
 	e := logErr(strings.Repeat("z", 3000))

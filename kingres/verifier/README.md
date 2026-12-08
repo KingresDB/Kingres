@@ -240,10 +240,12 @@ unknown subcommand.
 | `consistency` | 0, 1, 2, 3 |
 | `aggregate` | 0, 1, 2, 3 |
 | `anchors` | 0, 1, 2, 3 |
+| `ots` | 0, 1, 2, 3 |
 | `bundle verify` | 0, 1, 2, 3 |
 | `bundle fetch` | 0, 1, 2, 3 |
 | `monitor` | 0, 1, 2, 3 |
 | `attestation` | 0, 1, 2, 3 |
+| `witness check` | 0, 1, 2 |
 | `release verify` | 0, 1, 2 |
 | `trust init` | 0, 2 |
 | `trust show` | 0, 2 |
@@ -1299,6 +1301,148 @@ original: only the signed chain log of a publication you were given by someone o
 `kingres-verify version`, `kingres-verify --help`, `kingres-verify <command> --help`
 (all exit with status 0).
 
+## Witnesses: the witness policy, `witness check`, `--as-of` (phase 8, multi-node ledger)
+
+A signature of the cluster's key shows that the key signed a checkpoint. It does not show that the cluster shows the same history to
+everyone, and an older genuine checkpoint verifies for ever. A **witness** is an independent service that keeps the latest checkpoint
+it saw of each log, accepts a new one only with a consistency proof from the one it holds, and then **cosigns** it
+([C2SP tlog-witness](https://c2sp.org/tlog-witness) and [tlog-cosignature](https://c2sp.org/tlog-cosignature), read at commit
+`d35150e795e178b7ad26cdff0ec1877bcc9e9723`; Ed25519, signed-note signature type 0x04, the cosignature carries the time at which the witness
+made it). The cosignature lines are lines of the same signed note as the checkpoint, so every command that reads a checkpoint sees them
+without a new file. The design is `kingres/docs/design/phase8-multinode-ledger.md` and ADR 0033.
+
+### The witness policy of the trust file
+
+The trust file may hold one optional member `witness_policy`. It is your own statement; nothing the cluster publishes can add to it:
+
+```json
+"witness_policy": {
+  "witnesses": [
+    {"name": "w1.example", "key": "w1.example+1a2b3c4d+BAbc...=", "operator": "who runs it", "independent_of_log_operator": true}
+  ],
+  "threshold": 3,
+  "max_cosignature_age": "24h",
+  "max_cosignature_skew": "5m",
+  "assumed_colluding": 1
+}
+```
+
+- `key` is the verifier key of the witness, `<name>+<8 hex digits of the key id>+<base64 of 0x04 and the 32 byte key>`; its name must
+  equal `name`. A key of another signature type (ML-DSA-44, 0x06, which tlog-cosignature recommends for new deployments) is refused with
+  that reason: this version implements Ed25519 only.
+- `threshold` is k, the number of witnesses whose cosignatures must count. **The policy is refused (exit status 2) when 2k <= n**: with
+  k <= n/2 two disjoint sets of k witnesses can each cosign another history and no witness has seen both. A split view needs at least
+  2k - n colluding witnesses; `assumed_colluding` (f) makes the verifier refuse a policy unless 2k - n > f. A k below floor(2n/3) + 1 is
+  accepted with a warning that says how few colluding witnesses it takes.
+- `max_cosignature_age` is required (a Go duration such as `24h`, or a number of seconds, at most 366 days). A cosignature older than this
+  does not count. `max_cosignature_skew` (default 5 minutes) is only a warning: when the times of the counted cosignatures differ by more,
+  one witness may have a wrong clock, and the time is the only freshness signal there is.
+- `operator` (free text) and `independent_of_log_operator` (boolean, **you** set it) are for the output: it says how many of the
+  witnesses that counted are independent of whoever runs the log. A witness's key may not be used under two names, and a witness may not be
+  listed twice.
+- The reserved member `witnesses` (an empty list) is unchanged. **A verifier older than this release refuses a file with
+  `witness_policy`** (it does not know the member), which fails closed: an old verifier cannot be made to ignore a policy.
+
+**The release's default trust file lists no project witness as production trust.** `kingres-verify trust init` writes none, and the
+witnesses the project runs for its own tests are one trust domain with the project: if the party that runs the cluster also runs the
+witnesses, they do not constrain it. What a project-run witness set shows is that the formats, the quorum and age rules, the epoch rules
+and the failure handling work. It does not show independence, and the output says `no independent witness` when none of the witnesses that
+counted is marked `independent_of_log_operator` in your file. "Agreement among organisations" needs real independent members.
+
+### What a command does with a policy
+
+Every command that verifies the checkpoint of a log with `--trust` (`checkpoint`, `consistency`, `aggregate`, `anchors`, `proof --bundle`,
+`bundle verify`, `bundle fetch`, `monitor`, `attestation --bundle`) applies the policy in the same place as the signature check, so none can
+forget it:
+
+| Situation | Result |
+|---|---|
+| The trust file has a policy and at least k valid, fresh cosignatures | verified; the output says `witnesses: N listed, K valid, M independent; C count toward the threshold of k` and the time of the newest cosignature |
+| Fewer than k, **none (stripped)**, stale (older than `max_cosignature_age` at the reference time), dated in the future (more than 10 minutes ahead of the reference time), or a line of a listed witness that does not verify | **failure, exit status 1, step `witnesses`**, exactly like a bad signature: the policy is your own file, and a publisher must not be able to downgrade it by leaving the lines out |
+| The trust file has no policy | **a note only** (`witnesses: not checked`), exit status unchanged |
+| `--require-witnesses` and no policy | failure, exit status 1, step `witnesses` |
+
+No new exit status exists: a failed witness policy is status 1 like every failed check of a signed fact; a trust file that is refused is
+status 2. A cosignature line that names a listed witness and does not verify counts for nothing and is reported.
+
+**Freshness.** A cosignature that verifies today verifies for ever, so the age is judged against the time of the check (the system
+clock, or `--now`). `--max-age DURATION` replaces `max_cosignature_age` for one run. A stored bundle is judged **as of** a time with
+`--as-of TIME` (RFC 3339): the age rule is applied at that time, no cosignature may be dated after it (that run fails: the statement
+contradicts the evidence), and the output says `verified as of <time>; not checked for freshness`, because nothing was said about
+whether the checkpoint is the latest. `--as-of cosigned` judges as of the newest cosignature found and does not judge the age at all; the
+threshold and the signatures still count. The time is chosen by you, so what the output proves is "agreed by k witnesses at or before
+that time", and the newest cosignature time is printed so that the claim can be read against the evidence. `--max-age` and `--as-of` are
+accepted by the same commands as `--now`.
+
+**Epochs.** A log that was restored cannot go on under its origin (a witness refuses it); the operator starts a new epoch, and a witness
+accepts the new log only after a closing statement of the old one. The first checkpoints of the new log carry the extension lines
+`epoch N` and `closes <old origin> <size> <root>`; the verifier prints `epoch N of this log: the log's epoch changed N-1 time(s)` and what
+the closing statement named. That makes a change visible and countable; it does not prevent it.
+
+### `witness check`
+
+```
+kingres-verify witness check NOTE_FILE --trust T --log chain:<id>:e<N>|aggregate:<id> [--max-age D] [--as-of TIME|cosigned] [--now TIME] [--json]
+```
+
+Verifies the checkpoint note in a file (its log signature and the cosignatures) against the policy and prints the outcome. It is
+`checkpoint --note NOTE_FILE --require-witnesses`, so a trust file without a policy fails here (exit status 1). Exit statuses 0, 1, 2.
+
+### Which logs are judged
+
+The policy is applied to the aggregate logs, which the publisher asks the witnesses to cosign. A chain log is not judged by it (a note says so): the aggregate commits to every chain head, so a chain checked through `aggregate`, `bundle verify` or `proof --log-leg aggregate` is covered by the cosigned aggregate.
+
+An aggregate log that an epoch change closed need not be cosigned at its head. `bundle verify` accepts such a log under a policy only when a policy-meeting aggregate log of the same bundle names its origin in its `closes` line and the checkpoint of the closed log is exactly the size and root of that line, the head the witnesses recorded. A fork, a rewrite, a shorter log or a longer one fails at step `witnesses`; a shorter log with a consistency proof to the closed head is not accepted yet. The signed closing statement is served as `epoch-closing` next to the checkpoint of the closed log and is in the bundle; this program does not check it yet.
+
+### `monitor`
+
+`monitor` runs `checkpoint --state` for every log, so the policy applies to every poll and the notes (`witnesses: ...`, the epoch) are
+copied into its output. A checkpoint that fails the policy does not move the state, and the poll ends at that finding. The state files hold
+the log's own signature lines only, as before: their format did not change, and a state written by an earlier version is read as it was.
+
+## The notary: the notary policy, `notary check` (phase 8, multi-node ledger, layer 2)
+
+The notary (`kingres-notary`, [README](../notary/README.md)) is a BFT network that records the signed checkpoints of ledger logs. `kingres-verify` reads its **registration proofs** with the standard library only: the module has no dependency, imports no CometBFT code, and a test keeps it so. The encodings of CometBFT v0.38 that a light client needs (the header hash, the canonical precommit, the validator set hash, the Ed25519 commit signatures and the RFC 9162 audit path of the registry) are written in `notaryproof/` and tested against what real validators produced (`testdata/notary`, written by the network tests of the notary module) and against CometBFT's own hashes there.
+
+### What a proof shows, and what it does not
+
+A proof says: in the state of the notary after block *H-1*, this log was registered at this size and root. It carries the registry entry and its audit path, the header of block *H*, its commit and the validator set. `kingres-verify` checks, in this order: the chain id is the pinned one; the pin is younger than its trust period; **the validator set is exactly the pinned one** (anything else, a validator added, removed or re-weighted, is refused with the message to refresh the pinned set from a channel you trust, never from the proof: the long-range rule); the header names that set; the commit is for that header and carries valid Ed25519 precommits of validators holding **more than two thirds** of the voting power (a vote for nil, an absent one, a repeated one or one of an unknown address does not count); the entry leads to the application hash of the header; the block is not older than `max_notary_age`.
+
+It does **not** show that the validators are independent of the operator of the log (a four-validator network run by one party tolerates faults, not that party: the output says "no independent validator" unless your trust file says otherwise), that this is the latest registration (it is the state at one block, judged by that block's age), or that the data is right. A registered log whose key signed two checkpoints of one size is **failed** (the notary froze it and kept both notes).
+
+### The notary policy of the trust file
+
+An optional member of the trust file (a verifier older than this release refuses such a file):
+
+```
+"notary_policy": {
+  "chain_id": "kingres-notary",
+  "validators": [ {"pub_key": "<base64 Ed25519 key>", "power": 10, "name": "validator0"}, ... ],
+  "pinned_at": "2026-11-28T12:00:00Z",
+  "trust_period": "720h",
+  "max_notary_age": "24h",
+  "operator": "who runs the validators",
+  "independent_of_log_operator": false
+}
+```
+
+`pinned_at` and `trust_period` are the weak-subjectivity rule: a set pinned longer ago than the trust period is not trusted until you refresh it (status 1, step `notary`). With a notary policy, every **aggregate** log that a command judges (`checkpoint`, `aggregate`, `bundle verify`, `monitor`) must be covered by a proof of exactly that checkpoint (size and root): a missing proof, a proof of another set, a stale block, a registered head that is older, newer or different, and a recorded equivocation are failures at the step `notary`, exit status 1, like a bad signature. A chain log judged on its own fails (`not notarised`); inside a bundle it is covered through its aggregate, as with witnesses. Without a notary policy the output only says "notary: not checked".
+
+The proof is read from `--notary-proof FILE`, or from `notary-proof.json` beside the checkpoint of the log (a bundle carries one beside each aggregate checkpoint; `bundle fetch` copies the one a publication serves beside an aggregate checkpoint, removes an older one that has no counterpart now, and does not judge it; `kingres-notary proof -o` makes the file). `--require-notary` fails a trust file that has no policy. `--as-of TIME` judges the age of the block and the pin at that time (an archive; the output says so), `--as-of cosigned` does not judge the age.
+
+**A log that the notary closed (an epoch change).** The proof of such a log shows the closing and names the successor. A check of the current state fails for it: the log is the past, and what is current is the successor. Give the notary proof of the successor with `--successor-proof FILE` (it is verified against the same pin, must be for the origin the notary recorded, must be of a later epoch and must not be closed itself), and the output names the successor. An archive judged with `--as-of` passes with the successor named and a note that it was not checked. The success output of `notary check` says how old a block it accepts (`max_notary_age` of your trust file) and that the log may have moved on since.
+
+### `notary check`
+
+```
+kingres-verify notary check PROOF --trust FILE [--origin ORIGIN] [--as-of TIME|cosigned] [--now TIME] [--json]
+kingres-verify notary check PROOF --trust FILE --log aggregate:<id> --note NOTE_FILE [...]
+```
+
+Without `--note` it verifies the proof against the policy and prints the registration. With `--note` and `--log` the checkpoint is verified like the `checkpoint` command does and must be the head the proof registers. A trust file without a notary policy fails. Exit status: 0 verified, 1 failed (step `notary`), 2 usage or input error; the same as the other commands.
+
+Not built: a proof for an older checkpoint than the registered head (the notary keeps the head only, so a bundle's checkpoint must be the registered one; a bundle made later needs a newer proof), and following validator-set changes by a chain of proofs (a changed set is a refresh of the pin).
+
 ## Limits and memory
 
 The files the verifier reads come from a database server, a publisher or a directory somebody
@@ -2299,3 +2443,20 @@ Every single-byte change of a token is refused except inside the copy of the roo
 stays revoked in every command. The design must state first: which anchor kinds may date (a WORM store's clock and a Bitcoin time field are not the same kind of word), whether
 the comparison with `compromised-since` is strict, what "covered by the anchor" means for a chain checkpoint (the consistency with the member `log_root` of an anchored aggregate whose leaf names the
 chain at a height), and that the anchor itself must be verified with the inputs above.
+
+## One OpenTimestamps file: `ots` (phase 18, task 2)
+
+```
+kingres-verify ots --proof FILE.ots (--digest HEX | --file FILE) [--headers TABLE ...] [--btc-header HEIGHT:HEX80 ...] [--json]
+```
+
+`ots` checks one detached OpenTimestamps file offline: what the reference client writes, and what `kingres-ots-run` of the control plane saves (the recorded runs against the public calendars are in `docs/evidence/` of the repository, see [../docs/design/ots-recorded-run-phase18.md](../docs/design/ots-recorded-run-phase18.md)). It needs no publication and no trust file. The file must stamp the digest you name (`--digest`, lower case hex) or the SHA-256 of a file you give (`--file`); it is a file of version 1 made with SHA-256 (other hash operations of the format are refused by name). The operations from the digest are **recomputed here**, never read from the file, with the same limits and the same refusals as the anchors of `anchors` (an operation that is not computed here is a failure by name). Each Bitcoin attestation is checked against a block header **you** supply: `--headers` names a table of lines `HEIGHT BLOCK-ID HEADER-HEX` (the table `testdata/headers.txt` of the control plane's package `ots` and the `headers.txt` of a recorded run are such tables; every line is checked for its own work and for its block id, and two different headers for one height are an input error), `--btc-header` gives one. Output: `VERIFIED` when at least one attestation matches a header you gave, with the earliest block time ("the digest existed no later than"); the others that had no header are listed in a note.
+
+| Status | Meaning |
+|---|---|
+| 0 | at least one Bitcoin attestation reaches the merkle root of the header you gave for its height, and the header is a mined header (a work check against its own bits field) |
+| 1 | the file does not stamp the digest, it cannot be walked (truncated, an operation not computed here, over a limit), a header you gave is not a mined header, or the merkle root at the end of the tree is not that of the header you gave for that height |
+| 2 | usage or input error (a flag, a file that cannot be read, a table line whose block id is not the hash of its header, two headers for one height) |
+| 3 | nothing was proved: the file holds only pending attestations (the calendars had not confirmed), or reaches a Bitcoin attestation for which you gave no header; never `VERIFIED` |
+
+What it does not show (printed with every result): that the time is true (it is the miner's time field, within hours) and that the header is on the best chain (a work check only; you obtained the header yourself, ideally from more than one source).

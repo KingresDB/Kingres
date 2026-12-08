@@ -13,6 +13,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/operator/internal/builder"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
 	"github.com/KingresDB/Kingres/kingres/operator/internal/kingres"
+	"github.com/KingresDB/Kingres/kingres/operator/internal/upgrade"
 )
 
 // connected joins the two halves of a Cluster.
@@ -23,6 +24,14 @@ type connected struct {
 
 // NewCluster joins kingresd's side and Kubernetes' side.
 func NewCluster(r formation.Remote, k formation.K8s) Cluster { return connected{r, k} }
+
+// UpgradeAPI is the REST client of the image run, when the remote of kingresd has one (the real client has; a test double has not).
+func (c connected) UpgradeAPI() upgrade.API {
+	if u, ok := c.Remote.(interface{ UpgradeAPI() upgrade.API }); ok {
+		return u.UpgradeAPI()
+	}
+	return nil
+}
 
 // LogFunc reads the log of the kingresd container of a pod.
 type LogFunc func(ctx context.Context, namespace, pod string) (string, error)

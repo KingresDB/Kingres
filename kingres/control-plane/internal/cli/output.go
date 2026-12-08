@@ -62,7 +62,7 @@ func (c *Ctx) show(s Spec, resp *Response) error {
 	}
 	if c.G.JSON {
 		writeJSON(c.Out(), resp.Body)
-		return nil
+		return c.verdict(s, resp.Body)
 	}
 	v, err := decode(resp.Body)
 	if err != nil { // not JSON: show it as it is
@@ -70,6 +70,21 @@ func (c *Ctx) show(s Spec, resp *Response) error {
 		return nil               //nolint:nilerr
 	}
 	renderValue(c, s, v)
+	return c.verdict(s, resp.Body)
+}
+
+// verdict asks the Verdict of a command with the answer, after it was shown.
+func (c *Ctx) verdict(s Spec, body []byte) error {
+	if s.Verdict == nil {
+		return nil
+	}
+	v, err := decode(body)
+	if err != nil {
+		return nil //nolint:nilerr // not an object: nothing to judge
+	}
+	if m, ok := v.(map[string]any); ok {
+		return s.Verdict(m)
+	}
 	return nil
 }
 

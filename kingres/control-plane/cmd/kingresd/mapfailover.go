@@ -97,6 +97,9 @@ type mapFailover struct {
 	// adoptCA makes this server the holder of the CA from its sealed copy of the key (escrow of the CA key); nil: no escrow.
 	adoptCA func(ctx context.Context) (bool, error)
 
+	// dataDir is where the marker of a restore is read (design 13.3): while it holds the map group no server takes the manager role.
+	dataDir string
+
 	mu      sync.Mutex
 	running bool
 	lastErr string
@@ -115,7 +118,7 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 	if err != nil {
 		return nil, err
 	}
-	m := &mapFailover{svc: svc, self: self, log: log, fd: fd, peers: peers, cat: cat, pl: pl, rr: rr, journal: js}
+	m := &mapFailover{svc: svc, self: self, log: log, fd: fd, peers: peers, cat: cat, pl: pl, rr: rr, journal: js, dataDir: dataDir}
 	m.releaseFence = m.releaseOwnLease
 	m.tellOldLeader = func(ctx context.Context, oldServer string, taskID int64, reason string) error {
 		return m.peers.do(ctx, oldServer, http.MethodPost, "/failover/map/refused", mapRefusedBody{Reason: reason, TaskID: taskID}, nil)
@@ -190,6 +193,9 @@ func (m *mapFailover) Active() bool { return m.active() }
 // Start answers a request for the failover of the map group (HTTP, on any server): the candidate runs the bootstrap, and the
 // answer is a task with id 0 while no task can be recorded (the journal's steps), or the recorded task.
 func (m *mapFailover) Start(ctx context.Context, actor string, id internalapi.ForwardIdentity, server string, req failover.Request) (task.Task, error) {
+	if err := m.restoreHolds(); err != nil {
+		return task.Task{}, err
+	}
 	if req.Mode != failover.ModeHard {
 		return task.Task{}, problem.New(problem.UnsupportedOp, "The map group is failed over in mode hard only.")
 	}
@@ -258,6 +264,9 @@ type mapStartBody struct {
 
 // begin runs B1 here (the refusal answers the request) and starts the rest in the background.
 func (m *mapFailover) begin(ctx context.Context, b mapStartBody) error {
+	if err := m.restoreHolds(); err != nil {
+		return err
+	}
 	if _, err := m.runner.Decide(ctx, mapgroup.Request{OldServer: b.Server, Trigger: nonEmptyStr(b.Trigger, "manual"), RequestedBy: b.RequestedBy, AllowDataLoss: b.AllowDataLoss, Comment: b.Comment, Planned: b.Planned}); err != nil {
 		var ref *mapgroup.Refusal
 		if errors.As(err, &ref) {

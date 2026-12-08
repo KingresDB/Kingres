@@ -87,3 +87,35 @@ func TestTrustedProxies(t *testing.T) {
 		t.Errorf("%v %v", cfg.TrustedProxies, err)
 	}
 }
+
+func TestCertificateDNSNames(t *testing.T) {
+	cfg, err := load(t, map[string]string{"KINGRES_CERTIFICATE_DNS_NAMES": "kdb-client, kdb-client.db.svc.cluster.local,KDB-client.db"})
+	if err != nil || len(cfg.CertificateDNSNames) != 3 || cfg.CertificateDNSNames[2] != "kdb-client.db" {
+		t.Fatalf("%+v %v", cfg.CertificateDNSNames, err)
+	}
+	for _, bad := range []string{"bad name", "a_b", "-x", "x,*.y", "a,b,c,d,e,f,g,h,i"} {
+		if _, err := load(t, map[string]string{"KINGRES_CERTIFICATE_DNS_NAMES": bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if cfg, err := load(t, nil); err != nil || len(cfg.CertificateDNSNames) != 0 {
+		t.Errorf("default: %v %v", cfg.CertificateDNSNames, err)
+	}
+}
+
+func TestCertificateDNSNamesAreCheckedPerLabelAndNeverAnAddress(t *testing.T) {
+	for _, bad := range []string{"a..b", "-a.b", "a-.b", "a.b-", "10.0.0.1", "::1", strings.Repeat("a", 64) + ".x", strings.Repeat("a.", 130) + "a", ".a", "a."} {
+		if _, err := load(t, map[string]string{"KINGRES_CERTIFICATE_DNS_NAMES": bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, ok := range []string{"a", "kdb-client.db.svc.cluster.local", strings.Repeat("a", 63) + ".x"} {
+		if _, err := load(t, map[string]string{"KINGRES_CERTIFICATE_DNS_NAMES": ok}); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	// the server's own id (any case) is refused where both are known
+	if _, err := load(t, map[string]string{"KINGRES_CERTIFICATE_DNS_NAMES": "Kdb-0.kingres-hl.db.svc", "KINGRES_SERVER_HOST": "kdb-0.kingres-hl.db.svc"}); err == nil {
+		t.Error("the server's own id accepted")
+	}
+}

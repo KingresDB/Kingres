@@ -81,6 +81,7 @@ var ManagedParameters = map[string]Reason{
 	"cluster_name":                      managed("kingresd names the process titles and logs of the instance."),
 	"kingres_shard.node_conninfo":       managed("the certificate options of the connections between nodes."),
 	"kingres_ldap_password.store_dir":   managed("the directory of the secret store of this server, from which the library of the stored LDAP bind password reads at login."),
+	"kingres_ldap_password.key_file":    managed("the key file that the administrator provides for the secret store (secrets-key-file of kingresd), from which the library of the stored LDAP bind password reads its key at login."),
 	"hot_standby":                       managed("a standby of a shard group is a hot standby."),
 	"primary_conninfo":                  managed("the connection of a standby to its primary."),
 	"primary_slot_name":                 managed("the replication slot of a standby."),

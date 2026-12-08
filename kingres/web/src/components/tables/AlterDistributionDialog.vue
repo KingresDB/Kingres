@@ -13,6 +13,7 @@ import QueryBoundary from '../QueryBoundary.vue'
 import SafeName from '../SafeName.vue'
 import TableChangeOptions from './TableChangeOptions.vue'
 import TableChangePanel from './TableChangePanel.vue'
+import DeleteSnapshotsOption from './DeleteSnapshotsOption.vue'
 import TableChangeRefusal from './TableChangeRefusal.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useTableDetail } from '@/api/queries'
@@ -134,13 +135,12 @@ const validate = (): boolean => {
   submitted.value = true
   return changesSomething.value && !bucketError.value
 }
+const deleteSnapshots = ref(false)
 const start = () =>
-  endpoints.alterTableDistribution(
-    props.databaseName,
-    props.table.schema,
-    props.table.name,
-    request(),
-  )
+  endpoints.alterTableDistribution(props.databaseName, props.table.schema, props.table.name, {
+    ...request(),
+    ...(deleteSnapshots.value ? { deleteSnapshots: true } : {}),
+  })
 </script>
 
 <template>
@@ -254,6 +254,7 @@ const start = () =>
           :online-reason="change.preview.value?.estimate.onlineUnavailableReason ?? null"
           :blocking-only="form.cascade"
         />
+        <DeleteSnapshotsOption v-model="deleteSnapshots" :count="table.snapshotCount" />
         <TableChangePanel
           v-if="changesSomething"
           :preview="change.preview.value"

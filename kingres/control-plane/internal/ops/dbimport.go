@@ -203,7 +203,7 @@ func refusalFromReport(rep *api.ArchiveReport) error {
 // usableImportName says whether a name may be the final name of an imported database: a valid name that is not a system database and can never be the name
 // that a task works in (a request cannot name the private database of a task, so a task cannot be made to work in, or to drop, another task's database).
 func usableImportName(n string) bool {
-	return dbNameRE.MatchString(n) && !protectedDB[n] && !strings.HasPrefix(n, privatePrefix)
+	return dbNameRE.MatchString(n) && !protectedDB[n] && !importdb.HasPrefix(n)
 }
 
 // StartDatabaseImport answers importDatabase. It checks what is cheap and certain at the request; the archive itself is read again by the first step of the task
@@ -223,7 +223,7 @@ func (o *Ops) StartDatabaseImport(ctx context.Context, actor string, req api.Imp
 		errs = append(errs, field("/onForeignKeyViolation", "must be fail or keepNotValid", "unknown_value"))
 	}
 	if req.Database != "" && !usableImportName(req.Database) {
-		errs = append(errs, field("/database", "must match ^[a-z_][a-z0-9_]{0,62}$, not be a system database and not start with "+privatePrefix, "pattern"))
+		errs = append(errs, field("/database", "must match ^[a-z_][a-z0-9_]{0,62}$, not be a system database and not start with "+strings.Join(importdb.Prefixes(), ", "), "pattern"))
 	}
 	if req.ExpectedSHA256 != "" && !sha256RE.MatchString(req.ExpectedSHA256) {
 		errs = append(errs, field("/expectedSha256", "must be 64 lower-case hexadecimal digits", "pattern"))

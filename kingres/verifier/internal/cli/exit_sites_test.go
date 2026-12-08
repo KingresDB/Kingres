@@ -496,10 +496,65 @@ func exitRows(x *exitEnv) []exitRow {
 		fn("runConsistency:finishFailed#5", 1, func(t *testing.T) []string { return x.co("--old", "300:"+nonEmptyRoot) }),
 	)
 
+	// ---- notary ----
+	nfix := newNotaryFix(4)
+	realProof := filepath.Join("..", "..", "testdata", "notary", "four-validators.proof.json")
+	withPolicy := func(t *testing.T, f *notaryFix) string {
+		data, err := os.ReadFile(x.p.trust)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tp := filepath.Join(testdir.New(t), "trust.json")
+		if err := os.WriteFile(tp, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		setNotary(t, tp, f.policy(t0.Add(-24*time.Hour), 720*time.Hour, 24*time.Hour, true))
+		return tp
+	}
+	okProof := func(t *testing.T) string {
+		return tmp("p.json", string(nfix.proofFor(x.p.origin, 700, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", t0.Add(-time.Hour), false, []int{0, 1, 2})))
+	}
+	add(
+		row("runNotary:exitUsage#1", 2, "notary"),
+		row("runNotary:exitUsage#2", 2, "notary", "nonsense"),
+		row("runNotary:exitUsage#3", 2, "notary", "check", "a", "b"),
+		row("runNotary:exitUsage#4", 2, "notary", "check"),
+		row("runNotaryStandalone:parseFlags#1", 0, "notary", "check", "a", "--help"),
+		row("runNotaryStandalone:parseFlags#1", 2, "notary", "check", "a", "--nonsense"),
+		fn("runNotaryStandalone:inputError#1", 2, func(t *testing.T) []string { return []string{"notary", "check", realProof} }),
+		fn("runNotaryStandalone:inputError#2", 2, func(t *testing.T) []string { return []string{"notary", "check", realProof, "--trust", missing()} }),
+		fn("runNotaryStandalone:inputError#3", 2, func(t *testing.T) []string {
+			return []string{"notary", "check", realProof, "--trust", tmp("t.json", "{garbage")}
+		}),
+		fn("runNotaryStandalone:finishFailed#1", 1, func(t *testing.T) []string { return []string{"notary", "check", realProof, "--trust", x.p.trust} }),
+		fn("runNotaryStandalone:inputError#4", 2, func(t *testing.T) []string {
+			return []string{"notary", "check", realProof, "--trust", withPolicy(t, nfix), "--as-of", "garbage"}
+		}),
+		fn("runNotaryStandalone:inputError#5", 2, func(t *testing.T) []string {
+			return []string{"notary", "check", realProof, "--trust", withPolicy(t, nfix), "--now", "garbage"}
+		}),
+		fn("runNotaryStandalone:inputError#6", 2, func(t *testing.T) []string {
+			return []string{"notary", "check", missing(), "--trust", withPolicy(t, nfix)}
+		}),
+		fn("runNotaryStandalone:finishFailed#2", 1, func(t *testing.T) []string {
+			return []string{"notary", "check", tmp("p.json", "{garbage"), "--trust", withPolicy(t, nfix)}
+		}),
+		fn("runNotaryStandalone:finishFailed#3", 1, func(t *testing.T) []string {
+			return []string{"notary", "check", realProof, "--trust", withPolicy(t, nfix), "--now", at(t0)}
+		}),
+		fn("runNotaryStandalone:finishFailed#4", 1, func(t *testing.T) []string {
+			return []string{"notary", "check", okProof(t), "--trust", withPolicy(t, nfix), "--now", at(t0), "--origin", "other"}
+		}),
+	)
+
 	// ---- trust ----
 	add(
 		row("runTrust:exitUsage#1", 2, "trust"),
 		row("runTrust:exitUsage#2", 2, "trust", "nonsense"),
+		row("runWitness:exitUsage#1", 2, "witness"),
+		row("runWitness:exitUsage#2", 2, "witness", "nonsense"),
+		row("runWitness:exitUsage#3", 2, "witness", "check", "a", "b"),
+		row("runWitness:exitUsage#4", 2, "witness", "check"),
 	)
 	pubB64 := b64(x.p.signer.pub)
 	init := func(more ...string) []string {
@@ -644,6 +699,8 @@ func commandOfSite(site string) string {
 		return "aggregate"
 	case "runAnchors":
 		return "anchors"
+	case "runOTS":
+		return "ots"
 	case "runBundleVerify":
 		return "bundle verify"
 	case "runBundleFetch":
@@ -679,7 +736,7 @@ func commandOfSite(site string) string {
 // statusTable is the table of the README, made from the rows: for each command
 // the statuses a run can end with (0 for a success).
 func statusTable(rows []exitRow) []string {
-	order := []string{"proof", "row-hash", "digest-chain", "blocks", "checkpoint", "consistency", "aggregate", "anchors", "bundle verify", "bundle fetch", "monitor", "attestation", "release verify", "trust init", "trust show", "trust follow", "trust"}
+	order := []string{"proof", "row-hash", "digest-chain", "blocks", "checkpoint", "consistency", "aggregate", "anchors", "ots", "bundle verify", "bundle fetch", "monitor", "attestation", "release verify", "trust init", "trust show", "trust follow", "trust"}
 	got := map[string]map[int]bool{}
 	for _, c := range order {
 		got[c] = map[int]bool{}

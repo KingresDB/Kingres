@@ -13,6 +13,7 @@ import {
   ACTION_KIND_LABEL,
   ACTION_STATE,
   actionDetailText,
+  defaultBlocks,
   type PartitionAction,
 } from '@/lib/analytics'
 
@@ -56,6 +57,16 @@ defineProps<{ actions: PartitionAction[]; table: string; caption: string }>()
                 actionDetailText(a, table)
               }}</template>
               <SafeName v-else :value="a.detail" kind="text" :max="200" />
+            </template>
+            <template v-else-if="defaultBlocks(a.defaultPartition)">
+              <span data-testid="action-default-blocks"
+                >A run would not create this range or the ranges after it: the default partition
+                holds rows ({{
+                  a.defaultPartition?.state === 'hasRows'
+                    ? 'of this range'
+                    : 'more than the setting allows'
+                }}).</span
+              >
             </template>
             <template v-else>-</template>
           </td>

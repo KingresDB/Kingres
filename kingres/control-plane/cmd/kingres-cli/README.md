@@ -5,7 +5,7 @@
 `kingres-cli` is the command-line client of the KingresDB REST API (`kingres/api/openapi.yaml`). It calls only that
 API, the same one the console uses, so everything it does is subject to the cluster roles of the signed-in
 PostgreSQL role and is written to the audit log. One static binary, standard library only (plus `golang.org/x/term`
-for the password prompt). It is in the package as `/usr/bin/kingres-cli` and in the image; it also builds for
+for the password prompt). It is in the package as `/usr/bin/kingres-cli` (the Ubuntu 24.04 package and, from 0.4.0, the Debian 12 and 13 packages and the RPMs) and in the image; it also builds for
 Windows and macOS (`go build ./cmd/kingres-cli` in `kingres/control-plane`).
 
 The operator guide ([../../../docs/guide/operator-guide.md](../../../docs/guide/operator-guide.md), section 2a) shows it
@@ -74,6 +74,12 @@ document alone.
 Lists that have pages take `--limit`, `--cursor` and `--all` (follow every page; with `--json` the pages are joined
 into one document).
 
+`cluster status` counts the open alerts over all servers (the set `alert list --state open` shows) and prints them as
+`critical N, warning N, info N`. When the count of a server is missing (it did not answer in time, or it runs a
+version before 0.4.0 during an upgrade) the line ends with `(partial: no count from SERVER)` and the numbers may be too
+low; `--json` has `openAlerts.partial` and `openAlerts.missingServers`. A server before 0.4.0 shows a plain `0`, which
+it always did (issue 66).
+
 ## Exit codes
 
 | Code | Meaning |
@@ -122,23 +128,26 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | Group | Commands |
 |---|---|
 | session | `login`, `logout`, `whoami`, `version` |
-| cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `health live`, `health ready`, `node state` |
+| cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `settings trusted-owners list`, `add`, `remove`, `health live`, `health ready`, `node state` |
 | servers | `server list`, `show`, `add`, `update`, `drain-preview`, `drain`, `remove`, `failover` (graceful is the switchover), `server-group list`, `create`, `delete` |
-| databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive` |
+| databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive`; adoption of a database that SQL made (issue 59): `database unmanaged`, `adopt-check` (exit status 7 when the database cannot be adopted) and `adopt` (`--confirm` the name again, `--ack CODE` for each warning, `--ledger-mode optIn`, `--durability`, `--owner`) |
 | schemas, tables | `schema list`, `show`, `distribute`, `undistribute`, `move`; `table list`, `show`, `related`, `partitions`, `distribute`, `reference`, `undistribute`, `alter`, `export`, `import` |
 | rebalance, buckets | `rebalance status`, `plan`, `start`, `stop`, `reports`, `report`; `bucket list`, `distribution`, `split-preview`, `split`; `colocation list` |
 | standbys, failover | `cluster topology`, `failover status`, `reports`, `report`, `restore-primaries`, `abandon`, `reset-counter` |
 | tasks | `task list`, `show`, `wait`, `cancel` |
 | alerts, audit | `alert list`, `ack`; `audit list` |
 | configuration | `config summary`, `params`, `param`, `changes`, `servers`, `time`, `time-zones`, `preview`, `apply`, `revert`, `restart` |
-| ledger | `ledger status`, `overview`, `digests`, `digest`, `checkpoints`, `blocks`, `verify`, `verifications`, `verification show`, `proof`, `anchors`, `anchor-now`, `anchor-retry`, `anchor-targets`, `anchor-target-test`, `client-keys`, `settings`, `signing`, `trust-file`, `publication`, `check-reports`, `check-report`, `audit`, `audit-set`, `audit-now`, `audit-ack` |
+| ledger | `ledger status`, `overview`, `digests`, `digest`, `checkpoints`, `blocks`, `verify`, `verifications`, `verification show`, `proof`, `anchors`, `anchor-now`, `anchor-retry`, `anchor-targets`, `anchor-target-test`, `client-keys`, `settings`, `signing`, `trust-file` (`--with-witness-policy` adds the witness policy member, `--with-notary-policy` the notary policy member), `publication`, `check-reports`, `check-report`, `audit`, `audit-set`, `audit-now`, `audit-ack`, `witness list`, `witness add`, `witness update`, `witness remove`, `witness settings`, `witness policy`, `notary status`, `notary on`, `notary off`, `epoch show`, `epoch start`, `epoch resend`, `epoch abandon` (the witnesses and the epoch of the aggregate log: a witness key is the public verifier key, given as text, `@file` or `@-`; `epoch start` and `epoch abandon` take the database name as their confirmation and ask first, or need `--yes`) |
+| live transfer (phase 24) | `live-transfer settings`, `enable`, `disable`, `set`; `live-transfer connection list`, `show`, `create`, `update`, `delete`, `test`; `live-transfer list`, `show`, `start`, `abandon` |
 | transfers | `table export`, `table import`, `database export`, `database import`, `database validate-archive`, `export list`, `show`, `download`, `delete`, `upload show`, `upload delete` |
 | roles | `role list`, `show`, `create`, `delete`, `set-cluster-roles`, `set-members`, `grant list`, `cluster-roles`, `network show` |
 | this server | `instance list`, `show`, `start`, `stop`, `restart` (the server the CLI talks to) |
 | SQL | `query` (runs as the signed-in role) |
+| API description | `openapi [--format yaml|json] [--out FILE] [--check]` (the OpenAPI document of the server; `--check` compares its revision with the one this program was built against) |
 | Warm-up (phase 20, off until an administrator switches it on) | `warmup show`, `settings`, `settings-set` (the only way to switch the feature or a part on), `pause-all`, `server-set`, `report`, `report-refresh`, `databases`, `database-set`, `tables`, `policy show`, `set`, `delete`, `preview`, `adopt`, `run`, `runs`, `run-show`, `run-pause`, `run-resume`, `advice`, `memory-calculate`, `advice-apply`, `memory-revert`, `autoprewarm`, `autoprewarm-stop`, `hosts`, `hosts-refresh`; `server wal-directory`, `server wal-move`; and for the server the command is sent to (`--url`): `this-server settings` and `this-server memory-set` (the memory quota and profile, staged for every instance and checked by the memory calculator). An operation whose part is off answers 409 `warmup_disabled`; one that is not built in this version answers 422 `unsupported_operation` |
-| upgrade (phase 19, contract 0.39.0) | `upgrade status`, `check`, `settings show`, `settings set`, `release list`, `release fetch`, `preflight`, `start`, `show`, `pause`, `resume`, `cancel`, `state clear`, `state restore-primaries`, `key list`, `key add`, `key retire` (the chunked upload and the local commands of the helper, run by root, are not part of this tool) |
+| upgrade (phase 19, contract 0.39.0; the image run of 0.48.0, adds the variant and the awaited server to `upgrade status` and the refusal of `upgrade start` on a cluster that runs from the container image) | `upgrade status`, `check`, `settings show`, `settings set`, `release list`, `release fetch`, `preflight`, `start`, `show`, `pause`, `resume`, `cancel`, `state clear`, `state restore-primaries`, `key list`, `key add`, `key retire` (the chunked upload and the local commands of the helper, run by root, are not part of this tool) |
 | extensions (phase 15) | `extension catalog`, `extension show` (with the description and the conflicts with other extensions), `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
+| backup and restore (phase 22) | `backup enable`, `disable`, `status [--local]`, `settings show`, `settings set`; `backup repository list`, `show`, `create`, `create-s3`, `credentials`, `check-key`, `probe`; `backup retention show`, `set`; `backup server-settings show`, `set`; `backup archive status`, `archive abandon --local`, `summaries off --local`, `restore rollback-local`; `backup lineage list`, `backup list`, `show`, `run`, `expire`, `verify`; `backup run list`, `run show`; `backup schedule list`, `show`, `create`, `update`, `delete`; `backup restore-point list`, `show`, `create`; `backup catalog rebuild`; `backup restore plan`, `table`, `database`, `instance`, `cluster`, `resume`, `rollback`, `takeover`, `cleanup`, `list`, `show` |
 | any operation | `api list`, `api call OPERATION` |
 
 Examples:
@@ -157,11 +166,14 @@ kingres-cli preload plan --libraries auto_explain
 kingres-cli upgrade preflight 0.3.0
 kingres-cli upgrade start 0.3.0 --confirm 0.3.0 --confirm-backup --wait
 kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json
+kingres-cli openapi --out openapi.yaml && kingres-cli openapi --check
 kingres-cli --json task list --state failed | jq '.items[].id'
 ```
 
 `config apply` and `config preview` take changes as `LEVEL[@SCOPE]:NAME=VALUE`; levels are `cluster`, `serverGroup`,
 `server` and `database`.
+
+**Trusted table owners.** `settings trusted-owners list` shows the roles whose tables the analytics operations (conversion between heap and columnar, partition policies and their runs) may touch, whether each still exists, can log in and is still the role that was listed, and who can become it. `add ROLE...` asks you to type each role name (`--yes` is not accepted; a script repeats the names with `--confirm a,b`; `--allow-group-role` confirms a role that cannot log in) and `remove ROLE...` asks a plain confirmation. A listed role is as good as the rights of the service role, a superuser: list only a role that you would give superuser access to. The global setting `analytics.allowNonSuperuserOwners` is deprecated and trusts every role; `cluster settings` shows both. The other members of `updateClusterSettings` are reached with `api call`.
 
 **Transfers.** `table export --out FILE` starts the export, waits for it, downloads the file and compares its
 SHA-256 with the one the server recorded. The whole download happens in `FILE.part`; the name `FILE` appears only
@@ -177,6 +189,8 @@ import`, `database import`, `database validate-archive`) hashes the file, sends 
 again from the offset the server reports (up to three times in a row without progress; an answer whose offset does
 not move forward counts as a failure), and can be continued with `--resume-upload ID`.
 The cluster setting `dataTransfer.enabled` must be on.
+
+**Backup and restore.** The commands of the group `backup` are described in the operator guide, section 7a. A secret is never an argument: `backup repository credentials` reads the secret key of a bucket from `--secret-key-file` (`-` is the standard input) or `KINGRES_S3_SECRET_ACCESS_KEY`, and `backup repository check-key` reads the key of the recovery sheet from `--key-file` or `KINGRES_BACKUP_KEY`, or asks on a terminal. A restore starts from `backup restore plan`, whose digest the start command takes with the typed words (`--confirm-word restore`, and the group, or the cluster and the restore point) and the acknowledgements; `restore rollback`, `takeover` and `cleanup` ask to confirm (`--yes` skips the question). `backup archive abandon --local`, `backup summaries off --local` and `backup restore rollback-local` run on the server as the service user and need neither a sign-in nor the system database (the last one also needs kingresd stopped on that server). The commands that start a task take `--wait`.
 
 **Every other operation.** `kingres-cli api list [FILTER]` lists all operations of the contract this binary was
 built from, with the command that calls each. `kingres-cli api call OPERATION --path NAME=VALUE --query NAME=VALUE

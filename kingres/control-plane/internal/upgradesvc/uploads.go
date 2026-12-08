@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	debRE = regexp.MustCompile(`^kingres(?:-(?:plpython|plperl|jit|dev))?_([0-9]+\.[0-9]+\.[0-9]+)\+pg(18|19)-[0-9]+_amd64\.deb$`)
+	debRE = regexp.MustCompile(`^kingres(?:-(?:plpython|plperl|jit|dev))?_([0-9]+\.[0-9]+\.[0-9]+)\+pg(18|19)-[0-9]+(?:\+deb[1-9][0-9]{0,2})?_amd64\.deb$`)
 	rpmRE = regexp.MustCompile(`^kingres-pg(18|19)(?:-(?:plpython|plperl|jit|devel))?-([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+\.(?:el|fc)[0-9]+\.x86_64\.rpm$`)
 	manRE = regexp.MustCompile(`^kingres-upgrade-([0-9]+\.[0-9]+\.[0-9]+)\.json$`)
 )

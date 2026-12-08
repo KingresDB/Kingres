@@ -5,10 +5,11 @@
 // goes to the primary of one shard group (the map group by default); the tables that foreign keys link to it are refused unless
 // they are undistributed with it. The preview names the tables the change touches and what stops it; the free space of the
 // target server is checked by the task, and a failure there leaves the table as it was.
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import TaskActionDialog from '../TaskActionDialog.vue'
 import FormField from '../FormField.vue'
 import TableChangeOptions from './TableChangeOptions.vue'
+import DeleteSnapshotsOption from './DeleteSnapshotsOption.vue'
 import TableChangePanel from './TableChangePanel.vue'
 import TableChangeRefusal from './TableChangeRefusal.vue'
 import { endpoints } from '@/api/endpoints'
@@ -58,8 +59,12 @@ watch(onlineAvailable, (available) => {
 })
 /** The rows of the table go to one server; with rows (or an unknown number) the name has to be typed. */
 const confirmName = computed(() => (props.table.estimatedRows === 0 ? undefined : props.table.name))
+const deleteSnapshots = ref(false)
 const start = () =>
-  endpoints.undistributeTable(props.databaseName, props.table.schema, props.table.name, query())
+  endpoints.undistributeTable(props.databaseName, props.table.schema, props.table.name, {
+    ...query(),
+    ...(deleteSnapshots.value ? { deleteSnapshots: true } : {}),
+  })
 </script>
 
 <template>
@@ -119,6 +124,7 @@ const start = () =>
         Without this a table that is linked to others is refused, and the preview names the linked
         tables.
       </p>
+      <DeleteSnapshotsOption v-model="deleteSnapshots" :count="table.snapshotCount" />
       <TableChangeOptions
         v-model:mode="form.mode"
         v-model:views="form.views"

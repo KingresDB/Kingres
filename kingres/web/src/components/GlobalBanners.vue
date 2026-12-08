@@ -16,6 +16,7 @@ import {
   useUpgradeStatus,
 } from '@/api/queries'
 import { failoverBanner } from '@/lib/failover'
+import { completenessOf, reasonWords } from '@/lib/partial'
 import { REBALANCE_REASON_LABEL } from '@/lib/status'
 import { useSessionStore } from '@/stores/session'
 import type { Server } from '@/api/types'
@@ -42,6 +43,8 @@ const otherServers = computed<Server[]>(() => {
 })
 const knownLeader = computed(() => cluster.data.value?.managerLeader?.serverId ?? null)
 const c = computed(() => cluster.data.value)
+// 0.53.0: the counts span all servers; a server whose count is missing is named.
+const alertCountsPartial = computed(() => completenessOf(c.value?.openAlerts))
 const canSeeRebalance = computed(() => session.can('getRebalanceStatus'))
 const canSeeAlerts = computed(() => session.can('listAlerts'))
 // 0.10.0: a failover that goes on or waits for a person. A role that may not read the status (kingres_stats) asks nothing,
@@ -108,6 +111,27 @@ const failover = computed(() =>
           {{ c.openAlerts.critical + c.openAlerts.warning === 1 ? 'alert' : 'alerts' }} open.
         </strong>
         <RouterLink :to="{ name: 'alerts' }">View alerts</RouterLink>
+      </span>
+    </div>
+    <div
+      v-if="alertCountsPartial.partial && canSeeAlerts"
+      class="banner tone-info"
+      data-testid="banner-alerts-partial"
+    >
+      <span aria-hidden="true">&#9432;</span>
+      <span>
+        <strong>The count of open alerts may be incomplete.</strong>
+        <template v-if="alertCountsPartial.missing.length"
+          >No count from
+          <template v-for="(m, i) in alertCountsPartial.missing" :key="`${m.serverId}-${m.reason}`"
+            ><template v-if="i > 0">, </template
+            ><SafeName :value="m.serverId" kind="text" :max="60" /> ({{
+              reasonWords(m.reason)
+            }})</template
+          >.</template
+        >
+        <template v-else>Some servers did not give their count.</template>
+        Alerts on these servers are not in the numbers.
       </span>
     </div>
     <div

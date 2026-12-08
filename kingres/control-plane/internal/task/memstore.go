@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -21,6 +22,8 @@ type MemStore struct {
 	// clock stands for the database's clock: every engine that shares the
 	// store agrees on it, whatever its own clock says.
 	clock func() time.Time
+	// closures says which tasks have a database closure row (SetClosure): a paused closing task refuses a task of the layout set only while it has one.
+	closures map[int64]bool
 	// upgradeState and upgradeTarget stand for the row kingres_cp.cluster_upgrade_state (migration 0048): "none" or "mixed" with the target version.
 	upgradeState, upgradeTarget string
 }
@@ -89,7 +92,16 @@ func (m *MemStore) Create(_ context.Context, t Task) (Task, error) {
 	if x := m.excludedLocked(t.Kind); x != nil {
 		return Task{}, x
 	}
+	if x := m.excludedP23Locked(t); x != nil {
+		return Task{}, x
+	}
+	if x := m.backupExcludedLocked(t); x != nil {
+		return Task{}, x
+	}
 	if x := m.upgradeExcludedLocked(t); x != nil {
+		return Task{}, x
+	}
+	if x := m.adoptExcludedLocked(t); x != nil {
 		return Task{}, x
 	}
 	m.next++
@@ -446,11 +458,12 @@ func (m *MemStore) excludedLocked(kind string) error {
 	return nil
 }
 
-// upgradeRefused are the kinds that migration 0048 refuses while the state of the cluster is mixed.
+// upgradeRefused are the kinds that migrations 0048 and 0052 refuse while the state of the cluster is mixed (and, besides them, every database.snapshot.* and table.snapshot.* kind).
 var upgradeRefused = map[string]bool{"rebalance": true, "bucket.split": true, "schema.distribute": true, "schema.move": true, "schema.undistribute": true, "table.distribute": true,
 	"table.undistribute": true, "table.alter": true, "table.partition": true, "table.setStorage": true, "partition.maintain": true, "database.approximateAggregates": true,
 	"table.export": true, "table.import": true, "database.export": true, "database.import": true, "database.create": true, "server.add": true, "config.restart": true, "preload.update": true,
-	"preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true, "ledger.upgrade": true}
+	"preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true, "ledger.upgrade": true,
+	"database.clone": true, "backup.restore.table": true, "backup.restore.database": true, "backup.verify": true, "backup.enable": true}
 
 // upgradeExcludedLocked is the rule of the trigger of migration 0048 for a task that is created or resumed: while the state is mixed, a task of a kind of upgradeRefused is
 // refused (KX010), and a cluster.upgrade whose input names another version than the target is refused (KX011). The detail is the target version, as in the database.
@@ -458,7 +471,7 @@ func (m *MemStore) upgradeExcludedLocked(t Task) error {
 	if m.upgradeState != "mixed" {
 		return nil
 	}
-	if t.Kind == "cluster.upgrade" {
+	if t.Kind == "cluster.upgrade" || t.Kind == "cluster.upgrade.image" {
 		var in struct {
 			Version string `json:"version"`
 		}
@@ -468,7 +481,7 @@ func (m *MemStore) upgradeExcludedLocked(t Task) error {
 		}
 		return nil
 	}
-	if upgradeRefused[t.Kind] {
+	if upgradeRefused[t.Kind] || strings.HasPrefix(t.Kind, "database.snapshot.") || strings.HasPrefix(t.Kind, "table.snapshot.") {
 		return &ExcludedError{Kind: t.Kind, Other: m.upgradeTarget}
 	}
 	return nil

@@ -33,3 +33,18 @@ func slug(code string) string {
 	}
 	return string(b)
 }
+
+// The code of contract 0.51.0 (witnesses of the ledger) is in the enum and answers 422.
+func TestLedgerWitnessPolicyInvalidOfContract035(t *testing.T) {
+	p := New(LedgerWitnessPolicyInvalid, "d")
+	if string(p.Code) != "ledger_witness_policy_invalid" || p.Status != 422 || p.Title == "" || p.Type != "https://kingresdb.dev/problems/ledger-witness-policy-invalid" {
+		t.Errorf("%+v", p)
+	}
+}
+
+func TestLedgerEpochRefusedOfContract035(t *testing.T) {
+	p := New(LedgerEpochRefused, "d")
+	if string(p.Code) != "ledger_epoch_refused" || p.Status != 409 || p.Title == "" || p.Type != "https://kingresdb.dev/problems/ledger-epoch-refused" {
+		t.Fatalf("%+v", p)
+	}
+}

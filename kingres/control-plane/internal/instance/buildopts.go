@@ -139,6 +139,7 @@ func (m *Manager) refilterHBA(id int) (int, error) {
 	}
 	caps := m.BuildOptions()
 	total := 0
+	defer hbaLock(data)()
 	removeStaleHBATemps(data) // a crash between a write and its rename must not leave a file with a password for a base backup to carry (design 4.3a A.5)
 	for _, name := range []string{"pg_hba.conf", hbaBackupName} {
 		p := filepath.Join(data, name)

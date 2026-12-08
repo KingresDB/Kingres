@@ -49,7 +49,11 @@ func (s Spec) bind(fs *flag.FlagSet) *bound {
 		fs.Var(v, f.Name, help)
 	}
 	if s.Secret != nil {
-		fs.StringVar(&b.secretFile, s.Secret.Flag, "", "file with the "+s.Secret.What+" ('-' is the standard input; or the environment variable "+s.Secret.Env+")")
+		help := "file with the " + s.Secret.What + " ('-' is the standard input; or the environment variable " + s.Secret.Env + ")"
+		if s.Secret.FileOnly {
+			help = "file with the " + s.Secret.What + " ('-' is the standard input; the environment is not read)"
+		}
+		fs.StringVar(&b.secretFile, s.Secret.Flag, "", help)
 	}
 	if s.hasBody() {
 		fs.StringVar(&b.data, "data", "", "JSON document for the request body, or @file ('@-' for standard input); the flags override its members")
@@ -108,12 +112,19 @@ func (s Spec) Command() *Command {
 	var b *bound
 	cmd.Flags = func(fs *flag.FlagSet) { b = s.bind(fs) }
 	cmd.Run = func(c *Ctx, args []string) error {
+		if s.Secret != nil && b.secretFile == "-" && b.data == "@-" {
+			return usagef("--data @- and --password-file - both read the standard input: give one of them a file")
+		}
 		req, err := b.request(c, args)
 		if err != nil {
 			return err
 		}
-		if sc := s.Secret; sc != nil && (!sc.Optional || b.secretFile != "" || c.App.env(sc.Env) != "") {
-			v, err := c.readSecretMode(b.secretFile, sc.Env, sc.What, sc.Strict)
+		if sc := s.Secret; sc != nil && (!sc.Optional || b.secretFile != "" || (!sc.FileOnly && c.App.env(sc.Env) != "")) {
+			env := sc.Env
+			if sc.FileOnly {
+				env = ""
+			}
+			v, err := c.readSecretMode(b.secretFile, env, sc.What, sc.Strict)
 			if err != nil {
 				return err
 			}
@@ -123,6 +134,15 @@ func (s Spec) Command() *Command {
 			setPath(req.Body.(map[string]any), sc.Body, v)
 		}
 		if s.Confirm != "" {
+			if s.Explain != nil && !c.G.Yes && c.App.terminal() {
+				text, err := s.Explain(c, args, req)
+				if err != nil {
+					return err
+				}
+				if text != "" {
+					fmt.Fprintln(c.App.Stderr, text)
+				}
+			}
 			if err := c.confirm(confirmText(s.Confirm, args)); err != nil {
 				return err
 			}

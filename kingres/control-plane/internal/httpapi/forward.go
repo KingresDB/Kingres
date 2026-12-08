@@ -49,8 +49,15 @@ type Forwarder interface {
 // are answered by the leader too.
 var leaderBoundReads = map[string]bool{
 	"listTasks": true, "getTask": true, "getClusterSettings": true, "getCaEscrow": true,
+	// The settings of clone and snapshot are a document of the leader's system database (phase 23).
+	"getCloneSnapshotSettings": true, "getDatabaseClonePlan": true, "listDatabaseSnapshots": true, "getDatabaseSnapshot": true, "getDatabaseSnapshotGoBackPlan": true,
+	"listTableSnapshots": true, "getTableSnapshot": true, "getTableSnapshotPlan": true, "getTableSnapshotGoBackPlan": true, "listOrphanDatabaseSnapshots": true,
 	// The extension versions of the other servers are read by the leader (the internal call exec is leader-only).
 	"getApproximateAggregates": true,
+	// The shared credential store (0.4.0): the records are rows of the leader's system database and the states are read by the leader from the servers.
+	"listSecrets": true, "getSecret": true,
+	// The preflight of an adoption reads every server through the internal call database/inspect (leader only), and the list of the unmanaged databases is the one of the map group primary (issue 59).
+	"getDatabaseAdoption": true, "listUnmanagedDatabases": true,
 	// The policies, their runs and the partitions of a plain table are read from the instance that the leader runs.
 	"getPartitionPolicy": true, "listPartitionPolicyRuns": true, "getPartitionPolicyRun": true, "listTablePartitions": true,
 	// The operation indicator of a table (contract 0.32.0) reads the tasks of the leader's system database; the related tables are read on the instance of the leader.
@@ -69,14 +76,18 @@ var leaderBoundReads = map[string]bool{
 	"listLedgerVerifications": true, "getLedgerVerification": true,
 	// The signing keys, the events and the trust file are in the leader's system database (phase 7).
 	"getLedgerSettings": true, "getLedgerSigning": true, "getLedgerTrustFile": true,
+	// The state of atomic visibility (phase 8) is in the leader's system database and the keeper runs there.
+	"getAtomicVisibility": true,
 	// The logs, the aggregates and the digests of the publication are in the leader's system database (phase 7, steps 5 and 6).
 	"getLedgerPublication": true, "getLedgerAggregate": true, "listLedgerAggregates": true, "listLedgerDigests": true,
 	// The audit of the publication and the reports of the ledger checks are state of the leader's system database (phase 18).
 	"getLedgerPublicationAudit": true, "listLedgerCheckReports": true, "getLedgerCheckReport": true,
 	// The anchor targets and records are in the leader's system database too (phase 7, step 10).
-	"listLedgerAnchorTargets": true, "getLedgerAnchorTarget": true, "listLedgerAnchors": true, "downloadLedgerAnchor": true, "getLedgerBundle": true,
+	"listLedgerWitnesses": true, "getLedgerWitnessPolicy": true, "getLedgerNotary": true, "getLedgerAggregateEpoch": true, "listLedgerAnchorTargets": true, "getLedgerAnchorTarget": true, "listLedgerAnchors": true, "downloadLedgerAnchor": true, "getLedgerBundle": true,
 	// The staged files of the data transfer and their records are on the leader (contract 0.19.0). The other operations of the tag
 	// change something and go to the leader as every mutating operation does; the two streaming ones are relayed.
+	// The connections to other servers, and the sealed logins of them, are the leader's (phase 24).
+	"listTransferConnections": true, "getTransferConnection": true, "listLiveTransfers": true, "getLiveTransfer": true,
 	"getDataUpload": true, "listDataExports": true, "getDataExport": true, "downloadDataExport": true,
 	// Warm-up (phase 20): the settings, the policies and the runs are in the leader's system database, and the reports and the WAL state are read by the leader from the servers.
 	"getWarmup": true, "getWarmupSettings": true, "getWarmupReport": true, "listWarmupDatabases": true, "listWarmTables": true, "getWarmPolicy": true,

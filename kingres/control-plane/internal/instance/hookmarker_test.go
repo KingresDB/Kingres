@@ -125,3 +125,27 @@ func TestHookReadyFailsClosedWhenPgConfigCannotRun(t *testing.T) {
 		t.Fatal("the optional libraries of the preload list keep their old answer")
 	}
 }
+
+// The key file that the administrator provides is written with the library's settings, only when it is set and only with the library in the list (design 18).
+func TestKeyFileIsWrittenWithTheLibraryWhenSet(t *testing.T) {
+	SetLdapSecretDir("/var/lib/kingres/secrets")
+	defer SetLdapSecretDir("")
+	got, err := RenderManaged(ManagedSettings{Port: 5432})
+	if err != nil || strings.Contains(got, "key_file") {
+		t.Fatalf("no key file is configured, so none is written: %v\n%s", err, got)
+	}
+	SetLdapSecretKeyFile("/run/credentials/kingresd/secrets.key")
+	defer SetLdapSecretKeyFile("")
+	got, err = RenderManaged(ManagedSettings{Port: 5432})
+	if err != nil || !strings.Contains(got, "kingres_ldap_password.key_file = '/run/credentials/kingresd/secrets.key'") {
+		t.Fatalf("%v\n%s", err, got)
+	}
+	got, err = RenderManaged(ManagedSettings{Port: 5432, Preload: "kingres_shard,kingres_ledger"})
+	if err != nil || strings.Contains(got, "key_file") {
+		t.Fatalf("a list without the library must not carry its setting: %v\n%s", err, got)
+	}
+	SetLdapSecretKeyFile("relative/key")
+	if _, err = RenderManaged(ManagedSettings{Port: 5432}); err == nil {
+		t.Fatal("a relative key file path must be refused")
+	}
+}

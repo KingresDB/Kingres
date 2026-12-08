@@ -13,11 +13,15 @@
 # package is the staged tree plus the files of this directory.
 #
 # Usage:
-#   build-deb.sh [--work DIR] [--out DIR] [--revision N] [--lint]
+#   build-deb.sh [--work DIR] [--out DIR] [--revision N] [--target T] [--lint]
 #
 #   --work DIR     the work area of build.sh (default: $HOME/kingres-packaging)
 #   --out DIR      where the .deb is written (default: WORK/deb)
 #   --revision N   Debian revision (default 1)
+#   --target T     a Debian target of deb/targets.txt (deb12, deb13; ADR 0076): the version gets the suffix of the target
+#                  (1+deb12), the changelog the name of its release (bookworm), and the file is
+#                  kingres_<version>+pg<major>-<revision>+deb12_amd64.deb.  Without it the package is the Ubuntu one
+#                  (no suffix, "noble"); its name and content do not change.
 #   --lint         run lintian on the result and fail on errors
 #
 # The result is reproducible for a given staged tree: file times are the
@@ -42,12 +46,14 @@ work="${HOME}/kingres-packaging"
 out=""
 revision=1
 lint=0
+target=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --work)     work="$2"; shift 2 ;;
         --out)      out="$2"; shift 2 ;;
         --revision) revision="$2"; shift 2 ;;
+        --target)   target="$2"; shift 2 ;;
         --lint)     lint=1; shift ;;
         *) echo "build-deb.sh: unknown argument '$1' (see the header of this script)" >&2; exit 2 ;;
     esac
@@ -55,6 +61,16 @@ done
 out="${out:-${work}/deb}"
 
 die() { printf 'build-deb.sh: error: %s\n' "$*" >&2; exit 1; }
+
+# The Debian target (ADR 0076): the suffix of the version and the name of the release come from deb/targets.txt, the one list of the targets.
+dist_suffix=""
+codename=noble
+if [ -n "${target}" ]; then
+    [ -f "${here}/targets.txt" ] || die "no ${here}/targets.txt"
+    read -r _ dist_suffix codename _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${here}/targets.txt")"
+    [ -n "${dist_suffix}" ] && [ -n "${codename}" ] || die "the target ${target} is not in ${here}/targets.txt"
+    [ "${dist_suffix}" = "+${target}" ] || die "the suffix of ${target} in targets.txt is ${dist_suffix}, expected +${target}"
+fi
 
 stage="${work}/stage"
 info="${work}/info"
@@ -65,9 +81,11 @@ pg_major="$(cat "${info}/pg-major")"
 prefix="$(cat "${info}/prefix")"
 [ "${prefix}" = /opt/kingres ] || die "the package layout needs the prefix /opt/kingres, not ${prefix}"
 deb_version="${version}+pg${pg_major}"
-full_version="${deb_version}-${revision}"
+full_version="${deb_version}-${revision}${dist_suffix}"
 shlibs="$(cat "${info}/shlibs.depends")"
 case "${shlibs}" in "#"*|"") die "${info}/shlibs.depends is not a Debian dependency list (the work area was built with KINGRES_SKIP_SHLIBDEPS for the RPM); run build/build.sh again without it" ;; esac
+bi_platform="$(sed -n 's/^platform: //p' "${stage}${prefix}/share/BUILD-INFO" | head -1)"
+if [ -n "${target}" ] && [ "${bi_platform}" != "${target}" ]; then die "BUILD-INFO says the platform is ${bi_platform:-nothing}, the target is ${target}: build.sh must run with KINGRES_PLATFORM=${target}"; fi
 epoch="$(sed -n 's/^SOURCE_DATE_EPOCH: //p' "${stage}${prefix}/share/BUILD-INFO")"
 [ -n "${epoch}" ] || die "no SOURCE_DATE_EPOCH in the build info"
 
@@ -119,7 +137,7 @@ install -D -m 0644 "${here}/kingres.pam" "${root}/etc/pam.d/kingres"
 doc="${root}/usr/share/doc/kingres"
 install -D -m 0644 "${here}/copyright" "${doc}/copyright"
 install -D -m 0644 "${here}/README.Debian" "${doc}/README.Debian"
-sed -e "s/@DEB_VERSION@/${deb_version}/" -e "s/@REVISION@/${revision}/" \
+sed -e "s/@DEB_VERSION@/${deb_version}/" -e "s/@REVISION@/${revision}${dist_suffix}/" -e "s/@CODENAME@/${codename}/" \
     -e "s/@PG_MAJOR@/${pg_major}/" -e "s/@PG_VERSION@/${pg_version}/" "${here}/changelog" |
     gzip -9n >"${doc}/changelog.Debian.gz"
 chmod 0644 "${doc}/changelog.Debian.gz"

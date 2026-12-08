@@ -19,6 +19,9 @@ export interface UpgradeState {
   target?: string
   keys: S['UpgradeKey'][]
   uploads: S['UpgradeUpload'][]
+  // A cluster whose servers run from the container image under the Kubernetes operator (contract 0.48.0); awaiting is the server an image run waits for.
+  image?: boolean
+  awaiting?: string
 }
 
 const states = new WeakMap<MockState, UpgradeState>()
@@ -74,10 +77,16 @@ function status(s: MockState): S['UpgradeStatus'] {
       helperPresent: true,
       storeVerified: u.checked,
       keys: u.keys.filter((k) => k.state === 'trusted').map((k) => k.fingerprint),
+      ...(u.image ? { fromImage: true, orchestrator: 'kubernetes' as const } : {}),
     })),
     ...(u.checked ? { available: release() } : {}),
     ...(run ? { taskId: run.task.id } : {}),
     pointOfNoReturn: false,
+    imageRun: u.image === true,
+    ...(u.image && run ? { variant: 'image' as const } : {}),
+    ...(u.image && u.awaiting
+      ? { awaiting: { serverId: u.awaiting, since: '2026-12-05T10:00:00Z' } }
+      : {}),
   }
 }
 

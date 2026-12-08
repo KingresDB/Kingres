@@ -33,4 +33,6 @@ The control plane keeps the settings of a database (sharding, the ledger mode, d
 - **Enable the ledger directly on an unmanaged database**: the control plane would not know the extension is there; the row is the precondition.
 - **`adopt: true` on `POST /databases`**: create and adopt differ in every step.
 
+Note, 2026-12-06 (review of the branch): every connection of the control plane to a database that is not yet trusted carries `event_triggers = off` in its startup parameters; the commit step reads the database again on every server and registers nothing unless it is as asked; a failover or a move of a primary of a group that holds the database during the task fails the task at its next step (it is started again), and the failover itself is never refused.
+
 Note, 2026-12-06: the owner answered Q59-1 (a database that already has the ledger is accepted, with the three checks) and Q59-2 (no way back in 0.4.0).

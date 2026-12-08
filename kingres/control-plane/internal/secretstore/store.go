@@ -4,6 +4,7 @@
 package secretstore
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -19,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 // errEmptyKey is a key file that stayed empty after the short wait.
@@ -38,6 +38,15 @@ const (
 type Store struct {
 	dir string
 	mu  sync.Mutex // every write, the removal of a stale temp file and the making of the key take this one lock
+	// keyPath is the key file of the external provider (secrets.keyFile); empty is the default file in dir.
+	keyPath string
+	// hook is for the tests of a rekey that is interrupted: it is called at the named steps and an error stops there.
+	hook func(step string) error
+	// guard is asked before a rekey touches any file; an error refuses it (kingresd sets it to the check that no running instance still has an older
+	// kingres_ldap_password library mapped, see instance.HookLibraryStale).
+	guard func() error
+	// extra adds findings to the check of the surroundings (kingresd: an instance that still has an older library mapped).
+	extra func() []Finding
 }
 
 // Open makes the directory (0700) and returns the store. The key is made the first time a secret is written.
@@ -72,81 +81,6 @@ func (s *Store) path(id, suffix string) string { return filepath.Join(s.dir, id+
 // associated is the authenticated data: the id, the slot kind, the generation and the canonical tuple.
 func associated(id, kind string, gen int64, tuple string) []byte {
 	return []byte(hkdfInfo + "\x00" + id + "\x00" + kind + "\x00" + strconv.FormatInt(gen, 10) + "\x00" + tuple)
-}
-
-// key reads the key; with create it makes it (O_EXCL, 0600, fsynced) when there is none and no sealed file exists. A missing key beside sealed files is ErrKeyLost:
-// the key is never regenerated silently over files that it would make unreadable.
-func (s *Store) key(create bool) ([]byte, error) {
-	p := filepath.Join(s.dir, keyFile)
-	// A key that another first writer has created (O_EXCL) and not yet written is seen empty: it is read again for a short while before it is called
-	// the wrong size (a key that stays short is damaged for good).
-	read := func() ([]byte, error) {
-		var b []byte
-		for i := 0; i < 25; i++ {
-			var err error
-			b, err = os.ReadFile(p) //nolint:gosec // a fixed name in the store directory
-			if err != nil {
-				return nil, err
-			}
-			if len(b) == 32 {
-				return b, nil
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if len(b) == 0 {
-			return nil, errEmptyKey
-		}
-		return nil, fmt.Errorf("%w: the key has the wrong size", ErrUnreadable)
-	}
-	b, err := read()
-	if create && errors.Is(err, errEmptyKey) && !s.hasSealed() {
-		// A first writer that crashed between making the key (O_EXCL) and writing it left an empty file for good. With no sealed file beside it nothing was ever
-		// sealed under it, so it holds no secret and is made again; beside a sealed file it stays an error (the key is never regenerated silently).
-		if rerr := removeFile(p); rerr != nil && !os.IsNotExist(rerr) {
-			return nil, rerr
-		}
-		err = os.ErrNotExist
-	}
-	if err == nil || !os.IsNotExist(err) {
-		return b, err
-	}
-	if s.hasSealed() {
-		return nil, ErrKeyLost
-	}
-	if !create {
-		return nil, ErrNotFound
-	}
-	k := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, k); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a fixed name in the store directory
-	if err != nil {
-		if os.IsExist(err) {
-			return read() // two first writes at once: the loser reads the winner's key
-		}
-		return nil, err
-	}
-	if _, err := f.Write(k); err != nil {
-		_ = f.Close()
-		_ = removeFile(p)
-		return nil, err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
-	if err := syncDir(s.dir); err != nil {
-		return nil, err
-	}
-	// A writer that was stalled for long may find its file taken away by a second first writer that made the key again: it then does not seal under a key that is gone.
-	if cur, err := os.ReadFile(p); err != nil || string(cur) != string(k) { //nolint:gosec // a fixed name in the store directory
-		return nil, fmt.Errorf("%w: the key was replaced while it was made", ErrUnreadable)
-	}
-	return k, nil
 }
 
 func (s *Store) hasSealed() bool {
@@ -249,11 +183,16 @@ func (s *Store) seal(root []byte, id, kind string, gen int64, tuple string, pw P
 	return json.Marshal(sealed{V: 1, Kind: kind, Gen: gen, Tuple: tuple, Nonce: nonce, CT: ct})
 }
 
-// slot is what a slot file holds once it has been opened.
+// slot is what a slot file holds once it has been opened. V is the format of the file (1: phase 16, a JSON file with one password; 2: the shared store).
 type slot struct {
-	Gen   int64
-	Tuple string
-	Pw    Password
+	V      int
+	Gen    int64
+	Tuple  string // the canonical binding (the tuple of an LDAP secret)
+	Pw     Password
+	Kind   Kind
+	Fields Fields
+	Token  string
+	KeyID  uint32
 }
 
 // open reads and opens a slot. The kind, the id and the generation that are authenticated are those of the file name and the header; a file that was renamed, or
@@ -266,26 +205,33 @@ func (s *Store) open(id, kind string) (slot, error) {
 		}
 		return slot{}, ErrUnreadable
 	}
-	var h sealed
-	if json.Unmarshal(b, &h) != nil || h.V != 1 || h.Kind != kind {
-		return slot{}, ErrUnreadable
-	}
-	root, err := s.key(false)
+	ring, err := s.keyring(false)
 	if err != nil {
-		if errors.Is(err, ErrKeyLost) {
+		if errors.Is(err, ErrKeyLost) || errors.Is(err, ErrKeyUnavailable) {
 			return slot{}, err
 		}
 		return slot{}, ErrUnreadable
 	}
-	a, err := aead(root)
-	if err != nil {
+	if bytes.HasPrefix(b, []byte(v2Magic)) {
+		return openV2(ring, b, id, kind)
+	}
+	var h sealed
+	if json.Unmarshal(b, &h) != nil || h.V != 1 || h.Kind != kind {
 		return slot{}, ErrUnreadable
 	}
-	pt, err := a.Open(nil, h.Nonce, h.CT, associated(id, kind, h.Gen, h.Tuple))
-	if err != nil {
-		return slot{}, ErrUnreadable
+	// a file of phase 16 carries no key id: each key of the ring is tried, the current one first (a rekey can leave two)
+	for _, e := range ring.ordered() {
+		a, err := aead(e.Key)
+		if err != nil {
+			continue
+		}
+		pt, err := a.Open(nil, h.Nonce, h.CT, associated(id, kind, h.Gen, h.Tuple))
+		if err != nil {
+			continue
+		}
+		return slot{V: 1, Gen: h.Gen, Tuple: h.Tuple, Pw: NewPassword(string(pt)), Kind: KindLDAPBind, Fields: Fields{FieldPassword: SecretString(string(pt))}, KeyID: e.ID}, nil
 	}
-	return slot{Gen: h.Gen, Tuple: h.Tuple, Pw: NewPassword(string(pt))}, nil
+	return slot{}, ErrUnreadable
 }
 
 func (s *Store) tombstoneGen(id string) int64 {
@@ -420,11 +366,11 @@ func (s *Store) Promote(id string, gen int64) error {
 	if err != nil {
 		return err
 	}
-	root, err := s.key(false)
+	ring, err := s.keyring(false)
 	if err != nil {
 		return err
 	}
-	b, err := s.seal(root, id, kindActive, sl.Gen, sl.Tuple, sl.Pw)
+	b, err := s.sealSlot(ring, id, kindActive, sl, false)
 	if err != nil {
 		return err
 	}
@@ -472,12 +418,7 @@ func (s *Store) Delete(id string, gen int64) error {
 	if err := s.writeAtomic(s.path(id, "tombstone"), b); err != nil {
 		return err
 	}
-	for _, k := range []string{kindActive, kindStaged} {
-		if err := removeFile(s.path(id, k+".sealed")); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return syncDir(s.dir)
+	return s.unlinkLocked(id, true)
 }
 
 // removeFile and renameFile are os.Remove and os.Rename, tried again for a short bounded time on the Windows sharing errors (see fsretry_windows.go).

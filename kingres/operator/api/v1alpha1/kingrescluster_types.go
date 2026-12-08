@@ -420,17 +420,22 @@ const (
 
 // Condition types (design 16.2).
 const (
-	ConditionAvailable        = "Available"
-	ConditionFormed           = "Formed"
-	ConditionHealthy          = "Healthy"
-	ConditionProgressing      = "Progressing"
-	ConditionRestartRequired  = "RestartRequired"
-	ConditionUpdatePending    = "UpdatePending"
+	ConditionAvailable       = "Available"
+	ConditionFormed          = "Formed"
+	ConditionHealthy         = "Healthy"
+	ConditionProgressing     = "Progressing"
+	ConditionRestartRequired = "RestartRequired"
+	ConditionUpdatePending   = "UpdatePending"
+	// ConditionUpdateBlocked says why a staged or running update does not go on: the approval lacks something, kingresd's preflight refuses, the run is paused or stopped.
+	ConditionUpdateBlocked    = "UpdateBlocked"
 	ConditionBlocked          = "Blocked"
 	ConditionCaKeyNotEscrowed = "CaKeyNotEscrowed"
 	ConditionPdbOverride      = "PdbOverrideNeeded"
 	ConditionCertExpiring     = "CertificateExpiring"
 	ConditionAutoFailoverOff  = "AutoFailoverOff"
+	// ConditionRangesMasked (reason HostBitsMasked) says that a range of the console Ingress has host bits set and the operator used its
+	// network instead; write the network in the resource.
+	ConditionRangesMasked = "RangesMasked"
 	// ConditionUpgradeUnsupported says that the operator does not upgrade a
 	// cluster: phase 19's image variant is not there (R-P21-4, design 15.3).
 	ConditionUpgradeUnsupported = "UpgradeUnsupported"
@@ -447,21 +452,24 @@ const (
 
 // Reasons of the Blocked condition.
 const (
-	ReasonInvalidSpec             = "InvalidSpec"
-	ReasonObjectNotManaged        = "ObjectNotManaged"
-	ReasonScaleBlocked            = "ScaleBlocked"
-	ReasonNamespaceInUse          = "NamespaceInUse"
-	ReasonSecretMissing           = "SecretMissing"
-	ReasonSecretNotReadable       = "SecretNotReadable"
-	ReasonDrainStalled            = "DrainStalled"
-	ReasonNameTooLong             = "NameTooLong"
-	ReasonFormationRecordedEmpty  = "FormationRecordedButPodsEmpty"
-	ReasonClusterIdentityConflict = "ClusterIdentityConflict"
-	ReasonPinMismatch             = "PinMismatch"
-	ReasonServerLost              = "ServerLost"
-	ReasonUnsupportedVersion      = "UnsupportedVersion"
-	ReasonImageCheckFailed        = "ImageCheckFailed"
-	ReasonFormationFailed         = "FormationFailed"
+	ReasonInvalidSpec               = "InvalidSpec"
+	ReasonObjectNotManaged          = "ObjectNotManaged"
+	ReasonScaleBlocked              = "ScaleBlocked"
+	ReasonNamespaceInUse            = "NamespaceInUse"
+	ReasonSecretMissing             = "SecretMissing"
+	ReasonSecretNotReadable         = "SecretNotReadable"
+	ReasonDrainStalled              = "DrainStalled"
+	ReasonNameTooLong               = "NameTooLong"
+	ReasonFormationRecordedEmpty    = "FormationRecordedButPodsEmpty"
+	ReasonClusterIdentityConflict   = "ClusterIdentityConflict"
+	ReasonPinMismatch               = "PinMismatch"
+	ReasonServerLost                = "ServerLost"
+	ReasonUnsupportedVersion        = "UnsupportedVersion"
+	ReasonImageCheckFailed          = "ImageCheckFailed"
+	ReasonImageCheckNotAllowed      = "ImageCheckNotAllowed"
+	ReasonImageCheckRefusedByPolicy = "ImageCheckRefusedByPolicy"
+	ReasonImageCheckPolicyMissing   = "ImageCheckPolicyMissing"
+	ReasonFormationFailed           = "FormationFailed"
 )
 
 // KingresClusterStatus is the observed state.
@@ -538,6 +546,40 @@ type UpdateStatus struct {
 	Revision       int64  `json:"revision,omitempty"`
 	Phase          string `json:"phase,omitempty"`
 	AwaitingServer string `json:"awaitingServer,omitempty"`
+	// RunID is the id of the task cluster.upgrade.image that the operator started for this revision; it is written before anything else is done after the start.
+	RunID int64 `json:"runId,omitempty"`
+	// ReleasedRevision is the controller-revision-hash of the StatefulSet template that carries the new image, as the operator read it back after it released the template.
+	ReleasedRevision string `json:"releasedRevision,omitempty"`
+	// ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
+	// meanwhile.
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// ImageCheck is the result of the image check that update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md, section 14).
+	// +optional
+	ImageCheck *ImageCheckStatus `json:"imageCheck,omitempty"`
+}
+
+// The phases of the image check.
+const (
+	ImageCheckRunning = "Running"
+	ImageCheckPassed  = "Passed"
+	ImageCheckFailed  = "Failed"
+)
+
+// ImageCheckStatus is what the operator remembers of the image check of the staged revision: it is repeated when the revision or the approved digest changes, a failed check no
+// sooner than two minutes after it ended, and a passed one after an hour.
+type ImageCheckStatus struct {
+	// +kubebuilder:validation:Enum=Running;Passed;Failed
+	Phase string `json:"phase,omitempty"`
+	// Revision is the staged revision that was checked.
+	Revision int64 `json:"revision,omitempty"`
+	// ImageDigest is the digest that was checked.
+	ImageDigest string `json:"imageDigest,omitempty"`
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// +optional
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// Message names each node that failed and why (the registry's own answer), or the nodes that passed. It holds no secret and no log line.
+	Message string `json:"message,omitempty"`
 }
 
 // AutoFailoverStatus is the cluster's setting as read from kingresd.

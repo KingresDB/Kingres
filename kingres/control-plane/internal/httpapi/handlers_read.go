@@ -18,7 +18,7 @@ import (
 // nilUUID is reported as the cluster id of a node whose state file does not
 // carry one yet.
 
-func (s *Server) getCluster(_ *call, w http.ResponseWriter, r *http.Request) error {
+func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) error {
 	sum, err := s.deps.Store.ClusterSummary(r.Context())
 	if err != nil {
 		return s.storeProblem(r, err, "")
@@ -36,8 +36,9 @@ func (s *Server) getCluster(_ *call, w http.ResponseWriter, r *http.Request) err
 		Rebalance: api.RebalanceSummary{Needed: sum.RebalanceNeeded, Reasons: sum.RebalanceReasons, Running: sum.RebalanceRunning, TaskID: sum.RebalanceTaskID},
 		AutoFailover: api.AutoFailoverSummary{Enabled: settings.AutoFailover.Enabled,
 			EventsSinceReset: settings.AutoFailover.EventsSinceReset, MaxCount: settings.AutoFailover.MaxCount},
-		Features:  settings.Features,
-		UpdatedAt: s.now().UTC(),
+		Features:   settings.Features,
+		OpenAlerts: s.clusterOpenAlerts(c, r),
+		UpdatedAt:  s.now().UTC(),
 	}
 	if out.Rebalance.Reasons == nil {
 		out.Rebalance.Reasons = []string{}
@@ -98,6 +99,7 @@ func (s *Server) getClusterSettings(_ *call, w http.ResponseWriter, r *http.Requ
 		v.Restart.ServerIDs = []string{}
 	}
 	s.showMaxAtomic(&v)
+	s.showTrustedOwners(r.Context(), &v)
 	s.writeJSON(w, r, http.StatusOK, v)
 	return nil
 }
@@ -203,6 +205,9 @@ func (s *Server) listDatabases(c *call, w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return s.storeProblem(r, err, "")
 	}
+	if o, oerr := s.needOps(); oerr == nil {
+		o.AnnotateClosures(r.Context(), items)
+	}
 	s.completeDatabases(c, r, "listDatabases", nil, items)
 	s.writeJSON(w, r, http.StatusOK, api.DatabaseList{Items: nonNil(items)})
 	return nil
@@ -221,6 +226,10 @@ func (s *Server) getDatabase(c *call, w http.ResponseWriter, r *http.Request) er
 	one := []api.Database{db}
 	s.completeDatabases(c, r, "getDatabase", map[string]string{"databaseName": name}, one)
 	db = one[0]
+	if o, oerr := s.needOps(); oerr == nil {
+		o.AnnotateClosures(r.Context(), one)
+		db = one[0]
+	}
 	s.writeJSON(w, r, http.StatusOK, db)
 	return nil
 }
@@ -343,8 +352,9 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 			"replication.restorePreferredPrimaries", "ledger.verify", "networkAccess.apply", "replicate.apply",
 			"certificate.renew", "certificate.revoke", "standby.reconcile", "config.apply", "config.restart",
 			"ledger.key.create", "ledger.key.rotate", "ledger.key.retire", "ledger.key.revoke", "ledger.key.distribute",
-			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import",
-			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check", "memory.run", "memory.apply", "warmup.install", "wal.move", "ldapSecret.stage", "ldapSecret.activate", "ldapSecret.delete", "cluster.upgrade", "upgrade.fetch"),
+			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import", "database.adopt",
+			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check", "memory.run", "memory.apply", "warmup.install", "wal.move", "ldapSecret.stage", "ldapSecret.activate", "ldapSecret.delete", "secret.rekey", "cluster.upgrade", "cluster.upgrade.image", "upgrade.fetch", "backup.run", "backup.expire", "backup.repository.probe", "backup.verify", "backup.restorepoint", "backup.catalog.rebuild", "backup.enable", "backup.disable", "backup.restore.table", "backup.restore.database", "backup.restore.instance", "backup.restore.cluster", "backup.restore.rollback", "backup.restore.cleanup", "backup.repository.credentials", "database.reopen", "database.clone", "database.snapshot.create", "database.snapshot.delete", "database.snapshot.revert", "table.snapshot.create", "table.snapshot.delete", "table.snapshot.revert", "atomicVisibility.setMode",
+			"transfer.preflight", "transfer.out.prepare", "transfer.out.cutover", "transfer.out.finish", "transfer.abandon", "transfer.failoverslots.apply"),
 	}
 	page := pp.page()
 	if p := pp.err(); p != nil {

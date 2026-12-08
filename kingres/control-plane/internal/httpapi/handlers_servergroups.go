@@ -300,7 +300,7 @@ func (s *Server) canAskLeader(c *call, r *http.Request) (Forwarder, bool) {
 
 // The control plane records what it knows about a database (when and by whom it
 // was created, the bucket count, the ledger mode and digest interval) in the
-// system database of the leader only, so the catalogs of a follower cannot
+// system database of the leader only (the settings, the creation, the row of an adoption), so the catalogs of a follower cannot
 // answer them: they would be null where the leader's answer has a value. A
 // follower completes those fields from the leader's answer and keeps what only
 // it knows (its own sizes, connections and table count).
@@ -335,6 +335,18 @@ func (s *Server) completeDatabases(c *call, r *http.Request, op string, params m
 			dbs[i].Ledger = l.Ledger
 		}
 		dbs[i].CreatedBy, dbs[i].CreatedAt = l.CreatedBy, l.CreatedAt
+		// The row of the control plane (managed, and how an adopted database came under it, issue 59) is in the leader's system database too.
+		dbs[i].Managed = dbs[i].Managed || l.Managed
+		// The approximate-aggregates setting is recorded in the same system database.
+		if dbs[i].ApproximateAggregates == nil {
+			dbs[i].ApproximateAggregates = l.ApproximateAggregates
+		}
+		if dbs[i].Adoption == nil {
+			dbs[i].Adoption = l.Adoption
+		}
+		if l.Closure != nil && dbs[i].Closure == nil {
+			dbs[i].Closure, dbs[i].Status = l.Closure, l.Status
+		}
 	}
 }
 

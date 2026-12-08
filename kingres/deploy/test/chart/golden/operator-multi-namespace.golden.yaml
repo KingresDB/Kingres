@@ -1056,9 +1056,55 @@ spec:
                 properties:
                   awaitingServer:
                     type: string
+                  imageCheck:
+                    description: 'ImageCheck is the result of the image check that
+                      update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md,
+                      section 14).'
+                    properties:
+                      finishedAt:
+                        format: date-time
+                        type: string
+                      imageDigest:
+                        description: ImageDigest is the digest that was checked.
+                        type: string
+                      message:
+                        description: Message names each node that failed and why (the
+                          registry's own answer), or the nodes that passed. It holds
+                          no secret and no log line.
+                        type: string
+                      phase:
+                        enum:
+                        - Running
+                        - Passed
+                        - Failed
+                        type: string
+                      revision:
+                        description: Revision is the staged revision that was checked.
+                        format: int64
+                        type: integer
+                      startedAt:
+                        format: date-time
+                        type: string
+                    type: object
+                  imageDigest:
+                    description: |-
+                      ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
+                      meanwhile.
+                    type: string
                   phase:
                     type: string
+                  releasedRevision:
+                    description: ReleasedRevision is the controller-revision-hash
+                      of the StatefulSet template that carries the new image, as the
+                      operator read it back after it released the template.
+                    type: string
                   revision:
+                    format: int64
+                    type: integer
+                  runId:
+                    description: RunID is the id of the task cluster.upgrade.image
+                      that the operator started for this revision; it is written before
+                      anything else is done after the start.
                     format: int64
                     type: integer
                   target:
@@ -1117,11 +1163,16 @@ rules:
     resources: ["statefulsets"]
     resourceNames: ["prod"]
     verbs: ["update", "patch", "delete"]
-  # Read only: the operator deletes no pod and creates none in this version (an update run
-  # of phase 19 will need pods delete, and the chart will grant it then).
+  # Read: pods and claims. The operator creates no pod and never touches a claim (K4).
   - apiGroups: [""]
     resources: ["pods", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch"]
+  # The upgrade (docs/design/kubernetes-upgrade-image-run.md): the operator deletes the one pod that the image run of kingresd awaits, a normal delete with the UID of the pod as a
+  # precondition, and nothing else of a pod. A rule cannot name a pod by a pattern (resourceNames are whole names), so the verb is on the pods of the namespace, as the verbs on StatefulSets
+  # already are (Th10).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
@@ -1227,11 +1278,16 @@ rules:
     resources: ["statefulsets"]
     resourceNames: ["test"]
     verbs: ["update", "patch", "delete"]
-  # Read only: the operator deletes no pod and creates none in this version (an update run
-  # of phase 19 will need pods delete, and the chart will grant it then).
+  # Read: pods and claims. The operator creates no pod and never touches a claim (K4).
   - apiGroups: [""]
     resources: ["pods", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch"]
+  # The upgrade (docs/design/kubernetes-upgrade-image-run.md): the operator deletes the one pod that the image run of kingresd awaits, a normal delete with the UID of the pod as a
+  # precondition, and nothing else of a pod. A rule cannot name a pod by a pattern (resourceNames are whole names), so the verb is on the pods of the namespace, as the verbs on StatefulSets
+  # already are (Th10).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]

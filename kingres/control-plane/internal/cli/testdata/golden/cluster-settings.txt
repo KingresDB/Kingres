@@ -1,0 +1,3 @@
+defaultReplicaCount  1
+analytics.allowNonSuperuserOwners  on (deprecated: trusts every role, the list has no effect)
+analytics.trustedOwners            wallet_migrator, old_role

@@ -195,6 +195,9 @@ func manifest(args []string) error {
 			plat = strings.TrimPrefix(pkg.Dist, ".") + "-amd64"
 		} else {
 			pkg, perr = upgrade.ParseDebName(name)
+			if perr == nil && pkg.Dist != "" {
+				plat = strings.TrimPrefix(pkg.Dist, "+") + "-amd64" // a Debian 12 or 13 package: deb12-amd64, deb13-amd64 (ADR 0076)
+			}
 		}
 		if perr != nil {
 			return fmt.Errorf("%s is not a package file of the product", name)
@@ -262,6 +265,9 @@ func manifestVerify(args []string, stdout io.Writer) error {
 	entries, err := release.ParseSums(text)
 	if err != nil {
 		return err
+	}
+	if release.IsImageDigests(entries) {
+		return errors.New("these sums are a signed list of registry digests of images, not the checksums of a release")
 	}
 	if filepath.Base(*mp) != upgrade.ManifestName(m.Version) {
 		return fmt.Errorf("the file is named %s, the version in it makes the name %s", filepath.Base(*mp), upgrade.ManifestName(m.Version))

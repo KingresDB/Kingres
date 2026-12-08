@@ -3,7 +3,18 @@
   "health": "degraded",
   "version": "0.1.0",
   "databaseCount": 2,
-  "openAlerts": 1,
+  "openAlerts": {
+    "critical": 1,
+    "warning": 2,
+    "info": 0,
+    "partial": true,
+    "missingServers": [
+      {
+        "serverId": "10.0.0.3",
+        "reason": "timeout"
+      }
+    ]
+  },
   "managerLeader": {
     "serverId": "10.0.0.2",
     "address": "10.0.0.2:8091"

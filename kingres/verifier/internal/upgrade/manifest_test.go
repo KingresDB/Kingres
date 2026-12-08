@@ -170,3 +170,26 @@ func TestAManifestIsCoveredByTheSignedSums(t *testing.T) {
 		t.Error("the version of the manifest is not the version of its file name")
 	}
 }
+
+// build_commit is optional: absent, the bytes of a manifest are the same as before the key existed; present, it is read back and written back.
+func TestBuildCommitIsOptional(t *testing.T) {
+	m := goodManifest()
+	b, err := m.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "build_commit") {
+		t.Fatal("an absent build_commit was written")
+	}
+	m.BuildCommit = strPtr("0123456789abcdef")
+	b, err = m.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ParseManifest(b)
+	if err != nil || back.BuildCommit == nil || *back.BuildCommit != *m.BuildCommit {
+		t.Fatalf("%v %v", back.BuildCommit, err)
+	}
+}
+
+func strPtr(s string) *string { return &s }

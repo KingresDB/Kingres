@@ -113,6 +113,9 @@ type CreateInstanceRequest struct {
 	// a mixed-version pair does not see them.
 	WalDirectory string `json:"walDirectory,omitempty"`
 	ClusterID    string `json:"clusterId,omitempty"`
+	// WalAllowanceBytes is the WAL allowance of other features (backup, live transfer) for the instance this call creates, read by the leader: the size check of the WAL root
+	// at the join adds it to the size of the instance. Omitted when none.
+	WalAllowanceBytes int64 `json:"walAllowanceBytes,omitempty"`
 }
 
 // TrustRequest sets the other servers an instance trusts and its managed
@@ -157,6 +160,12 @@ type InstanceStatus struct {
 type ApplyRequest struct {
 	Kind   string          `json:"kind"`
 	Params json.RawMessage `json:"params"`
+}
+
+// PrepareRequest is the body of the bootstrap call /bootstrap/prepare. ServerNamesOnly is the explicit signal of a leader whose CA refused the request with the further certificate names:
+// the passive server then answers with its server names only. Without it the server always asks for the full set.
+type PrepareRequest struct {
+	ServerNamesOnly bool `json:"serverNamesOnly,omitempty"`
 }
 
 // Empty is the answer of calls without a result.

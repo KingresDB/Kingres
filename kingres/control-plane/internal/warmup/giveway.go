@@ -35,6 +35,17 @@ var giveWayKinds = map[string]bool{
 	"ledger.upgrade": true,
 	// Phase 19: a mixed cluster is never warmed (the kind is in the contract since 0.39.0).
 	"cluster.upgrade": true,
+	// Phase 24: the steps of a live transfer read and write the groups and a foreign server; the failover-slot task restarts WAL receivers. Nothing is warmed meanwhile.
+	"transfer.out.prepare": true, "transfer.out.cutover": true, "transfer.out.finish": true, "transfer.abandon": true, "transfer.failoverslots.apply": true,
+	"cluster.upgrade.image": true,
+	// Phase 23: a closure stops the clients of a database and a copy reads all of it; a snapshot delete and a table snapshot are heavy file and row work on the same disks
+	// (design section 24: every kind of the phase is listed). A clone from a snapshot is the kind database.clone.
+	"database.clone": true, "database.reopen": true, "database.snapshot.create": true, "database.snapshot.delete": true, "database.snapshot.revert": true,
+	"table.snapshot.create": true, "table.snapshot.delete": true, "table.snapshot.revert": true,
+	// Phase 22: a restore that puts data into the cluster, replaces an instance or the whole cluster, or rolls one back, changes what the buffers should hold
+	// and competes for the same I/O; warming waits for it (the restore of an instance or a cluster also stops instances).
+	"backup.restore.table": true, "backup.restore.database": true, "backup.restore.instance": true, "backup.restore.cluster": true,
+	"backup.restore.rollback": true,
 }
 
 // notMatterKinds are the kinds that are known not to matter to warming. Every kind of the contract is in this list or in giveWayKinds; the test of
@@ -44,12 +55,23 @@ var notMatterKinds = map[string]bool{
 	"ledger.verify": true, "networkAccess.apply": true, "replicate.apply": true, "certificate.renew": true, "certificate.revoke": true,
 	"config.apply": true, "ledger.key.create": true, "ledger.key.rotate": true, "ledger.key.retire": true, "ledger.key.revoke": true,
 	"ledger.key.distribute": true, "ledger.bundle.create": true, "ledger.epoch.start": true, "database.approximateAggregates": true,
-	"archive.validate": true, "extension.install": true, "extension.update": true, "extension.remove": true, "preload.check": true,
+	"archive.validate": true, "extension.install": true, "extension.update": true, "extension.remove": true, "preload.check": true, "secret.rekey": true,
 	"memory.run": true, "warmup.install": true,
 	// Phase 19: the fetch of a release only fills the store and has every server verify the files; it installs nothing.
 	"upgrade.fetch": true,
+	// Phase 24: the preflight only reads.
+	"transfer.preflight": true,
 	// Phase 16: the stored LDAP bind password is a small file on each server and a rewrite of pg_hba.conf; it touches no instance and no buffer.
 	"ldapSecret.stage": true, "ldapSecret.activate": true, "ldapSecret.delete": true,
+	// Issue 59: the adoption of a database registers a row of the control plane and reads the servers; it moves no data and restarts no instance.
+	"database.adopt": true,
+	// Phase 22: the kinds below read the cluster or write the repository and the catalogue of backups; none of them stops an instance or changes a table.
+	// The restore point holds writes for a moment and the verification restores into a scratch instance of its own.
+	"backup.run": true, "backup.expire": true, "backup.repository.probe": true, "backup.verify": true, "backup.restorepoint": true,
+	"backup.catalog.rebuild": true, "backup.enable": true, "backup.disable": true, "backup.restore.cleanup": true,
+	"backup.repository.credentials": true,
+	// Phase 8 (contract 0.51.0): a change of the atomic visibility mode of a database is a catalog and setting change on the nodes; it moves no buffer and restarts no instance.
+	"atomicVisibility.setMode": true,
 }
 
 // futureKinds are the kinds that giveWayKinds names before the contract has them.

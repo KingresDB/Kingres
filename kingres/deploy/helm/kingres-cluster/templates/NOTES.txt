@@ -23,6 +23,14 @@ PostgreSQL clients: the Service {{ include "kingres.name" . }}-client, port 5432
 {{- if .Values.initial.networkRules }}
 WARNING: the networks of initial.networkRules ({{ len .Values.initial.networkRules }} listed) can reach EVERY role over TLS with a password, the administrator accounts (the first administrator, k8s_operator) and the service role included. List only networks of trusted pods, as narrow as you can, and use strong passwords. The NetworkPolicy (networkPolicy.clientSelectors) is the second gate.
 {{- end }}
+{{- range $path, $list := dict "ingress.console.trustedProxyRanges" .Values.ingress.console.trustedProxyRanges "ingress.console.allowedSourceRanges" .Values.ingress.console.allowedSourceRanges }}
+{{- range $list }}
+{{- $net := include "kingres.cidrNet" . }}
+{{- if ne $net (toString .) }}
+WARNING: {{ $path }} has {{ . }}, a network with host bits set: the chart used the network {{ $net }}. Write {{ $net }} in the values.
+{{- end }}
+{{- end }}
+{{- end }}
 
 WHAT THIS CHART ALONE CANNOT DO SAFELY (the operator does it):
   - Scale down. A StatefulSet removes its highest pod without draining the server.

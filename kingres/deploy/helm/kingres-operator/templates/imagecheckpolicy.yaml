@@ -1,0 +1,151 @@
+{{- /*
+SPDX-License-Identifier: AGPL-3.0-only
+Copyright (c) 2026, RooyeKhat Media Co
+
+The admission policy of the image check (design kubernetes-upgrade-image-run.md, section 14): with imageCheck.enabled the Role of the operator may create pods, and this
+ValidatingAdmissionPolicy (CEL, no webhook, so no serving certificate) narrows what the operator's own service account may create to the one pod that the check needs. It is an allow-list made
+of refusals: CEL on a typed object cannot iterate the keys it does not know, so every field of a Pod v1 that could change what the pod runs or where it runs is named here (the lists are for
+Kubernetes 1.35, the chart's kubeVersion; a field that a later Kubernetes adds is not covered until it is added here, which is a step of every Kubernetes upgrade of the project). The pod:
+  - one container (no init and no ephemeral container) whose command is exactly /opt/kingres/bin/kingresd -version, with no args, no environment, no envFrom, no port, no probe, no lifecycle,
+    no volume mount or device, no working directory, no stdin or tty, no resize policy and no container restart policy;
+  - no volume, no service account token, the service account default (or none), no priority class and no priority other than 0 (unless imageCheck.allowedPriorityClasses and imageCheck.maxPriority say otherwise, for a cluster whose PriorityClass is set by default), no tolerations except the two that the API server adds to every
+    pod (not-ready and unreachable, NoExecute), no hostUsers, no shareProcessNamespace, no node selector or affinity (nodeName is the placement), no runtime class, host aliases, DNS config,
+    readiness gates, overhead, topology constraints, scheduling gates, resource claims, hostname, subdomain, pod-level resources; an os of linux; the default DNS policy and scheduler;
+    imagePullSecrets only from imageCheck.pullSecrets; an active deadline of at most 600 seconds;
+  - the pod security context of the builder and no other (runAsNonRoot, user and group 10001, seccomp RuntimeDefault; no AppArmor, SELinux, Windows options, sysctls, fsGroup or groups) and the
+    container security context of the builder and no other (the same, no privilege escalation, a read-only root file system, all capabilities dropped, procMount Default);
+  - a cpu and a memory limit; restart policy Never, a node name; exactly the six labels, the three annotations and the one controller owner (a KingresCluster) of the builder, no finalizer;
+  - an image of one of the repositories (imageCheck.imageRepository and imageCheck.imageRepositories: the image must start with the repository and a colon) with a digest (name:tag@sha256:...);
+  - no host namespace, no host port, no privileged container, no added capability.
+It applies only to what the operator's service account writes, in the namespaces of the managed clusters. It narrows a bug or a stolen token, not the operator's own code (Th10).
+Rendered only with imageCheck.enabled: the verb create on pods is never given without it. The expressions are in this file; the test imagecheck_policy_test.go evaluates them with cel-go against the
+pod of the builder and against pods that each break one rule.
+*/ -}}
+{{- if .Values.imageCheck.enabled }}
+{{- $nss := list .Release.Namespace -}}
+{{- range .Values.managedClusters -}}
+{{- $nss = append $nss (default $.Release.Namespace .namespace) -}}
+{{- end -}}
+{{- $nss = $nss | uniq | sortAlpha -}}
+{{- $repos := list -}}
+{{- if .Values.imageCheck.imageRepository -}}{{- $repos = append $repos .Values.imageCheck.imageRepository -}}{{- end -}}
+{{- range .Values.imageCheck.imageRepositories -}}{{- $repos = append $repos . -}}{{- end -}}
+{{- if not $repos -}}{{- fail "imageCheck.enabled needs imageCheck.imageRepository or imageCheck.imageRepositories" -}}{{- end -}}
+{{- $repos = $repos | uniq | sortAlpha }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kingres-operator-image-check
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: written-by-the-operator
+      expression: {{ printf "request.userInfo.username == %s" (printf "system:serviceaccount:%s:kingres-operator" .Release.Namespace | quote) | quote }}
+  variables:
+    - name: repositories
+      expression: {{ $repos | toJson | quote }}
+    - name: priorityClasses
+      expression: {{ (default (list) .Values.imageCheck.allowedPriorityClasses) | toJson | quote }}
+    - name: maxPriority
+      expression: {{ (default 0 .Values.imageCheck.maxPriority) | int | quote }}
+    - name: pullSecrets
+      expression: {{ (default (list) .Values.imageCheck.pullSecrets) | toJson | quote }}
+  validations:
+    - expression: "size(object.spec.containers) == 1 && !has(object.spec.initContainers) && !has(object.spec.ephemeralContainers)"
+      message: "the check pod has exactly one container"
+    - expression: "!has(object.spec.volumes) || size(object.spec.volumes) == 0"
+      message: "the check pod has no volume"
+    - expression: "has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken"
+      message: "the check pod mounts no service account token"
+    - expression: "has(object.spec.restartPolicy) && object.spec.restartPolicy == 'Never' && has(object.spec.nodeName) && object.spec.nodeName != ''"
+      message: "the check pod is pinned to a node and never restarts"
+    - expression: "has(object.spec.activeDeadlineSeconds) && object.spec.activeDeadlineSeconds <= 600"
+      message: "the check pod ends within its deadline of at most 600 seconds"
+    - expression: "has(object.metadata.labels) && object.metadata.labels.size() == 6 && 'app.kubernetes.io/name' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/name'] == 'kingres' && 'app.kubernetes.io/component' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/component'] == 'image-check' && 'app.kubernetes.io/part-of' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/part-of'] == 'kingresdb' && 'app.kubernetes.io/managed-by' in object.metadata.labels && object.metadata.labels['app.kubernetes.io/managed-by'] == 'kingres-operator' && 'app.kubernetes.io/instance' in object.metadata.labels && 'db.kingresdb.com/update-revision' in object.metadata.labels"
+      message: "the check pod carries exactly the six labels of the operator's check pod"
+    - expression: "has(object.metadata.annotations) && object.metadata.annotations.size() == 3 && 'db.kingresdb.com/image-check-node' in object.metadata.annotations && has(object.spec.nodeName) && object.metadata.annotations['db.kingresdb.com/image-check-node'] == object.spec.nodeName && 'sidecar.istio.io/inject' in object.metadata.annotations && object.metadata.annotations['sidecar.istio.io/inject'] == 'false' && 'linkerd.io/inject' in object.metadata.annotations && object.metadata.annotations['linkerd.io/inject'] == 'disabled'"
+      message: "the check pod carries exactly the three annotations of the operator's check pod"
+    - expression: "has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences[0].kind == 'KingresCluster' && object.metadata.ownerReferences[0].apiVersion == 'db.kingresdb.com/v1alpha1' && has(object.metadata.ownerReferences[0].controller) && object.metadata.ownerReferences[0].controller && !has(object.metadata.finalizers) && !has(object.metadata.generateName) && has(object.metadata.name) && 'app.kubernetes.io/instance' in object.metadata.labels && object.metadata.name.startsWith(object.metadata.labels['app.kubernetes.io/instance'] + '-imgchk-')"
+      message: "the check pod is named <cluster>-imgchk-..., owned by that KingresCluster, and has no finalizer"
+    - expression: "object.spec.containers.all(c, variables.repositories.exists(r, c.image.startsWith(r + ':')) && c.image.contains('@sha256:') && !has(c.env) && !has(c.envFrom))"
+      message: "the check pod runs an image of a repository of imageCheck by digest, with no environment"
+    - expression: "(!has(object.spec.hostNetwork) || !object.spec.hostNetwork) && (!has(object.spec.hostPID) || !object.spec.hostPID) && (!has(object.spec.hostIPC) || !object.spec.hostIPC)"
+      message: "the check pod may not use the host namespaces"
+    - expression: "object.spec.containers.all(c, (!has(c.ports) || c.ports.all(p, !has(p.hostPort) || p.hostPort == 0)) && (!has(c.securityContext) || ((!has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))))"
+      message: "the check pod has no host port, is not privileged and adds no capability"
+    - expression: "object.spec.containers.all(c, has(c.command) && c.command == ['/opt/kingres/bin/kingresd', '-version'] && !has(c.args))"
+      message: "the check pod runs exactly kingresd -version"
+    - expression: "object.spec.containers.all(c, !has(c.livenessProbe) && !has(c.readinessProbe) && !has(c.startupProbe) && !has(c.lifecycle) && !has(c.volumeMounts) && !has(c.volumeDevices) && !has(c.workingDir) && !has(c.stdin) && !has(c.stdinOnce) && !has(c.tty) && !has(c.ports) && !has(c.envFrom) && !has(c.resizePolicy) && !has(c.restartPolicy))"
+      message: "the check container sets no probe, lifecycle, mount, device, working directory, stdin, tty, port, envFrom, resize policy or restart policy"
+    - expression: "(!has(object.spec.priorityClassName) || object.spec.priorityClassName in variables.priorityClasses) && (!has(object.spec.priority) || object.spec.priority <= int(variables.maxPriority))"
+      message: "the check pod has no priority class and no priority above 0, except a class of imageCheck.allowedPriorityClasses up to imageCheck.maxPriority (a cluster with a globalDefault PriorityClass needs both set)"
+    - expression: "has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot) && object.spec.securityContext.runAsNonRoot && has(object.spec.securityContext.runAsUser) && object.spec.securityContext.runAsUser == 10001 && has(object.spec.securityContext.runAsGroup) && object.spec.securityContext.runAsGroup == 10001 && has(object.spec.securityContext.seccompProfile) && has(object.spec.securityContext.seccompProfile.type) && object.spec.securityContext.seccompProfile.type == 'RuntimeDefault' && !has(object.spec.securityContext.appArmorProfile) && !has(object.spec.securityContext.fsGroup) && !has(object.spec.securityContext.fsGroupChangePolicy) && !has(object.spec.securityContext.seLinuxOptions) && !has(object.spec.securityContext.seLinuxChangePolicy) && !has(object.spec.securityContext.supplementalGroups) && !has(object.spec.securityContext.supplementalGroupsPolicy) && !has(object.spec.securityContext.sysctls) && !has(object.spec.securityContext.windowsOptions)"
+      message: "the check pod has the pod security context of the operator's check pod and no other"
+    - expression: "object.spec.containers.all(c, has(c.securityContext) && has(c.securityContext.runAsNonRoot) && c.securityContext.runAsNonRoot && has(c.securityContext.runAsUser) && c.securityContext.runAsUser == 10001 && has(c.securityContext.runAsGroup) && c.securityContext.runAsGroup == 10001 && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) && 'ALL' in c.securityContext.capabilities.drop && has(c.securityContext.seccompProfile) && has(c.securityContext.seccompProfile.type) && c.securityContext.seccompProfile.type == 'RuntimeDefault' && (!has(c.securityContext.procMount) || c.securityContext.procMount == 'Default') && !has(c.securityContext.appArmorProfile) && !has(c.securityContext.seLinuxOptions) && !has(c.securityContext.windowsOptions))"
+      message: "the check container has the container security context of the operator's check pod and no other"
+    - expression: "object.spec.containers.all(c, has(c.resources) && has(c.resources.limits) && c.resources.limits.size() == 2 && 'cpu' in c.resources.limits && c.resources.limits['cpu'] == '100m' && 'memory' in c.resources.limits && c.resources.limits['memory'] == '64Mi' && has(c.resources.requests) && c.resources.requests.size() == 2 && 'cpu' in c.resources.requests && c.resources.requests['cpu'] == '10m' && 'memory' in c.resources.requests && c.resources.requests['memory'] == '16Mi')"
+      message: "the check container has exactly the cpu and memory requests and limits of the operator's check pod"
+    - expression: "object.spec.containers.all(c, (!has(c.terminationMessagePath) || c.terminationMessagePath == '/dev/termination-log') && (!has(c.terminationMessagePolicy) || c.terminationMessagePolicy == 'File') && (!has(c.imagePullPolicy) || c.imagePullPolicy in ['IfNotPresent', 'Always', 'Never']))"
+      message: "the check container keeps the default termination message path and policy and a standard pull policy"
+    - expression: "(!has(object.spec.serviceAccountName) || object.spec.serviceAccountName == 'default') && (!has(object.spec.serviceAccount) || object.spec.serviceAccount == 'default') && !has(object.spec.hostUsers) && !has(object.spec.shareProcessNamespace)"
+      message: "the check pod runs under the default service account and sets neither hostUsers nor shareProcessNamespace"
+    - expression: "!has(object.spec.nodeSelector) && !has(object.spec.affinity) && !has(object.spec.runtimeClassName) && !has(object.spec.hostAliases) && !has(object.spec.dnsConfig) && !has(object.spec.readinessGates) && !has(object.spec.overhead) && !has(object.spec.topologySpreadConstraints) && !has(object.spec.setHostnameAsFQDN) && !has(object.spec.schedulingGates) && !has(object.spec.resourceClaims) && !has(object.spec.hostname) && !has(object.spec.subdomain) && !has(object.spec.resources) && (!has(object.spec.os) || object.spec.os.name == 'linux') && (!has(object.spec.dnsPolicy) || object.spec.dnsPolicy == 'ClusterFirst') && (!has(object.spec.schedulerName) || object.spec.schedulerName == 'default-scheduler')"
+      message: "the check pod sets no placement or runtime field beyond its node name"
+    - expression: "!has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute')"
+      message: "the check pod has no tolerations except the two that the API server adds"
+    - expression: "!has(object.spec.imagePullSecrets) || object.spec.imagePullSecrets.all(s, s.name in variables.pullSecrets)"
+      message: "the check pod uses only the pull secrets that imageCheck.pullSecrets lists"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kingres-operator-image-check
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+spec:
+  policyName: kingres-operator-image-check
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ $nss | toJson }}
+---
+# The operator reads the policy and its binding by name before it makes a check pod and refuses the check when the binding is missing or does not deny (the verb create on pods is not safe without
+# the policy). A Role cannot grant a cluster-scoped read, so this is the one cluster-scoped grant of the chart: get of that one policy and that one binding, by name, and only with imageCheck.enabled.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kingres-operator-image-check
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: ["kingres-operator-image-check"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kingres-operator-image-check
+  labels:
+    {{- include "kingres-operator.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: kingres-operator
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kingres-operator-image-check
+{{- end }}

@@ -14,8 +14,16 @@ import SafeName from '@/components/SafeName.vue'
 import { isAddressableSegment } from '@/lib/path-segment'
 import CreateDatabaseDialog from '@/components/CreateDatabaseDialog.vue'
 import TransfersPanel from '@/components/transfers/TransfersPanel.vue'
+import OrphanSnapshots from '@/components/clone/OrphanSnapshots.vue'
 import ImportDatabaseDialog from '@/components/transfers/ImportDatabaseDialog.vue'
-import { useClusterSettings, useDatabaseCreateOptions, useDatabases } from '@/api/queries'
+import AdoptDatabaseDialog from '@/components/AdoptDatabaseDialog.vue'
+import { useSessionStore } from '@/stores/session'
+import {
+  useClusterSettings,
+  useDatabaseCreateOptions,
+  useDatabases,
+  useUnmanagedDatabases,
+} from '@/api/queries'
 import { DATABASE_STATUS, DURABILITY_LABEL, LEDGER_MODE_LABEL, LEDGER_STATE } from '@/lib/status'
 import { formatBytes, formatNumber } from '@/lib/format'
 
@@ -25,6 +33,11 @@ useDatabaseCreateOptions()
 const rows = computed(() => databases.data.value?.items ?? [])
 const creating = ref(false)
 const importing = ref(false)
+// Databases that SQL made and the control plane does not manage (issue 59): an administrator can adopt them.
+const session = useSessionStore()
+const unmanaged = useUnmanagedDatabases(() => session.can('listUnmanagedDatabases'))
+const unmanagedRows = computed(() => unmanaged.data.value?.items ?? [])
+const adopting = ref<string | null>(null)
 const settings = useClusterSettings()
 const importBlocked = computed(() =>
   settings.data.value?.dataTransfer?.enabled === false
@@ -51,6 +64,36 @@ const importBlocked = computed(() =>
       >
     </template>
   </PageHeader>
+
+  <section
+    v-if="unmanagedRows.length > 0"
+    class="notice tone-info"
+    aria-labelledby="unmanaged-title"
+    data-testid="unmanaged-band"
+  >
+    <h2 id="unmanaged-title" class="h3">Databases not managed by the control plane</h2>
+    <p class="muted">
+      These databases were made with SQL. Their settings, the approximate aggregates and the table
+      ledger cannot be used until they are adopted. Adopting moves no data and creates no database
+      on any server.
+    </p>
+    <ul class="plain">
+      <li v-for="u in unmanagedRows" :key="u.name" :data-testid="`unmanaged-${u.name}`">
+        <SafeName :value="u.name" /> <span class="muted">owner </span><SafeName :value="u.owner" />,
+        {{ formatBytes(u.sizeBytes) }}
+        <span v-if="!u.adoptable" class="muted">
+          ({{ u.refusalCount }} refusal(s): look at the checks)</span
+        >
+        <GateButton
+          op="adoptDatabase"
+          small
+          :data-testid="`adopt-${u.name}`"
+          @click="adopting = u.name"
+          >Adopt</GateButton
+        >
+      </li>
+    </ul>
+  </section>
 
   <QueryBoundary
     :loading="databases.isPending.value"
@@ -92,6 +135,9 @@ const importBlocked = computed(() =>
                   This name cannot be opened by address; use SQL to manage it.
                 </div>
               </template>
+              <div v-if="!d.managed" class="muted" data-testid="not-managed">
+                Not managed by the control plane
+              </div>
             </th>
             <td><StatusBadge :meta="DATABASE_STATUS[d.status]" /></td>
             <td><NullableValue :value="d.general.owner" safe /></td>
@@ -150,7 +196,9 @@ const importBlocked = computed(() =>
   </QueryBoundary>
 
   <div style="margin-top: var(--s-5)"><TransfersPanel /></div>
+  <div style="margin-top: var(--s-5)"><OrphanSnapshots /></div>
 
   <CreateDatabaseDialog v-if="creating" @close="creating = false" />
   <ImportDatabaseDialog v-if="importing" @close="importing = false" />
+  <AdoptDatabaseDialog v-if="adopting !== null" :name="adopting" @close="adopting = null" />
 </template>

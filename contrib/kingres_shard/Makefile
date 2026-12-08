@@ -8,6 +8,9 @@
 MODULE_big = kingres_shard
 OBJS = \
 	$(WIN32RES) \
+	src/atomic_read.o \
+	src/atomic_report.o \
+	src/atomic_vis.o \
 	src/batch_sender.o \
 	src/bucket_move.o \
 	src/catalog.o \
@@ -40,6 +43,7 @@ OBJS = \
 	src/ser_guard.o \
 	src/schema_ddl.o \
 	src/shippable.o \
+	src/table_lock.o \
 	src/term.o \
 	src/utility.o \
 	src/write_from.o
@@ -58,10 +62,12 @@ DATA = kingres_shard--0.1.sql kingres_shard--0.2.sql kingres_shard--0.3.sql \
 	kingres_shard--0.6--0.7.sql kingres_shard--0.7.sql \
 	kingres_shard--0.7--0.8.sql kingres_shard--0.8.sql \
 	kingres_shard--0.8--0.9.sql kingres_shard--0.9.sql \
-	kingres_shard--0.9--0.10.sql kingres_shard--0.10.sql
+	kingres_shard--0.9--0.10.sql kingres_shard--0.10.sql \
+	kingres_shard--0.10--0.11.sql kingres_shard--0.11.sql \
+	kingres_shard--0.11--0.12.sql kingres_shard--0.12.sql
 
-REGRESS = version catalog ext_registry bucket_for bucket_lookup bucket_layout distribute distribute_rows sequence_options online_refusals routing_single security \
-	utility_guard routing_decisions reference ddl_single rebalance_plan plan_strategies bulk_plans pushdown_shippable pushdown_plans repartition_plans merge_plans schema_catalog upgrade pg_facts
+REGRESS = version av_interface catalog ext_registry bucket_for bucket_lookup bucket_layout distribute distribute_rows sequence_options online_refusals routing_single security \
+	utility_guard routing_decisions reference ddl_single rebalance_plan plan_strategies bulk_plans pushdown_shippable pushdown_plans repartition_plans merge_plans schema_catalog table_lock upgrade pg_facts
 # The tests need the extension preloaded (see kingres_shard.conf).
 REGRESS_OPTS = --temp-config $(srcdir)/kingres_shard.conf
 TAP_TESTS = 1

@@ -139,6 +139,7 @@ func (m *Manager) RejectLdap(id int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer hbaLock(data)()
 	removeStaleHBATemps(data)
 	total := 0
 	for _, name := range []string{"pg_hba.conf", hbaBackupName} {
@@ -180,8 +181,11 @@ func (m *Manager) HasLdapReject(id int) bool {
 
 // removeStaleHBATemps removes the temp files that a crash between a write and its rename leaves next to the files that can hold the password.
 func removeStaleHBATemps(data string) {
-	for _, n := range []string{"pg_hba.conf.tmp", hbaBackupName + ".tmp", "pg_ident.conf.tmp"} {
-		_ = os.Remove(filepath.Join(data, n))
+	for _, n := range []string{"pg_hba.conf", hbaBackupName, "pg_ident.conf"} {
+		p := filepath.Join(data, n)
+		unlock := pathLock(p) // a writer that is between the creation of the temporary file and its rename keeps it
+		_ = os.Remove(p + ".tmp")
+		unlock()
 	}
 }
 
@@ -230,6 +234,21 @@ func SetLdapSecretDir(dir string) { ldapSecretDir.Store(&dir) }
 // LdapSecretDir returns the directory of the secret store, empty when it was not set.
 func LdapSecretDir() string {
 	if p := ldapSecretDir.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+var ldapSecretKeyFile atomic.Pointer[string]
+
+// SetLdapSecretKeyFile tells the renderer of the managed file which key file the administrator provides for the secret store (the config key secrets-key-file of
+// kingresd), so that kingres_ldap_password.key_file is written and the library reads the key from there instead of <store dir>/store.key (design 18 of
+// credential-store-040.md). Empty means the default key file. kingresd sets it once at its start, before any instance is rendered.
+func SetLdapSecretKeyFile(path string) { ldapSecretKeyFile.Store(&path) }
+
+// LdapSecretKeyFile returns the key file of the external provider, empty when none is configured.
+func LdapSecretKeyFile() string {
+	if p := ldapSecretKeyFile.Load(); p != nil {
 		return *p
 	}
 	return ""

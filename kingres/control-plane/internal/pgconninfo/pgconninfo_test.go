@@ -83,7 +83,7 @@ func FuzzFormatRoundTrip(f *testing.F) {
 
 // A string literal that looks like a connection string, or a URL of the
 // postgres scheme.
-var connLiteral = regexp.MustCompile(`(^|\s)(host|hostaddr|port|dbname|user|password|sslmode|sslcert|sslkey|sslrootcert|sslcrl|application_name)=|postgres(ql)?://`)
+var connLiteral = regexp.MustCompile(`(^|\s)(host|hostaddr|port|dbname|user|password|sslmode|sslcert|sslkey|sslrootcert|sslcrl|application_name|target_session_attrs)=|postgres(ql)?://`)
 
 // allowedLiterals are constants that carry no variable part.
 var allowedLiterals = map[string]bool{
@@ -129,6 +129,59 @@ func TestNoConnectionStringsAssembledElsewhere(t *testing.T) {
 			isTest := strings.HasSuffix(path, "_test.go")
 			if connLiteral.MatchString(s) && !allowedLiterals[s] && (!isTest || strings.Contains(s, "%")) {
 				t.Errorf("%s: string literal looks like a connection string: use internal/pgconninfo (%.40q)", fset.Position(lit.Pos()), s)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// T17 of the credential store (design 11, G2): the keyword password is put into a connection string only in the files that are listed here. A user of a stored
+// secret (the backup helper, the transfer code) takes the value from the sealed file in memory and sets it on the connection struct, not in a string; the one place
+// that needs a string is the subscription of a push, and the phase that adds it adds its file to this list.
+func TestThePasswordKeywordIsFormattedOnlyInTheListedFiles(t *testing.T) {
+	allowed := map[string]bool{
+		filepath.ToSlash(filepath.Join("internal", "cluster", "cluster.go")):   true, // the service role of this instance, from the file of the instance
+		filepath.ToSlash(filepath.Join("internal", "cluster", "instances.go")): true,
+		// The text of CREATE SUBSCRIPTION ... CONNECTION that the target parses and stores: there is no connection struct to set a field on (design 27.14).
+		filepath.ToSlash(filepath.Join("internal", "livetransfer", "outtarget.go")): true,
+	}
+	root := filepath.Join("..", "..")
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "pgconninfo" || d.Name() == "node_modules" || d.Name() == "pgtest" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		src, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		file, perr := parser.ParseFile(fset, path, src, 0)
+		if perr != nil {
+			return perr
+		}
+		rel, _ := filepath.Rel(root, path)
+		ast.Inspect(file, func(n ast.Node) bool {
+			kv, ok := n.(*ast.KeyValueExpr)
+			if !ok {
+				return true
+			}
+			k, ok1 := kv.Key.(*ast.Ident)
+			v, ok2 := kv.Value.(*ast.BasicLit)
+			if ok1 && ok2 && k.Name == "Key" && v.Kind == token.STRING && v.Value == `"password"` && !allowed[filepath.ToSlash(rel)] {
+				t.Errorf("%s: the keyword password is formatted into a connection string here: set Config.Password on the connection struct instead (credential store, G2)", fset.Position(v.Pos()))
 			}
 			return true
 		})

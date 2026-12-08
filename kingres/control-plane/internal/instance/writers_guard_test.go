@@ -14,7 +14,7 @@ import (
 // writeManagedUse matches a call, a call with a space before the bracket and a method value (`f := m.WriteManaged`).
 var writeManagedUse = regexp.MustCompile(`\.WriteManaged\b`)
 
-// The managed settings have several writers (the standby and the failover paths, the local settings, the cluster trust). WriteManaged replaces the whole record with
+// The managed settings have several writers (the backup block, the memory settings, the standby and the failover paths, the local settings, the cluster trust). WriteManaged replaces the whole record with
 // the caller's copy, so a caller that read the settings earlier writes back what it read and drops what another writer set in between. Every writer outside this
 // package therefore uses Modify (or ModifyOrCreate), which changes the fields it names on the settings as they are. This test fails when production code outside
 // the package uses WriteManaged again; nothing is allowed.

@@ -38,6 +38,8 @@ type ArgSpec struct {
 	Query string
 	// AlsoQuery repeats the value as this query parameter (the confirmation of a drop).
 	AlsoQuery string
+	// AlsoBody repeats the value as this dotted body member (the typed confirmation of a going back, or of an operation that wants the name typed again).
+	AlsoBody string
 	// Kind is set for the compound references.
 	Kind ArgKind
 	// Optional arguments may be left out.
@@ -50,7 +52,7 @@ type FlagSpec struct {
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
-	// "intlist", "json" (the value is a JSON document or @file), "file" (the value is the path of a text file, or - for the standard input;
+	// "intlist", "json" (the value is a JSON document or @file), "text" (a string, or @file or @- to read it, spaces at both ends cut), "file" (the value is the path of a text file, or - for the standard input;
 	// the member is the text of the file) or "duration" (a Go duration such as 24h; the member is the whole seconds).
 	Kind string
 	Help string
@@ -73,6 +75,9 @@ type Spec struct {
 	// Confirm, when set, is the phrase of the question before a destroying call
 	// ("drop the database %s", filled with the first argument).
 	Confirm string
+	// Explain, when set, returns what is said before the question (with a terminal and without --yes): it may call the server (the plan of a going back, whose per-method
+	// loss text is printed before the operator confirms).
+	Explain func(c *Ctx, args []string, req Request) (string, error)
 	// Cols are the columns of a list or the rows of a detail view.
 	Cols []Col
 	// Detail, when set, prints a detail answer (an object, not a list) instead of the generic view; --json is not affected.
@@ -88,6 +93,9 @@ type Spec struct {
 	Done string
 	// Secret is a body member that is read from a file, an environment variable or a prompt, never from an argument.
 	Secret *SecretSpec
+	// Verdict, when set, is asked with the answer (an object) after it was shown, in JSON mode too: a non-nil error ends the command with its exit code
+	// (the answer of a check that says no).
+	Verdict func(obj map[string]any) error
 }
 
 // SecretSpec describes a secret member of the request body.
@@ -102,6 +110,8 @@ type SecretSpec struct {
 	What string
 	// Optional: no file and no variable means no member (no prompt is made).
 	Optional bool
+	// FileOnly never reads the secret from the environment: a variable that is set for another command must not change what this one sends.
+	FileOnly bool
 	// Strict refuses a file whose mode is wider than 0600 (the password of a service account that stays in clear text in an access file: phase 16). The file
 	// '-' (the standard input) has no mode.
 	Strict bool
@@ -116,7 +126,7 @@ type fval struct {
 
 func (f *fval) String() string { return strings.Join(f.raw, ",") }
 func (f *fval) IsBoolFlag() bool {
-	return f.kind == "bool"
+	return f.kind == "bool" || f.kind == "negbool"
 }
 func (f *fval) Set(s string) error {
 	switch f.kind {
@@ -132,6 +142,13 @@ func (f *fval) Set(s string) error {
 		if _, err := strconv.ParseBool(s); err != nil {
 			return fmt.Errorf("%q is not true or false", s)
 		}
+	case "negbool":
+		b, err := strconv.ParseBool(s)
+		if err != nil {
+			return fmt.Errorf("%q is not true or false", s)
+		}
+		// the flag turns a default of true off: --no-keep-before gives false, --no-keep-before=false gives true
+		s = strconv.FormatBool(!b)
 	case "duration":
 		if _, err := parseSeconds(s); err != nil {
 			return err
@@ -141,6 +158,10 @@ func (f *fval) Set(s string) error {
 			if _, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64); err != nil {
 				return fmt.Errorf("%q is not a list of integers", s)
 			}
+		}
+	case "gobackmethod":
+		if s != "swap" && s != "copy" && s != "copy-open" && s != "copyOpen" {
+			return fmt.Errorf("%q is not swap, copy or copy-open", s)
 		}
 	}
 	f.set = true
@@ -162,7 +183,7 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 	case "float":
 		n, _ := strconv.ParseFloat(s, 64)
 		return n, nil
-	case "bool":
+	case "bool", "negbool":
 		b, _ := strconv.ParseBool(s)
 		return b, nil
 	case "list":
@@ -182,6 +203,22 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			}
 		}
 		return out, nil
+	case "nstring":
+		if s == "none" {
+			return nil, nil
+		}
+		return s, nil
+	case "gobackmethod":
+		if s == "copy-open" {
+			return "copyOpen", nil
+		}
+		return s, nil
+	case "text":
+		raw, err := readAtFile(s, stdin)
+		if err != nil {
+			return nil, err
+		}
+		return strings.TrimSpace(string(raw)), nil
 	case "duration":
 		n, _ := parseSeconds(s)
 		return n, nil
@@ -304,7 +341,7 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 			return req, err
 		}
 		if err := json.Unmarshal(raw, &body); err != nil {
-			return req, usagef("--data is not a JSON object: %v", err)
+			return req, usagef("--data is not a JSON object")
 		}
 	}
 	for i, a := range s.Args {
@@ -312,8 +349,14 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 			break
 		}
 		v := args[i]
+		if a.AlsoBody != "" {
+			setPath(body, a.AlsoBody, v)
+		}
 		if a.AlsoQuery != "" {
 			req.Query.Set(a.AlsoQuery, v)
+		}
+		if a.AlsoBody != "" && a.Kind != ArgTable {
+			setPath(body, a.AlsoBody, v)
 		}
 		switch {
 		case a.Kind == ArgDatabase:
@@ -331,6 +374,10 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 				return req, usagef("%q is not database/schema.table", v)
 			}
 			req.Path["databaseName"], req.Path["schemaName"], req.Path["tableName"] = db, sch, tbl
+			if a.AlsoBody != "" {
+				// the typed confirmation of a table is schema.table
+				setPath(body, a.AlsoBody, sch+"."+tbl)
+			}
 		case a.Path != "":
 			req.Path[a.Path] = v
 		case a.Body != "":

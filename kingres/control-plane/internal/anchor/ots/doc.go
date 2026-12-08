@@ -317,19 +317,24 @@
 // # What it does not do
 //
 // The floor is frozen at the newest checkpoint of the table (NewestCheckpoint
-// returns its height and block time: block 912095 of August 2025 in this
+// returns its height and block time: block 978834 of December 2026 in this
 // release): it is the difficulty of that block divided by the slack whatever the
 // difficulty is when the claim is checked, so it weakens every year as difficulty
 // rises.
 //
 // Release duty (correction 106; stated here once): the table must be extended
 // before a release (a recent header and its row in testdata/headers.txt), and a
-// release must not be cut with an old table. The table of this tree was not
-// extended in the round that added NewestCheckpointAge (no chain data is invented
-// and nothing is fetched here), and it is older than a year at the date of that
-// round; it is a task of the release. The daemon warns when
-// NewestCheckpointAge(now) is above CheckpointWarnAge (a year); no test of this
-// package fails because time passes.
+// release must not be cut with an old table. The table is extended by one
+// command, which asks at least two independent public block explorers, refuses
+// a header that one of them contradicts and saves what every source said:
+//
+//	go run ./cmd/kingres-ots-run headers -table internal/anchor/ots/testdata/headers.txt \
+//	    -go internal/anchor/ots/claims.go -record ../docs/evidence/ots-headers-<date>.json
+//
+// (design: docs/design/ots-recorded-run-phase18.md, section 4). It was done on
+// 2026-12-06 (row 978834); the daemon warns again from 2027-12-05. The daemon
+// warns when NewestCheckpointAge(now) is above CheckpointWarnAge (a year); no
+// test of this package fails because time passes.
 //
 // It does not fetch Bitcoin data itself, does not verify a Bitcoin attestation
 // against anything without a header from the operator's source or the

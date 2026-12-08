@@ -354,6 +354,9 @@ func (s *Service) DropRole(ctx context.Context, name string) error {
 	}
 	return s.EachWritable(ctx, "postgres", func(c *pgx.Conn) error {
 		if err := execB(ctx, c, new(sqlx.Builder).Text("DROP ROLE IF EXISTS").ID(sqlx.MustIdent(name))); err != nil {
+			if ids := snapshotDependents(ctx, c, name); ids != "" {
+				return errors.New("the role could not be dropped: snapshot " + ids + " of a database still holds objects of it on this server")
+			}
 			return errors.New("the role could not be dropped")
 		}
 		return nil
@@ -516,4 +519,27 @@ func (s *Service) databaseExtensionPlaces(ctx context.Context, db string) (map[s
 		out[name] = p
 	}
 	return out, rows.Err()
+}
+
+// snapshotDependents names the snapshots of databases (private databases kingres_snap_<id>_<nonce>) that hold objects of the role, for the message of a drop that failed
+// (phase 23, 12.2). It returns "" when there are none or the catalog cannot be read.
+func snapshotDependents(ctx context.Context, c *pgx.Conn, role string) string {
+	rows, err := c.Query(ctx, `SELECT DISTINCT d.datname FROM pg_catalog.pg_shdepend s JOIN pg_catalog.pg_database d ON d.oid = s.dbid
+		WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass AND s.refobjid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $1) AND d.datname LIKE 'kingres\_snap\_%' ORDER BY 1`, role)
+	if err != nil {
+		return ""
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return ""
+	}
+	var ids []string
+	for _, n := range names {
+		if rest, ok := strings.CutPrefix(n, "kingres_snap_"); ok {
+			if id, _, ok := strings.Cut(rest, "_"); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return strings.Join(ids, ", ")
 }

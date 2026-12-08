@@ -346,6 +346,8 @@ CREATE TABLE tp.hand (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
 CREATE TABLE tp.hand_jan PARTITION OF tp.hand FOR VALUES FROM ('2026-01-01 UTC') TO ('2026-01-15 UTC');
 CREATE TABLE tp.hand_wide PARTITION OF tp.hand FOR VALUES FROM ('2026-03-01 UTC') TO ('2026-05-01 UTC');
 SELECT kingres.create_time_partitions('tp.hand', '1 month', '2026-07-01 UTC', '2026-01-01 UTC');
+WARNING:  table tp.hand would have no partition for 2026-01-15T00:00:00Z to 2026-02-01T00:00:00Z: a partition that is not on the grid of this call overlaps a range
+HINT:  Use a time zone and an interval whose grid matches the existing bounds, or make the partition for the range by hand.
  create_time_partitions 
 ------------------------
                       4
@@ -402,12 +404,15 @@ SELECT to_regclass('tp.clash_p20260301') IS NULL AS first_one_rolled_back;
  t
 (1 row)
 
--- A default partition: refused up front, with the reason.
+-- A default partition: accepted; each partition is created behind the gate that looks at the default (timepart_default).
 CREATE TABLE tp.withdef (ts timestamptz NOT NULL) PARTITION BY RANGE (ts);
 CREATE TABLE tp.withdef_default PARTITION OF tp.withdef DEFAULT;
 SELECT kingres.create_time_partitions('tp.withdef', '1 day', '2026-03-05 UTC', '2026-03-01 UTC');
-ERROR:  table tp.withdef has a default partition "withdef_default"
-HINT:  ATTACH PARTITION scans the default partition under a strong lock; create partitions far enough ahead instead.
+ create_time_partitions 
+------------------------
+                      5
+(1 row)
+
 -- Tables that are not suitable.
 CREATE TABLE tp.plain (ts timestamptz);
 SELECT kingres.create_time_partitions('tp.plain', '1 day', '2026-03-05 UTC', '2026-03-01 UTC');

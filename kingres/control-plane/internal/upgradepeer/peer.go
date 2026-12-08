@@ -112,8 +112,12 @@ type Space struct {
 // StatusResult is the answer of status. HelperPresent false says that the socket of the helper does not answer (none installed, or its socket unit is off): the other helper fields are
 // then empty. State is the state of RequestKey when one was asked for.
 type StatusResult struct {
-	Platform      string                 `json:"platform"`
-	FromImage     bool                   `json:"fromImage"`
+	Platform  string `json:"platform"`
+	FromImage bool   `json:"fromImage"`
+	// Orchestrator is the setting of the same name of this server (none or kubernetes). ImageRun says that this kingresd has the image run (the kind cluster.upgrade.image): a
+	// server of an older version does not report it, which reads as false.
+	Orchestrator  string                 `json:"orchestrator,omitempty"`
+	ImageRun      bool                   `json:"imageRun,omitempty"`
 	HelperPresent bool                   `json:"helperPresent"`
 	HelperVersion string                 `json:"helperVersion,omitempty"`
 	Installed     string                 `json:"installed,omitempty"`
@@ -142,9 +146,11 @@ type Agent struct {
 	Helper Helper
 	// Store is the store of this server (a quota and a janitor of its own).
 	Store *upgradestore.Store
-	// Platform is the key of the manifest for this server ("deb-amd64"); FromImage says that the server runs from the container image and has no helper.
+	// Platform is the key of the manifest for this server ("deb-amd64" on Ubuntu, "deb12-amd64" and "deb13-amd64" on Debian 12 and 13, "el9-amd64", "fc45-amd64"); FromImage says that the server runs from the container image and has no helper.
 	Platform  string
 	FromImage bool
+	// Orchestrator is none or kubernetes (the setting of this server).
+	Orchestrator string
 	// ConfigKeys reads the keys of the configuration file of this server; nil leaves them out.
 	ConfigKeys func() []string
 	// Space reads the free space; nil leaves the numbers zero.
@@ -406,7 +412,7 @@ func (a *Agent) status(ctx context.Context, rawQuery string) (any, error) {
 	if key != "" && !requestKeyRE.MatchString(key) {
 		return nil, refuse(http.StatusBadRequest, "bad_request", "The request key is not valid.")
 	}
-	out := StatusResult{Platform: a.Platform, FromImage: a.FromImage}
+	out := StatusResult{Platform: a.Platform, FromImage: a.FromImage, Orchestrator: a.Orchestrator, ImageRun: true}
 	if a.ConfigKeys != nil {
 		out.ConfigKeys = a.ConfigKeys()
 	}
@@ -459,7 +465,7 @@ func strictJSON(body []byte, v any) error {
 	return nil
 }
 
-// PlatformFromOSRelease returns the manifest platform key of a server from the text of its os-release and its architecture: "deb-amd64" for the Debian family,
+// PlatformFromOSRelease returns the manifest platform key of a server from the text of its os-release and its architecture: "deb12-amd64" and "deb13-amd64" for Debian itself (ADR 0076), "deb-amd64" for Ubuntu and the other Debian family systems,
 // "el9-amd64" for the Red Hat family of major 9, "fc45-amd64" for Fedora 45. ok is false for anything else (the release has no package for it, and the preflight says so).
 func PlatformFromOSRelease(text, goarch string) (string, bool) {
 	if goarch != "amd64" {
@@ -486,6 +492,9 @@ func PlatformFromOSRelease(text, goarch string) (string, bool) {
 	}
 	major, _, _ := strings.Cut(kv["VERSION_ID"], ".")
 	switch {
+	case kv["ID"] == "debian" && regexp.MustCompile(`^[1-9][0-9]{0,2}$`).MatchString(major):
+		// Debian 12 and 13 have a package of their own (ADR 0076): deb12-amd64, deb13-amd64. Ubuntu and the other Debian family systems keep deb-amd64.
+		return "deb" + major + "-amd64", true
 	case has("debian", "ubuntu"):
 		return "deb-amd64", true
 	case has("fedora") && !has("rhel") && kv["ID"] == "fedora" && regexp.MustCompile(`^[0-9]{1,3}$`).MatchString(major):

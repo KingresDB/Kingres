@@ -99,3 +99,25 @@ describe('the Upgrade page', () => {
     expect(screen.getByTestId('upgrade-addkey')).toHaveAttribute('aria-disabled', 'true')
   })
 })
+
+// Contract 0.48.0: a cluster whose servers run from the container image is upgraded by the Kubernetes operator.
+describe('the Upgrade page of a cluster that runs from the container image', () => {
+  it('says that the operator starts the run, hides the start, and names the server the run waits for', async () => {
+    const u = upgradeOf(getState())
+    u.image = true
+    u.awaiting = 'kdb-1.kingres-hl.db.svc'
+    await renderApp('/settings/upgrade')
+    const note = await screen.findByTestId('upgrade-image')
+    expect(note).toHaveTextContent(/Kubernetes operator/)
+    expect(screen.getByTestId('upgrade-awaiting')).toHaveTextContent('kdb-1.kingres-hl.db.svc')
+    expect(screen.queryByTestId('upgrade-start')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('upgrade-preflight')).not.toBeInTheDocument()
+  })
+
+  it('does not say it for a cluster that runs from packages', async () => {
+    await renderApp('/settings/upgrade')
+    await screen.findByTestId('upgrade-servers')
+    expect(screen.queryByTestId('upgrade-image')).not.toBeInTheDocument()
+    expect(screen.getByTestId('upgrade-start')).toBeInTheDocument()
+  })
+})

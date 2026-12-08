@@ -1,0 +1,37 @@
+kingres-notary for Debian and Ubuntu
+====================================
+
+kingres-notary is one validator of the checkpoint notary of the KingresDB multi-node ledger: a CometBFT network that records the
+signed checkpoints of ledger logs in one order. Read /usr/share/doc/kingres-notary/README.md first: it says what the notary
+proves and what it does not. Validators run by one party are one trust domain with that party.
+
+This package does not belong inside the kingres package of a cluster: a validator belongs to a member organisation. kingresd can
+also run the program as a child process (ledger-notary-binary, ledger-notary-home); then the package is only the place the
+binary comes from, and the service of this package stays off.
+
+Setting it up
+-------------
+
+ 1. Make the home directory as the service user, with the trust point you got from a channel you trust:
+
+        sudo -u kingres-notary kingres-notary init -home /var/lib/kingres-notary -registry registry-genesis.json \
+             -trust-height H -trust-hash HEX
+
+    For a network of several organisations, follow "Run validators on separate machines" in README.md: collect the validators and
+    node ids, write one genesis, set the peers, open the p2p port between the validators only.
+
+ 2. Start it:
+
+        sudo systemctl enable --now kingres-notary
+
+    The local API listens on 127.0.0.1:26658 and has no authentication: keep it on the loopback interface.
+
+What is never backed up
+-----------------------
+
+/var/lib/kingres-notary/data/priv_validator_state.json must not be put in a backup recipe, a snapshot rule or a copy for a spare
+machine, and a validator must never be started from an old state: it could sign twice at a height, which the network records as
+evidence against it. kingres-notary backup leaves the file out and restore needs the height above which the validator may sign
+again. Removing or purging the package leaves the home directory and the user in place for the same reason.
+
+The licence texts of the third-party modules linked into the program are in /usr/share/doc/kingres-notary/licenses.

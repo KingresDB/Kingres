@@ -41,12 +41,14 @@ import { createConfigState, type ConfigState } from './config-data'
 import { createLedger7State, type Ledger7State } from './ledger-data'
 import type { AnalyticsState } from './analytics'
 import type { ExtensionsState } from './extensions-data'
+import type { AtomicState } from './atomic-visibility'
 import type { WarmupState } from './warmup'
 import {
   createTransferState,
   defaultDataTransferSettings,
   type TransferState,
 } from './transfer-data'
+import { defaultLiveTransferSettings } from './livetransfer'
 
 type S = components['schemas']
 
@@ -364,6 +366,19 @@ export interface MockState {
   analytics?: AnalyticsState
   /** Phase 15 (0.35.0): installed extensions, dependents and the preload list; see mocks/extensions.ts. */
   extensions?: ExtensionsState
+  /** Phase 23 (0.50.0): the settings of clone and snapshot, created with the defaults (all three parts off) at the first read; see mocks/clonesnap.ts. */
+  cloneSnapshot?: components['schemas']['CloneSnapshotSettings']
+  /** When each database was last planned for a clone, in milliseconds (the plan is limited to one in ten seconds per database). */
+  clonePlanAt?: Record<string, number>
+  /** Databases that a closure left closed (phase 23, reopenDatabase); the mock never closes one by itself, a test sets the name here. */
+  closedDatabases?: string[]
+  /** Phase 23 (0.50.0): the snapshots of each database, newest first, and the next id; see mocks/clonesnap.ts. */
+  databaseSnapshots?: Record<string, components['schemas']['DatabaseSnapshot'][]>
+  nextSnapshotId?: number
+  tableSnapshots?: Record<string, components['schemas']['TableSnapshot'][]>
+  nextTableSnapshotId?: number
+  /** Atomic visibility of distributed transactions (0.51.0, phase 8, not released); see mocks/atomic-visibility.ts. */
+  atomic?: AtomicState
   /** Phase 20 (0.41.0): the Warm-up settings, policies and runs; see mocks/warmup.ts. */
   warmup?: WarmupState
   tasks: TaskRec[]
@@ -376,6 +391,12 @@ export interface MockState {
   nextAuditId: number
   alerts: Alert[]
   settings: ClusterSettings
+  /** The connections of the live transfer (0.52.0) and the next id. */
+  liveConnections: S['TransferConnection'][]
+  /** The live transfers (0.52.0) and the next id. */
+  liveTransfers: S['LiveTransfer'][]
+  nextLiveTransfer: number
+  nextLiveConnection: number
   /** The server a drain is emptying, null otherwise (the status says trigger drain meanwhile). */
   drain: string | null
   rebalance: {
@@ -521,6 +542,8 @@ function seedDatabases(): DbRec[] {
     health: { underReplicatedBuckets: 0, unavailableBuckets: 0 },
     ledgerSummary: { verificationState: 'never', lastVerifiedBlockHeight: null },
     rebalanceRequired: false,
+    managed: true,
+    adoption: null,
     createdBy: 'admin',
     createdAt: ago(86400 * 40),
     ...overrides,
@@ -953,6 +976,10 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         resolvedAt: ago(86400 * 3 - 40),
       },
     ],
+    liveConnections: [],
+    liveTransfers: [],
+    nextLiveTransfer: 1,
+    nextLiveConnection: 1,
     settings: {
       defaultReplicaCount: 1,
       defaultDurability: 'sync',
@@ -968,10 +995,11 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         automatic: { ...DEFAULT_AUTOMATIC },
       },
       features: { sharding: true, ledger: true },
-      analytics: { allowNonSuperuserOwners: false },
+      analytics: { allowNonSuperuserOwners: false, trustedOwners: [] },
       clock: { maxDifferenceMs: 1000 },
       restart: { required: false, serverIds: [] },
       dataTransfer: defaultDataTransferSettings(),
+      liveTransfer: defaultLiveTransferSettings(),
     },
     failover: { reports: [], runs: [] },
     drain: null,
@@ -1833,7 +1861,15 @@ export function overview(s: MockState): ClusterOverview {
       limitReached: s.settings.autoFailover.eventsSinceReset >= s.settings.autoFailover.maxCount,
       lastEventAt: s.settings.autoFailover.lastEventAt ?? null,
     },
-    openAlerts: { critical, warning, info },
+    openAlerts: {
+      critical,
+      warning,
+      info,
+      // 0.53.0: the counts span all servers; a server that did not answer is named, as in the lists.
+      ...(mockConfig.partial
+        ? { partial: true, missingServers: structuredClone(mockConfig.partial) }
+        : {}),
+    },
     features: s.settings.features,
     updatedAt: nowIso(),
   }

@@ -14,10 +14,11 @@ package, and tests each of them.
 | Container image | `docker/Dockerfile`, `docker/build-image.sh` | `kingres:<version>-pg18` or `kingres:<version>-pg19`: minimal Ubuntu 24.04, non-root, `kingresd` as the entry point, health check, starts uninitialized |
 | Development cluster | `docker/compose.yaml`, `docker/tokens.sh` | Three nodes of one image (one major), one network, fixed names, published panel ports, volumes |
 | Debian package | `deb/` | `kingres_<version>+pg18-<revision>_amd64.deb` or `kingres_<version>+pg19-<revision>_amd64.deb` with the `kingres.service` unit |
+| Debian 12 and 13 packages (0.4.0) | `deb/targets.txt`, `deb/Dockerfile`, `deb/build-deb-target.sh` | `kingres_<version>+pg18-<revision>+deb12_amd64.deb` and `...+deb13_amd64.deb` (and `pg19`), each built in a container of that release; see [Debian 12 and 13 packages](#debian-12-and-13-packages) |
 | RPM package | `rpm/` | `kingres-pg18-<version>-<revision><dist>.x86_64.rpm` or `kingres-pg19-...` per target: `.el9`, `.el10` (AlmaLinux, Rocky, RHEL), `.fc44`, `.fc45` (Fedora), each built in Docker in a container of that target; see [rpm/README.md](rpm/README.md) and [The RPM package](#the-rpm-package) |
 | Artifact tests | `test/` | Image, compose and package tests (the package tests run systemd in a container); each is run once per major |
 | Where the checks run | developer machines | Every check of this directory runs on a developer's machine (see [Tests of the artifacts](#tests-of-the-artifacts)); no CI workflow of this project exists, runs or is published on GitHub, by decision of the project owner |
-| Release script | `release/release.sh` | Checks the two product branches, requires the record of the final checks, builds the Debian package, the RPM and the image per major, writes `kingres-SHA256SUMS` with its note signed by the release key (`--key-file`) and the release notes and prepares (never pushes) the two tags; see [../docs/dev/releases.md](../docs/dev/releases.md), "The release script" |
+| Release script | `release/release.sh` | Checks the two product branches, requires the record of the final checks, builds the Debian package, the Debian 12 and 13 packages, the RPM and the image per major, writes `kingres-SHA256SUMS` with its note signed by the release key (`--key-file`) and the release notes and prepares (never pushes) the two tags; see [../docs/dev/releases.md](../docs/dev/releases.md), "The release script" |
 
 ## One release per PostgreSQL major
 
@@ -119,7 +120,8 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   makes carries the extension; `flow_check_extensions` checks the preload, that the
   view answers in `postgres`, and a plpgsql function.
 - `kingresd`: one static Go binary with the web panel embedded, and
-  `kingres-watchdog`, the lease watchdog next to it.
+  `kingres-watchdog`, the lease watchdog next to it, and `kingres-backup`, the archive and restore
+  helper of backup and restore (phase 22), in the same directory (`/opt/kingres/bin`).
 - `kingres-upgrade-helper` (phase 19): the root-owned helper that installs a signed set of packages for the console upgrade. Built by `kingres/verifier/scripts/build-helper.sh` (the reproducible flags of the verifier; `-X main.packageManager=dpkg` for the Debian package, `rpm` for the RPM, chosen by `build.sh` from `KINGRES_SKIP_SHLIBDEPS`), shipped with `kingres-upgrade.socket` and `kingres-upgrade@.service` (`packaging/deb/`, the RPM takes the same files). The image does not carry it (`KINGRES_NO_UPGRADE_HELPER=1` in the Dockerfile).
 - `kingres-verify`: the standalone ledger verifier, when `kingres/verifier/go.mod`
   exists in the source tree (the build has a marked hook and skips it
@@ -657,6 +659,36 @@ had been added to the package without the override and so produced one warning
 before this change), `non-standard-file-perm` (the
 0600 environment file), `initial-upload-closes-no-bugs` (not a Debian upload).
 
+## Debian 12 and 13 packages
+
+From 0.4.0 the Debian package is also built for **Debian 12 (bookworm, target `deb12`)** and **Debian 13 (trixie, target `deb13`)**, for both majors ([ADR 0076](../docs/adr/0076-the-debian-package-is-also-built-for-debian-12-and-13-each-in-a-container-of-its-release.md)). The Ubuntu 24.04 package of the section above is unchanged; the Debian ones are separate files, because a package built on Ubuntu 24.04 depends on `libicu74` and glibc 2.39 and does not install on Debian (the report that led to this: `Depends: libicu74 (>= 74.1-1~) but it is not installable`; Debian 12 has `libicu72`, Debian 13 `libicu76`).
+
+| | Debian 12 | Debian 13 |
+|---|---|---|
+| Target (the platform key of the extension digest sets) | `deb12` | `deb13` |
+| File | `kingres_<version>+pg<N>-<revision>+deb12_amd64.deb` | `kingres_<version>+pg<N>-<revision>+deb13_amd64.deb` |
+| Build container | `debian:12`, pinned by digest | `debian:13`, pinned by digest |
+| Install | `sudo apt install ./kingres_<version>+pg18-<revision>+deb12_amd64.deb` | the same with `+deb13` |
+
+How it is made, and what is the same:
+
+- **One list of targets: `deb/targets.txt`** (target, version suffix, release name, base image by digest, snapshot date), read by `deb/build-deb.sh --target`, `deb/build-deb-target.sh`, `test/test-deb.sh`, `test/test-deb-targets.sh` and `release/release.sh`. Adding Debian 14 is a line and a test run; the Ubuntu package is not a line of it.
+- **One recipe.** `deb/build-deb-target.sh` (the twin of `rpm/build-rpm.sh`) makes the clean snapshot of a commit, fetches and checks the extension sources, and runs `deb/Dockerfile` in a container of the target: the Debian packages of a dated snapshot (`snapshot.debian.org`, the date is in `targets.txt`), the pinned Go and Node.js with their SHA-256 checked (`build/toolchain.sh`), then `build/build.sh` with `KINGRES_PLATFORM=<target>` and `build-deb.sh --target <target>`. `dpkg-shlibdeps` runs on the target, so the dependency list names the libraries of that release (`libicu72`, `libldap-2.5-0` on Debian 12; `libicu76`, `libldap2` on Debian 13). The output directory has the package, `dependencies.txt`, `BUILD-INFO` and `SHA256SUMS` (and `lintian.txt` with `KINGRES_DEB_LINT=1`).
+- **Same layout and behaviour.** The files `deb/kingres.service`, the maintainer scripts, the conffiles, the units of the upgrade helper, the manual pages and `README.Debian` are the ones of the Ubuntu package; only the dependency list, the distribution name in the changelog (`bookworm`, `trixie`) and the version suffix differ.
+- **Version and file name.** The version is `<version>+pg<major>-<revision>+deb12`. dpkg orders it `1 < 1+deb12 < 1+deb13 < 2`, so within one release the revision decides, a Debian 12 system that is upgraded to Debian 13 gets the `+deb13` file of the same revision as an upgrade, and `+pg18` still sorts before `+pg19` (the `preinst` of the package reads the major from `+pgNN` and is not touched by the suffix). `~deb12`, the usual rebuild marker, was not used: the signed checksum list (`kingres-verify release verify`) does not allow `~` in a file name and GitHub rewrites it in the name of a release asset.
+- **Bundled extensions** (pgvector, pg_cron, pgaudit) are built for each target with its own digest set (`platform: "deb12"` and `"deb13"` in `extensions/extensions.yaml`, [docs/dev/building-extensions.md](../docs/dev/building-extensions.md), "One set of digests per platform"). A target whose set is not in the registry yet builds without them (`extensions/skip-platform.sh`), `kingresd` refuses to switch them on there, and `release.sh` refuses the target unless `--deb-without-extensions <target>` says it ships without them on purpose. **PostGIS** stays a separate pinned package, as before; there is no Debian PostGIS.
+- **Console upgrade: supported from 0.4.0 to later releases.** The upgrade helper, the platform detection (`deb12-amd64`, `deb13-amd64` from `/etc/os-release`; `deb-amd64` stays for Ubuntu) and the manifest rules of 0.4.0 know the `+deb12` / `+deb13` names and versions and the two platforms. The Debian files are listed in `kingres-SHA256SUMS` and on the release page, but **not** in the manifest of 0.4.0 (`kingres-upgrade-0.4.0.json`): a 0.3.x node refuses a manifest with a platform key it does not know, and no earlier Debian release exists to upgrade from. The next release lists them (remove the filter in `release/release.sh`). Until then a Debian node is upgraded with `apt install ./<new file>`. `deb/targets-minimum.txt` lists the targets a release must carry (`release.sh --drop-deb-target NAME` for a deliberate drop).
+
+Build and test one target (Docker is needed; this is the heavy part, run it on its own):
+
+```
+deb/build-deb-target.sh --target deb12 --rev kingres-18 --out ~/deb12-18       # kingres_<version>+pg18-1+deb12_amd64.deb
+test/test-deb.sh --deb ~/deb12-18/kingres_<version>+pg18-1+deb12_amd64.deb --other-deb ~/deb12-19/kingres_<version>+pg19-1+deb12_amd64.deb
+test/test-deb-targets.sh                                                        # targets.txt and the wiring, no Docker
+```
+
+`test-deb.sh` reads the target from the suffix of the version, starts a clean `debian:12` or `debian:13` with systemd as PID 1 (`test/Dockerfile.systemd` with the image of the target), and runs the same life cycle as for Ubuntu: the install with apt, the service and the answer of the node, the extensions of the package, restart, remove, reinstall and purge, and the refusal of the other major; it also checks the release (`/etc/os-release`), the platform in `BUILD-INFO`, the changelog and the dpkg order above. The revision-2 upgrade tests need a work area of a host build (`--work`) and are not run for these targets. The release records one check `package-deb-<target>` per major and target.
+
 ## The RPM package
 
 ```
@@ -709,6 +741,8 @@ once in the copyright file.
 test/test-image.sh   --rev kingres-19 [--port 58790]       # build the image, run it, full cluster flow
 test/test-compose.sh --rev kingres-19 [--port-base 58700]  # three nodes joined into one cluster
 test/test-deb.sh --deb FILE --other-deb FILE --work WORK   # install ... purge under systemd
+test/test-deb.sh --deb FILE+deb12.deb --other-deb FILE+deb12.deb   # the same on debian:12 or debian:13, from the suffix of the package (no --work: no upgrade test)
+test/test-deb-targets.sh                                   # deb/targets.txt and what names it, no Docker
 test/test-rpm.sh --rpm FILE --other-rpm FILE --upgrade-rpm FILE   # the same for the RPM, in a container of its target
 test/test-rpm-selinux.sh --rpm FILE                        # the SELinux policy of the target, read with sesearch (no kernel with SELinux needed)
 test/test-verifier-package.sh [--work DIR]                 # the verifier in the package, no Docker

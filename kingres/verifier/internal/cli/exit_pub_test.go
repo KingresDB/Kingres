@@ -6,6 +6,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/verifier/internal/aggregate"
@@ -22,6 +23,7 @@ func publicationRows(x *exitEnv) []exitRow {
 	add := func(r ...exitRow) { rows = append(rows, r...) }
 	add(flagCases("Aggregate", "aggregate")...)
 	add(flagCases("Anchors", "anchors")...)
+	add(flagCases("OTS", "ots")...)
 	add(flagCases("BundleVerify", "bundle", "verify")...)
 	add(flagCases("BundleFetch", "bundle", "fetch")...)
 	add(flagCases("Monitor", "monitor")...)
@@ -65,6 +67,13 @@ func publicationRows(x *exitEnv) []exitRow {
 			aw := newAnchorWorld(t)
 			return aw.args(aw.trust)
 		}),
+
+		fn("runOTS:inputError#1", 2, func(t *testing.T) []string { return []string{"ots"} }),
+		fn("runOTS:finishFailed#1", 1, func(t *testing.T) []string {
+			c := newOTSCase(t)
+			return []string{"ots", "--proof", c.proof, "--digest", strings.Repeat("ab", 32), "--headers", c.table}
+		}),
+		fn("runOTS:finishIncomplete#1", 3, func(t *testing.T) []string { return newOTSCase(t).args() }),
 
 		fn("runBundleVerify:inputError#1", 2, func(t *testing.T) []string { return []string{"bundle", "verify"} }),
 		fn("runBundleVerify:finishFailed#1", 1, func(t *testing.T) []string {

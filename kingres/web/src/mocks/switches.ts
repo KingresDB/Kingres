@@ -19,6 +19,7 @@
 //   ?preload=visible              the value of shared_preload_libraries is shown (PostgreSQL hides it), so the Extensions tab of Configuration
 //                                 can say which libraries are preloaded; without it the tab says that the API does not report it
 //   ?client=on | ?client=standby  the client entry point is on (and the standby entry point too): its metrics exist.
+//   ?backup=on                    0.49.0: backup and restore is on, with one repository, two backups, a restore point and a schedule (without it the feature is off).
 //   ?ledger=all | ?ledger=absent  the ledger status covers every shard group / carries no coverage (older server).
 //   ?config=failed:<server>       0.8.0: the next configuration change fails on that server (a retry works).
 //   ?config=waiting:<server>      the server cannot be reached for a configuration change: the task waits for it.
@@ -42,6 +43,8 @@
 //                                 auto:<server>    an automatic failover of that server is under way (trigger automatic)
 //                                 limit            the counter of automatic failovers is at its maximum
 //                                 switchover:behind  the verification of a switchover fails: rolled back, standby_behind
+//   ?atomic=<a>,<b>,...           0.51.0 (phase 8, not released; atomic visibility; combinable with a comma): observing | enforcing | recording (shop is in that stage)
+//                                 | old (a node lacks kingres_shard 0.11) | notready (group 1) | overrun | away (the last node) | kill | killpending
 //   ?phase7=today                 0.11.0: the 21 ledger operations that kingresd does not build yet answer 422 unsupported_operation, as it
 //                                 does today (only settings, signing and the trust file work). Without it the mock answers all 28.
 //   ?signing=<a>,<b>,...          0.11.0 (the signing keys; combinable with a comma):
@@ -100,6 +103,8 @@
 //   ?clock=unreachable:<server>   the clock of that server cannot be read.
 import { seedPartitioned, startDistribute } from './tables'
 import { applyAnalyticsSwitch } from './analytics'
+import { setBackupOn } from './backup'
+import { applyAtomicSwitch } from './atomic-visibility'
 import type { MockState } from './state'
 import { applyTransferSwitch } from './transfer-switches'
 import { applyExtensionsSwitch } from './extensions'
@@ -298,6 +303,7 @@ export function applySwitches(params: URLSearchParams, s: MockState): void {
         Date.now() - (m[3] ? mockConfig.syncGraceMs + 1000 : 0),
       )
   }
+  if (params.get('backup') === 'on') setBackupOn(true)
   const commit = params.get('commit')
   if (commit === 'none') mockConfig.commit = null
   else if (commit === 'hostile') mockConfig.commit = 'abc"><script>x</script>'
@@ -336,6 +342,7 @@ export function applySwitches(params: URLSearchParams, s: MockState): void {
   for (const entry of (params.get('failover') ?? '').split(',')) applyFailoverSwitch(entry, s)
   for (const entry of (params.get('tables') ?? '').split(',')) applyTablesSwitch(entry, s)
   for (const entry of (params.get('analytics') ?? '').split(',')) applyAnalyticsSwitch(entry, s)
+  for (const entry of (params.get('atomic') ?? '').split(',')) applyAtomicSwitch(entry, s)
   if (params.get('phase7') === 'today') answerAsTheServerDoesToday(s)
   for (const entry of (params.get('signing') ?? '').split(',')) applySigningSwitch(entry, s)
   for (const entry of (params.get('publication') ?? '').split(',')) {

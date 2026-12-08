@@ -67,7 +67,7 @@ type AutoFailoverSummary struct {
 	MaxCount int `json:"maxCount"`
 }
 
-// OpenAlerts counts open alerts per severity.
+// OpenAlerts counts open alerts per severity, over all servers of the cluster (contract 0.53.0).
 type OpenAlerts struct {
 	// Critical alerts.
 	Critical int `json:"critical"`
@@ -75,6 +75,11 @@ type OpenAlerts struct {
 	Warning int `json:"warning"`
 	// Info alerts.
 	Info int `json:"info"`
+	// Partial is true when the count of at least one server is missing (it did not answer in time, or runs a version that cannot count); the
+	// numbers are then the sum over the servers that answered.
+	Partial bool `json:"partial,omitempty"`
+	// MissingServers names the servers whose count is missing, sorted by id; absent when Partial is false.
+	MissingServers []MissingServer `json:"missingServers,omitempty"`
 }
 
 // FeatureFlags are the optional engine features.

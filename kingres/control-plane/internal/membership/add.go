@@ -22,6 +22,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extgate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
@@ -34,6 +35,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
@@ -49,6 +51,8 @@ type Manager struct {
 	Ops *ops.Ops
 	// Warmup answers the internal calls of Warm-up (phase 20); nil answers 501 not_available.
 	Warmup WarmupServer
+	// Cred is the store of this server for the shared credential store of 0.4.0 (internal calls /secrets/*); nil answers 501 not_available.
+	Cred *credsvc.Local
 	// Wal answers the internal calls of the WAL root (phase 20); nil answers 501 not_available.
 	Wal     WalServer
 	Peers   *peers.Directory
@@ -73,6 +77,11 @@ type Manager struct {
 	// LedgerRetire ends the publication of the ledger chains of the groups that a server runs, before the server is removed: a final read, the
 	// chain-retired events and one aggregate leaf in which the members are retired (nil: the ledger is not published).
 	LedgerRetire func(ctx context.Context, server string) error
+	// BackupJoin gives a server that joins the settings of the backup of the cluster before its first instance is made, and refuses the join for a server that cannot take
+	// them (nil: backup is not wired). It returns an error that carries the code server_requirement_missing for a refusal.
+	BackupJoin func(ctx context.Context, server string) error
+	// WalAllowance reads the WAL allowance of other features per instance (backup, live transfer), sent to the new server so that the size check of its WAL root counts it; nil: none.
+	WalAllowance func(ctx context.Context) walcheck.AllowanceFunc
 	// Standbys removes the standbys that go with a server that is removed or leaves
 	// (nil: none are managed).
 	Standbys interface {
@@ -153,7 +162,7 @@ func (m *Manager) introduce(ctx context.Context, in introduction) (string, error
 	if err != nil {
 		return "", errors.New("this server does not hold the cluster certificate authority")
 	}
-	names := pki.Names{CommonName: in.ServerID, DNS: []string{"localhost"}, IPs: []net.IP{net.ParseIP("127.0.0.1")}}
+	names := m.Svc.CertificateNames(in.ServerID, []net.IP{net.ParseIP("127.0.0.1")})
 	if err := names.Validate(); err != nil {
 		return "", err
 	}
@@ -210,6 +219,9 @@ func (m *Manager) introduce(ctx context.Context, in introduction) (string, error
 		}
 		crt, serial, err := ca.Sign([]byte(in.CSR), names, time.Now())
 		if err != nil {
+			if errors.Is(err, pki.ErrInvalidRequest) {
+				return problem.New(problem.Unprocessable, "The certificate request was refused: "+err.Error())
+			}
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.server (server_id, status, internal_address, pg_port, certificate_serial, certificate_pem,
@@ -311,7 +323,15 @@ func (m *Manager) AddServer(ctx context.Context, actor string, req api.AddServer
 		return task.Task{}, problem.New(problem.Unprocessable,
 			fmt.Sprintf("The new server calls itself %q, which is not the host %q it was reached at (set its server-host).", prep.ServerID, host))
 	}
-	cert, err := m.introduce(ctx, introduction{ServerID: prep.ServerID, CSR: prep.CSR, InternalAddress: internal, PGPort: prep.PGPort, Seen: seen, Pinned: pin != ""})
+	cert, err := introduceWithFallback(m.log(), prep,
+		func() (wire.PrepareResponse, error) {
+			var p wire.PrepareResponse
+			_, perr := peerclient.BootstrapCall(ctx, internal, seen, "POST", "/bootstrap/prepare", hdr, wire.PrepareRequest{ServerNamesOnly: true}, &p)
+			return p, perr
+		},
+		func(p wire.PrepareResponse) (string, error) {
+			return m.introduce(ctx, introduction{ServerID: p.ServerID, CSR: p.CSR, InternalAddress: internal, PGPort: p.PGPort, Seen: seen, Pinned: pin != ""})
+		})
 	switch {
 	case errors.Is(err, ErrExists):
 		return task.Task{}, conflictProblem("A server with this id is already a member of the cluster.")
@@ -659,8 +679,13 @@ func (m *Manager) stepAddPrepare(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return fmt.Errorf("reading the preload libraries of the cluster: %w", err)
 	}
+	if m.BackupJoin != nil {
+		if err := m.BackupJoin(ctx, in.ServerID); err != nil {
+			return err
+		}
+	}
 	if err := m.do(ctx, in.ServerID, "POST", "/instance/create", wire.CreateInstanceRequest{ClusterName: name, MemoryMegabytes: in.MemoryMB, MemoryProfile: in.MemoryProfile, MemoryCustom: in.MemoryCustom,
-		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra, WalDirectory: in.WalDirectory, ClusterID: clusterID}, nil); err != nil {
+		Peers: infos, Rules: rules, TLSRequired: tlsReq, PreloadExtra: extra, WalDirectory: in.WalDirectory, ClusterID: clusterID, WalAllowanceBytes: m.walAllowanceBytes(ctx, in.WalDirectory)}, nil); err != nil {
 		return fmt.Errorf("creating the instance on the new server: %w", err)
 	}
 	return m.do(ctx, in.ServerID, "POST", "/peers", wire.PeersRequest{Peers: infos}, nil)
@@ -966,4 +991,33 @@ func (m *Manager) ensurePeer(in addInput) {
 	}
 	m.log().Warn("the address of a server that is being added was missing from the directory; recorded again", "server", in.ServerID)
 	_ = m.Peers.Put(peers.Peer{ServerID: in.ServerID, InternalAddr: in.InternalAddress})
+}
+
+// introduceWithFallback introduces the new server with the request it prepared. When this CA refuses it (422: the new server asked for certificate names that this CA does not allow, because
+// it is of another version or has another certificate-dns-names), the new server is asked for its request again (prepare), which it answers with its server names only, and the introduction is
+// made once more with that. Only a 422 is retried, and only once: another error, a failed second prepare, a second prepare that names another server, and a refusal of the second request are
+// returned as they are. The 422 of introduce is the problem type Unprocessable for every refusal of a request (the names, the key, the common name); it does not tell the names apart, so a refusal for
+// another reason costs one more prepare and is refused again by the second request, which is returned.
+func introduceWithFallback(log *slog.Logger, first wire.PrepareResponse, prepare func() (wire.PrepareResponse, error), introduce func(wire.PrepareResponse) (string, error)) (string, error) {
+	cert, err := introduce(first)
+	if !cluster.CertificateRefusedProblem(err) {
+		return cert, err
+	}
+	log.Warn("the certificate request of the new server was refused; asking it again for the request with its server names only", "server", first.ServerID, "error", err)
+	second, perr := prepare()
+	if perr != nil || second.ServerID != first.ServerID {
+		return cert, err
+	}
+	return introduce(second)
+}
+
+// walAllowanceBytes is the allowance of other features for the one instance that the join creates; zero when the server keeps no WAL below the root.
+func (m *Manager) walAllowanceBytes(ctx context.Context, walDirectory string) int64 {
+	if walDirectory == "" || m.WalAllowance == nil {
+		return 0
+	}
+	if f := m.WalAllowance(ctx); f != nil {
+		return f(0)
+	}
+	return 0
 }

@@ -49,3 +49,11 @@ Release 0.4.0 must keep secrets of other systems and use them without a person: 
 - Q3 = A: no export of the store; only the one-time recovery sheet of the repository key.
 - Q4 = A: warn, and require the acknowledgement `target_may_log_password` at every start of a push; automatic rotation of the replication password after the copy phase.
 - Q5 = A: the bound that a PostgreSQL superuser can read the store is accepted, stated in the guide, with the alert `secretReadableByDbRole`.
+
+## Implementation (2026-12-06)
+
+The store itself was built on the branch `040-credstore`: [design section 17](../design/credential-store-040.md) is the record of what exists, of the four verifications (V-S1 to V-S4: the leader proof is the policy `LeaderOnly` with an optional fence; a pipe as the password file is refused by libpq, so the 0600 file on a memory file system stays; the session settings of the push work on PostgreSQL 18 and 19; the Go client has `require_auth`), of the departures from the design (no process umask, the setting is the config key `secrets-key-file`, a confirmation operation for the rotation reminders) and of what phases 22, 24 and 16 must change. Nothing of this ADR changed; the contract number is 0.43.0 and the migration number 0050 (taken at the merge into the 0.4.0 integration branch).
+
+## Note of 2026-12-06: the hook reads the new formats
+
+The fallback of the review of 9732ccdda6 (`Rekey` and an external key file refused while a stored LDAP bind password exists or may be used, `ErrRekeyLDAP`) is lifted. The library `kingres_ldap_password` now reads the key ring (`KSK2`), an external key file (the new setting `kingres_ldap_password.key_file`, written by `kingresd` from `secrets-key-file`), the v2 file of the kind `ldap.bind`, and still the file of 0.3.x. It re-reads the files up to three times when a login meets a rekey half way, and fails closed with a fixed reason otherwise. The decision itself (what is stored, who may read it, the binding, the key per server) is unchanged. Details: [design section 18](../design/credential-store-040.md). What the library cannot check: an instance that was not restarted since the upgrade still runs the old library; the upgrade procedure restarts every instance.

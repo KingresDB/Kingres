@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/KingresDB/Kingres/kingres/operator/internal/formation"
 )
@@ -164,6 +165,10 @@ func (c *Client) do(ctx context.Context, op, method, id, path string, o reqOpts,
 			Code   string `json:"code"`
 			Title  string `json:"title"`
 			Detail string `json:"detail"`
+			Errors []struct {
+				Field   string `json:"field"`
+				Message string `json:"message"`
+			} `json:"errors"`
 		}
 		if json.Unmarshal(raw, &p) == nil {
 			ae.Code, ae.Detail = p.Code, p.Detail
@@ -171,8 +176,18 @@ func (c *Client) do(ctx context.Context, op, method, id, path string, o reqOpts,
 				ae.Detail = p.Title
 			}
 		}
-		if len(ae.Detail) > 300 {
-			ae.Detail = ae.Detail[:300]
+		ae.Detail = clean(ae.Detail, 300)
+		// A refused field is named, so that a log says which value to change (for example
+		// /networkRules/0/address: has host bits set): at most three entries and 300 bytes.
+		var fields []string
+		for i, fe := range p.Errors {
+			if i == 3 {
+				break
+			}
+			fields = append(fields, clean(fe.Field+": "+fe.Message, 200))
+		}
+		if len(fields) > 0 {
+			ae.Detail += " [" + clean(strings.Join(fields, "; "), 300) + "]"
 		}
 		return nil, ae
 	}
@@ -536,4 +551,19 @@ func (c *Client) SetPassword(ctx context.Context, id, bearer, role, password str
 	_, err := c.do(ctx, "updateRole", http.MethodPatch, id, "/roles/"+url.PathEscape(role), reqOpts{bearer: bearer},
 		map[string]any{"password": password}, nil)
 	return err
+}
+
+// clean makes a text of the server fit a log line: control characters and line breaks become spaces, and at most max characters
+// (runes, never half of a multi-byte character) are kept.
+func clean(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > max {
+		return string(r[:max])
+	}
+	return s
 }

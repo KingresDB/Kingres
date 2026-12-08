@@ -102,7 +102,7 @@ func (o *Ops) PrepareApproximateAggregates(ctx context.Context, actor, db string
 		var one int
 		if err := tx.QueryRow(ctx, "SELECT 1 FROM kingres_cp.database_setting WHERE database_name = $1", db).Scan(&one); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return problem.New(problem.Conflict, "This database was not created by the control plane; its settings cannot be changed here.")
+				return problem.New(problem.Conflict, textNotManaged(db))
 			}
 			return err
 		}

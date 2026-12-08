@@ -1,0 +1,48 @@
+## chaos/partition.sh apply rig1 10.0.0.2 10.0.0.3 --heal-after 60
+# guard: skipped (dry run, nothing is executed)
++ setsid bash -c sleep "$1"; shift; exec "$@" _ 90 chaos/partition.sh heal rig1 10.0.0.2 10.0.0.3
++ iptables -I INPUT 1 -s 10.0.0.2 -j DROP -m comment --comment kingres-chaos
++ iptables -I OUTPUT 1 -d 10.0.0.2 -j DROP -m comment --comment kingres-chaos
++ iptables -I INPUT 1 -s 10.0.0.3 -j DROP -m comment --comment kingres-chaos
++ iptables -I OUTPUT 1 -d 10.0.0.3 -j DROP -m comment --comment kingres-chaos
+## chaos/partition.sh heal rig1 10.0.0.2
+# guard: skipped (dry run, nothing is executed)
++ iptables -D INPUT -s 10.0.0.2 -j DROP -m comment --comment kingres-chaos
++ iptables -D OUTPUT -d 10.0.0.2 -j DROP -m comment --comment kingres-chaos
+## chaos/netem.sh apply rig1 eth0 100 30 2
+# guard: skipped (dry run, nothing is executed)
++ setsid bash -c sleep "$1"; shift; exec "$@" _ 150 chaos/netem.sh heal rig1 eth0
++ tc qdisc add dev eth0 root netem delay 100ms 30ms loss 2%
+## chaos/netem.sh heal rig1 eth0
+# guard: skipped (dry run, nothing is executed)
++ tc qdisc del dev eth0 root
+## chaos/ballast.sh apply rig1 /var/lib/kdata
+# guard: skipped (dry run, nothing is executed)
++ setsid bash -c sleep "$1"; shift; exec "$@" _ 150 chaos/ballast.sh heal rig1 /var/lib/kdata
++ fallocate -l <free bytes of /var/lib/kdata> /var/lib/kdata/chaos-ballast-kingres-chaos
+## chaos/ballast.sh heal rig1 /var/lib/kdata
+# guard: skipped (dry run, nothing is executed)
++ rm -f -- /var/lib/kdata/chaos-ballast-kingres-chaos
+## chaos/clock.sh apply rig1 10
+# guard: skipped (dry run, nothing is executed)
++ setsid bash -c sleep "$1"; shift; exec "$@" _ 150 chaos/clock.sh heal rig1 10
++ timedatectl set-ntp false
++ date -s +10 seconds
+## chaos/clock.sh heal rig1 -10
+# guard: skipped (dry run, nothing is executed)
++ date -s +10 seconds
++ timedatectl set-ntp true
+## chaos/power.sh off rig1
+# guard: skipped (dry run, nothing is executed)
++ bash -c echo o > /proc/sysrq-trigger
+## rig/budget-fs.sh create /mnt/kb /scratch/kb.img 4294967296
++ truncate -s 4294967296 /scratch/kb.img
++ mkfs.ext4 -F -q /scratch/kb.img
+## rig/budget-fs.sh mount /mnt/kb /scratch/kb.img
++ mkdir -p /mnt/kb
++ mount -o loop,nodev,nosuid /scratch/kb.img /mnt/kb
++ touch /mnt/kb/.kingres-bench-root
+## rig/budget-fs.sh umount /mnt/kb
++ umount /mnt/kb
+## rig/launch.sh --root /mnt/kb --timeout 90 -- pgbench -T 30
++ env -i HOME=/mnt/kb/home TMPDIR=/mnt/kb/tmp XDG_CACHE_HOME=/mnt/kb/cache GOCACHE=/mnt/kb/gocache GOTMPDIR=/mnt/kb/gotmp KINGRES_TEST_ROOT=/mnt/kb/test PSQL_HISTORY=/dev/null GOMAXPROCS=2 PATH=/usr/local/bin:/usr/bin:/bin timeout --kill-after=10 90 prlimit --core=0:0 nice -n 10 ionice -c 3 taskset -c 0-N pgbench -T 30

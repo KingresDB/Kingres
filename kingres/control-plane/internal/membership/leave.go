@@ -47,6 +47,13 @@ type leaveInput struct {
 	// Serial is the serial number of the certificate to revoke (public).
 	Serial string `json:"serial,omitempty"`
 	Force  bool   `json:"force,omitempty"`
+	// ServerDown is true when the catalog says the server has no instance running (see removeInput.ServerDown).
+	ServerDown bool `json:"serverDown,omitempty"`
+}
+
+// leaveInputFor is the input of the task server.leave of a server, from the facts read at the request.
+func leaveInputFor(peer string, f removalFacts, force bool) leaveInput {
+	return leaveInput{ServerID: peer, Force: force, ServerDown: f.Dead}
 }
 
 // ---------------------------------------------------------------- leader
@@ -73,7 +80,7 @@ func (m *Manager) LeaveFromPeer(ctx context.Context, peer string, req wire.Leave
 	if p := decideRemoval(peer, true, f); p != nil {
 		return wire.LeaveResponse{}, p
 	}
-	in := leaveInput{ServerID: peer, Force: req.Force}
+	in := leaveInputFor(peer, f, req.Force)
 	if row, rerr := m.getServer(ctx, peer); rerr == nil {
 		in.Serial = row.Serial
 	}
@@ -298,6 +305,12 @@ func (m *Manager) bg() context.Context {
 func (m *Manager) ResetLocal(ctx context.Context) error {
 	if err := m.Svc.ResetMember(ctx); err != nil {
 		return err
+	}
+	// A server that leaves the cluster, or is reset, keeps none of the secrets it held (design 8.2); the reminder to rotate them is the leader's.
+	if m.Cred != nil {
+		if err := m.Cred.Wipe(ctx); err != nil {
+			m.log().Warn("the store of the secrets could not be wiped")
+		}
 	}
 	for _, p := range m.Peers.All() {
 		m.Client.Forget(p.ServerID)

@@ -314,11 +314,18 @@ func readPolicy(ctx context.Context, tx pgx.Tx, schema, table string) (api.Parti
 		}
 	}
 	out.Health.OK = !found
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	// the default partition, if the table has one
+	out.DefaultPartition, err = policyDefaultState(ctx, tx, schema, table)
+	return out, err
 }
 
 // healthProblems maps the problems of kingres.timepart_check to the names of the contract; the others make the policy not ok and are not named.
-var healthProblems = map[string]string{"ahead_low": "aheadLow", "last_run_failed": "lastRunFailed", "default_partition_present": "defaultPartitionPresent", "misaligned": "misaligned"}
+var healthProblems = map[string]string{"ahead_low": "aheadLow", "last_run_failed": "lastRunFailed", "default_partition_present": "defaultPartitionPresent", "misaligned": "misaligned",
+	"default_partition_has_rows": "defaultPartitionHasRows", "default_partition_not_empty": "defaultPartitionNotEmpty", "gap_ahead": "gapAhead"}
 
 // PutPartitionPolicy creates or replaces the policy. It writes the policy and nothing else: the scheduler takes the table at its next tick (the
 // policy is due now).
@@ -343,7 +350,7 @@ func (o *Ops) PutPartitionPolicy(ctx context.Context, actor, db, schema, table s
 	} else if running {
 		return out, problem.New(problem.OperationInProgress, "A partition.maintain task is running for this table; its end moves the schedule. Set the policy when it has ended.")
 	}
-	allowed, err := o.nonSuperuserOwnersAllowed(ctx)
+	t, err := o.ownerTrust(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -355,8 +362,8 @@ func (o *Ops) PutPartitionPolicy(ctx context.Context, actor, db, schema, table s
 		if err != nil {
 			return err
 		}
-		if who := untrustedOwner(allowed, w); who != "" {
-			return ownerRefusal(who)
+		if w, ok := untrustedOwner(t, w); ok {
+			return t.ownerRefusal(w)
 		}
 		if _, err := tx.Exec(ctx, `SELECT kingres.timepart_set_policy($1::regclass, $2::interval, $3::interval, $4::interval, $5, $6::interval, $7::text[], $8::jsonb, $9, $10::interval, $11)`,
 			qualified(schema, table), a.every, a.ahead, a.retention, a.action, a.columnar, nullableList(a.sortBy), a.options, a.timezone, a.runEvery, a.enabled); err != nil {
@@ -473,9 +480,13 @@ func (o *Ops) PlanPartitionPolicy(ctx context.Context, db, schema, table string,
 		defer rows.Close()
 		for rows.Next() {
 			var x api.PartitionAction
+			var pn *string
 			var from, to *time.Time
-			if err := rows.Scan(&x.Seq, &x.Kind, &x.Partition, &from, &to, &x.Detail); err != nil {
+			if err := rows.Scan(&x.Seq, &x.Kind, &pn, &from, &to, &x.Detail); err != nil {
 				return err
+			}
+			if pn != nil {
+				x.Partition = *pn
 			}
 			if x.Kind == "misaligned" {
 				continue
@@ -491,8 +502,44 @@ func (o *Ops) PlanPartitionPolicy(ctx context.Context, db, schema, table string,
 			return err
 		}
 		rows.Close()
-		// A plan that would create the cells after a range that no partition holds is refused, not shown as if it were sound.
-		return checkNoGap(ctx, tx, schema, table, every, ahead, tz, asOf, creates)
+		// A range that the policy would leave without a partition. An extension that has the rule in SQL puts it in the plan as a row of kind gap (the plan
+		// of the stored policy has it already; the plan of a policy of the request is asked here), so the plan shows it; for an older extension the plan is
+		// refused, as it must not be shown as if it were sound.
+		if sqlGapAvailable(ctx, tx) {
+			if hyp != nil {
+				var g, gt *time.Time
+				var msg *string
+				err := tx.QueryRow(ctx, `SELECT g.gap_from, g.gap_to, g.message FROM kingres.timepart__grid_conflict($1::regclass::oid, $2::interval, $3, $4::interval, $5::interval, $6, $7::interval, $8) g`,
+					qualified(schema, table), hyp.every, hyp.timezone, hyp.ahead, hyp.retention, hyp.action, hyp.columnar, asOf).Scan(&g, &gt, &msg)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return policySQLError(err)
+				}
+				if err == nil {
+					last := 0
+					for _, a := range out.Actions {
+						if a.Seq > last {
+							last = a.Seq
+						}
+					}
+					out.Actions = append(out.Actions, api.PartitionAction{Seq: last + 1, Kind: "gap", State: "planned", RangeFrom: utc(g), RangeTo: utc(gt), Detail: msg})
+				}
+			}
+		} else if err := checkNoGap(ctx, tx, schema, table, every, ahead, tz, asOf, creates); err != nil {
+			return err
+		}
+		// What the default partition of the table says about each range to create.
+		if name, err := tableDefaultName(ctx, tx, schema, table); err == nil && name != nil && sqlDefaultAvailable(ctx, tx) {
+			for i := range out.Actions {
+				x := &out.Actions[i]
+				if x.Kind != "create" || x.RangeFrom == nil || x.RangeTo == nil {
+					continue
+				}
+				if x.DefaultPartition, err = defaultStateOf(ctx, tx, schema, table, *x.RangeFrom, *x.RangeTo); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 	return out, err
 }

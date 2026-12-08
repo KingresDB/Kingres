@@ -22,7 +22,7 @@ var (
 )
 
 var upgradeSpecs = []Spec{
-	{Name: "upgrade status", Short: "the state of the upgrade: the state of the cluster, the version, platform and helper of every server, the newer release, the run", Op: "getUpgradeStatus"},
+	{Name: "upgrade status", Short: "the state of the upgrade: the state of the cluster, the version, platform and helper of every server, the newer release, the run; for a cluster that runs from the container image also the variant and the server that the run waits for", Op: "getUpgradeStatus"},
 	{Name: "upgrade check", Short: "ask GitHub now for a newer release (the request shows the address of the cluster to GitHub)", Op: "checkUpgrade", Items: "items", Cols: releaseCol},
 	{Name: "upgrade settings show", Short: "whether the cluster checks for a newer release, how often, and whether it fetches one", Op: "getUpgradeSettings"},
 	{Name: "upgrade settings set", Short: "replace the settings of the check (all three are given; nothing is installed by a check or a fetch)", Op: "updateUpgradeSettings",
@@ -33,7 +33,7 @@ var upgradeSpecs = []Spec{
 	{Name: "upgrade release fetch", Short: "fetch the files of a release into the store and have every server verify them (installs nothing)", Op: "fetchUpgradeRelease", Async: true, Args: []ArgSpec{versionArg}},
 	{Name: "upgrade preflight", Short: "the checks of an upgrade to a version, with the expected pause of every group (a dry run, changes nothing)", Op: "getUpgradePreflight", Args: []ArgSpec{{Name: "VERSION", Body: "version"}}, Items: "checks",
 		Cols: []Col{{Head: "check", Path: "id"}, {Head: "name", Path: "name"}, {Head: "status", Path: "status"}, {Head: "reason", Path: "reason"}}},
-	{Name: "upgrade start", Short: "start the upgrade of the cluster; --confirm must be the version, --confirm-backup says that a restorable backup exists", Op: "startUpgrade", Async: true, Args: []ArgSpec{{Name: "VERSION", Body: "version"}},
+	{Name: "upgrade start", Short: "start the upgrade of the cluster; --confirm must be the version, --confirm-backup says that a restorable backup exists (a cluster that runs from the container image on Kubernetes is refused: change the version in the resource, and the operator starts the run)", Op: "startUpgrade", Async: true, Args: []ArgSpec{{Name: "VERSION", Body: "version"}},
 		Flags: []FlagSpec{{Name: "confirm", Body: "confirm", Kind: "string", Help: "the target version, typed again", Required: true},
 			{Name: "confirm-backup", Body: "confirmBackup", Kind: "bool", Help: "a backup exists and can be restored (the upgrade does not check)", Required: true},
 			bf("accept-outage", "acceptOutageGroups", "intlist", "a group (number) whose outage is accepted, repeated or comma separated"),

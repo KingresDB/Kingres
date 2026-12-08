@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The Debian targets a release must carry: one name per line.  release.sh refuses a release whose
+# deb/targets.txt (kingres-18) lacks one of them, unless --drop-deb-target NAME is given for it (which
+# prints a loud warning and puts the drop into the notes).  A target is added here when the
+# project promises it to users; removing a line is a decision of the same weight and is reviewed.
+# A Debian release that reaches end of life is dropped with --drop-deb-target in the release that
+# stops building it, and removed from this file in the same commit that drops it from the docs.
+deb12
+deb13

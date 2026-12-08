@@ -144,10 +144,51 @@ func (s *Store) Install(sl Slot) error {
 	return nil
 }
 
+// asideSuffix ends the name of a file that MoveAside kept: it is not a temp file, so no sweep of the temp files removes it (a lost key may come back). Forget, Delete and
+// WipeAll remove the aside copies of their id.
+const asideSuffix = ".aside"
+
+// RemoveSlots unlinks both slots of a secret and every aside copy of it, without a tombstone (a server that left the audience, or a file that is pushed again).
+func (s *Store) RemoveSlots(id string) error {
+	if !ValidID(id) {
+		return ErrBadID
+	}
+	if s.keyPath != "" {
+		// with an external key that cannot be read the files are not damaged, the key is away: nothing is unlinked until it is back
+		if _, err := s.externalRing(); err != nil {
+			return ErrKeyUnavailable
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unlinkLocked(id, true)
+}
+
+func (s *Store) unlinkLocked(id string, slots bool) error {
+	ents, err := os.ReadDir(s.dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		n := e.Name()
+		aside := strings.HasPrefix(n, id+".") && strings.HasSuffix(n, asideSuffix)
+		slot := slots && (n == id+".active.sealed" || n == id+".staged.sealed")
+		if aside || slot {
+			if err := removeFile(filepath.Join(s.dir, n)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	return syncDir(s.dir)
+}
+
 // MoveAside renames the slot files of a secret that cannot be opened (or all of them, with id empty, after the key was lost) to a name that the cleanup of the
 // temp files removes, so that a new key and a fresh fetch can take their place (design 4.3a A.1, "key lost or unreadable"). The server never overwrites or
 // regenerates silently: this is the one explicit step, and it is taken only after the caller has seen that a holder has the secret.
 func (s *Store) MoveAside(id string) error {
+	if s.keyPath != "" {
+		return ErrKeyUnavailable // with an external key nothing is moved aside: the administrator brings the key back
+	}
 	if id != "" && !ValidID(id) {
 		return ErrBadID
 	}
@@ -163,7 +204,7 @@ func (s *Store) MoveAside(id string) error {
 		if !strings.HasSuffix(n, ".sealed") || (id != "" && !strings.HasPrefix(n, id+".")) {
 			continue
 		}
-		if err := renameFile(filepath.Join(s.dir, n), filepath.Join(s.dir, n+".unreadable."+stamp+".tmp")); err != nil {
+		if err := renameFile(filepath.Join(s.dir, n), filepath.Join(s.dir, n+".unreadable."+stamp+asideSuffix)); err != nil {
 			return err
 		}
 	}
@@ -195,6 +236,9 @@ func (s *Store) IDs() []string {
 func (s *Store) KeyLost() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.keyPath != "" {
+		return false // an external key that cannot be read is ErrKeyUnavailable (unreadable), never a lost key: the files are not touched
+	}
 	if _, err := os.Stat(filepath.Join(s.dir, keyFile)); err == nil {
 		return false
 	}

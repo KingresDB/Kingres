@@ -338,6 +338,9 @@ spec:
               value: "0.0.0.0:8092"
             - name: KINGRES_ORCHESTRATOR
               value: kubernetes
+            # The PostgreSQL server certificate also names the client Service, so that sslmode=verify-full works through it (from 0.4.0).
+            - name: KINGRES_CERTIFICATE_DNS_NAMES
+              value: "rel-client,rel-client.db,rel-client.db.svc,rel-client.db.svc.cluster.local"
             # The image sets this to true so that a published port reaches the
             # wizard; here the formation calls come from another pod while the
             # server is uninitialized. The network policy and the setup token

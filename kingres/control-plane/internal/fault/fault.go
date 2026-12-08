@@ -108,6 +108,17 @@ type Spec struct {
 	WalMoveHoldMaxMinutes int    `json:"walMoveHoldMaxMinutes,omitempty"`
 	// WalMoveHoldSkip lets that many reaches of the hold point pass first (the second instance of a move holds while the first one has been moved).
 	WalMoveHoldSkip int `json:"walMoveHoldSkip,omitempty"`
+	// ClosureHoldPoint holds the closing task of a clone, a snapshot or a going back (phase 23) at that point of its closure ("closure:record:after", "closure:door:after",
+	// "closure:quiet:after", "closure:copy:before", "closure:copy:after", "closure:open:before") for as long as the fault file names it, at most ClosureHoldMaxSeconds (default 60):
+	// the tests of the closure (the message a client gets, a failover or a standby registration while the database is closed, a deadline) need a closure that stands
+	// still (tests only). ClosureHoldSkip lets that many reaches of the point pass first.
+	ClosureHoldPoint      string `json:"closureHoldPoint,omitempty"`
+	ClosureHoldMaxSeconds int    `json:"closureHoldMaxSeconds,omitempty"`
+	ClosureHoldSkip       int    `json:"closureHoldSkip,omitempty"`
+	// ClosureExitPoint ends this process (as a kill does) when the closure of a closing task reaches that point (the names above), after ClosureExitSkip reaches of it have
+	// passed: the cluster tests cut a clone, a snapshot and a going back at each point and the next leader, the startup scan or reopenDatabase must put the database back (tests only).
+	ClosureExitPoint string `json:"closureExitPoint,omitempty"`
+	ClosureExitSkip  int    `json:"closureExitSkip,omitempty"`
 }
 
 // Hook reads the fault file. A nil *Hook means "no faults" and is valid.
@@ -129,6 +140,12 @@ type Hook struct {
 	holdSeen         int
 	holdFor          string
 	holdSkip         int
+	closureHoldFor   string
+	closureHoldSkip  int
+	closureHoldSeen  int
+	closureExitFor   string
+	closureExitSkip  int
+	closureExitSeen  int
 	slowStopFired    bool
 	createDelayFired bool
 	copyFor          string
@@ -312,6 +329,41 @@ func (h *Hook) WalMovePoint(point string) error {
 		os.Exit(137)
 	}
 	return nil
+}
+
+// ClosurePoint is the hook of the closure of a closing task (phase 23): it holds at the point that ClosureHoldPoint names, for as long as the fault file names it, and
+// then ends the process when ClosureExitPoint names the point. A nil hook, and a point that no fault names, pass at once. Only tests write such a file.
+func (h *Hook) ClosurePoint(point string) {
+	if h == nil {
+		return
+	}
+	sp := h.load()
+	if sp.ClosureHoldPoint != "" && sp.ClosureHoldPoint == point && h.closureReach(&h.closureHoldFor, &h.closureHoldSkip, &h.closureHoldSeen, sp.ClosureHoldPoint, sp.ClosureHoldSkip) {
+		max := time.Duration(sp.ClosureHoldMaxSeconds) * time.Second
+		if max <= 0 {
+			max = time.Minute
+		}
+		for end := time.Now().Add(max); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			if h.load().ClosureHoldPoint != point {
+				break
+			}
+		}
+		sp = h.load()
+	}
+	if sp.ClosureExitPoint != "" && sp.ClosureExitPoint == point && h.closureReach(&h.closureExitFor, &h.closureExitSkip, &h.closureExitSeen, sp.ClosureExitPoint, sp.ClosureExitSkip) {
+		os.Exit(137)
+	}
+}
+
+// closureReach counts the reaches of a point since the file named it (with that skip) and says whether this one is past the skip.
+func (h *Hook) closureReach(for_ *string, skip, seen *int, point string, want int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if *for_ != point || *skip != want {
+		*for_, *skip, *seen = point, want, 0
+	}
+	*seen++
+	return *seen > *skip
 }
 
 // LedgerWrite is the crash hook of the writes of the ledger publication: it ends the process when the fault file asks for a write of this

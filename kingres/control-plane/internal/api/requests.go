@@ -74,6 +74,8 @@ type DistributeTableRequest struct {
 	DependentViews string `json:"dependentViews,omitempty"`
 	// RelatedTables (contract 0.32.0, optional) are the tables linked by foreign keys that are distributed together with the table.
 	RelatedTables []RelatedTableChoice `json:"relatedTables,omitempty"`
+	// DeleteSnapshots (contract 0.50.0, optional) deletes the snapshots of the table first; without it the request is refused while the table has one (phase 23, 14.5).
+	DeleteSnapshots bool `json:"deleteSnapshots,omitempty"`
 }
 
 // RelatedTableChoice is a table that is distributed together with the table of the request (contract 0.32.0).
@@ -200,11 +202,11 @@ type ClusterSettingsUpdateRequest struct {
 		MaxDifferenceMs *int `json:"maxDifferenceMs,omitempty"`
 	} `json:"clock,omitempty"`
 	// Analytics is added in contract 0.17.0.
-	Analytics *struct {
-		AllowNonSuperuserOwners *bool `json:"allowNonSuperuserOwners,omitempty"`
-	} `json:"analytics,omitempty"`
+	Analytics *AnalyticsSettingsUpdate `json:"analytics,omitempty"`
 	// DataTransfer is added in contract 0.19.0.
 	DataTransfer *DataTransferSettingsUpdate `json:"dataTransfer,omitempty"`
+	// LiveTransfer is added in contract 0.52.0.
+	LiveTransfer *LiveTransferSettingsUpdate `json:"liveTransfer,omitempty"`
 }
 
 // DataTransferSettingsUpdate is a partial update of DataTransferSettings (contract 0.19.0).

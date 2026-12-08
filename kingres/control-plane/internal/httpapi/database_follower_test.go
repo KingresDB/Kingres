@@ -86,3 +86,82 @@ func TestFollowerAnswersTheRecordedFieldsOfADatabase(t *testing.T) {
 		t.Errorf("the leader asked for its own data: calls %d -> %d", calls, fw.calls)
 	}
 }
+
+// Issue 59: whether a database is managed, and how an adopted one came under the control plane, are rows of the leader's
+// system database. A follower shows them from the leader: a follower that answered "not managed" would offer to adopt a
+// database that is managed already.
+func TestFollowerAnswersManagedAndAdoptionOfADatabase(t *testing.T) {
+	fw := &direct{leader: "leader-1"}
+	leader, follower := twoServers(t, fw)
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	adoption := api.DatabaseAdoptionRecord{AdoptedBy: "alice", AdoptedAt: at}
+	leader.mem.DBs = []api.Database{
+		{Name: "adopted", Status: "ready", Managed: true, Adoption: &adoption},
+		{Name: "made", Status: "ready", Managed: true},
+	}
+	follower.mem.DBs = []api.Database{
+		{Name: "adopted", Status: "ready"},
+		{Name: "made", Status: "ready"},
+		{Name: "bySQL", Status: "ready"},
+	}
+	check := func(name string, db api.Database) {
+		t.Helper()
+		switch db.Name {
+		case "adopted":
+			if !db.Managed || db.Adoption == nil || db.Adoption.AdoptedBy != "alice" {
+				t.Errorf("%s: adopted: managed = %v, adoption = %+v", name, db.Managed, db.Adoption)
+			}
+		case "made":
+			if !db.Managed || db.Adoption != nil {
+				t.Errorf("%s: made: managed = %v, adoption = %+v", name, db.Managed, db.Adoption)
+			}
+		case "bySQL":
+			if db.Managed || db.Adoption != nil {
+				t.Errorf("%s: a database the leader does not list stays not managed: %v %+v", name, db.Managed, db.Adoption)
+			}
+		}
+	}
+	w := follower.do(req{method: "GET", path: "/api/v1/databases/adopted", bearer: follower.token(auth.RoleAdmin)})
+	if w.Code != http.StatusOK {
+		t.Fatalf("getDatabase: %d %s", w.Code, w.Body)
+	}
+	var db api.Database
+	_ = json.Unmarshal(w.Body.Bytes(), &db)
+	check("getDatabase", db)
+	w = follower.do(req{method: "GET", path: "/api/v1/databases", bearer: follower.token(auth.RoleAdmin)})
+	var list api.DatabaseList
+	_ = json.Unmarshal(w.Body.Bytes(), &list)
+	if len(list.Items) != 3 {
+		t.Fatalf("listDatabases: %d %s", w.Code, w.Body)
+	}
+	for _, d := range list.Items {
+		check("listDatabases", d)
+	}
+}
+
+// The approximate-aggregates setting is a row of the leader's system database as well: a follower shows the leader's value
+// (before this a follower left the member out, so the console showed the setting as off on a follower).
+func TestFollowerAnswersTheApproximateAggregatesOfADatabase(t *testing.T) {
+	fw := &direct{leader: "leader-1"}
+	leader, follower := twoServers(t, fw)
+	leader.mem.DBs = []api.Database{{Name: "shop", Status: "ready", Managed: true,
+		ApproximateAggregates: &api.DatabaseApproximate{Enabled: true, CountDistinct: "hll"}}}
+	follower.mem.DBs = []api.Database{{Name: "shop", Status: "ready"}}
+	check := func(name string, db api.Database) {
+		t.Helper()
+		if db.ApproximateAggregates == nil || !db.ApproximateAggregates.Enabled || db.ApproximateAggregates.CountDistinct != "hll" {
+			t.Errorf("%s: approximateAggregates = %+v, want the leader's (enabled, hll)", name, db.ApproximateAggregates)
+		}
+	}
+	w := follower.do(req{method: "GET", path: "/api/v1/databases/shop", bearer: follower.token(auth.RoleAdmin)})
+	var db api.Database
+	_ = json.Unmarshal(w.Body.Bytes(), &db)
+	check("getDatabase", db)
+	w = follower.do(req{method: "GET", path: "/api/v1/databases", bearer: follower.token(auth.RoleAdmin)})
+	var list api.DatabaseList
+	_ = json.Unmarshal(w.Body.Bytes(), &list)
+	if len(list.Items) != 1 {
+		t.Fatalf("listDatabases: %d %s", w.Code, w.Body)
+	}
+	check("listDatabases", list.Items[0])
+}

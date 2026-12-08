@@ -7,6 +7,7 @@
 import { api, unwrap } from './client'
 import type {
   ClusterSettingsUpdateRequest,
+  AdoptDatabaseRequest,
   DatabaseCreateRequest,
   DatabaseUpdateRequest,
   GrantRequest,
@@ -179,6 +180,26 @@ export const endpoints = {
     ),
   listServerGroups: () => j(api.GET('/server-groups')),
 
+  // --- live transfer (0.52.0)
+  listTransferConnections: () => j(api.GET('/transfer-connections')),
+  createTransferConnection: (body: S['TransferConnectionCreate']) =>
+    j(api.POST('/transfer-connections', { body })),
+  deleteTransferConnection: (connectionId: number) =>
+    j(api.DELETE('/transfer-connections/{connectionId}', { params: { path: { connectionId } } })),
+  testTransferConnection: (connectionId: number) =>
+    j(
+      api.POST('/transfer-connections/{connectionId}/test', { params: { path: { connectionId } } }),
+    ),
+  listLiveTransfers: () => j(api.GET('/live-transfers')),
+  startLiveTransfer: (body: S['LiveTransferStart']) => j(api.POST('/live-transfers', { body })),
+  abandonLiveTransfer: (transferId: number, body: S['LiveTransferAbandon']) =>
+    j(
+      api.POST('/live-transfers/{transferId}/abandon', {
+        params: { path: { transferId } },
+        body,
+      }),
+    ),
+
   // --- databases
   listDatabases: () => j(api.GET('/databases')),
   getDatabase: (databaseName: string) =>
@@ -201,6 +222,11 @@ export const endpoints = {
   createDatabase: (body: DatabaseCreateRequest) => j(api.POST('/databases', { body })),
   updateDatabase: (databaseName: string, body: DatabaseUpdateRequest) =>
     j(api.PATCH('/databases/{databaseName}', { params: { path: { databaseName } }, body })),
+  listUnmanagedDatabases: () => j(api.GET('/unmanaged-databases')),
+  getDatabaseAdoption: (databaseName: string) =>
+    j(api.GET('/databases/{databaseName}/adoption', { params: { path: { databaseName } } })),
+  adoptDatabase: (databaseName: string, body: AdoptDatabaseRequest) =>
+    j(api.POST('/databases/{databaseName}/adopt', { params: { path: { databaseName } }, body })),
   dropDatabase: (databaseName: string) =>
     j(
       api.DELETE('/databases/{databaseName}', {
@@ -356,6 +382,22 @@ export const endpoints = {
         body,
       }),
     ),
+  // --- atomic visibility of distributed transactions (contract 0.51.0, phase 8, not released)
+  getAtomicVisibility: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/atomic-visibility', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  setAtomicVisibility: (databaseName: string, body: S['SetAtomicVisibilityRequest']) =>
+    j(
+      api.PUT('/databases/{databaseName}/atomic-visibility', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  killAtomicVisibility: () => j(api.POST('/atomic-visibility/kill')),
+  unkillAtomicVisibility: () => j(api.DELETE('/atomic-visibility/kill')),
   setTableStorage: (
     databaseName: string,
     schemaName: string,
@@ -706,6 +748,183 @@ export const endpoints = {
 
   // --- settings
   getClusterSettings: () => j(api.GET('/settings/cluster')),
+  reopenDatabase: (databaseName: string) =>
+    j(api.POST('/databases/{databaseName}/reopen', { params: { path: { databaseName } } })),
+  cloneDatabase: (databaseName: string, body: S['CloneDatabaseRequest']) =>
+    j(api.POST('/databases/{databaseName}/clone', { params: { path: { databaseName } }, body })),
+  getDatabaseClonePlan: (
+    databaseName: string,
+    query: {
+      mode?: 'data' | 'structure'
+      from?: string
+      strategy?: 'auto' | 'fileCopy' | 'walLog'
+      for?: 'clone' | 'snapshot'
+    } = {},
+  ) =>
+    j(
+      api.GET('/databases/{databaseName}/clone-plan', {
+        params: { path: { databaseName }, query },
+      }),
+    ) as Promise<S['ClonePlan']>,
+  listDatabaseSnapshots: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots', { params: { path: { databaseName } } }),
+    ) as Promise<S['DatabaseSnapshotList']>,
+  listOrphanDatabaseSnapshots: () =>
+    j(api.GET('/orphan-snapshots')) as Promise<S['OrphanSnapshotList']>,
+  getDatabaseSnapshot: (databaseName: string, snapshotId: number) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId } },
+      }),
+    ) as Promise<S['DatabaseSnapshot']>,
+  createDatabaseSnapshot: (databaseName: string, body: S['DatabaseSnapshotRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots', { params: { path: { databaseName } }, body }),
+    ),
+  updateDatabaseSnapshot: (
+    databaseName: string,
+    snapshotId: number,
+    body: S['DatabaseSnapshotUpdate'],
+  ) =>
+    j(
+      api.PATCH('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ) as Promise<S['DatabaseSnapshot']>,
+  deleteDatabaseSnapshot: (databaseName: string, snapshotId: number, confirm: string) =>
+    j(
+      api.DELETE('/databases/{databaseName}/snapshots/{snapshotId}', {
+        params: { path: { databaseName, snapshotId }, query: { confirm } },
+      }),
+    ),
+  listTableSnapshots: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  getTableSnapshotPlan: (databaseName: string, schemaName: string, tableName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/plan', {
+        params: { path: { databaseName, schemaName, tableName } },
+      }),
+    ),
+  createTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    body: S['TableSnapshotRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots', {
+        params: { path: { databaseName, schemaName, tableName } },
+        body,
+      }),
+    ),
+  getTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+  ) =>
+    j(
+      api.GET(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } } },
+      ),
+    ),
+  updateTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    body: S['TableSnapshotUpdate'],
+  ) =>
+    j(
+      api.PATCH(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } }, body },
+      ),
+    ),
+  deleteTableSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    confirm: string,
+  ) =>
+    j(
+      api.DELETE(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}',
+        {
+          params: {
+            path: { databaseName, schemaName, tableName, snapshotId },
+            query: { confirm },
+          },
+        },
+      ),
+    ),
+  getTableSnapshotGoBackPlan: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    keepBefore = true,
+  ) =>
+    j(
+      api.GET(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back-plan',
+        {
+          params: {
+            path: { databaseName, schemaName, tableName, snapshotId },
+            query: { keepBefore },
+          },
+        },
+      ),
+    ),
+  revertTableToSnapshot: (
+    databaseName: string,
+    schemaName: string,
+    tableName: string,
+    snapshotId: number,
+    body: S['TableGoBackRequest'],
+  ) =>
+    j(
+      api.POST(
+        '/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/snapshots/{snapshotId}/go-back',
+        { params: { path: { databaseName, schemaName, tableName, snapshotId } }, body },
+      ),
+    ),
+  cloneDatabaseFromSnapshot: (
+    databaseName: string,
+    snapshotId: number,
+    body: S['CloneFromSnapshotRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots/{snapshotId}/clone', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ),
+  getDatabaseSnapshotGoBackPlan: (databaseName: string, snapshotId: number) =>
+    j(
+      api.GET('/databases/{databaseName}/snapshots/{snapshotId}/go-back-plan', {
+        params: { path: { databaseName, snapshotId } },
+      }),
+    ) as Promise<S['GoBackPlan']>,
+  revertDatabaseToSnapshot: (databaseName: string, snapshotId: number, body: S['GoBackRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/snapshots/{snapshotId}/go-back', {
+        params: { path: { databaseName, snapshotId } },
+        body,
+      }),
+    ),
+  getCloneSnapshotSettings: () =>
+    j(api.GET('/settings/clone-snapshot')) as Promise<S['CloneSnapshotSettings']>,
+  updateCloneSnapshotSettings: (body: S['CloneSnapshotSettingsUpdate']) =>
+    j(api.PUT('/settings/clone-snapshot', { body })) as Promise<S['CloneSnapshotSettings']>,
   updateClusterSettings: (body: ClusterSettingsUpdateRequest) =>
     j(api.PATCH('/settings/cluster', { body })) as Promise<S['ClusterSettings']>,
   /**
@@ -821,8 +1040,20 @@ export const endpoints = {
       }),
     )) as Task,
   /** The trust file exactly as the server sent it (the bytes are saved unchanged; it is a download, not something to edit). */
-  getLedgerTrustFile: (): Promise<string> =>
-    j(api.GET('/ledger/signing/trust-file', { parseAs: 'text' })) as Promise<string>,
+  getLedgerTrustFile: (
+    opts: { witnessPolicy?: boolean; notaryPolicy?: boolean } = {},
+  ): Promise<string> =>
+    j(
+      api.GET('/ledger/signing/trust-file', {
+        params: {
+          query: {
+            ...(opts.witnessPolicy ? { witnessPolicy: true } : {}),
+            ...(opts.notaryPolicy ? { notaryPolicy: true } : {}),
+          },
+        },
+        parseAs: 'text',
+      }),
+    ) as Promise<string>,
   getLedgerPublication: () => j(api.GET('/ledger/publication')),
   // --- the check anchors and the audit of the publication (0.36.0, phase 18)
   getLedgerPublicationAudit: () => j(api.GET('/ledger/publication/audit')),
@@ -868,6 +1099,43 @@ export const endpoints = {
       api.POST('/ledger/anchor-targets/{targetId}/test', {
         params: { path: { targetId } },
         body: {},
+      }),
+    ),
+  /** 0.51.0: the witnesses, the settings of their policy and the summary. */
+  listLedgerWitnesses: () => j(api.GET('/ledger/witnesses')),
+  addLedgerWitness: (body: S['LedgerWitnessCreate']) => j(api.POST('/ledger/witnesses', { body })),
+  updateLedgerWitness: (witnessId: number, body: S['LedgerWitnessUpdate']) =>
+    j(api.PATCH('/ledger/witnesses/{witnessId}', { params: { path: { witnessId } }, body })),
+  removeLedgerWitness: (witnessId: number) =>
+    j(api.DELETE('/ledger/witnesses/{witnessId}', { params: { path: { witnessId } } })),
+  updateLedgerWitnessSettings: (body: S['LedgerWitnessSettingsUpdate']) =>
+    j(api.PUT('/ledger/witness-settings', { body })),
+  getLedgerWitnessPolicy: () => j(api.GET('/ledger/witness-policy')),
+  getLedgerNotary: () => j(api.GET('/ledger/notary')),
+  updateLedgerNotarySettings: (body: S['LedgerNotarySettingsUpdate']) =>
+    j(api.PUT('/ledger/notary-settings', { body })),
+  /** 0.51.0: the origins of the next epoch of the aggregate log of a database, and whether a start froze it. */
+  getLedgerAggregateEpoch: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/ledger/aggregate-epoch', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  abandonLedgerAggregateEpochStart: (
+    databaseName: string,
+    body: S['LedgerAggregateEpochAbandonRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch/abandon', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  resendLedgerAggregateEpochClosing: (databaseName: string) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch/resend', {
+        params: { path: { databaseName } },
+        body: {} as never,
       }),
     ),
   getLedgerAggregate: (databaseName: string, size?: number) =>
@@ -1049,6 +1317,27 @@ export const endpoints = {
         body: serverId ? { serverId } : {},
       }),
     ),
+  // --- the shared credential store (0.43.0). Metadata only: no operation returns or accepts a secret.
+  listSecrets: () => j(api.GET('/secrets')),
+  getSecret: (secretId: string) =>
+    j(api.GET('/secrets/{secretId}', { params: { path: { secretId } } })),
+  discardStagedSecret: (secretId: string, generation?: number) =>
+    j(
+      api.DELETE('/secrets/{secretId}/staged', {
+        params: { path: { secretId }, query: generation ? { generation } : {} },
+      }),
+    ),
+  confirmSecretRotated: (secretId: string, serverId?: string) =>
+    j(
+      api.POST('/secrets/{secretId}/rotation-confirmation', {
+        params: { path: { secretId } },
+        body: serverId ? { serverId } : {},
+      }),
+    ),
+  rekeyServerStore: async (serverId: string): Promise<Task> =>
+    (await j(
+      api.POST('/servers/{serverId}/secret-store/rekey', { params: { path: { serverId } } }),
+    )) as Task,
   listDatabaseExtensions: (databaseName: string) =>
     j(api.GET('/databases/{databaseName}/extensions', { params: { path: { databaseName } } })),
   getDatabaseExtensionCatalogue: (databaseName: string) =>
@@ -1406,4 +1695,154 @@ export const endpoints = {
     databaseName?: string
     groupBy?: 'server' | 'database'
   }) => j(api.GET('/metrics/query', { params: { query: q } })),
+  // --- backup and restore of phase 22 (0.49.0, placeholder revision)
+  getBackupOverview: () => j(api.GET('/backup')),
+  getBackupSettings: () => j(api.GET('/backup/settings')),
+  updateBackupSettings: (body: S['BackupSettings'] | Record<string, unknown>) =>
+    j(api.PATCH('/backup/settings', { body: body as never })),
+  listBackupRepositories: (q: Page = {}) =>
+    j(api.GET('/backup/repositories', { params: { query: q } })),
+  createBackupRepository: (body: S['BackupRepositoryCreateRequest']) =>
+    j(api.POST('/backup/repositories', { body })),
+  /** 202 + task `backup.repository.credentials`: write-only keys, sealed on the server and sent to every server; nothing of them comes back. */
+  setBackupRepositoryCredentials: async (
+    repositoryId: number,
+    body: S['BackupCredentialsRequest'],
+  ): Promise<Task> =>
+    (await j(
+      api.PUT('/backup/repositories/{repositoryId}/credentials', {
+        params: { path: { repositoryId } },
+        body,
+      }),
+    )) as Task,
+  /** The key as written on the recovery sheet opens the canary and one object of the archive (200), or is 422 `key_check_failed`. */
+  checkBackupKey: (repositoryId: number, key: string) =>
+    j(
+      api.POST('/backup/repositories/{repositoryId}/check-key', {
+        params: { path: { repositoryId } },
+        body: { key },
+      }),
+    ),
+  /** The retention policy of a repository: the five numbers it owns and the two cluster settings that are shown beside them (contract 0.49.0). */
+  getBackupRetention: (repositoryId: number): Promise<S['BackupRetention']> =>
+    j(
+      api.GET('/backup/repositories/{repositoryId}/retention', {
+        params: { path: { repositoryId } },
+      }),
+    ) as Promise<S['BackupRetention']>,
+  /** Replaces the five numbers (all of them); nothing is deleted until the next expiry. */
+  setBackupRetention: (
+    repositoryId: number,
+    body: S['BackupRetentionRequest'],
+  ): Promise<S['BackupRetention']> =>
+    j(
+      api.PUT('/backup/repositories/{repositoryId}/retention', {
+        params: { path: { repositoryId } },
+        body,
+      }),
+    ) as Promise<S['BackupRetention']>,
+  /** The overrides that one server has of the backup settings and the values it runs with (contract 0.49.0). */
+  getServerBackupSettings: (serverId: string): Promise<S['BackupServerSettings']> =>
+    j(
+      api.GET('/backup/servers/{serverId}/settings', { params: { path: { serverId } } }),
+    ) as Promise<S['BackupServerSettings']>,
+  /** A number sets a value for the server, null removes it; a name that is left out stays. */
+  setServerBackupSettings: (
+    serverId: string,
+    body: S['BackupServerSettingsRequest'],
+  ): Promise<S['BackupServerSettings']> =>
+    j(
+      api.PUT('/backup/servers/{serverId}/settings', { params: { path: { serverId } }, body }),
+    ) as Promise<S['BackupServerSettings']>,
+  /** 202 + task `backup.repository.probe`. */
+  probeBackupRepository: async (repositoryId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/probe', { params: { path: { repositoryId } } }),
+    )) as Task,
+  /** The plan of the retention policy (200); a real expiry is `expireBackups`. */
+  expireBackupsDryRun: async (repositoryId: number): Promise<S['BackupExpirePlan']> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/expire', {
+        params: { path: { repositoryId }, query: { dryRun: true } },
+      }),
+    )) as S['BackupExpirePlan'],
+  /** 202 + task `backup.expire`. */
+  expireBackups: async (repositoryId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/repositories/{repositoryId}/expire', {
+        params: { path: { repositoryId } },
+      }),
+    )) as Task,
+  getBackupArchive: () => j(api.GET('/backup/archive')),
+  listBackups: (
+    q: Page & { lineageId?: number; kind?: S['BackupKind']; state?: S['BackupState'] } = {},
+  ) => j(api.GET('/backup/backups', { params: { query: q } })),
+  /** 202 + task `backup.enable`: stages the archive on every server; the restart it needs is offered, not taken. */
+  enableBackup: async (body: S['BackupEnableRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/enable', { body }))) as Task,
+  /** 202 + task `backup.disable`. */
+  disableBackup: async (body: S['BackupDisableRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/disable', { body }))) as Task,
+  /** 202 + task `backup.run`. */
+  startBackupRun: async (body: S['BackupRunRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/runs', { body }))) as Task,
+  listBackupRuns: (q: Page = {}) => j(api.GET('/backup/runs', { params: { query: q } })),
+  /** 202 + task `backup.verify`. */
+  verifyBackup: async (backupId: number, level: S['BackupVerifyRequest']['level']): Promise<Task> =>
+    (await j(
+      api.POST('/backup/backups/{backupId}/verify', {
+        params: { path: { backupId } },
+        body: { level },
+      }),
+    )) as Task,
+  listBackupSchedules: (q: Page = {}) => j(api.GET('/backup/schedules', { params: { query: q } })),
+  createBackupSchedule: (body: S['BackupScheduleRequest']) =>
+    j(api.POST('/backup/schedules', { body })),
+  updateBackupSchedule: (scheduleId: number, body: S['BackupScheduleRequest']) =>
+    j(api.PUT('/backup/schedules/{scheduleId}', { params: { path: { scheduleId } }, body })),
+  deleteBackupSchedule: (scheduleId: number) =>
+    j(api.DELETE('/backup/schedules/{scheduleId}', { params: { path: { scheduleId } } })),
+  listRestorePoints: (q: Page = {}) =>
+    j(api.GET('/backup/restore-points', { params: { query: q } })),
+  /** 202 + task `backup.restorepoint`. */
+  createRestorePoint: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/backup/restore-points', { body }))) as Task,
+  /** A read: the plan of a restore, with its digest. */
+  planRestore: (body: S['BackupRestoreRequest']) => j(api.POST('/backup/restores/plan', { body })),
+  /** 202 + task `backup.restore.table` or `backup.restore.database`. */
+  startRestore: async (body: S['BackupRestoreStartRequest']): Promise<Task> =>
+    (await j(api.POST('/backup/restores', { body }))) as Task,
+  listRestores: (q: Page = {}) => j(api.GET('/backup/restores', { params: { query: q } })),
+  /** 202 + the paused task of the restore, resumed. */
+  resumeRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/resume', { params: { path: { restoreId } } }),
+    )) as Task,
+  /** 202 + task `backup.restore.rollback`: the old data directories come back (valid until the restored instance was promoted). */
+  rollbackRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/rollback', {
+        params: { path: { restoreId } },
+        body: { confirm: 'rollback' },
+      }),
+    )) as Task,
+  /** 202 + the task of the restore, continued on the server that answers. */
+  takeOverRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/takeover', {
+        params: { path: { restoreId } },
+        body: { confirm: 'takeover' },
+      }),
+    )) as Task,
+  /** 202 + task `backup.restore.cleanup`: the old data directories of a finished restore are removed. */
+  cleanupRestore: async (restoreId: number): Promise<Task> =>
+    (await j(
+      api.POST('/backup/restores/{restoreId}/cleanup', {
+        params: { path: { restoreId } },
+        body: { confirm: 'cleanup' },
+      }),
+    )) as Task,
+  /** 202 + task `backup.catalog.rebuild`. */
+  rebuildBackupCatalog: async (body: S['BackupRestorePointRequest'] = {}): Promise<Task> =>
+    (await j(api.POST('/backup/catalog/rebuild', { body }))) as Task,
 } as const

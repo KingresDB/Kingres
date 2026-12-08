@@ -14,6 +14,7 @@ import OwnerNotice from './OwnerNotice.vue'
 import TaskActionDialog from '../TaskActionDialog.vue'
 import FormField from '../FormField.vue'
 import ProblemNotice from '../ProblemNotice.vue'
+import DeleteSnapshotsOption from './DeleteSnapshotsOption.vue'
 import SafeName from '../SafeName.vue'
 import { endpoints } from '@/api/endpoints'
 import { ApiError, isUnsupported } from '@/api/problem'
@@ -118,6 +119,11 @@ const body = computed<PartitionStorageRequest>(() => {
     ...(props.partition && sort.length > 0 ? { sortBy: sort } : {}),
   }
 })
+const deleteSnapshots = ref(false)
+const startBody = (): PartitionStorageRequest => ({
+  ...body.value,
+  ...(deleteSnapshots.value ? { deleteSnapshots: true } : {}),
+})
 const start = () =>
   props.partition
     ? endpoints.setPartitionStorage(
@@ -125,13 +131,13 @@ const start = () =>
         props.table.schema,
         props.table.name,
         props.partition.name,
-        body.value,
+        startBody(),
       )
     : endpoints.setTableStorage(
         props.databaseName,
         props.table.schema,
         props.table.name,
-        body.value,
+        startBody(),
       )
 
 // The server's own check before anything starts (`dryRun`): the blockers and the notes of this request. A server that cannot
@@ -410,6 +416,7 @@ const refusal = (error: unknown): string[] =>
           partitioning for large tables.
         </span>
       </p>
+      <DeleteSnapshotsOption v-model="deleteSnapshots" :count="table.snapshotCount" />
       <p v-if="!partition && columnar" class="muted" data-testid="storage-late-note">
         An index or a trigger on the table is found when the task runs: the task then fails at the
         step that converts, and the table stays as it was.

@@ -311,12 +311,49 @@ type ClusterSettings struct {
 	Analytics *AnalyticsSettings `json:"analytics,omitempty"`
 	// DataTransfer holds the settings of the table export and import (contract 0.19.0).
 	DataTransfer *DataTransferSettings `json:"dataTransfer,omitempty"`
+	// LiveTransfer holds the settings of the live transfer of a database (contract 0.52.0).
+	LiveTransfer *LiveTransferSettings `json:"liveTransfer,omitempty"`
 }
 
 // AnalyticsSettings are the analytics settings of the cluster.
 type AnalyticsSettings struct {
 	// AllowNonSuperuserOwners allows conversions and policy runs for tables whose owner is not a superuser (default false).
+	//
+	// Deprecated: it trusts every role; TrustedOwners is the narrower way.
 	AllowNonSuperuserOwners bool `json:"allowNonSuperuserOwners"`
+	// TrustedOwners are the roles whose tables the analytics operations may touch, sorted, never nil (empty by default).
+	TrustedOwners []string `json:"trustedOwners"`
+	// TrustedOwnersInfo describes each listed role (read only; filled by the handler).
+	TrustedOwnersInfo []TrustedOwnerInfo `json:"trustedOwnersInfo,omitempty"`
+	// TrustedOwnersWarnings (the answer of a change only) lists the servers that could not be read or have no such role, where the added role is not bound.
+	TrustedOwnersWarnings []string `json:"trustedOwnersWarnings,omitempty"`
+}
+
+// TrustedOwnerInfo says what is true of a listed role now. Identity is ok, renamed, missing, changed or pending.
+type TrustedOwnerInfo struct {
+	Name        string   `json:"name"`
+	Exists      bool     `json:"exists"`
+	CanLogin    bool     `json:"canLogin"`
+	Identity    string   `json:"identity"`
+	Members     []string `json:"members"`
+	MembersMore bool     `json:"membersMore,omitempty"`
+	// BoundGroups is the identity that is bound for each server group (group key to role OID).
+	BoundGroups map[string]uint32 `json:"boundGroups,omitempty"`
+}
+
+// AnalyticsSettingsUpdate is the analytics member of a settings update: the switch, the list of trusted owners, or both.
+type AnalyticsSettingsUpdate struct {
+	AllowNonSuperuserOwners *bool                `json:"allowNonSuperuserOwners,omitempty"`
+	TrustedOwners           *TrustedOwnersUpdate `json:"trustedOwners,omitempty"`
+}
+
+// TrustedOwnersUpdate adds and removes entries of the list of trusted table owners (add and remove, never a replacement list).
+type TrustedOwnersUpdate struct {
+	Add            []string `json:"add,omitempty"`
+	Remove         []string `json:"remove,omitempty"`
+	AllowGroupRole bool     `json:"allowGroupRole,omitempty"`
+	// ConfirmDifferences names added roles whose attributes or memberships differ between the server groups; the administrator checked them and wants them bound.
+	ConfirmDifferences []string `json:"confirmDifferences,omitempty"`
 }
 
 // DataTransferSettings are the cluster settings of the data transfer (contract 0.19.0).

@@ -37,7 +37,7 @@ type Pkg struct {
 	Major    int    // the PostgreSQL major, 18 or 19
 	Version  Version
 	Revision int
-	Dist     string // rpm only: the dist tag of the release field, such as .el9 or .fc45; empty for deb
+	Dist     string // rpm: the dist tag of the release field, such as .el9 or .fc45; deb: "" on Ubuntu, "+deb12" or "+deb13" on a Debian target (ADR 0076)
 }
 
 // Version is a KingresDB version: three numbers and, for a version that is not a release, a suffix.
@@ -55,14 +55,14 @@ func (v Version) String() string {
 }
 
 var (
-	// A name that the helper accepts for a Debian package: kingres[-<part>]_<X.Y.Z>+pg<NN>-<revision>_amd64.deb. A pre-release is not accepted:
+	// A name that the helper accepts for a Debian package: kingres[-<part>]_<X.Y.Z>+pg<NN>-<revision>[+deb<N>]_amd64.deb (the suffix of a Debian 12 or 13 package, ADR 0076; none on Ubuntu). A pre-release is not accepted:
 	// the releases that GitHub offers are not pre-releases (ADR 0035), and an upload is held to the same rule.
-	debNameRE = regexp.MustCompile(`^kingres(?:-(plpython|plperl|jit|dev))?_([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\+pg([0-9]{2})-([0-9]{1,4})_amd64\.deb$`)
+	debNameRE = regexp.MustCompile(`^kingres(?:-(plpython|plperl|jit|dev))?_([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\+pg([0-9]{2})-([0-9]{1,4})(\+deb[1-9][0-9]{0,2})?_amd64\.deb$`)
 	// kingres-pg<NN>[-<part>]-<X.Y.Z>-<revision>.<el|fc><N>.x86_64.rpm
 	rpmNameRE = regexp.MustCompile(`^kingres-pg([0-9]{2})(?:-(plpython|plperl|jit|devel))?-([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})-([0-9]{1,4})\.((?:el|fc)[0-9]{1,3})\.x86_64\.rpm$`)
-	// What dpkg reports for an installed or described package: 0.2.0+pg18-1, or 0.2.0~rc1+pg18-1 for a build that is not a release. A "-rc1" suffix
+	// What dpkg reports for an installed or described package: 0.2.0+pg18-1 (0.4.0+pg18-1+deb12 on a Debian target), or 0.2.0~rc1+pg18-1 for a build that is not a release. A "-rc1" suffix
 	// is not accepted: dpkg orders "-" after "+", so the order of such a version is not the order that Newer gives (review L3).
-	debInstalledRE = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:~([0-9A-Za-z.]{1,16}))?\+pg([0-9]{2})-([0-9]{1,4})$`)
+	debInstalledRE = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:~([0-9A-Za-z.]{1,16}))?\+pg([0-9]{2})-([0-9]{1,4})(\+deb[1-9][0-9]{0,2})?$`)
 	// The version and the release fields of the installed RPM: 0.2.0 or 0.2.0~rc1, and 1.el9.
 	rpmInstalledVersionRE = regexp.MustCompile(`^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?:~([0-9A-Za-z.]{1,16}))?$`)
 	rpmInstalledReleaseRE = regexp.MustCompile(`^([0-9]{1,4})\.((?:el|fc)[0-9]{1,3})$`)
@@ -110,7 +110,7 @@ func ParseDebName(name string) (Pkg, error) {
 		return Pkg{}, ErrName
 	}
 	return Pkg{Name: debPkgName(m[1]), Part: m[1], Major: atoi(m[5]),
-		Version: Version{Major: atoi(m[2]), Minor: atoi(m[3]), Patch: atoi(m[4])}, Revision: atoi(m[6])}, nil
+		Version: Version{Major: atoi(m[2]), Minor: atoi(m[3]), Patch: atoi(m[4])}, Revision: atoi(m[6]), Dist: m[7]}, nil
 }
 
 // ParseRPMName reads the name of an RPM file.
@@ -140,7 +140,7 @@ func ParseDebInstalled(name, version string) (Pkg, error) {
 		return Pkg{}, fmt.Errorf("the version %q is not of the form X.Y.Z+pgNN-REVISION", cleanLine(version))
 	}
 	return Pkg{Name: name, Part: part, Major: atoi(m[5]),
-		Version: Version{Major: atoi(m[1]), Minor: atoi(m[2]), Patch: atoi(m[3]), Pre: m[4]}, Revision: atoi(m[6])}, nil
+		Version: Version{Major: atoi(m[1]), Minor: atoi(m[2]), Patch: atoi(m[3]), Pre: m[4]}, Revision: atoi(m[6]), Dist: m[7]}, nil
 }
 
 // ParseRPMInstalled reads the name, the version and the release that rpm reports.

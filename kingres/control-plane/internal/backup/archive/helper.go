@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package archive
+
+import (
+	"context"
+	"crypto/ecdh"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
+)
+
+// The states of an instance's archive, in its state file (design 9.2).
+const (
+	StateActive = "active"
+	StateHold   = "hold"
+	StateOff    = "off"
+)
+
+// DefaultDataDir is where kingresd keeps its state when the helper is not told otherwise.
+const DefaultDataDir = "/var/lib/kingres"
+
+// RepoRef says where the repository is. Only a directory exists in this tree (no credentials are involved); an S3 repository adds its endpoint and the sealed
+// credentials, which the helper reads itself (design 8.5).
+type RepoRef struct {
+	Kind string `json:"kind"`
+	Path string `json:"path,omitempty"`
+	// Base is the place a directory repository must lie below.
+	Base string `json:"base,omitempty"`
+	// S3 says where the bucket of an S3 repository is; RepositoryID names the credentials and the keys that this server holds in its sealed file, and Encryption is the
+	// mode of the repository (none, shared-key or public-key). None of them is a secret.
+	S3           *storeopen.S3Config `json:"s3,omitempty"`
+	RepositoryID int64               `json:"repositoryId,omitempty"`
+	Encryption   string              `json:"encryption,omitempty"`
+	// Refs are the ids of the secrets of the repository in the shared credential store (names, no secret); the helper opens them in its own process.
+	Refs repocreds.Refs `json:"refs,omitempty"`
+}
+
+// Tunables are the settings of the archive that the helper reads at every push from the state file (design 7): the number of parts of an upload that are in flight
+// (archive.pushParallelism) and the floor of free room below which a directory repository on the file system of the instances refuses a push
+// (repository.hardFloorPercentFree). Zero means "not set": one part at a time and no floor.
+type Tunables struct {
+	PushParallelism  int `json:"pushParallelism,omitempty"`
+	HardFloorPercent int `json:"hardFloorPercentFree,omitempty"`
+}
+
+// State is the state file of one instance (<data-dir>/backup/instances/<id>.json) or of one restore (<data-dir>/backup/restores/<id>.json), written by kingresd with a
+// rename. The helper takes everything it needs from it and nothing from its command line but the instance id and the file.
+type State struct {
+	Format          int          `json:"format"`
+	Instance        int          `json:"instance"`
+	State           string       `json:"state"`
+	Repository      RepoRef      `json:"repository"`
+	ClusterID       string       `json:"clusterId"`
+	Lineage         repo.Lineage `json:"lineage"`
+	Compression     string       `json:"compression,omitempty"`
+	CompressionLvl  int          `json:"compressionLevel,omitempty"`
+	DeadlineSeconds int          `json:"deadlineSeconds,omitempty"`
+	Tunables
+	// Abandoned is set by the abandon of the archive (design 9.5): only then does the state off drop segments and answer success for them.
+	Abandoned bool `json:"abandoned,omitempty"`
+	// SecretsKeyFile is the key file of an external key provider (the setting secrets-key-file of kingresd; a path, no secret), written by WriteState from SetSecretsKeyFile: the
+	// helper opens the store of the secrets with it. Empty is the key file in the store directory.
+	SecretsKeyFile string `json:"secretsKeyFile,omitempty"`
+	// SummariesOff is set by the local exit for a summarizer that holds WAL back (design 9.5, exit 2a): the monitor then leaves summarize_wal off in the primary,
+	// whatever its role says, until the next full backup (or a new switch-on) clears it.
+	SummariesOff bool `json:"summariesOff,omitempty"`
+}
+
+// DroppedPath is the file that keeps what an off state let go, one segment name a line, only ever appended to: the helper that drops a segment and the abandon that writes the
+// state file never write one file (a read, a change and a write of the state file by two processes lost one of them), so that an off set by mistake shows as a list that grows.
+func DroppedPath(dataDir string, id int) string {
+	return filepath.Join(dataDir, "backup", "instances", fmt.Sprintf("%d.dropped", id))
+}
+
+// AppendDropped records one dropped segment.
+func AppendDropped(dataDir string, id int, name string) error {
+	p := DroppedPath(dataDir, id)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // below the data directory of kingresd
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(name + "\n"); err != nil { // one short write: appended whole
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// ReadDropped returns how many segments were dropped and the last 64 names.
+func ReadDropped(dataDir string, id int) (int, []string) {
+	b, err := os.ReadFile(DroppedPath(dataDir, id)) //nolint:gosec // below the data directory of kingresd
+	if err != nil {
+		return 0, nil
+	}
+	names := strings.Fields(string(b))
+	n := len(names)
+	if len(names) > 64 {
+		names = names[len(names)-64:]
+	}
+	return n, names
+}
+
+// StatePath is the path of the state file of an instance or, with restore, of a restore.
+func StatePath(dataDir string, restore bool, id int) string {
+	dir := "instances"
+	if restore {
+		dir = "restores"
+	}
+	return filepath.Join(dataDir, "backup", dir, fmt.Sprintf("%d.json", id))
+}
+
+// ReadState reads a state file. A missing file is an error, never a state: a segment that PostgreSQL believes archived is gone for ever (R4).
+func ReadState(path string) (State, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return State{}, err
+	}
+	var st State
+	if err := json.Unmarshal(b, &st); err != nil {
+		return State{}, fmt.Errorf("state file %s: %w", path, err)
+	}
+	switch st.State {
+	case StateActive, StateHold, StateOff:
+	default:
+		return State{}, fmt.Errorf("state file %s: unknown state %q", path, st.State)
+	}
+	return st, nil
+}
+
+// WriteState writes a state file with a rename.
+func WriteState(path string, st State) error {
+	st.Format = 1
+	if secretsKeyFileSet || st.SecretsKeyFile == "" {
+		st.SecretsKeyFile = secretsKeyFile
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(st, "", "  ")
+	// a temporary file of its own: two writers of one state file (a repeated switch-on) never share it
+	tf, err := os.CreateTemp(filepath.Dir(path), ".state-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tf.Name()) }()
+	if _, err := tf.Write(b); err != nil {
+		tf.Close()
+		return err
+	}
+	if err := tf.Sync(); err != nil {
+		tf.Close()
+		return err
+	}
+	if err := tf.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tf.Name(), path)
+}
+
+// secretsKeyFile is the key file of an external key provider that kingresd gives every state file it writes (SetSecretsKeyFile).
+var secretsKeyFile string
+
+// secretsKeyFileSet is true once kingresd has said which key file it uses (also none): from then on every state file it writes carries that path, so a key file that was moved or
+// taken away is not kept by an older state file (review M2 of 2026-12-08).
+var secretsKeyFileSet bool
+
+// SetSecretsKeyFile sets the path that WriteState records in the state files, so that the helper, which is a process of its own, finds the key of the store of the secrets.
+func SetSecretsKeyFile(path string) { secretsKeyFile, secretsKeyFileSet = path, true }
+
+// RefreshStateFiles rewrites the state files of the instances and of the restores of this server whose key file is not the one kingresd uses now (SetSecretsKeyFile), so that
+// the helper, which reads nothing but its state file, finds the key of the store of the secrets after the setting secrets-key-file was set, changed or removed. It is called at
+// the start of kingresd, before any backup task runs. It returns the number of files that it rewrote; a file that cannot be read or written is named in the error and the
+// others are still done.
+func RefreshStateFiles(dataDir string) (int, error) {
+	if !secretsKeyFileSet {
+		return 0, nil
+	}
+	var bad []string
+	n := 0
+	for _, restore := range []bool{false, true} {
+		dir := filepath.Dir(StatePath(dataDir, restore, 0))
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		for _, p := range files {
+			st, err := ReadState(p)
+			if err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			if st.SecretsKeyFile == secretsKeyFile {
+				continue
+			}
+			st.SecretsKeyFile = secretsKeyFile
+			if err := WriteState(p, st); err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			n++
+		}
+	}
+	if len(bad) > 0 {
+		return n, fmt.Errorf("state files that could not be refreshed: %s", strings.Join(bad, "; "))
+	}
+	return n, nil
+}
+
+// SecretsDir is the directory of the store of the secrets of the server whose data directory is dataDir.
+func SecretsDir(dataDir string) string { return filepath.Join(dataDir, "secrets") }
+
+// Open returns the archive that a state file names, for a server that holds no credentials (a directory repository that is not encrypted).
+func (st State) Open() (Archive, repo.Store, error) { return st.OpenIn("") }
+
+// OpenIn returns the archive that a state file names. dataDir is the data directory of kingresd, below which this server keeps the store of the secrets (the keys of S3 and of
+// encrypted repositories are opened from it, in this process, with the binding of what the helper is about to do: design credential-store-040.md 11.1).
+func (st State) OpenIn(dataDir string) (Archive, repo.Store, error) { return st.OpenWith(dataDir, "") }
+
+// ReadPrivateKeyFile reads the private key of a public-key repository from the file that a restore gives its command (--private-key-file): the 32 bytes in hexadecimal. The
+// file must be the owner's alone where the system has modes.
+func ReadPrivateKeyFile(path string) (*ecdh.PrivateKey, error) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("the private key file of the restore cannot be read")
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("the private key file of the restore is readable by others")
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // named by the restore of this server
+	if err != nil {
+		return nil, errors.New("the private key file of the restore cannot be read")
+	}
+	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err == nil {
+		var k *ecdh.PrivateKey
+		if k, err = ecdh.X25519().NewPrivateKey(raw); err == nil {
+			return k, nil
+		}
+	}
+	return nil, errors.New("the private key of the repository in the file is not valid")
+}
+
+// PrivateKeyFileEnv names the environment variable that may carry the PATH of the private key file to the restore command (the path is no secret; the key is never in the environment).
+const PrivateKeyFileEnv = "KINGRES_BACKUP_PRIVATE_KEY_FILE"
+
+// OpenWith is OpenIn with the file that holds the administrator's private key of a public-key repository (a restore that has it; "" when there is none). The key is never in
+// the environment.
+func (st State) OpenWith(dataDir, privateKeyFile string) (Archive, repo.Store, error) {
+	var priv *ecdh.PrivateKey
+	if privateKeyFile == "" {
+		privateKeyFile = os.Getenv(PrivateKeyFileEnv)
+	}
+	if privateKeyFile != "" && st.Repository.Encryption == "public-key" {
+		k, err := ReadPrivateKeyFile(privateKeyFile)
+		if err != nil {
+			return Archive{}, nil, err
+		}
+		priv = k
+	}
+	var src repocreds.Source
+	var openErr error
+	if st.Repository.Kind == "s3" || (st.Repository.Encryption != "" && st.Repository.Encryption != "none") {
+		if dataDir == "" {
+			dataDir = DefaultDataDir
+		}
+		if s, err := secretstore.OpenWith(SecretsDir(dataDir), secretstore.Options{KeyFile: st.SecretsKeyFile}); err != nil {
+			openErr = err // no secret is in it: it names the key file and what is wrong with it
+		} else {
+			src = repocreds.StoreSource{Store: s}
+		}
+	}
+	d, err := storeopen.Open(storeopen.Params{Kind: st.Repository.Kind, Directory: st.Repository.Path, Base: st.Repository.Base, S3: st.Repository.S3, RepositoryID: st.Repository.RepositoryID,
+		Encryption: st.Repository.Encryption, PrivateKey: priv, Creds: src, Refs: st.Repository.Refs, Parallelism: st.PushParallelism})
+	if err != nil {
+		if openErr != nil && errors.Is(err, repocreds.ErrMissing) {
+			return Archive{}, nil, fmt.Errorf("%w (the store of the secrets could not be opened: %v)", err, openErr)
+		}
+		return Archive{}, nil, err
+	}
+	return Archive{Store: d, Lineage: st.Lineage, Compression: st.Compression, Level: st.CompressionLvl}, d, nil
+}
+
+// Helper is the helper kingres-backup as a library: the command line is parsed by Main and each command is a method, so that the tests drive them without a process.
+type Helper struct {
+	DataDir string
+	// PrivateKeyFile is the file that holds the private key of a public-key repository for a fetch (--private-key-file); never an environment value.
+	PrivateKeyFile string
+	Stderr         io.Writer
+	Now            func() time.Time
+}
+
+func (h *Helper) now() time.Time {
+	if h.Now != nil {
+		return h.Now()
+	}
+	return time.Now()
+}
+
+// Main runs the helper with the arguments after the program name and returns its exit status:
+//
+//	push  --instance N [--data-dir D] PATH       the archive_command (PATH is PostgreSQL's %p, relative to the data directory the archiver runs in)
+//	fetch --restore N  [--data-dir D] NAME DEST  the restore_command (NAME is %f and DEST is %p); only ever given as a start option of a restore
+//
+// A push exits 0 only after the repository confirmed the object, and 1 otherwise (PostgreSQL retries it). A fetch exits 0 for a file it fetched and checked, 1 only
+// when the repository answered authoritatively that the file does not exist, and 126 for everything else (design 9.2, P14).
+func (h *Helper) Main(ctx context.Context, args []string) int {
+	if h.Stderr == nil {
+		h.Stderr = io.Discard
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(h.Stderr, "usage: kingres-backup push --instance N PATH | fetch --restore N NAME DEST")
+		return 2
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(h.Stderr)
+	dataDir := fs.String("data-dir", "", "the data directory of kingresd")
+	inst := fs.Int("instance", -1, "the instance id (push)")
+	rst := fs.Int("restore", -1, "the restore id (fetch)")
+	pkf := fs.String("private-key-file", "", "the file of the private key of a public-key repository (fetch)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *pkf != "" {
+		h.PrivateKeyFile = *pkf
+	}
+	if *dataDir != "" {
+		h.DataDir = *dataDir
+	}
+	if h.DataDir == "" {
+		h.DataDir = os.Getenv("KINGRES_DATA_DIR")
+	}
+	if h.DataDir == "" {
+		h.DataDir = DefaultDataDir
+	}
+	switch args[0] {
+	case "push":
+		if *inst < 0 || fs.NArg() != 1 {
+			fmt.Fprintln(h.Stderr, "usage: kingres-backup push --instance N PATH")
+			return 2
+		}
+		return h.Push(ctx, *inst, fs.Arg(0))
+	case "fetch":
+		if *rst < 0 || fs.NArg() != 2 {
+			fmt.Fprintln(h.Stderr, "usage: kingres-backup fetch --restore N NAME DEST")
+			return ExitFatal
+		}
+		return h.Fetch(ctx, *rst, fs.Arg(0), fs.Arg(1))
+	}
+	fmt.Fprintf(h.Stderr, "unknown command %q\n", args[0])
+	return 2
+}
+
+func deadline(ctx context.Context, st State) (context.Context, context.CancelFunc) {
+	d := st.DeadlineSeconds
+	if d <= 0 {
+		d = 120
+	}
+	return context.WithTimeout(ctx, time.Duration(d)*time.Second)
+}
+
+// Push is the archive command of instance id for the file at path.
+func (h *Helper) Push(ctx context.Context, id int, path string) int {
+	name := filepath.Base(path)
+	st, err := ReadState(StatePath(h.DataDir, false, id))
+	if err != nil {
+		h.logf(id, "push %s: %v", name, err)
+		return 1
+	}
+	if _, err := repo.ParseWALName(name); err != nil {
+		h.logf(id, "push %s: %v", name, err)
+		return 1
+	}
+	switch st.State {
+	case StateOff:
+		if !st.Abandoned {
+			h.logf(id, "push %s: the archive is off and was not abandoned: refused, the segment stays", name)
+			return 1
+		}
+		if err := AppendDropped(h.DataDir, id, name); err != nil {
+			h.logf(id, "push %s: counting the dropped segment: %v", name, err)
+			return 1
+		}
+		h.logf(id, "push %s: dropped (the archive was abandoned)", name)
+		return 0
+	}
+	a, _, err := st.OpenIn(h.DataDir)
+	if err != nil {
+		h.logf(id, "push %s: %v", name, err)
+		return 1
+	}
+	c, cancel := deadline(ctx, st)
+	defer cancel()
+	if st.State == StateHold {
+		// a restored instance until its restore releases it: a name that is already in the repository with the same content is drained (the segments a restore
+		// fetched come back with .ready); every other name, the files of the new timeline above all, stays where it is without being read.
+		ok, err := a.Has(c, name, "")
+		if err != nil || !ok {
+			h.logf(id, "push %s: held (not in the repository, or not readable: %v)", name, err)
+			return 1
+		}
+		plain, _, err := FileDigest(path)
+		if err != nil {
+			h.logf(id, "push %s: %v", name, err)
+			return 1
+		}
+		same, err := a.Has(c, name, plain)
+		if err != nil || !same {
+			h.logf(id, "push %s: held (the repository has other content under this name: %v)", name, err)
+			return 1
+		}
+		h.logf(id, "push %s: drained (already in the repository)", name)
+		return 0
+	}
+	if why := h.belowFloor(st); why != "" {
+		// the archive of an instance must not fill the file system that the instances live on (design 11.3): a repository that is a directory on that file system refuses a push
+		// under the floor, which is the same case as an unreachable repository and has the same exits (9.5)
+		h.logf(id, "push %s: refused: %s", name, why)
+		return 1
+	}
+	res, err := a.Push(c, path, name)
+	if err != nil {
+		h.logf(id, "push %s: %v", name, err)
+		return 1
+	}
+	if res.AlreadyThere {
+		h.logf(id, "push %s: already in the repository with the same content", name)
+	} else {
+		h.logf(id, "push %s: stored %d bytes as %s", name, res.Bytes, res.Key)
+	}
+	return 0
+}
+
+// belowFloor says, in words, why a push is refused for lack of room: the repository is a directory on the file system of this server's data directory (the instances) and
+// less than repository.hardFloorPercentFree of that file system is free. A repository on another file system, a bucket, no floor, or a file system that cannot be read
+// never refuses.
+func (h *Helper) belowFloor(st State) string {
+	if st.HardFloorPercent <= 0 || st.Repository.Kind != "directory" {
+		return ""
+	}
+	repoFS, err := repo.StatFS(st.Repository.Path)
+	if err != nil || repoFS.TotalBytes == 0 {
+		return ""
+	}
+	dataFS, err := repo.StatFS(h.DataDir)
+	if err != nil || dataFS.Dev != repoFS.Dev {
+		return ""
+	}
+	pct := float64(repoFS.FreeBytes) * 100 / float64(repoFS.TotalBytes)
+	if pct >= float64(st.HardFloorPercent) {
+		return ""
+	}
+	return fmt.Sprintf("the repository shares the file system of the instances and only %.1f percent of it is free (repository.hardFloorPercentFree is %d)", pct, st.HardFloorPercent)
+}
+
+// Fetch is the restore command of restore id for the file name, to be written at dest.
+func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
+	st, err := ReadState(StatePath(h.DataDir, true, id))
+	if err != nil {
+		h.logf(id, "fetch %s: %v", name, err)
+		return ExitFatal
+	}
+	a, store, err := st.OpenWith(h.DataDir, h.PrivateKeyFile)
+	if err != nil {
+		h.logf(id, "fetch %s: %v", name, err)
+		return ExitFatal
+	}
+	c, cancel := deadline(ctx, st)
+	defer cancel()
+	err = a.Fetch(c, name, dest)
+	if errors.Is(err, repo.ErrNotExist) {
+		// "does not exist" ends a recovery as if the archive were at its end: it is said only by a repository that is still the repository of this cluster
+		ident, ierr := repo.ReadIdentity(c, store)
+		if ierr != nil || ident.ClusterID != st.ClusterID {
+			h.logf(id, "fetch %s: not found, and the repository does not prove it is the repository of this cluster (%v): failing", name, ierr)
+			return ExitFatal
+		}
+	}
+	code := FetchExit(err)
+	switch code {
+	case ExitOK:
+		h.logf(id, "fetch %s: ok", name)
+	case ExitNotThere:
+		h.logf(id, "fetch %s: does not exist", name)
+	default:
+		h.logf(id, "fetch %s: failed: %v", name, err)
+	}
+	return code
+}
+
+// logf writes one line to <data-dir>/backup/log/<id>.log, rotated at 1 MiB; a line holds a name and a reason and never a secret or the path of a data file.
+func (h *Helper) logf(id int, format string, a ...any) {
+	if h.Stderr == nil {
+		h.Stderr = io.Discard
+	}
+	dir := filepath.Join(h.DataDir, "backup", "log")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintf(h.Stderr, format+"\n", a...)
+		return
+	}
+	p := filepath.Join(dir, fmt.Sprintf("%d.log", id))
+	if fi, err := os.Stat(p); err == nil && fi.Size() > 1<<20 {
+		_ = os.Rename(p, p+".1")
+	}
+	line := h.now().UTC().Format(time.RFC3339) + " " + strings.ReplaceAll(fmt.Sprintf(format, a...), "\n", " ") + "\n"
+	if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		_, _ = f.WriteString(line)
+		_ = f.Close()
+	}
+	fmt.Fprint(h.Stderr, line)
+}

@@ -143,6 +143,11 @@ func (o *Ops) withdrawLocal(ctx context.Context, c *pgx.Conn, name string, db, r
 // rollbackPreparedLocal rolls back every prepared transaction of the database (as the service role, in the database: PostgreSQL finishes a prepared transaction only
 // from its own database). A prepared transaction keeps its locks and keeps the database in use, so a rename and a drop would fail for ever.
 func (o *Ops) rollbackPreparedLocal(ctx context.Context, c *pgx.Conn, name string) error {
+	return rollbackPreparedVia(ctx, c, name, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) })
+}
+
+// rollbackPreparedVia is rollbackPreparedLocal with the way to the database given: the clone reaches the database of an instance it names, not of the home instance.
+func rollbackPreparedVia(ctx context.Context, c *pgx.Conn, name string, dial func(ctx context.Context, db string) (*pgx.Conn, error)) error {
 	rows, err := c.Query(ctx, `SELECT gid::pg_catalog.text FROM pg_catalog.pg_prepared_xacts WHERE database = $1::pg_catalog.text`, name)
 	if err != nil {
 		return err
@@ -163,7 +168,7 @@ func (o *Ops) rollbackPreparedLocal(ctx context.Context, c *pgx.Conn, name strin
 	if len(gids) == 0 {
 		return nil
 	}
-	d, err := o.Service.ServiceConn(ctx, name)
+	d, err := dial(ctx, name)
 	if err != nil {
 		return err
 	}

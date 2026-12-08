@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
@@ -56,6 +57,39 @@ func (m *Manager) Query(ctx context.Context, server, db, sql string) ([][]any, e
 	}
 	return res.Rows, nil
 }
+
+// Manager reads another server for the adoption of a database (the internal call POST /database/inspect, leader only).
+var _ ops.DatabaseInspector = (*Manager)(nil)
+
+// InspectDatabase asks a server about one database: the facts of the preflight of an adoption. It changes nothing there.
+func (m *Manager) InspectDatabase(ctx context.Context, server string, req ops.DatabaseInspectRequest) (ops.DatabaseInspection, error) {
+	var res ops.DatabaseInspection
+	err := m.do(ctx, server, "POST", "/database/inspect", req, &res)
+	return res, err
+}
+
+// StorageReport asks a server for the storage report of each instance it runs (the internal call POST /storage/report, phase 23).
+func (m *Manager) StorageReport(ctx context.Context, server, database string) ([]clonesnap.InstanceStorage, error) {
+	var res clonesnap.StorageReport
+	if err := m.do(ctx, server, "POST", "/storage/report", clonesnap.StorageReportRequest{Database: database}, &res); err != nil {
+		return nil, err
+	}
+	return res.Instances, nil
+}
+
+var _ ops.StorageReporter = (*Manager)(nil)
+
+// CloneStep makes the internal call POST /clone/step on a server: one operation of the quiet state of a database on one named instance (phase 23). The fence header of the
+// task run comes from the context (the engine puts it there for every step).
+func (m *Manager) CloneStep(ctx context.Context, server string, req clonesnap.StepRequest) (clonesnap.StepResult, error) {
+	var res clonesnap.StepResult
+	if err := m.do(ctx, server, "POST", "/clone/step", req, &res); err != nil {
+		return clonesnap.StepResult{}, err
+	}
+	return res, nil
+}
+
+var _ ops.CloneStepper = (*Manager)(nil)
 
 // Manager reads the package state of another server (the internal call POST /host/facts).
 var _ ops.HostFactsReader = (*Manager)(nil)

@@ -404,3 +404,36 @@ func TestTheExpiryOfATokenIsRemembered(t *testing.T) {
 		t.Errorf("%v %v", exp, ok)
 	}
 }
+
+// A refusal of fields names the fields in the error (the log of the formation Job says which value to change).
+func TestARefusedFieldIsNamedInTheError(t *testing.T) {
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {400, `{"code":"validation_failed","detail":"The request is not valid.","errors":[{"field":"/networkRules/0/address","message":"has host bits set: write the network (10.1.0.0/16)","code":"pattern"}]}`, nil},
+	})
+	_, err := c.Login(context.Background(), "x", "u", "p")
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		t.Fatalf("%v", err)
+	}
+	want := "/networkRules/0/address: has host bits set: write the network (10.1.0.0/16)"
+	if !strings.Contains(ae.Error(), want) || !strings.Contains(ae.Error(), "validation_failed") {
+		t.Fatalf("the error does not name the field: %q", ae.Error())
+	}
+}
+
+func TestServerTextIsCleanedAndCutByCharacter(t *testing.T) {
+	long := strings.Repeat("\u00e9", 400)
+	if got := clean(long, 300); len([]rune(got)) != 300 || !strings.HasPrefix(got, "\u00e9") {
+		t.Errorf("cut mid-character or wrong length: %d runes", len([]rune(got)))
+	}
+	if got := clean("a\nb\x1b[31mc\r\td", 50); strings.ContainsAny(got, "\n\r\t\x1b") {
+		t.Errorf("control characters stay: %q", got)
+	}
+	c, _ := newServer(t, map[string]answer{
+		"POST /api/v1/auth/login": {400, `{"code":"validation_failed","detail":"x\ny","errors":[{"field":"/a","message":"line1\nline2"}]}`, nil},
+	})
+	_, err := c.Login(context.Background(), "x", "u", "p")
+	if err == nil || strings.ContainsAny(err.Error(), "\n\r") {
+		t.Errorf("a line break reaches the log: %q", err)
+	}
+}

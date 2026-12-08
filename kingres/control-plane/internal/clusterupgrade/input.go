@@ -27,6 +27,13 @@ const (
 	SubjectID   = "upgrade"
 )
 
+// KindImage is the task kind of the run of a cluster whose servers run from the container image (design kubernetes-upgrade-image-run.md): the same code as Kind, with
+// no files to receive and with "Await image on <server>" where the package run installs. It has its own frozen step list.
+const KindImage = "cluster.upgrade.image"
+
+// VariantImage is the value of Input.Variant of an image run; the package run has none.
+const VariantImage = "image"
+
 // MaxServers is the largest cluster a run is built for (the step list has three steps per server).
 const MaxServers = 64
 
@@ -37,7 +44,7 @@ const MaxFilesPerServer = 8
 type Server struct {
 	// ID is the server id of the cluster (an address, as everywhere in the contract).
 	ID string `json:"id"`
-	// Platform is the key of the upgrade manifest for this server: the distribution family and the architecture ("deb-amd64", "el9-amd64", "fc45-amd64"); the files of the set are what the manifest lists under it.
+	// Platform is the key of the upgrade manifest for this server: the distribution family and the architecture ("deb-amd64" on Ubuntu, "deb12-amd64" and "deb13-amd64" on Debian, "el9-amd64", "fc45-amd64"); the files of the set are what the manifest lists under it.
 	Platform string `json:"platform"`
 	// Files are the names of the files of the set, as they are in the store (at most MaxFilesPerServer).
 	Files []string `json:"files"`
@@ -55,7 +62,17 @@ type Input struct {
 	AcceptOutageGroups []int64 `json:"acceptOutageGroups,omitempty"`
 	// AcceptVisibilityGap says that the administrator accepted the gap of the databases in an atomic visibility mode above off.
 	AcceptVisibilityGap bool `json:"acceptVisibilityGap,omitempty"`
+	// Variant is VariantImage for a run of the kind KindImage and empty for the package run. An image run has no platform and no files for its servers.
+	Variant string `json:"variant,omitempty"`
+	// Driver, ApprovedBy and ImageDigest come with the start of an image run: who starts it (operator), the Kubernetes user that approved it and the digest of the image that was approved. They are kept
+	// in the audit event of the start and are not used by any step.
+	Driver      string `json:"driver,omitempty"`
+	ApprovedBy  string `json:"approvedBy,omitempty"`
+	ImageDigest string `json:"imageDigest,omitempty"`
 }
+
+// IsImage says that the input is the one of an image run.
+func (in Input) IsImage() bool { return in.Variant == VariantImage }
 
 var versionRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$`)
 
@@ -67,6 +84,9 @@ func (in Input) Validate() error {
 	if !ValidVersion(in.Version) {
 		return fmt.Errorf("the target version %q is not three numbers separated by dots", in.Version)
 	}
+	if in.Variant != "" && in.Variant != VariantImage {
+		return fmt.Errorf("the variant %q of the upgrade is not known", in.Variant)
+	}
 	if len(in.Servers) == 0 || len(in.Servers) > MaxServers {
 		return fmt.Errorf("the run needs between 1 and %d servers, not %d", MaxServers, len(in.Servers))
 	}
@@ -77,9 +97,11 @@ func (in Input) Validate() error {
 			return fmt.Errorf("a server id %q is empty or has white space or control characters", s.ID)
 		case seen[s.ID]:
 			return fmt.Errorf("server %s is listed twice", s.ID)
-		case len(s.Files) == 0 || len(s.Files) > MaxFilesPerServer:
+		case in.IsImage() && (len(s.Files) != 0 || s.Platform != ""):
+			return fmt.Errorf("server %s of an image run has a platform or files: an image has neither", s.ID)
+		case !in.IsImage() && (len(s.Files) == 0 || len(s.Files) > MaxFilesPerServer):
 			return fmt.Errorf("server %s has %d files in its set, not between 1 and %d", s.ID, len(s.Files), MaxFilesPerServer)
-		case s.Platform == "":
+		case !in.IsImage() && s.Platform == "":
 			return fmt.Errorf("server %s has no platform", s.ID)
 		}
 		seen[s.ID] = true

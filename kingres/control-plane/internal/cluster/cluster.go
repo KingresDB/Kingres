@@ -70,6 +70,8 @@ type Config struct {
 	// CertificateLifetime is the validity of the certificates this server's CA
 	// signs (0: pki.ServerLifetime).
 	CertificateLifetime time.Duration
+	// CertificateDNSNames are further DNS names of every server certificate this server's CA signs (the client Service on Kubernetes).
+	CertificateDNSNames []string
 	// TLSCertFile and TLSKeyFile enable TLS on the instance.
 	TLSCertFile, TLSKeyFile string
 	// Logger receives diagnostics, never secrets.
@@ -289,6 +291,13 @@ func (s *Service) Resume(bg context.Context) error {
 				s.publishDSN()
 				return nil
 			}
+			if errors.Is(err, instance.ErrRestoring) {
+				// A restore has the instance (design 13.2): it is stopped, perhaps because the lease watchdog stopped it while the managers were restarted, and only the restore
+				// starts it, in its next step. A kingresd that failed here could not take that step.
+				s.log.Warn("the local instance is not started: a restore has it; the restore starts it")
+				s.publishDSN()
+				return nil
+			}
 			return fmt.Errorf("starting the local instance: %w", err)
 		}
 		s.publishDSN()
@@ -348,6 +357,11 @@ func (s *Service) StopInstanceForShutdown(ctx context.Context, requested func(id
 
 // connect opens a connection as the service role.
 func (s *Service) connect(ctx context.Context, db string) (*pgx.Conn, error) {
+	return s.connectWith(ctx, db, nil)
+}
+
+// connectWith is connect with further startup parameters (applied after the safe session of the service).
+func (s *Service) connectWith(ctx context.Context, db string, extra map[string]string) (*pgx.Conn, error) {
 	dsn := s.serviceDSN(db, true)
 	if dsn == "" {
 		return nil, errors.New("no service credentials")
@@ -359,7 +373,27 @@ func (s *Service) connect(ctx context.Context, db string) (*pgx.Conn, error) {
 	cfg.ConnectTimeout = 5 * time.Second
 	cfg.RuntimeParams["application_name"] = "kingresd-setup"
 	safeServiceSession(cfg)
+	for k, v := range extra {
+		cfg.RuntimeParams[k] = v
+	}
 	return pgx.ConnectConfig(ctx, cfg)
+}
+
+// ForeignConn opens a connection as the service role to a database whose contents the service role does not trust: a database that SQL made and that is
+// being looked at for an adoption (issue 59), or is about to get an extension. It is ServiceConn with event_triggers = off in the startup parameters: an
+// event trigger of such a database (a login trigger fires while the session starts, a DDL trigger when the service role runs CREATE EXTENSION) runs its
+// function as the superuser that causes it, and the function may be owned by, or replaceable by, the owner of the database. The parameter is a startup
+// parameter on purpose: a SET after the connection is made comes after the login event triggers have run.
+func (s *Service) ForeignConn(ctx context.Context, db string) (*pgx.Conn, error) {
+	// the application name lets a database owner's own log (and the tests) tell these sessions from the ordinary ones
+	extra := map[string]string{"event_triggers": "off", "application_name": "kingresd-adopt"}
+	if li, ok := s.PrimaryOf(0); ok && li.Role.Group == 0 && li.ID != NodeID {
+		return s.ServiceConnAtApp(ctx, li.ID, li.Port, db, "kingresd-adopt", extra)
+	}
+	if s.mgr != nil && s.mgr.Exists(NodeID) && s.mgr.IsCopy(NodeID) {
+		return s.ServiceConnAtApp(ctx, NodeID, s.cfg.PGPort, db, "kingresd-adopt", extra)
+	}
+	return s.connectWith(ctx, db, extra)
 }
 
 // waitReady waits until the service role can connect to database postgres.

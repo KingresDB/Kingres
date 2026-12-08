@@ -22,9 +22,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/localsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -32,6 +34,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
 
@@ -84,6 +87,8 @@ type Deps struct {
 	// this server answers for itself only); GatherTimeout is the time each gets.
 	Gatherer      Gatherer
 	GatherTimeout time.Duration
+	// OpenAlertCounter counts the open alerts of this server for the overview (nil: from the alert store through Ops, zero without Ops). Tests set it.
+	OpenAlertCounter func(ctx context.Context) (api.OpenAlerts, error)
 	// PeerUptime asks another server how long its kingresd has run (nil: the
 	// uptime of other servers is not known, null in a Server).
 	PeerUptime func(ctx context.Context, serverID string) (seconds int64, err error)
@@ -108,12 +113,22 @@ type Deps struct {
 	MapFailover MapFailoverer
 	// LedgerPublication serves the aggregates and the state of the publication of the ledger (phase 7); nil makes them answer "not supported".
 	LedgerPublication LedgerPublisher
+	// CloneSnapshot serves the settings of clone and snapshot (phase 23); nil makes them answer "not supported".
+	CloneSnapshot CloneSnapshotSettings
 	// LedgerAudit serves the scheduled audit of the publication (phase 18); nil makes its operations answer "not supported".
 	LedgerAudit LedgerAuditor
+	// AtomicVisibility serves the operations of atomic visibility of distributed transactions (phase 8, not released); nil makes them answer "not supported".
+	AtomicVisibility AtomicVisibilityService
 	// LedgerSigning serves the signing keys and the settings of the ledger (phase 7); nil makes them answer "not supported".
 	LedgerSigning LedgerSigner
 	// LedgerAnchoring serves the anchor targets and the anchor records of the ledger (phase 7, step 10); nil makes them answer "not supported".
 	LedgerAnchoring LedgerAnchoring
+	// Backup serves the operations of backup and restore that read the catalogue and change the settings and the repositories (phase 22); nil makes them answer "not supported".
+	Backup BackupService
+	// LedgerWitnesses serves the witnesses of the ledger and the settings of their policy (contract 0.51.0); nil makes them answer "not supported".
+	LedgerWitnesses LedgerWitnesses
+	// LedgerNotary serves the notary of the ledger: its status and the switch of the submitter (contract 0.51.0); nil makes them answer "not supported".
+	LedgerNotary LedgerNotary
 	// Config serves the Configuration operations (phase 13); nil makes them answer "not supported".
 	Config *pgconfig.Leader
 	// LocalSettings serves getThisServerSettings and updateThisServerSettings;
@@ -135,6 +150,11 @@ type Deps struct {
 	ListenAddr string
 	// LoopbackOnly tells whether the listen address is loopback only.
 	LoopbackOnly bool
+	// LiveSecrets is the credential store that keeps the logins of the connections of the live transfer sealed on every server (the shared
+	// store of the cluster); nil: there is none, so no connection can be saved.
+	LiveSecrets transferconn.SecretStore
+	// LiveOut is the service of the outgoing transfers (records and keeper); nil: this build lists none and cannot start one.
+	LiveOut livetransfer.OutService
 	// MaxBodyBytes limits request bodies.
 	MaxBodyBytes int64
 	// RequestTimeout bounds the processing of one API request.

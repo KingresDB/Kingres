@@ -821,6 +821,7 @@ describe('the time-partitioning policy', () => {
         name: 'metrics_default',
         bound: 'DEFAULT',
         isDefault: true,
+        sizeBytes: 0,
         rangeFrom: null,
         rangeTo: null,
       },
@@ -828,9 +829,18 @@ describe('the time-partitioning policy', () => {
     expect(
       (await endpoints.getTable('shop', 'public', 'metrics')).partitioning?.defaultPartition,
     ).toBe(true)
-    expect(
-      (await endpoints.getPartitionPolicy('shop', 'public', 'metrics')).health.problems,
-    ).toContain('defaultPartitionPresent')
+    // issue 58: a default partition does not stop the policy; its state is shown, and only a default that holds rows is a problem
+    const policy = await endpoints.getPartitionPolicy('shop', 'public', 'metrics')
+    expect(policy.health.problems).not.toContain('defaultPartitionPresent')
+    expect(policy.defaultPartition).toMatchObject({ name: 'metrics_default', state: 'empty' })
+    getState().partitions!['shop/public.metrics']!.find((p) => p.isDefault)!.sizeBytes = 8192
+    const full = await endpoints.getPartitionPolicy('shop', 'public', 'metrics')
+    expect(full.defaultPartition?.state).toBe('notEmpty')
+    expect(full.health.problems).toContain('defaultPartitionNotEmpty')
+    const plan = await endpoints.planPartitionPolicy('shop', 'public', 'metrics')
+    const creates = plan.actions.filter((a) => a.kind === 'create')
+    expect(creates.length).toBeGreaterThan(0)
+    expect(creates.every((a) => a.defaultPartition?.state === 'notEmpty')).toBe(true)
   })
 
   it('the alert partitionsAheadLow is raised with the table', async () => {
@@ -1141,6 +1151,8 @@ describe('the owners of the tables (contract 0.18.0, items 14 to 16)', () => {
   it('the cluster setting is off by default, and an update needs a boolean', async () => {
     expect((await endpoints.getClusterSettings()).analytics).toEqual({
       allowNonSuperuserOwners: false,
+      trustedOwners: [],
+      trustedOwnersInfo: [],
     })
     const bad = await refused(endpoints.updateClusterSettings({ analytics: {} } as never))
     expect(bad.status).toBe(400)

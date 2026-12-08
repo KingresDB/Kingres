@@ -160,3 +160,30 @@ func TestIngressOffAndGenericAndOverride(t *testing.T) {
 		t.Errorf("paths %+v", p)
 	}
 }
+
+// A range with host bits set is passed on as its network (kingresd and nginx mask it anyway; the chart does the same).
+func TestIngressPassesOnTheMaskedNetworks(t *testing.T) {
+	kc := ingressCluster("nginx", nil)
+	kc.Spec.Services.Console.Ingress.AllowedSourceRanges = []string{"192.0.2.7/24", "198.51.100.7"}
+	if got := Ingress(kc).Annotations["nginx.ingress.kubernetes.io/whitelist-source-range"]; got != "192.0.2.0/24,198.51.100.7" {
+		t.Errorf("whitelist-source-range %q", got)
+	}
+	kc = ingressCluster("traefik", nil)
+	kc.Spec.Services.Console.Ingress.AllowedSourceRanges = []string{"192.0.2.7/24"}
+	mw := Middleware(kc)
+	if mw == nil || !strings.Contains(strings.TrimSpace(toYAML(t, mw.Object)), "192.0.2.0/24") || strings.Contains(toYAML(t, mw.Object), "192.0.2.7") {
+		t.Errorf("the Middleware does not carry the masked network: %v", mw)
+	}
+	if got := v1.MaskedRangeList([]string{"10.42.7.9/16", "fd00:1::9/48", "FD00:1::9/48", "10.0.0.0/8", "x"}); strings.Join(got, ",") != "10.42.0.0/16,fd00:1::/48,fd00:1::/48,10.0.0.0/8,x" {
+		t.Errorf("%v", got)
+	}
+}
+
+func toYAML(t *testing.T, o any) string {
+	t.Helper()
+	b, err := yaml.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

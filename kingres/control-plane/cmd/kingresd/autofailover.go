@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/rebalance"
@@ -26,6 +27,8 @@ type autoPorts struct {
 	self           string
 	failureTimeout time.Duration
 	log            *slog.Logger
+	// restoreMarker reads the marker of a restore on this server (nil: the feature is not wired); a marker that cannot be read holds every group.
+	restoreMarker func() (restorestate.Marker, bool, error)
 }
 
 // newAutoFailover builds the loop. It does nothing on a server that is not the leader.
@@ -124,6 +127,17 @@ func (p *autoPorts) View(ctx context.Context) (failover.AutoView, error) {
 	}
 	if !v.Settings.Enabled {
 		return v, nil // nothing else is read while it is off
+	}
+	if p.restoreMarker != nil {
+		m, held, merr := p.restoreMarker()
+		switch {
+		case merr != nil:
+			v.RestoreAll = true
+		case held && m.Scope == restorestate.ScopeCluster:
+			v.RestoreAll = true
+		case held:
+			v.RestoreGroups = append(v.RestoreGroups, int32(m.GroupID)) //nolint:gosec // a group id is small
+		}
 	}
 	nodes, err := p.mf.cat.Nodes(ctx, failover.SystemDB)
 	if err != nil {

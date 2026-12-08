@@ -1044,9 +1044,55 @@ spec:
                 properties:
                   awaitingServer:
                     type: string
+                  imageCheck:
+                    description: 'ImageCheck is the result of the image check that
+                      update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md,
+                      section 14).'
+                    properties:
+                      finishedAt:
+                        format: date-time
+                        type: string
+                      imageDigest:
+                        description: ImageDigest is the digest that was checked.
+                        type: string
+                      message:
+                        description: Message names each node that failed and why (the
+                          registry's own answer), or the nodes that passed. It holds
+                          no secret and no log line.
+                        type: string
+                      phase:
+                        enum:
+                        - Running
+                        - Passed
+                        - Failed
+                        type: string
+                      revision:
+                        description: Revision is the staged revision that was checked.
+                        format: int64
+                        type: integer
+                      startedAt:
+                        format: date-time
+                        type: string
+                    type: object
+                  imageDigest:
+                    description: |-
+                      ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
+                      meanwhile.
+                    type: string
                   phase:
                     type: string
+                  releasedRevision:
+                    description: ReleasedRevision is the controller-revision-hash
+                      of the StatefulSet template that carries the new image, as the
+                      operator read it back after it released the template.
+                    type: string
                   revision:
+                    format: int64
+                    type: integer
+                  runId:
+                    description: RunID is the id of the task cluster.upgrade.image
+                      that the operator started for this revision; it is written before
+                      anything else is done after the start.
                     format: int64
                     type: integer
                   target:

@@ -91,7 +91,11 @@ export const keys = {
   servers: ['servers'] as const,
   server: (id: string) => ['server', id] as const,
   serverGroups: ['serverGroups'] as const,
+  transferConnections: ['transferConnections'] as const,
+  liveTransfers: ['liveTransfers'] as const,
   databases: ['databases'] as const,
+  unmanagedDatabases: ['unmanagedDatabases'] as const,
+  adoption: (name: string) => ['adoption', name] as const,
   createOptions: ['databaseCreateOptions'] as const,
   table: (db: string, schema: string, table: string) => ['table', db, schema, table] as const,
   database: (name: string) => ['database', name] as const,
@@ -103,6 +107,7 @@ export const keys = {
   relatedTables: (db: string, schema: string, table: string, column: string) =>
     ['relatedTables', db, schema, table, column] as const,
   approximateAggregates: (name: string) => ['approximateAggregates', name] as const,
+  atomicVisibility: (name: string) => ['atomicVisibility', name] as const,
   partitionPolicy: (db: string, schema: string, table: string) =>
     ['partitionPolicy', db, schema, table] as const,
   partitionRuns: (db: string, schema: string, table: string) =>
@@ -122,6 +127,7 @@ export const keys = {
   failover: ['failover'] as const,
   failoverReport: (id: number) => ['failoverReport', id] as const,
   tasks: ['tasks'] as const,
+  backup: ['backup'] as const,
   task: (id: number) => ['task', id] as const,
   roles: ['roles'] as const,
   clusterRoles: ['clusterRoles'] as const,
@@ -135,10 +141,18 @@ export const keys = {
   ledgerStatus: ['ledgerStatus'] as const,
   ledger: (name: string) => ['ledger', name] as const,
   ledgerSettings: ['ledgerSettings'] as const,
+  cloneSnapshotSettings: ['cloneSnapshotSettings'] as const,
+  databaseSnapshots: (name: string) => ['databaseSnapshots', name] as const,
+  tableSnapshots: (db: string, schema: string, table: string) =>
+    ['tableSnapshots', db, schema, table] as const,
+  orphanSnapshots: ['orphanSnapshots'] as const,
   ledgerSigning: ['ledgerSigning'] as const,
   ledgerPublication: ['ledgerPublication'] as const,
   ledgerAudit: ['ledgerAudit'] as const,
   ledgerAnchorTargets: ['ledgerAnchorTargets'] as const,
+  ledgerWitnesses: ['ledgerWitnesses'] as const,
+  ledgerNotary: ['ledgerNotary'] as const,
+  ledgerEpoch: (name: string) => ['ledger', name, 'epoch'] as const,
   ledgerClientKeys: (name: string) => ['ledger', name, 'clientKeys'] as const,
   alerts: ['alerts'] as const,
   logs: ['logs'] as const,
@@ -153,6 +167,7 @@ export const keys = {
   extensionCatalog: ['extensions', 'catalog'] as const,
   serverPackages: ['servers', 'packages'] as const,
   ldapSecrets: ['ldapBindSecrets'] as const,
+  storedSecrets: ['storedSecrets'] as const,
   extensionPackages: ['extensions', 'packages'] as const,
   extensionCatalogue: (name: string) => ['extensions', 'catalogue', name] as const,
   featureSet: (name: string) => ['extensions', 'features', name] as const,
@@ -227,6 +242,44 @@ export const useServer = (id: MaybeRefOrGetter<string>) =>
 export const useServerGroups = () =>
   useQuery({ queryKey: keys.serverGroups, queryFn: endpoints.listServerGroups })
 
+/** 0.50.0: the settings of clone and snapshot (the three parts are off until an administrator turns them on). */
+export const useCloneSnapshotSettings = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.cloneSnapshotSettings,
+    queryFn: endpoints.getCloneSnapshotSettings,
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.50.0: the snapshots of a database, with the limits against what it holds. */
+export const useDatabaseSnapshots = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.databaseSnapshots(toValue(name))),
+    queryFn: () => endpoints.listDatabaseSnapshots(toValue(name)),
+    // A snapshot is made and deleted by a task that the tab does not follow: the list is read again every few seconds while the tab is open.
+    refetchInterval: 3000,
+  })
+
+/** 0.50.0: the snapshots of a table, with the limits against what it holds. */
+export const useTableSnapshots = (
+  db: MaybeRefOrGetter<string>,
+  schema: MaybeRefOrGetter<string>,
+  table: MaybeRefOrGetter<string>,
+) =>
+  useQuery({
+    queryKey: computed(() => keys.tableSnapshots(toValue(db), toValue(schema), toValue(table))),
+    queryFn: () => endpoints.listTableSnapshots(toValue(db), toValue(schema), toValue(table)),
+    // A snapshot is made and deleted by a task that the panel does not follow: the list is read again every few seconds while the panel is open.
+    refetchInterval: 3000,
+  })
+
+/** 0.50.0: the snapshots of databases that no longer exist (they can only be deleted). */
+export const useOrphanSnapshots = () =>
+  useQuery({
+    queryKey: keys.orphanSnapshots,
+    queryFn: endpoints.listOrphanDatabaseSnapshots,
+    refetchInterval: 10_000,
+  })
+
 export const useClusterSettings = () =>
   useQuery({ queryKey: keys.clusterSettings, queryFn: endpoints.getClusterSettings })
 
@@ -259,6 +312,26 @@ export const useDatabases = () =>
     queryKey: keys.databases,
     queryFn: endpoints.listDatabases,
     refetchInterval: every(POLL.normal),
+  })
+
+/** The databases that SQL made and the control plane does not manage (issue 59); an admin reads them, the page asks only for an admin. */
+export const useUnmanagedDatabases = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.unmanagedDatabases,
+    queryFn: endpoints.listUnmanagedDatabases,
+    // every database in the list is checked on every server, so the list is read slowly (and again when an adoption ends)
+    refetchInterval: every(POLL.slow),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** The preflight of an adoption: read-only, read again each time the dialog opens. */
+export const useDatabaseAdoption = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.adoption(toValue(name))),
+    queryFn: () => endpoints.getDatabaseAdoption(toValue(name)),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
   })
 
 export const useDatabaseCreateOptions = () =>
@@ -371,6 +444,14 @@ export const useApproximateAggregates = (
     queryKey: computed(() => keys.approximateAggregates(toValue(name))),
     queryFn: () => endpoints.getApproximateAggregates(toValue(name)),
     enabled: computed(() => toValue(enabled)),
+    refetchInterval: every(POLL.normal),
+  })
+
+/** The atomic visibility state of a database: mode, readiness per node, what blocks, metrics, the kill switch (contract 0.51.0, phase 8, not released). */
+export const useAtomicVisibility = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.atomicVisibility(toValue(name))),
+    queryFn: () => endpoints.getAtomicVisibility(toValue(name)),
     refetchInterval: every(POLL.normal),
   })
 
@@ -724,6 +805,33 @@ export const useLedgerAnchorTargets = (enabled: MaybeRefOrGetter<boolean> = true
     enabled: computed(() => toValue(enabled)),
   })
 
+/** 0.51.0: the witnesses of the ledger with the settings of their policy. */
+export const useLedgerWitnesses = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerWitnesses,
+    queryFn: endpoints.listLedgerWitnesses,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.51.0: the notary of the ledger (the switch, the node, every aggregate log with its phase). */
+export const useLedgerNotary = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerNotary,
+    queryFn: endpoints.getLedgerNotary,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.51.0: the epoch of the aggregate log of a database (frozen or not). */
+export const useLedgerAggregateEpoch = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.ledgerEpoch(toValue(name))),
+    queryFn: () => endpoints.getLedgerAggregateEpoch(toValue(name)),
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(name) !== ''),
+  })
+
 /** 0.11.0: the client keys of a database (a server may answer 422 `unsupported_operation`: extension older than 0.3, or not built). */
 export const useLedgerClientKeys = (name: MaybeRefOrGetter<string>) =>
   useQuery({
@@ -950,6 +1058,80 @@ export const usePreloadLibraries = () =>
     queryFn: endpoints.getPreloadLibraries,
     refetchInterval: every(POLL.normal),
   })
+
+// --- backup and restore of phase 22 (0.49.0, placeholder revision). While the feature is off every one of these but the overview and the settings answers 409
+// backup_disabled, so the tabs read the overview first and ask for nothing else until it says `enabled`.
+
+/** The overview: while the feature is off it is `{enabled: false, paused: false}` and nothing else. */
+export const useBackupOverview = () =>
+  useQuery({
+    queryKey: [...keys.backup, 'overview'],
+    queryFn: endpoints.getBackupOverview,
+    refetchInterval: every(POLL.normal),
+  })
+
+export const useBackupSettings = () =>
+  useQuery({
+    queryKey: [...keys.backup, 'settings'],
+    queryFn: endpoints.getBackupSettings,
+    refetchInterval: every(POLL.slow),
+  })
+
+export const useBackupRepositories = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'repositories'],
+    (cursor) => endpoints.listBackupRepositories({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useBackupArchive = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: [...keys.backup, 'archive'],
+    queryFn: endpoints.getBackupArchive,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+export const useBackupList = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'backups'],
+    (cursor) => endpoints.listBackups({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useBackupSchedules = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'schedules'],
+    (cursor) => endpoints.listBackupSchedules({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useRestorePoints = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'points'],
+    (cursor) => endpoints.listRestorePoints({ limit: 50, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useRestores = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'restores'],
+    (cursor) => endpoints.listRestores({ limit: 20, cursor }),
+    POLL.normal,
+    enabled,
+  )
+
+export const useBackupRuns = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'runs'],
+    (cursor) => endpoints.listBackupRuns({ limit: 20, cursor }),
+    POLL.normal,
+    enabled,
+  )
 
 // --- upgrade of the cluster from the console (0.39.0, phase 19) ---------------------------------
 

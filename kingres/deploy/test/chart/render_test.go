@@ -280,6 +280,12 @@ func TestRefusals(t *testing.T) {
 		{"initial.networkRules octet above 255", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"999.1.1.1/16"}]`}, "networkRules"},
 		{"initial.networkRules IPv6 loopback", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::1/128"}]`}, "overlaps ::/8"},
 		{"initial.networkRules IPv4-mapped", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"::ffff:0:0/96"}]`}, "overlaps ::/8"},
+		{"initial.networkRules host bits v4", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.1.2.3/16"}]`}, "initial.networkRules[0].source \"10.1.2.3/16\" has host bits set: write the network 10.1.0.0/16"},
+		{"initial.networkRules host bits v4 odd length", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.1.130.7/17"}]`}, "write the network 10.1.128.0/17"},
+		{"initial.networkRules host bits in the second rule", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"10.1.0.0/16"},{"source":"10.2.0.1/24"}]`}, "initial.networkRules[1].source"},
+		{"initial.networkRules host bits v6", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"fd00:1::1/48"}]`}, "write the network fd00:1::/48"},
+		{"initial.networkRules host bits v6 upper case", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"FD00:1::1/48"}]`}, "write the network fd00:1::/48"},
+		{"initial.networkRules host bits v6 inside a group", "default.yaml", []string{"--set-json", `initial.networkRules=[{"source":"2001:db8:ffff::/33"}]`}, "write the network 2001:db8:8000::/33"},
 	}
 	long := strings.Repeat("n", 50) // a namespace that makes the id exceed 63 characters
 	for _, c := range cases {
@@ -310,6 +316,7 @@ func TestAccepted(t *testing.T) {
 		{"--set", "image.tag=latest-pg18,image.allowMutableTag=true"},
 		{"--set", "terminationGracePeriodSeconds=240"},
 		{"--set", "ingress.console.enabled=false"},
+		{"--set-json", `initial.networkRules=[{"source":"10.1.0.0/16"},{"source":"10.1.128.0/17"},{"source":"10.0.0.0/8"},{"source":"fd00:1::/48"},{"source":"2001:db8:8000::/33"}]`},
 	} {
 		if _, err := render(t, "default.yaml", extra...); err != nil {
 			t.Errorf("%v: %v", extra, err)
@@ -1053,4 +1060,87 @@ func TestInitialNetworkRulesReachTheJob(t *testing.T) {
 	if len(got) != 2 || str(got[0], "source") != "10.244.0.0/16" || str(got[0], "description") != "pods" || str(got[1], "source") != "fd00:10::/48" {
 		t.Errorf("rules in formation.json: %v", got)
 	}
+}
+
+// A range of the console Ingress with host bits set keeps working, as it always has (kingresd masks the trusted proxies and nginx masks
+// its source ranges): the chart renders the network and NOTES.txt names the value and the network that it used. Only initial.networkRules
+// is refused, because kingresd refuses it in the formation Job. An address with an IPv4 tail and a bare address are not judged.
+func TestRangesWithHostBitsAreMasked(t *testing.T) {
+	for _, c := range [][2]string{
+		{"10.1.2.3/0", "0.0.0.0/0"}, {"10.1.2.3/1", "0.0.0.0/1"}, {"10.1.2.3/31", "10.1.2.2/31"}, {"10.1.2.3/32", "10.1.2.3/32"},
+		{"10.1.0.0/16", "10.1.0.0/16"}, {"10.42.7.9/16", "10.42.0.0/16"}, {"192.0.2.7/24", "192.0.2.0/24"},
+		{"fd00::5/127", "fd00::4/127"}, {"FD00:1::1/48", "fd00:1::/48"}, {"febf::/10", "fe80::/10"},
+		{"::1:0:0:5/96", "::1:0:0:0/96"}, {"::/0", "::/0"}, {"198.51.100.7", "198.51.100.7"}, {"::ffff:1.2.3.4/112", "::ffff:1.2.3.4/112"},
+	} {
+		t.Run(c[0], func(t *testing.T) {
+			out, err := render(t, "ingress-nginx.yaml", "--set-json", `ingress.console.allowedSourceRanges=["`+c[0]+`"]`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `whitelist-source-range: "` + c[1] + `"`; !strings.Contains(out, want) {
+				t.Errorf("no %s in the Ingress", want)
+			}
+			notes, err := renderNotes(t, "ingress-nginx.yaml", "--set-json", `ingress.console.allowedSourceRanges=["`+c[0]+`"]`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			warned := strings.Contains(notes, "ingress.console.allowedSourceRanges has "+c[0]+", a network with host bits set: the chart used the network "+c[1])
+			if (c[0] != c[1]) != warned {
+				t.Errorf("warning is %v for %s -> %s: %s", warned, c[0], c[1], notes)
+			}
+		})
+	}
+	out, err := render(t, "ingress-nginx.yaml", "--set", "ingress.console.trustedProxyRanges={10.42.7.9/16,fd00:1::9/48}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `value: "10.42.0.0/16,fd00:1::/48"`) {
+		t.Errorf("KINGRES_TRUSTED_PROXIES is not the masked list")
+	}
+	notes, err := renderNotes(t, "ingress-nginx.yaml", "--set", "ingress.console.trustedProxyRanges={10.42.7.9/16}")
+	if err != nil || !strings.Contains(notes, "WARNING: ingress.console.trustedProxyRanges has 10.42.7.9/16, a network with host bits set: the chart used the network 10.42.0.0/16") {
+		t.Errorf("no warning in NOTES.txt (%v): %s", err, notes)
+	}
+	// a Traefik Middleware carries the masked network too
+	out, err = render(t, "ingress-traefik.yaml", "--set", "ingress.console.allowedSourceRanges={192.0.2.7/24}")
+	if err != nil || !strings.Contains(out, `- "192.0.2.0/24"`) {
+		t.Errorf("the Middleware does not carry the masked network (%v)", err)
+	}
+}
+
+// renderNotes renders NOTES.txt. helm template does not print it, so it is rendered from a copy of the chart in which the notes are carried by a ConfigMap (the text comes back as one quoted string).
+func renderNotes(t testing.TB, valuesFile string, extra ...string) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(chartDir)); err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "templates", "NOTES.txt"))
+	if err != nil {
+		return "", err
+	}
+	if err := os.Remove(filepath.Join(dir, "templates", "NOTES.txt")); err != nil {
+		return "", err
+	}
+	// the notes become a define, and a ConfigMap carries them as one quoted string
+	if err := os.WriteFile(filepath.Join(dir, "templates", "_notes-copy.tpl"), []byte("{{- define \"notes.copy\" -}}"+string(raw)+"{{- end -}}"), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "templates", "notes-copy.yaml"), []byte(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notes
+data:
+  notes: {{ include "notes.copy" . | quote }}
+`), 0o600); err != nil {
+		return "", err
+	}
+	args := append([]string{"template", release, dir, "-n", namespace, "--api-versions", "traefik.io/v1alpha1", "-f", filepath.Join(valuesDir, valuesFile), "--show-only", "templates/notes-copy.yaml"}, extra...)
+	var out, errb bytes.Buffer
+	cmd := exec.Command(helmBin(t), args...)
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%v: %s", err, errb.String())
+	}
+	return out.String(), nil
 }

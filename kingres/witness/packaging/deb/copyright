@@ -1,0 +1,12 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: KingresDB
+Upstream-Contact: Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>
+Source: https://github.com/KingresDB/Kingres
+Comment: kingres-witness is KingresDB's own code, under the GNU Affero General Public License, version 3 only (the
+ text is in /usr/share/doc/kingres-witness/AGPL-3.0.txt).  It uses the Go standard library only, and the library
+ kingres/verifier/witness of the same repository.
+
+Files: *
+Copyright: 2026, RooyeKhat Media Co
+License: AGPL-3.0-only
+ The licence text is in /usr/share/doc/kingres-witness/AGPL-3.0.txt.

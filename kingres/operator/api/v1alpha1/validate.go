@@ -229,3 +229,40 @@ func checkNetworkRuleSource(src string) string {
 	}
 	return ""
 }
+
+// MaskedRange is the network to use for a range of the console Ingress: a CIDR with host bits set (10.42.7.9/16) gives its network
+// (10.42.0.0/16); anything else (a network without host bits, a bare address) is returned as it is. kingresd masks its trusted proxies
+// and nginx masks its source ranges, so such a value has always worked and is not refused (initial.networkRules is, because
+// kingresd refuses it); the operator passes the network on and says so in the condition RangesMasked.
+func MaskedRange(r string) string {
+	if p, err := netip.ParsePrefix(r); err == nil && p != p.Masked() {
+		return p.Masked().String()
+	}
+	return r
+}
+
+// MaskedRanges lists the ranges of the console Ingress that have host bits set, as "path value: network".
+func (c *KingresCluster) MaskedRanges() []string {
+	ing := c.Spec.Services.Console.Ingress
+	var out []string
+	for _, r := range ing.AllowedSourceRanges {
+		if m := MaskedRange(r); m != r {
+			out = append(out, fmt.Sprintf("allowedSourceRanges %s: %s", r, m))
+		}
+	}
+	for _, r := range ing.TrustedProxyRanges {
+		if m := MaskedRange(r); m != r {
+			out = append(out, fmt.Sprintf("trustedProxyRanges %s: %s", r, m))
+		}
+	}
+	return out
+}
+
+// MaskedRangeList applies MaskedRange to every entry.
+func MaskedRangeList(in []string) []string {
+	out := make([]string, len(in))
+	for i, r := range in {
+		out[i] = MaskedRange(r)
+	}
+	return out
+}

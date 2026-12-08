@@ -192,7 +192,7 @@ for (const o of operations) {
 
 // Audit actions: operationIds plus a small closed list of non-operation events.
 // certificateRenewed and certificateRenewalFailed are the events of the certificate renewal job (0.5.0).
-const NON_OPERATION_EVENTS = ['releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged', 'warmupKeeperPass', 'language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed', 'walMoveLocalRecovery', 'warmupExtensionInstalled', 'warmupExtensionRemoved'];
+const NON_OPERATION_EVENTS = ['liveTransfer.slotDropped', 'liveTransfer.broken', 'liveTransfer.cleanup', 'releaseMapGroupHold', 'loginFailed', 'setupTokenRejected', 'autoFailover', 'certificateRenewed', 'certificateRenewalFailed', 'leaseLost', 'leaseFenced', 'leaseAcquired', 'standbyCreated', 'standbyRemoved', 'standbyRebuilt', 'standbyInstanceStarted', 'standbyInstanceRemoved', 'standbyInstanceRebuilt', 'synchronousStandbyNamesChanged', 'replicationSlotDropped', 'failoverGroupStarted', 'failoverGroupPromoted', 'failoverGroupFailed', 'oldPrimaryRebuilt', 'dataTransfer.completed', 'dataTransfer.purged', 'warmupKeeperPass', 'language.untrusted.enable', 'language.untrusted.disable', 'package.set.changed', 'walMoveLocalRecovery', 'warmupExtensionInstalled', 'warmupExtensionRemoved', 'secret.stage', 'secret.activate', 'secret.discard', 'secret.delete', 'secret.rekey', 'secret.use', 'secret.unreadable', 'secret.bindingMismatch', 'secret.pushRefused', 'atomicVisibilityNotReady', 'atomicVisibilityReady', 'atomicVisibilityModeChanged', 'atomicVisibilityKillApplied', 'atomicVisibilityPromotion'];
 // uploadDataChunk: a chunk of an upload is not an event (the creation, the completion and the use of the upload are).
 const NOT_AUDITED_MUTATIONS = ['previewRebalancePlan', 'createInclusionProof', 'checkSetupToken', 'previewConfigChange', 'planPartitionPolicy', 'uploadDataChunk', 'uploadUpgradeChunk', 'previewWarmPolicy', 'computeMemoryAdvice', 'calculateMemory', 'checkSetupMemory'];
 const auditEnum = schemas.AuditAction?.enum;
@@ -390,7 +390,15 @@ const MUST_MENTION = {
   '0.17.0': ['getApproximateAggregates', 'configureApproximateAggregates', 'setTableStorage', 'setPartitionStorage', 'putPartitionPolicy', 'runPartitionPolicy', 'planPartitionPolicy', 'database.approximateAggregates', 'table.setStorage', 'partition.maintain', 'extension_missing', 'conversion_refused', 'partition_policy_conflict', 'partitionsAheadLow', 'additive'],
   '0.40.0': ['getServerPackages', 'NetworkRuleOptions', 'hostgssenc', 'externalAuth', 'packageSetDiffers', 'authMethodUnavailable', 'kerberosKeytabMissing', 'ldapTlsUnverified', 'language.untrusted.enable', 'acknowledgeUntrustedLanguage', 'setLdapBindSecret', 'activateLdapBindSecret', 'deleteLdapBindSecret', 'confirmLdapBindPasswordChanged', 'getLdapBindSecretStatus', 'listLdapBindSecrets', 'bindPasswordRef', 'ldapBindPasswordChangeDue', 'ldapRoleNameUnsafe', 'serverFactsUnreadable', 'secret_generation_mismatch', 'additive'],
   '0.42.0': ['digestId', 'Health.partitionsAhead', 'acknowledgeClearPassword', 'setLdapBindSecret', 'PT0S', 'networkRules', 'InitClusterRequest', 'hostssl', 'additive'],
+  '0.43.0': ['listSecrets', 'getSecret', 'discardStagedSecret', 'confirmSecretRotated', 'rekeyServerStore', 'secret.rekey', 'secretMissing', 'secretBindingMismatch', 'secretRotationDue', 'secret.pushRefused', 'StoredSecret', 'additive'],
+  '0.44.0': ['trustedOwners', 'trustedOwnersInfo', 'ownerTrustedBy', 'trustedOwnerMissing', 'trusted_owner_changed', 'allowGroupRole', 'additive'],
+  '0.45.0': ['PartitionDefaultState', 'defaultPartition', 'hasRows', 'notEmpty', 'defaultPartitionHasRows', 'defaultPartitionNotEmpty', 'gapAhead', 'additive'],
+  '0.46.0': ['listUnmanagedDatabases', 'getDatabaseAdoption', 'adoptDatabase', 'database.adopt', 'adoption_refused', 'Database.managed', 'Database.adoption', 'database_adoption', 'additive'],
+  '0.47.0': ['getOpenApiYaml', 'getOpenApiJson', 'Reference', 'If-None-Match', 'ETag', 'kingres-cli openapi', 'additive'],
+  '0.48.0': ['driver', 'approvedBy', 'imageDigest', 'imageRun', 'awaiting', 'fromImage', 'orchestrator', 'cluster.upgrade.image', 'upgrade_blocked', 'additive'],
   '0.41.0': ['getWarmup', 'updateWarmupSettings', 'putWarmPolicy', 'startWarmupRun', 'warmup_disabled', 'warmup.install', 'wal.move', 'additive'],
+  '0.49.0': ['getBackupSettings', 'expireBackups', 'startBackupRun', 'backup_disabled', 'additive'],
+  '0.50.0': ['getCloneSnapshotSettings', 'updateCloneSnapshotSettings', 'CloneSnapshotSettings', 'getDatabaseClonePlan', 'ClonePlan', 'clone_snapshot_disabled', 'rate_limited', 'validation_failed', 'additive'],
   '0.38.0': ['description', 'extensionConflicts', 'OtherExtensionConflict', 'additive'],
   '0.37.0': ['resumeTask', 'PreloadInstanceState', 'instances', 'operation_in_progress', 'additive'],
   '0.36.0': ['getLedgerPublicationAudit', 'updateLedgerPublicationAudit', 'runLedgerPublicationAudit', 'acknowledgeLedgerPublicationAlteration', 'listLedgerCheckReports', 'getLedgerCheckReport', 'ledgerPublicationAltered', 'ledgerPublicationUnreadable', 'anchors', 'incomplete', 'additive'],
@@ -404,6 +412,9 @@ const MUST_MENTION = {
   '0.28.0': ['failoverServer', 'unsupported_operation', 'lostServerId', 'additive'],
   '0.29.0': ['exportDatabase', 'validateDatabaseArchive', 'database.export', 'archive.validate', 'ArchiveReport', 'export_not_readable', 'archive_invalid', 'databaseArchive', 'additive'],
   '0.31.0': ['schemaName', 'kind', 'schema_pinned', 'drainServer', 'previewServerDrain', 'additive'],
+  '0.53.0': ['openAlerts', 'openAlertsPartial', 'missingServers', 'MissingServer', 'getClusterSummary', 'partial', 'additive'],
+  '0.51.0': ['listLedgerWitnesses', 'getLedgerNotary', 'updateLedgerNotarySettings', 'ledgerNotaryStalled', 'ledgerNotaryEquivocation', 'ledgerNotaryRefused', 'LedgerNotary', 'witnessPolicy', 'notaryPolicy', 'ledger_witness_policy_invalid', 'startLedgerAggregateEpoch', 'abandonLedgerAggregateEpochStart', 'resendLedgerAggregateEpochClosing', 'ledgerEpochStartFrozen', 'ledger_epoch_refused', 'additive', 'getAtomicVisibility', 'setAtomicVisibility', 'killAtomicVisibility', 'unkillAtomicVisibility', 'atomicVisibility.setMode', 'av_cluster_not_ready', 'dtxMemberBacklog', 'atomicVisibilityKillApplied'],
+  '0.52.0': ['LiveTransferSettings', 'liveTransfer.enabled', 'live_transfer_disabled', 'credential_seal_unavailable', 'liveTransferSlotBehind', 'transfer_in_progress', 'address_refused', 'target_may_log_password', 'additive'],
   '0.34.0': ['releaseMapGroupHold', 'kingresd -release-map-hold', 'additive'],
   '0.33.0': ['failoverServer', 'kingres_admin', 'allowDataLoss', 'forbidden'],
   '0.32.0': ['listRelatedTables', 'RelatedTablesPlan', 'relatedTables', 'TableOperation', 'Table.operation', 'related_table_missing', 'additive'],
@@ -414,7 +425,7 @@ const MUST_MENTION = {
   '0.9.0': ['startRebalance', 'previewRebalancePlan', 'nothing_to_rebalance', 'cluster_inconsistent', 'skipped', 'ledgerSummary', 'Prefer', 'additive'],
   '0.5.0': ['renewServerCertificates', 'revokeServerCertificates', 'certificate_authority_unavailable', 'certificate_revoked', 'certificateRenewalFailed', 'partial', 'additive'],
 };
-for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.38.0', '0.39.0', '0.40.0', '0.41.0', '0.42.0']) {
+for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.10.0', '0.11.0', '0.12.0', '0.13.0', '0.14.0', '0.15.0', '0.16.0', '0.17.0', '0.18.0', '0.19.0', '0.25.0', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0', '0.38.0', '0.39.0', '0.40.0', '0.41.0', '0.42.0', '0.43.0', '0.44.0', '0.45.0', '0.46.0', '0.47.0', '0.48.0', '0.49.0', '0.50.0', '0.51.0', '0.52.0', '0.53.0']) {
   const changelog = changelogOf(version);
   if (!changelog) { fail('README.md', `changelog heading for ${version} is missing`); continue; }
   for (const h of ['#### Breaking', '#### Additive', '#### Documentation']) if (!changelog.includes(h)) fail('README.md', `changelog of ${version} lacks "${h}"`);
@@ -426,7 +437,23 @@ for (const version of ['0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0', '0.9.0', '0.
   if (!m) fail('README.md', `the changelog summary of ${version} must state "N operations added (M operations, P paths)"`);
   else if (version === doc.info?.version && (Number(m[2]) !== operations.length || Number(m[3]) !== Object.keys(doc.paths ?? {}).length)) fail('README.md', `changelog says ${m[2]} operations and ${m[3]} paths, the contract has ${operations.length} and ${Object.keys(doc.paths ?? {}).length}`);
 }
-if (doc.info?.version !== '0.42.0') fail('info.version', 'the contract is revision 0.42.0');
+if (doc.info?.version !== '0.53.0') fail('info.version', 'the contract is revision 0.53.0');
+{
+  const a = schemas.ClusterSettings?.properties?.analytics;
+  if (!a?.required?.includes('trustedOwners')) fail('ClusterSettings.analytics', 'trustedOwners is required in the answer');
+  if (!a?.properties?.allowNonSuperuserOwners?.deprecated) fail('ClusterSettings.analytics', 'the switch is deprecated');
+  const u = schemas.ClusterSettingsUpdateRequest?.properties?.analytics?.properties;
+  for (const k of ['add', 'remove', 'allowGroupRole']) if (!u?.trustedOwners?.properties?.[k]) fail('ClusterSettingsUpdateRequest.analytics.trustedOwners', 'has no ' + k);
+  if (!(schemas.AlertKind?.enum ?? []).includes('trustedOwnerMissing')) fail('AlertKind', 'missing trustedOwnerMissing');
+  for (const n of ['PartitionPolicy', 'TableStoragePreview']) if (!JSON.stringify(schemas[n] ?? {}).includes('ownerTrustedBy')) fail(n, 'has no ownerTrustedBy');
+}
+{
+  const h = schemas.PartitionPolicyHealth?.properties?.problems?.items?.enum ?? [];
+  for (const k of ['defaultPartitionHasRows', 'defaultPartitionNotEmpty', 'gapAhead']) if (!h.includes(k)) fail('PartitionPolicyHealth', 'problems lacks ' + k);
+  if (!schemas.PartitionDefaultState?.properties?.state) fail('PartitionDefaultState', 'is missing');
+  if (!JSON.stringify(schemas.PartitionPolicy ?? {}).includes('defaultPartition')) fail('PartitionPolicy', 'has no defaultPartition');
+  if (!(schemas.PartitionAction?.properties?.kind?.enum ?? []).includes('gap')) fail('PartitionAction', 'kind lacks gap');
+}
 
 // 0.38.0 rules: the descriptions of the extensions and the conflicts between them (additive; information only).
 {

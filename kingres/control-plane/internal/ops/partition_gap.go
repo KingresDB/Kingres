@@ -171,6 +171,9 @@ func createSpans(ctx context.Context, q querier, schema, table string, asOf time
 
 // checkStoredPolicyNoGap is checkNoGap for the stored policy of the table at asOf.
 func checkStoredPolicyNoGap(ctx context.Context, q querier, schema, table string, asOf time.Time) error {
+	if sqlGapAvailable(ctx, q) {
+		return checkStoredPolicyNoGapSQL(ctx, q, schema, table, asOf)
+	}
 	var every, ahead, tz string
 	if err := q.QueryRow(ctx, `SELECT p.partition_every::text, p.create_ahead::text, p.timezone FROM kingres.timepart_policy p WHERE p.schema_name = $1 AND p.table_name = $2`,
 		schema, table).Scan(&every, &ahead, &tz); err != nil {
@@ -201,6 +204,17 @@ func partitionsAhead(ctx context.Context, q querier, schema, table, tz string) (
 		return "", err
 	}
 	end, ok := coveredUntil(have, eff)
+	if sqlGapAvailable(ctx, q) {
+		// the rule in SQL (kingres_timepart 0.5 and later): the same answer, asked of the extension so that the two cannot drift
+		var e *time.Time
+		if err := q.QueryRow(ctx, `SELECT kingres.timepart__covered_until($1::regclass::oid, $2::timestamptz)`, qualified(schema, table), eff).Scan(&e); err != nil {
+			return "", err
+		}
+		end, ok = time.Time{}, e != nil
+		if e != nil {
+			end = *e
+		}
+	}
 	if !ok {
 		return "PT0S", nil
 	}
@@ -220,4 +234,38 @@ func horizonOf(ctx context.Context, q querier, schema, table, tz, ahead string, 
 		FROM kingres.timepart__key_info($4::regclass::oid) k, LATERAL (SELECT kingres.timepart__eff($1::timestamptz, k.r_keytype, $2::text) AS v) e`,
 		asOf, tz, ahead, qualified(schema, table)).Scan(&eff, &horizon)
 	return
+}
+
+// sqlGapAvailable tells whether the extension in the database has the rule of the gaps in SQL (kingres_timepart 0.5 and later).
+// It is then asked, so that the control plane and the extension cannot give two answers; for an older extension the Go rule of this file is
+// the answer. The test corpus of both is one file (contrib/kingres_timepart/t/gap_corpus.json).
+func sqlGapAvailable(ctx context.Context, q querier) bool {
+	var ok bool
+	if err := q.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure('kingres.timepart__grid_conflict(oid,interval,text,interval,interval,text,interval,timestamptz)') IS NOT NULL`).Scan(&ok); err != nil {
+		return false
+	}
+	return ok
+}
+
+// checkStoredPolicyNoGapSQL is checkStoredPolicyNoGap with the rule asked of the extension.
+func checkStoredPolicyNoGapSQL(ctx context.Context, q querier, schema, table string, asOf time.Time) error {
+	var every, ahead, tz, action string
+	var retention, columnar *string
+	if err := q.QueryRow(ctx, `SELECT p.partition_every::text, p.create_ahead::text, p.timezone, p.retention::text, p.retention_action, p.columnar_after::text
+		FROM kingres.timepart_policy p WHERE p.schema_name = $1 AND p.table_name = $2`, schema, table).Scan(&every, &ahead, &tz, &retention, &action, &columnar); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // see checkStoredPolicyNoGap
+		}
+		return err
+	}
+	var msg *string
+	err := q.QueryRow(ctx, `SELECT g.message FROM kingres.timepart__grid_conflict($1::regclass::oid, $2::interval, $3, $4::interval, $5::interval, $6, $7::interval, $8) g`,
+		qualified(schema, table), every, tz, ahead, retention, action, columnar, asOf).Scan(&msg)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return problem.New(problem.PartitionPolicyConflict, ucFirst(*msg))
 }

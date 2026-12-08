@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Portions Copyright (c) 2026, RooyeKhat Media Co
 --
--- upgrade.sql: pg_regress test of kingres_shard 0.10 (purpose below).
--- ALTER EXTENSION kingres_shard UPDATE from 0.1 (through 0.2 to 0.6), from 0.2, from 0.3, from 0.4, from 0.5 from 0.6, from 0.7, from 0.8 and from 0.9 to 0.10 must give exactly the
--- catalog that installing 0.10 gives, and keep the data of the catalog tables.
+-- upgrade.sql: pg_regress test of kingres_shard 0.12 (purpose below).
+-- ALTER EXTENSION kingres_shard UPDATE from 0.1 (through 0.2 to 0.6), from 0.2, from 0.3, from 0.4, from 0.5 from 0.6, from 0.7, from 0.8 and from 0.9 and from 0.10 and from 0.11 to 0.12 must give exactly the
+-- catalog that installing 0.12 gives, and keep the data of the catalog tables.
 SET search_path = public, pg_temp;
 
 -- A description of every object of the extension that the two paths could
@@ -122,7 +122,7 @@ END
 $$;
 
 -- A table distributed the way the older versions did it: this test creates tables in
--- versions 0.1 to 0.4, whose SQL objects the library of 0.10 no longer drives
+-- versions 0.1 to 0.4, whose SQL objects the library of 0.12 no longer drives
 -- (create_distributed_table refuses a database whose objects are older than the library),
 -- so the partitions and the catalog rows are made by hand.  p_table is a table that is
 -- PARTITION BY HASH on its first column and has no partitions yet.
@@ -149,7 +149,7 @@ BEGIN
 END
 $$;
 
--- Install 0.10 directly.
+-- Install 0.12 directly.
 CREATE EXTENSION kingres_shard;
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 CREATE TABLE public.upg_direct AS SELECT line FROM public.upg_snapshot() line;
@@ -231,7 +231,7 @@ SELECT kingres.internal_apply_catalog(kingres.internal_catalog_snapshot() - 'dis
 SELECT count(*) AS tables_after_old_snapshot FROM kingres.dist_table;
 ROLLBACK;
 -- the version handshake of the new functions
-SELECT kingres.internal_require_version('0.10');
+SELECT kingres.internal_require_version('0.12');
 DO $$ BEGIN PERFORM kingres.internal_require_version('0.6'); EXCEPTION WHEN object_not_in_prerequisite_state THEN RAISE NOTICE '%', regexp_replace(SQLERRM, '\([^)]*\)', '(address)'); END $$;
 
 DROP TABLE public.upg_t;
@@ -252,7 +252,7 @@ ALTER EXTENSION kingres_shard UPDATE TO '0.5';
 ALTER EXTENSION kingres_shard UPDATE TO '0.6';
 ALTER EXTENSION kingres_shard UPDATE TO '0.7';
 ALTER EXTENSION kingres_shard UPDATE TO '0.8';
-ALTER EXTENSION kingres_shard UPDATE TO '0.10';
+ALTER EXTENSION kingres_shard UPDATE TO '0.12';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 DROP TABLE public.upg_upgraded;
 CREATE TABLE public.upg_upgraded AS SELECT line FROM public.upg_snapshot() line;
@@ -282,7 +282,7 @@ ALTER EXTENSION kingres_shard UPDATE TO '0.5';
 ALTER EXTENSION kingres_shard UPDATE TO '0.6';
 ALTER EXTENSION kingres_shard UPDATE TO '0.7';
 ALTER EXTENSION kingres_shard UPDATE TO '0.8';
-ALTER EXTENSION kingres_shard UPDATE TO '0.10';
+ALTER EXTENSION kingres_shard UPDATE TO '0.12';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 SELECT count(*) AS secret_rows_after FROM kingres.cluster_secret;
 DROP TABLE public.upg_upgraded;
@@ -310,7 +310,7 @@ ALTER EXTENSION kingres_shard UPDATE TO '0.5';
 ALTER EXTENSION kingres_shard UPDATE TO '0.6';
 ALTER EXTENSION kingres_shard UPDATE TO '0.7';
 ALTER EXTENSION kingres_shard UPDATE TO '0.8';
-ALTER EXTENSION kingres_shard UPDATE TO '0.10';
+ALTER EXTENSION kingres_shard UPDATE TO '0.12';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 DROP TABLE public.upg_upgraded;
 CREATE TABLE public.upg_upgraded AS SELECT line FROM public.upg_snapshot() line;
@@ -330,7 +330,7 @@ DROP TABLE public.upg_t;
 DROP EXTENSION kingres_shard;
 
 -- The step from 0.5 on its own: 0.6 adds no object, so a node of 0.5 with a cluster, data and
--- a decision in dtx_log ends, through 0.6, 0.7, 0.8, 0.9 and 0.10, in the catalog a fresh 0.10 gives, and keeps everything it had.
+-- a decision in dtx_log ends, through 0.6, 0.7, 0.8, 0.9, 0.10, 0.11 and 0.12, in the catalog a fresh 0.12 gives, and keeps everything it had.
 CREATE EXTENSION kingres_shard VERSION '0.5';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 SELECT kingres.init_cluster(btrim(split_part(current_setting('unix_socket_directories'), ',', 1)), current_setting('port')::int);
@@ -343,7 +343,7 @@ ALTER EXTENSION kingres_shard UPDATE TO '0.6';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 ALTER EXTENSION kingres_shard UPDATE TO '0.7';
 ALTER EXTENSION kingres_shard UPDATE TO '0.8';
-ALTER EXTENSION kingres_shard UPDATE TO '0.10';
+ALTER EXTENSION kingres_shard UPDATE TO '0.12';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 DROP TABLE public.upg_upgraded;
 CREATE TABLE public.upg_upgraded AS SELECT line FROM public.upg_snapshot() line;
@@ -371,7 +371,7 @@ SELECT public.upg_register('public.upg_t', 4);
 INSERT INTO public.upg_t VALUES (6, 'six');
 ALTER EXTENSION kingres_shard UPDATE TO '0.7';
 ALTER EXTENSION kingres_shard UPDATE TO '0.8';
-ALTER EXTENSION kingres_shard UPDATE TO '0.10';
+ALTER EXTENSION kingres_shard UPDATE TO '0.12';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 DROP TABLE public.upg_upgraded;
 CREATE TABLE public.upg_upgraded AS SELECT line FROM public.upg_snapshot() line;
@@ -393,7 +393,7 @@ DROP TABLE public.upg_t;
 DROP EXTENSION kingres_shard;
 
 -- The step from 0.7 on its own (phase 11, distributed schemas): a node with a cluster, a table with rows and a
--- bucket map, then the upgrade; the table keeps its rows, the catalog is the one a fresh 0.10 gives, the new tables
+-- bucket map, then the upgrade; the table keeps its rows, the catalog is the one a fresh 0.12 gives, the new tables
 -- start as a database before phase 11 is: mode row, no distributed schema, no schema group.
 CREATE EXTENSION kingres_shard VERSION '0.7';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
@@ -402,7 +402,7 @@ CREATE TABLE public.upg_t (id int PRIMARY KEY, v text) PARTITION BY HASH (id);
 SELECT public.upg_register('public.upg_t', 4);
 INSERT INTO public.upg_t VALUES (7, 'seven');
 ALTER EXTENSION kingres_shard UPDATE TO '0.8';
-ALTER EXTENSION kingres_shard UPDATE TO '0.10';
+ALTER EXTENSION kingres_shard UPDATE TO '0.12';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 DROP TABLE public.upg_upgraded;
 CREATE TABLE public.upg_upgraded AS SELECT line FROM public.upg_snapshot() line;
@@ -431,14 +431,14 @@ DROP TABLE public.upg_t;
 DROP EXTENSION kingres_shard;
 
 -- The step from 0.8 on its own (columnar storage in the sharding extension): a node with a cluster, a table
--- with rows and a bucket map, then the upgrade; the table keeps its rows and the catalog is the one a fresh 0.10 gives.
+-- with rows and a bucket map, then the upgrade; the table keeps its rows and the catalog is the one a fresh 0.12 gives.
 CREATE EXTENSION kingres_shard VERSION '0.8';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 SELECT kingres.init_cluster(btrim(split_part(current_setting('unix_socket_directories'), ',', 1)), current_setting('port')::int);
 CREATE TABLE public.upg_t (id int PRIMARY KEY, v text) PARTITION BY HASH (id);
 SELECT public.upg_register('public.upg_t', 4);
 INSERT INTO public.upg_t VALUES (8, 'eight');
-ALTER EXTENSION kingres_shard UPDATE TO '0.10';
+ALTER EXTENSION kingres_shard UPDATE TO '0.12';
 SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard';
 DROP TABLE public.upg_upgraded;
 CREATE TABLE public.upg_upgraded AS SELECT line FROM public.upg_snapshot() line;

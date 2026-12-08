@@ -11,11 +11,11 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 
 	"path/filepath"
 	"regexp"
 
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -220,6 +220,23 @@ const (
 	ServerKeyFile  = "server.key"
 )
 
+// CertificateNames are the names of the PostgreSQL server certificate that the CA signs for the server id: the id, localhost, the addresses given and the further names of the setting
+// certificate-dns-names (the client Service on Kubernetes). They are the signer's names, not the requester's: a request may name fewer.
+func (s *Service) CertificateNames(id string, ips []net.IP) pki.Names {
+	n := pki.Names{CommonName: id, DNS: []string{"localhost"}, IPs: ips}
+	for _, d := range s.cfg.CertificateDNSNames {
+		if !strings.EqualFold(d, id) {
+			n.DNS = append(n.DNS, d)
+		}
+	}
+	return n
+}
+
+// RequestNames are the names this server asks the CA for in its certificate request for the PostgreSQL certificate: ServerNames and the further names of the setting.
+func (s *Service) RequestNames() pki.Names {
+	return s.CertificateNames(s.cfg.ServerHost, s.ServerNames().IPs)
+}
+
 // ServerNames are the names the certificate of this server carries.
 func (s *Service) ServerNames() pki.Names {
 	n := pki.Names{CommonName: s.cfg.ServerHost, DNS: []string{"localhost"}, IPs: []net.IP{net.ParseIP("127.0.0.1")}}
@@ -244,7 +261,7 @@ func (s *Service) stepPKI(_ context.Context, _ *task.Env) error {
 	if _, err := os.Stat(filepath.Join(dir, ServerCertFile)); err == nil {
 		return nil
 	}
-	names := s.ServerNames()
+	names := s.RequestNames()
 	key, csr, err := pki.NewKeyAndCSR(names)
 	if err != nil {
 		return err

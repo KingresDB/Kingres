@@ -1,0 +1,248 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+<script setup lang="ts">
+// The outgoing transfers (contract 0.52.0, phase 24): list, start a push and abandon. A push pours a database of this cluster into
+// another PostgreSQL server that an administrator saved as a connection of purpose target. The target's administrators hold the
+// replication login of the cluster and see the text of the subscriptions, so every start asks the administrator to confirm that the
+// target is trusted, in words, before the request is made.
+import { computed, ref } from 'vue'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import TableWrap from '@/components/TableWrap.vue'
+import QueryBoundary from '@/components/QueryBoundary.vue'
+import GateButton from '@/components/GateButton.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import ProblemNotice from '@/components/ProblemNotice.vue'
+import AppDialog from '@/components/AppDialog.vue'
+import FormField from '@/components/FormField.vue'
+import SafeName from '@/components/SafeName.vue'
+import { endpoints } from '@/api/endpoints'
+import { keys } from '@/api/queries'
+import type { LiveTransfer } from '@/api/types'
+
+/** The states that still hold slots, a role and rules on the cluster: only these can be abandoned. */
+const ENDED = ['finished', 'abandoned', 'failed', 'expired']
+
+const client = useQueryClient()
+const list = useQuery({ queryKey: keys.liveTransfers, queryFn: endpoints.listLiveTransfers })
+const rows = computed(() => list.data.value?.items ?? [])
+const connections = useQuery({
+  queryKey: keys.transferConnections,
+  queryFn: endpoints.listTransferConnections,
+})
+const targets = computed(() =>
+  (connections.data.value?.items ?? []).filter((c) => c.purpose === 'target'),
+)
+const connectionName = (id: number | null): string =>
+  (connections.data.value?.items ?? []).find((c) => c.connectionId === id)?.name ?? '-'
+const refresh = () => client.invalidateQueries({ queryKey: keys.liveTransfers })
+
+const starting = ref(false)
+const submitted = ref(false)
+const form = ref({
+  databaseName: '',
+  connectionId: '' as number | '',
+  trusted: false,
+  mayLog: false,
+})
+const databaseError = computed(() =>
+  form.value.databaseName.trim() ? undefined : 'The database is required.',
+)
+const connectionError = computed(() =>
+  form.value.connectionId === '' ? 'Choose the target.' : undefined,
+)
+const trustError = computed(() =>
+  form.value.trusted ? undefined : 'Confirm that the target is trusted.',
+)
+const start = useMutation({
+  mutationFn: () =>
+    endpoints.startLiveTransfer({
+      databaseName: form.value.databaseName.trim(),
+      mode: 'push',
+      connectionId: Number(form.value.connectionId),
+      acknowledge: form.value.mayLog
+        ? ['trusted_target', 'target_may_log_password']
+        : ['trusted_target'],
+    }),
+  onSuccess: () => {
+    starting.value = false
+    submitted.value = false
+  },
+  onSettled: refresh,
+})
+function openStart(): void {
+  start.reset()
+  submitted.value = false
+  form.value = { databaseName: '', connectionId: '', trusted: false, mayLog: false }
+  starting.value = true
+}
+function submit(): void {
+  submitted.value = true
+  if (!databaseError.value && !connectionError.value && !trustError.value) start.mutate()
+}
+
+const abandoning = ref<LiveTransfer | null>(null)
+const removeTables = ref(false)
+const abandon = useMutation({
+  mutationFn: (t: LiveTransfer) =>
+    endpoints.abandonLiveTransfer(t.transferId, { removeTargetTables: removeTables.value }),
+  onSuccess: () => {
+    abandoning.value = null
+    removeTables.value = false
+  },
+  onSettled: refresh,
+})
+</script>
+
+<template>
+  <section class="card stack" aria-labelledby="ot-h" data-testid="outgoing-transfers">
+    <div class="row-between">
+      <h2 id="ot-h">Outgoing transfers</h2>
+      <GateButton op="startLiveTransfer" data-testid="ot-start" @click="openStart">
+        Start a push
+      </GateButton>
+    </div>
+    <p class="muted">
+      A push pours a database of this cluster into another PostgreSQL server (16 to 19) that you
+      saved as a target connection. The target pulls the changes, so it needs to reach every server
+      of this cluster. Nothing is changed on the target apart from the tables and subscriptions of
+      the transfer.
+    </p>
+    <QueryBoundary
+      :loading="list.isPending.value"
+      :error="list.error.value"
+      :empty="rows.length === 0"
+      empty-title="No transfers"
+      empty-hint="Start a push to copy a database to another server."
+      @retry="list.refetch()"
+    >
+      <TableWrap>
+        <table class="table">
+          <caption class="sr-only">
+            Outgoing transfers
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Database</th>
+              <th scope="col">Mode</th>
+              <th scope="col">State</th>
+              <th scope="col">Target</th>
+              <th scope="col">Started by</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="t in rows" :key="t.transferId" :data-testid="`ot-row-${t.transferId}`">
+              <th scope="row"><SafeName :value="t.databaseName" :max="80" /></th>
+              <td>{{ t.direction === 'out' ? (t.mode ?? 'out') : 'in' }}</td>
+              <td>
+                <strong :data-testid="`ot-state-${t.transferId}`">{{ t.state }}</strong>
+                <span v-if="t.stateDetail" class="muted"> {{ t.stateDetail }}</span>
+              </td>
+              <td><SafeName :value="connectionName(t.connectionId)" :max="60" /></td>
+              <td><SafeName :value="t.createdBy" :max="60" /></td>
+              <td>
+                <GateButton
+                  op="abandonLiveTransfer"
+                  small
+                  variant="danger"
+                  :disabled="ENDED.includes(t.state) || t.state === 'abandoning'"
+                  :data-testid="`ot-abandon-${t.transferId}`"
+                  @click="abandoning = t"
+                >
+                  Abandon
+                </GateButton>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </TableWrap>
+    </QueryBoundary>
+  </section>
+
+  <AppDialog
+    v-if="starting"
+    title="Start a push of a database"
+    :persistent="start.isPending.value"
+    @close="starting = false"
+  >
+    <form id="ot-form" class="stack" novalidate autocomplete="off" @submit.prevent="submit">
+      <ProblemNotice v-if="start.error.value" :error="start.error.value" />
+      <FormField
+        v-slot="slot"
+        label="Database"
+        :error="submitted ? databaseError : undefined"
+        required
+      >
+        <input v-bind="slot" v-model="form.databaseName" class="input" data-autofocus />
+      </FormField>
+      <FormField
+        v-slot="slot"
+        label="Target"
+        :error="submitted ? connectionError : undefined"
+        hint="A connection of purpose target. Save one under Connections to other servers."
+        required
+      >
+        <select v-bind="slot" v-model="form.connectionId" class="input">
+          <option value="">Choose a target</option>
+          <option v-for="c in targets" :key="c.connectionId" :value="c.connectionId">
+            {{ c.name }}
+          </option>
+        </select>
+      </FormField>
+      <p class="notice tone-warn" role="note">
+        The administrators of the target will hold the replication login of this cluster: it is in
+        the subscriptions that are made there, in their WAL and backups, and the text of the
+        statement can reach their log. Push only to a server that you trust.
+      </p>
+      <label class="check">
+        <input v-model="form.trusted" type="checkbox" data-testid="ot-trusted" /> I confirm that the
+        target is trusted
+      </label>
+      <p v-if="submitted && trustError" class="field-error" role="alert">{{ trustError }}</p>
+      <label class="check">
+        <input v-model="form.mayLog" type="checkbox" data-testid="ot-maylog" /> The login of the
+        target is not a superuser of it: its log may show the replication password
+      </label>
+      <p class="muted">
+        Tick this when the push is refused for it. A login that is not a superuser cannot keep the
+        password out of the target's log, and a failed subscription writes its statement there. The
+        password is made by the cluster and never shown to anyone.
+      </p>
+    </form>
+    <template #footer>
+      <button type="button" class="btn" :disabled="start.isPending.value" @click="starting = false">
+        Cancel
+      </button>
+      <button
+        type="submit"
+        form="ot-form"
+        class="btn btn-primary"
+        :disabled="start.isPending.value"
+        data-testid="ot-save"
+      >
+        Start the push
+      </button>
+    </template>
+  </AppDialog>
+
+  <ConfirmDialog
+    v-if="abandoning"
+    :title="`Abandon the transfer of ${abandoning.databaseName}?`"
+    confirm-label="Abandon transfer"
+    danger
+    :busy="abandon.isPending.value"
+    @cancel="abandoning = null"
+    @confirm="abandon.mutate(abandoning)"
+  >
+    <p>
+      The target is stopped from reconnecting, the slots of the transfer are dropped on every group
+      and the subscriptions on the target are removed. The tables on the target are kept unless you
+      tick the box below.
+    </p>
+    <label class="check">
+      <input v-model="removeTables" type="checkbox" data-testid="ot-remove-tables" /> Also drop the
+      tables on the target that this transfer made
+    </label>
+    <ProblemNotice v-if="abandon.error.value" :error="abandon.error.value" />
+  </ConfirmDialog>
+</template>

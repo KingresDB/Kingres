@@ -1,0 +1,34 @@
+{
+  "state": "anchored",
+  "evidence": {
+    "digest": "1568ce2001d3a2e6c2f0173c13465b432aff22682ba2fd0e266431a6fbfd4a0d",
+    "submitted_at": "2026-12-06T05:59:06Z",
+    "calendars": [
+      {
+        "uri": "https://alice.btc.calendar.opentimestamps.org",
+        "fragment_b64": "8AjwnKKaGtnifQjwICbmp5UKIfStABzTwnXOmCBQzfI9DaYbjHV5dCAqDNuKCPEgSsMbQ4RGcbiUhiTk2xe4ZATc+rGjowquIx2YYYP5cM0I8BAckbhTX8Rqt3LRbRXeUT2rCPAg+pFnQ0L2/oJBjJexMfwmkUOyRoLR8WE6TanZgFz7NbwI8SDD5jclT8FAEJhG4/E38gEswlYi6dEB2shkyGm5VufR3QjxIOVHriwR8RypNk8iiFECgzbcAyzr/9q9X8EdAGV3x2G7CPEEaxT5rPAIkyf0COcrGZMAg9/jDS75DI4uLWh0dHBzOi8vYWxpY2UuYnRjLmNhbGVuZGFyLm9wZW50aW1lc3RhbXBzLm9yZw=="
+      },
+      {
+        "uri": "https://bob.btc.calendar.opentimestamps.org",
+        "fragment_b64": "8AjxDzSkD1oqxgjwIGQ3x3pLe6JXgsb0BAzRaBaBQrL+6rSYcdU1geytMfDUCPAQ7tcUJEaRprXjYVKG49uQkQjxIAgJ/eMnT87VwrMgvB7h9rcFi6YtZbaRlyXplkhf3GwcCPEgYo6WbG+Du7qOO6OlOts+JCPJl9l2cfmDplIJskSGAIcI8QRrFPmt8AhIuOiE6a+b1f8Ag9/jDS75DI4sK2h0dHBzOi8vYm9iLmJ0Yy5jYWxlbmRhci5vcGVudGltZXN0YW1wcy5vcmcI8SC03nFI8V9H9fNiB7gEDSxcYq/KLwnVB2Gy/EV3pjTbfQjxIGeG0MzJoVK+B9sVwL6nawaozsrOIV4r1WVyDtP9GV4zCPAgYPMTgGlZTnghrdRjdfvfZ1jrlPyR7FB5edVu64nC0g8I8CBXXokXfpyV5eeJGBI3DWk/7+afWgRfz6wsCzKKL0krJgjxIPq2PciaI1XYAULMcMc0N7yw7qMoS+0R9U0RLS5UjkBdCPEghwo3O6lJmz/74ZlZ+WR4vO06Ml5QnMWxMvS48rtFlnoI8SBT2CNxmHakcQLxcBHxwxe/YKKqM//GEryShAUHujtdAgjxIKMCLVrlE8x//GhsjRZz1fT7LZIpEqalnAe68LiNxO1ICPEgYQWUCEgpATC3N9ocZwiHmnTBNCkbYLIvmXFxDjQ0PiII8CCDE/BQmmU2JArQgfUhxzUvyUisIV4KDdEbRRNQpHA1nAjxIIWCrYHO/D7taKTYsLzpNmj28lxSyruGXXJ1xNBjbmJKCPEgivY8aRW5GY3T1GiRu5VMYIf6iD1hmBDPuOT97Pd3eQ0I8SAfzfGalSZPX/sJGtjRax8JB7DckIfo4EgoxpjhspZc4wjxWQEAAAABXeWZqB6vAf4nd7IgGUaHiifvi75smEUFfNg0XatZZskAAAAAAP7///8CwT4AAAAAAAAWABTqFlYGpahnFiBNGsbPsRuI22HkpwAAAAAAAAAAImog8AQj8A4ACAjxILEv8M/7GrnCHCAmKu1N/e9n6c1hbknpj4JMErHu0DUcCAjxID+DleIxRWHDFJxOiiNiEwTM4ZIYEO+DAaIlij51RHSsCAjxIEi14PY2lL8UaqskweUR7xJZ/HbN/HGoLRLenrU1lVXUCAjwIJZjYmA8ncbH3MVmyCbPhCNSp1SY8Ny/g8cc4W+JhZA1CAjwIPVfyD24D3KKvM8Qk0z4Rlxm6/SqqnB1xUZEZxZADMDwCAjxIIsi4EC+DUqvMrsn1so/g2UvRaDeyk38Na3XVDvQhACFCAjwIPBTg3YftJeKIV3LFSefoJNU14Gucrewexyd89quOYoZCAjwIFaMsFpGmbTyxfSMZcI3Tl4VSXDTqm330JaZ+K8dnIA/CAjwIP/40gTYT0QsRv1rnsMzFvcWU8w2Rm+M1mwPVWMguGv0CAjxIFFesodQBmfVfqcANCRVfX+CAluDdZtTivVlveQQsIJiCAgABYiWDXPXGQEDpOA7"
+      },
+      {
+        "uri": "https://finney.calendar.eternitywall.com",
+        "fragment_b64": "8BB3UP/awiul+3suns3TpEoXCPEg7vdDw5n08cN6LxqaoHZMNTCiUBWu0X++DaMMPpK9uqsI8SD0Yrms+o+zo2+TprWfPv1Wk/DtDNABo/CuSR4SXw7ntAjwIPFYNMfFCOiVv8a3LXYg3CCVuaj0G5XFSK0auWtxk0XCCPEEaxT5rPAI2asU5t4v43sAg9/jDS75DI4pKGh0dHBzOi8vZmlubmV5LmNhbGVuZGFyLmV0ZXJuaXR5d2FsbC5jb20="
+      },
+      {
+        "uri": "https://ots.btc.catallaxy.com",
+        "fragment_b64": "8BApntoNh1yGPAjpJkqEI2CmCPEgTBuCk4gZ5LmBryPgKLmuK0+1wB+8JisqKyFQlOtwG90I8QRrFPmt8AgWy43SE5mSZQCD3+MNLvkMjiMiaHR0cHM6Ly9idGMuY2FsZW5kYXIuY2F0YWxsYXh5LmNvbQ=="
+      }
+    ],
+    "bitcoin": {
+      "height": 978980,
+      "calendar_uri": "https://bob.btc.calendar.opentimestamps.org",
+      "merkle_root": "743a2d4b988f46be575e3e0a6c8238bb992db11af3a1ddd119d7e7573ca7de10",
+      "status": "header_checked",
+      "header": "00c0fa246c6354de6cef17c759c51ea1ac83f44518e948631f4001000000000000000000743a2d4b988f46be575e3e0a6c8238bb992db11af3a1ddd119d7e7573ca7de10ddfb146ba3f001174e204161"
+    },
+    "contradicted": [],
+    "dropped": []
+  }
+}
