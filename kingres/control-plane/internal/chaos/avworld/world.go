@@ -164,7 +164,27 @@ func (l *live) setup(ctx context.Context) error {
 			}
 		}
 		for _, q := range NodeSQL {
-			if err := d.Exec(ctx, q); err != nil {
+			// A connection that closes while the cluster settles (a busy machine) is
+			// opened again and the statement repeated; "already exists" then means
+			// that the first try got through.
+			var err error
+			for try := 0; try < 5; try++ {
+				if err = d.Exec(ctx, q); err == nil || (try > 0 && strings.Contains(err.Error(), "already exists")) {
+					err = nil
+					break
+				}
+				d.Close()
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(2 * time.Second):
+				}
+				var oerr error
+				if d, oerr = open(ctx, i); oerr != nil {
+					return fmt.Errorf("node %d: %s: %w (then %v)", i, q, err, oerr)
+				}
+			}
+			if err != nil {
 				d.Close()
 				return fmt.Errorf("node %d: %s: %w", i, q, err)
 			}
