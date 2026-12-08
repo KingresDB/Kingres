@@ -335,6 +335,8 @@ func TestSweepLogsAnOrphanOncePerName(t *testing.T) {
 	var buf bytes.Buffer
 	o.Log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	name := "kingres_clone_987654_" + sweepNonce
+	// The record of logged names lives as long as the process: forget this name so that the test also passes with -count above 1.
+	sweepOrphanLogged.Delete(name)
 	net.dbs[1] = []string{name}
 	for i := 0; i < 3; i++ {
 		res, err := o.SweepCloneLeftovers(context.Background(), 1)

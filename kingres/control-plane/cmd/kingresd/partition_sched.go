@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -215,8 +216,24 @@ func addCloneSweepJob(sched *scheduler.Scheduler, o *ops.Ops, every time.Duratio
 	if o == nil {
 		return nil
 	}
+	// The groups the sweep skipped and the number of private databases it cannot explain are logged when they change, not at every pass, so that a server
+	// that stays down gives one line and not one a minute. The lock covers the moment after a change of leadership when the pass of the old loop can still end
+	// while the new loop runs its first pass.
+	var mu sync.Mutex
+	last := ""
 	return sched.Add(scheduler.Job{Name: "clone-leftover-sweep", Every: every, Jitter: 0.1, Run: func(ctx context.Context, term scheduler.Term) error {
-		_, err := o.SweepCloneLeftovers(ctx, int64(term))
-		return err
+		res, err := o.SweepCloneLeftovers(ctx, int64(term))
+		if err != nil || o.Log == nil {
+			return err
+		}
+		now := fmt.Sprintf("%v/%d", res.Unreachable, len(res.Unknown))
+		mu.Lock()
+		changed := now != last
+		last = now
+		mu.Unlock()
+		if changed && (len(res.Unreachable) > 0 || len(res.Unknown) > 0) {
+			o.Log.Warn("the clone leftover sweep skipped groups or keeps private databases it cannot explain", "unreachable_groups", res.Unreachable, "unexplained", len(res.Unknown))
+		}
+		return nil
 	}})
 }
