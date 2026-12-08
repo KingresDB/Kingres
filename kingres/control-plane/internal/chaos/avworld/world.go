@@ -157,7 +157,7 @@ func (l *live) setup(ctx context.Context) error {
 		err = pd.c.QueryRow(ctx, "SELECT coalesce((SELECT phase FROM kingres.bucket_move ORDER BY move_id DESC LIMIT 1), '')").Scan(&ph)
 		return ph, err
 	}}
-	l.env = NewEnv(feed, EnvConfig{Start: time.Now(), ExpectStandbys: 1})
+	l.env = NewEnv(feed, EnvConfig{Start: time.Now(), ExpectStandbys: 1, Report: func(why string) { l.w.logf("%s", why) }})
 	l.env.Poll(ctx)
 	mctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	l.stopMon, l.monDone = cancel, make(chan struct{})

@@ -6,6 +6,7 @@ package avworld
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -236,5 +237,32 @@ func TestRunnerOnTheEnv(t *testing.T) {
 	}
 	if rec.Applied != 1 || rec.Healed != 1 || len(src.log) != 2 || src.log[0] != "start kill-kingresd-1" {
 		t.Fatalf("record %+v calls %v", rec, src.log)
+	}
+}
+
+// a cluster that stays unstable is reported with the reason, once in 30 seconds
+func TestUnstableIsReported(t *testing.T) {
+	f := &fakeFeed{snap: threeGroups()}
+	f.snap.Groups[2].Standbys[0].Streaming = false
+	var got []string
+	e := NewEnv(f, EnvConfig{Start: time.Now(), ExpectStandbys: 1, Report: func(s string) { got = append(got, s) }})
+	e.Poll(context.Background())
+	e.noteStable(40000, false, "x") // 40 s after the first reading
+	e.noteStable(41000, false, "x")
+	if len(got) != 1 || !strings.Contains(got[0], "not stable for") {
+		t.Fatalf("reports %v", got)
+	}
+	e.Poll(context.Background())
+	if e.unstable < 0 {
+		t.Fatal("still unstable")
+	}
+	f.snap = threeGroups()
+	e.Poll(context.Background())
+	if e.unstable != -1 {
+		t.Fatal("stable again")
+	}
+	_, why := e.observe(0, func() Snapshot { s := threeGroups(); s.Groups[2].Standbys[0].Streaming = false; return s }())
+	if !strings.Contains(why, "group 2 (id 2)") || !strings.Contains(why, "0 streaming") {
+		t.Fatalf("why %q", why)
 	}
 }

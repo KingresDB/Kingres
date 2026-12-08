@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,6 +86,9 @@ type EnvConfig struct {
 	// TriggerWait is how long WaitTrigger waits for a phase before it gives up
 	// and fires anyway (counted in TriggerMisses).
 	TriggerWait time.Duration
+	// Report, when set, is told why the cluster is not stable, at most every 30 seconds while it stays so (the run log then
+	// says what a long wait for a stable cluster was waiting for).
+	Report func(why string)
 }
 
 // Env implements chaos.Env on a Feed.
@@ -92,17 +96,18 @@ type Env struct {
 	cfg  EnvConfig
 	feed Feed
 
-	mu      sync.Mutex
-	last    chaos.Observation
-	snap    Snapshot
-	have    bool
-	topo    []chaos.Record
-	lastTop int64
-	signals []stamped
-	seen    map[int64]bool
-	down    map[string]int64 // instance key -> since, to see a restart
-	misses  int
-	errs    []string
+	mu                 sync.Mutex
+	last               chaos.Observation
+	snap               Snapshot
+	have               bool
+	topo               []chaos.Record
+	lastTop            int64
+	signals            []stamped
+	seen               map[int64]bool
+	down               map[string]int64 // instance key -> since, to see a restart
+	misses             int
+	unstable, reported int64 // since when the cluster has not been stable (ms, -1 when it is), and when this was last reported
+	errs               []string
 }
 
 type stamped struct {
@@ -122,7 +127,7 @@ func NewEnv(feed Feed, cfg EnvConfig) *Env {
 	if cfg.Start.IsZero() {
 		cfg.Start = time.Now()
 	}
-	return &Env{cfg: cfg, feed: feed, seen: map[int64]bool{}, down: map[string]int64{}}
+	return &Env{cfg: cfg, feed: feed, seen: map[int64]bool{}, down: map[string]int64{}, unstable: -1}
 }
 
 func (e *Env) NowMs() int64 { return time.Since(e.cfg.Start).Milliseconds() }
@@ -166,13 +171,16 @@ func (e *Env) Poll(ctx context.Context) {
 		// an unreadable cluster is not stable and has no majority
 		e.last = chaos.Observation{AtMs: now}
 		e.have = true
+		e.noteStable(now, false, "the topology could not be read: "+err.Error())
 		if len(e.errs) < 20 {
 			e.errs = append(e.errs, fmt.Sprintf("%dms: %v", now, err))
 		}
 		return
 	}
 	e.snap, e.have = snap, true
-	e.last = e.observe(now, snap)
+	var why string
+	e.last, why = e.observe(now, snap)
+	e.noteStable(now, e.last.Stable, why)
 	e.noteRestarts(now, snap)
 	if now-e.lastTop >= 1000 || len(e.topo) == 0 {
 		e.lastTop = now
@@ -212,9 +220,16 @@ func groupsOrdered(s Snapshot) []GroupView {
 	return out
 }
 
-func (e *Env) observe(now int64, s Snapshot) chaos.Observation {
+func (e *Env) observe(now int64, s Snapshot) (chaos.Observation, string) {
 	o := chaos.Observation{AtMs: now, MajorityReachable: s.Total > 0 && 2*s.Reachable > s.Total, Durability: s.Durability}
 	stable := s.Reachable == s.Total && !s.CriticalAlert && len(s.Groups) > 0
+	var why []string
+	if s.Reachable != s.Total {
+		why = append(why, fmt.Sprintf("%d of %d nodes answered", s.Reachable, s.Total))
+	}
+	if s.CriticalAlert {
+		why = append(why, "a critical alert is open")
+	}
 	for i, g := range groupsOrdered(s) {
 		go1 := chaos.GroupObs{Group: i, SyncNames: g.SyncNames}
 		if g.Primary != nil && g.Primary.Running {
@@ -227,11 +242,28 @@ func (e *Env) observe(now int64, s Snapshot) chaos.Observation {
 		}
 		if go1.Primary == "" || len(s.Claims[g.ID]) != 1 || go1.StreamingSync < e.cfg.ExpectStandbys {
 			stable = false
+			why = append(why, fmt.Sprintf("group %d (id %d): primary %q, %d claim(s), %d streaming standby(s)", i, g.ID, go1.Primary, len(s.Claims[g.ID]), go1.StreamingSync))
 		}
 		o.Groups = append(o.Groups, go1)
 	}
 	o.Stable = stable
-	return o
+	return o, strings.Join(why, "; ")
+}
+
+// noteStable tells Report why the cluster has not been stable for 30 seconds, and again every 30 seconds.
+func (e *Env) noteStable(now int64, stable bool, why string) {
+	if stable {
+		e.unstable = -1
+		return
+	}
+	if e.unstable < 0 {
+		e.unstable, e.reported = now, now
+		return
+	}
+	if e.cfg.Report != nil && now-e.reported >= 30000 {
+		e.reported = now
+		e.cfg.Report(fmt.Sprintf("not stable for %d s: %s", (now-e.unstable)/1000, why))
+	}
 }
 
 // noteRestarts records a signal when an instance that was seen down is
