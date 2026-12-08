@@ -72,6 +72,27 @@ func TestTheLogOfSwallowedReasonsIsCappedAndBounded(t *testing.T) {
 	}
 }
 
+// A class whose line the cap per minute held back is said as soon as the next minute allows, not avSwallowedEvery later.
+func TestAReasonHeldBackByTheCapIsLoggedInTheNextMinute(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	var a avSwallowed
+	for i := 0; i < avSwallowedPerMinute; i++ {
+		a.log(log, errors.New("reason "+string(rune('a'+i))))
+	}
+	a.log(log, errors.New("the held back reason"))
+	if n := countAnswered(&buf); n != avSwallowedPerMinute || strings.Contains(buf.String(), "held back") {
+		t.Fatalf("%d lines before the next minute:\n%s", n, buf.String())
+	}
+	a.mu.Lock()
+	a.windowStart = time.Now().Add(-2 * time.Minute)
+	a.mu.Unlock()
+	a.log(log, errors.New("the held back reason"))
+	if !strings.Contains(buf.String(), "held back") {
+		t.Fatalf("the held back reason was not logged in the next minute:\n%s", buf.String())
+	}
+}
+
 // What the dial error of the local connection says never has the service password: the connection string carries it, the error of the driver does not.
 func TestADialErrorLoggedByTheHandlerHasNoServicePassword(t *testing.T) {
 	const pw = "Svc-Password-Do-Not-Log-91"

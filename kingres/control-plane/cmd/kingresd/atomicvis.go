@@ -226,23 +226,24 @@ func (a *avSwallowed) log(log *slog.Logger, err error) {
 	prev, seen := a.last[class]
 	fresh := !seen || now.Sub(prev) >= avSwallowedEvery
 	if fresh {
-		if !seen && len(a.last) >= avSwallowedClasses {
-			for k, t := range a.last { // only the classes that are past their interval go
-				if now.Sub(t) >= avSwallowedEvery {
-					delete(a.last, k)
-				}
-			}
-		}
-		if len(a.last) < avSwallowedClasses || seen {
-			a.last[class] = now
-		}
 		if now.Sub(a.windowStart) >= time.Minute {
 			a.windowStart, a.inWindow = now, 0
 		}
 		if a.inWindow >= avSwallowedPerMinute {
+			// the line is not written, so the class keeps its old time: the reason is logged as soon as the cap allows, not avSwallowedEvery later
 			fresh = false
 		} else {
 			a.inWindow++
+			if !seen && len(a.last) >= avSwallowedClasses {
+				for k, t := range a.last { // only the classes that are past their interval go
+					if now.Sub(t) >= avSwallowedEvery {
+						delete(a.last, k)
+					}
+				}
+			}
+			if len(a.last) < avSwallowedClasses || seen {
+				a.last[class] = now
+			}
 		}
 	}
 	a.mu.Unlock()
