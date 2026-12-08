@@ -205,14 +205,14 @@ func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testi
 }
 
 // Test 4, a step of a running transfer that cannot open its secret is paused with credential_missing and goes on when the key is back. A pause happens only when a step of
-// the task (prepare or copy) runs and cannot open its secret, so this test starts a real push and holds its first prepare step (the hook of the build with the tag
-// kingres_testhooks: KINGRES_TEST_LIVE_STEP_DIR and the file live.hold) before the step opens anything; the server is stopped there, the key of the store is removed and the server
+// the task (prepare or copy) runs and cannot open its secret, so this test starts a real push and holds its prepare.source step, the one after the roles are made and the transfer is preparing (the hook of the build with the tag
+// kingres_testhooks: KINGRES_TEST_LIVE_STEP_DIR and the file live.hold) before the step opens anything; the servers are stopped there, the key of the store is removed and the server
 // is started again, so the task runs the step again, cannot open the secrets and pauses the transfer; the key is put back, and the keeper resumes it to streaming. Nothing
 // depends on timing: the step waits for the test, not the test for the step.
 func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	hold := t.TempDir()
 	t.Setenv("KINGRES_TEST_LIVE_STEP_DIR", hold)
-	if err := os.WriteFile(filepath.Join(hold, "live.hold"), []byte("prepare.roles"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(hold, "live.hold"), []byte("prepare.source"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := newLiveRig(t, 3, false)
@@ -221,17 +221,18 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	// the step is held at its start: the transfer is preparing and no secret was opened by the step
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		if b, err := os.ReadFile(filepath.Join(hold, "live.at")); err == nil && strings.TrimSpace(string(b)) == "prepare.roles" {
+		if b, err := os.ReadFile(filepath.Join(hold, "live.at")); err == nil && strings.TrimSpace(string(b)) == "prepare.source" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no step was held at prepare.roles (is the server built with the tag kingres_testhooks?)\n%s", n.LogTail(60))
+			t.Fatalf("no step was held at prepare.source (is the server built with the tag kingres_testhooks?)\n%s", n.LogTail(60))
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	// the step is held before it makes the transition to preparing (PrepareRoles does that first thing when it runs), so the record still says ready
-	if got := r.get(id); got["state"] != "ready" && got["state"] != "preparing" {
-		t.Fatalf("a held prepare step: the transfer is %v (%v), want ready or preparing", got["state"], got["stateDetail"])
+	// prepare.roles has run and moved the transfer to preparing; a step that fails to open its secret while the transfer is still ready is not paused (only preparing, copying,
+	// streaming and waiting_target are), which is why the held step is not the first one
+	if got := r.get(id); got["state"] != "preparing" {
+		t.Fatalf("a held prepare step: the transfer is %v (%v), want preparing", got["state"], got["stateDetail"])
 	}
 	// every server keeps a file of the key (a cluster of three servers: the step runs on the leader, and the next leader after a restart must not find a good key either), so
 	// the files of all the servers are taken away and put back
@@ -268,7 +269,7 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	// the step is let go: the hold file is removed before the servers start, so the task runs prepare.roles, which cannot open its secret
+	// the step is let go: the hold file is removed before the servers start, so the task runs prepare.source, which cannot open its secret
 	if err := os.Remove(filepath.Join(hold, "live.hold")); err != nil {
 		t.Fatal(err)
 	}
