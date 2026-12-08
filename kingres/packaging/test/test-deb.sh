@@ -79,13 +79,13 @@ deb_version="$(dpkg-deb -f "${deb}" Version)"
 major="$(printf '%s' "${deb_version}" | sed -n 's/^[0-9.]*+pg\([0-9][0-9]*\)-.*/\1/p')"
 [ -n "${major}" ] || { echo "test-deb.sh: the version ${deb_version} of the package has no +pgNN" >&2; exit 2; }
 base_version="${deb_version%-*}"
-# The Debian target (ADR 0076) is the suffix of the version, 1~deb12: it says which image to start, which suffix the rebuilt revisions get and which
+# The Debian target (ADR 0076) is the suffix of the version, 1+deb12: it says which image to start, which suffix the rebuilt revisions get and which
 # platform BUILD-INFO must name.  A package without the suffix is the Ubuntu 24.04 package.
 dist=""
 target=""
 target_image=""
 case "${deb_version}" in
-    *~deb[0-9]*) target="deb${deb_version##*~deb}"; dist="~${target}" ;;
+    *+deb[0-9]*) target="deb${deb_version##*+deb}"; dist="+${target}" ;;
 esac
 bt=()
 if [ -n "${target}" ]; then
@@ -164,9 +164,9 @@ if [ -n "${target}" ]; then
     # BUILD-INFO to choose the digest set of the bundled extensions is the target.
     check_eq "the system is the release of the target (${target})" "debian ${target#deb}" "$(x sh -c '. /etc/os-release; echo "$ID $VERSION_ID"')"
     check_eq "BUILD-INFO names the platform of the target" "${target}" "$(x sed -n 's/^platform: //p' /opt/kingres/share/BUILD-INFO)"
-    check "the changelog names the release of the target" bash -c 'zcat /usr/share/doc/kingres/changelog.Debian.gz | head -1 | grep -Eq "^kingres \(.*~$1\) (bookworm|trixie);"' _ "${target}"
-    # the order that ADR 0076 relies on: ~ sorts before everything, so the revision decides within one release and ~deb12 is older than ~deb13
-    check "dpkg orders 1~deb12 < 1~deb13 < 1 < 2~deb12" bash -c 'dpkg --compare-versions 0.4.0+pg18-1~deb12 lt 0.4.0+pg18-1~deb13 && dpkg --compare-versions 0.4.0+pg18-1~deb13 lt 0.4.0+pg18-1 && dpkg --compare-versions 0.4.0+pg18-1 lt 0.4.0+pg18-2~deb12 && dpkg --compare-versions 0.4.0+pg18-1~deb12 lt 0.4.0+pg19-1~deb12'
+    check "the changelog names the release of the target" bash -c 'zcat /usr/share/doc/kingres/changelog.Debian.gz | head -1 | grep -Eq "^kingres \(.*[+]$1\) (bookworm|trixie);"' _ "${target}"
+    # the order that ADR 0076 relies on: the revision decides first, then +deb12 < +deb13; the Ubuntu package of a revision is older than the Debian ones of it
+    check "dpkg orders 1 < 1+deb12 < 1+deb13 < 2 and +pg18 < +pg19" bash -c 'dpkg --compare-versions 0.4.0+pg18-1 lt 0.4.0+pg18-1+deb12 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg18-1+deb13 && dpkg --compare-versions 0.4.0+pg18-1+deb13 lt 0.4.0+pg18-2 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg19-1+deb12'
 fi
 check "the file name of the package carries the major" test "$(basename "${deb}")" = "kingres_${deb_version}_amd64.deb"
 check_eq "BUILD-INFO names the major" "${major}" "$(x sed -n 's/^PostgreSQL: .* (major \([0-9]*\))$/\1/p' /opt/kingres/share/BUILD-INFO)"

@@ -7,8 +7,9 @@
 #
 # Columns (blank separated; lines that start with # are comments):
 #   target    short name; it is also the platform key of the extension digest sets (extensions/extensions.yaml, files[].platform)
-#   dist      the suffix of the package version and of the file name: kingres_<version>+pg<major>-<revision><dist>_amd64.deb.  It is "~" and
-#             the target: "~" sorts before everything in dpkg, so 1~deb12 < 1~deb13 < 1 < 2~deb12 (ADR 0076, decision 3)
+#   dist      the suffix of the package version and of the file name: kingres_<version>+pg<major>-<revision><dist>_amd64.deb.  It is "+" and
+#             the target.  The dpkg order is 1 < 1+deb12 < 1+deb13 < 2 (ADR 0076, decision 3).  A "~" would sort the Debian packages BEFORE the
+#             Ubuntu one of the same revision, but "~" is not allowed in a file name of the signed sums (kingres-verify) and GitHub rewrites it in asset names
 #   codename  the name of the release (the distribution field of the changelog, and the suites of the apt snapshot)
 #   image     the base image of the builder (deb/Dockerfile) and of the test host (test/Dockerfile.systemd), pinned by digest (the index digest)
 #   snapshot  the date of the snapshot of the Debian archive (snapshot.debian.org) that the builder takes its packages from, so that the compiler and
@@ -23,5 +24,5 @@
 # Debian 12 (bookworm): glibc 2.36, libicu72, libssl3, libldap-2.5-0.  Debian 13 (trixie): glibc 2.41, libicu76, libssl3t64, libldap2.
 #
 # target  dist     codename   image                                                                                       snapshot
-deb12     ~deb12   bookworm   debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75             20261201T000000Z
-deb13     ~deb13   trixie     debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2             20261201T000000Z
+deb12     +deb12   bookworm   debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75             20261201T000000Z
+deb13     +deb13   trixie     debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2             20261201T000000Z

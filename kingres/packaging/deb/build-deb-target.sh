@@ -8,7 +8,7 @@
 # Debian twin of rpm/build-rpm.sh): the version, the PostgreSQL version and the major are read from the tree's meson.build (build/source-info.sh), and
 # the file is
 #
-#   kingres_<version>+pg<major>-<revision>~deb12_amd64.deb
+#   kingres_<version>+pg<major>-<revision>+deb12_amd64.deb
 #
 # for one target of deb/targets.txt of the commit built (deb12 = Debian 12 bookworm, deb13 = Debian 13 trixie; each built in a container of that release, the
 # base image pinned by digest in that file; the default is deb12).  It writes the package, dependencies.txt (what dpkg-shlibdeps computed), BUILD-INFO and
@@ -23,7 +23,7 @@
 #   --list-targets  print the targets of the commit (one per line) and stop
 #   --rev REV       commit or branch to snapshot (default HEAD; kingres-18 and kingres-19 are the product branches)
 #   --context DIR   build context: a clean source tree made by build/snapshot.sh (instead of --rev)
-#   --revision N    the Debian revision (default 1); the file is ...-N~deb12_amd64.deb
+#   --revision N    the Debian revision (default 1); the file is ...-N+deb12_amd64.deb
 #   --tag IMAGE     keep the build image under this name (default: it is not kept)
 #   --print-name    print the file name that would be made and stop (needs no Docker)
 #

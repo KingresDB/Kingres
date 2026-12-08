@@ -19,8 +19,8 @@
 #   --out DIR      where the .deb is written (default: WORK/deb)
 #   --revision N   Debian revision (default 1)
 #   --target T     a Debian target of deb/targets.txt (deb12, deb13; ADR 0076): the version gets the suffix of the target
-#                  (1~deb12), the changelog the name of its release (bookworm), and the file is
-#                  kingres_<version>+pg<major>-<revision>~deb12_amd64.deb.  Without it the package is the Ubuntu one
+#                  (1+deb12), the changelog the name of its release (bookworm), and the file is
+#                  kingres_<version>+pg<major>-<revision>+deb12_amd64.deb.  Without it the package is the Ubuntu one
 #                  (no suffix, "noble"); its name and content do not change.
 #   --lint         run lintian on the result and fail on errors
 #
@@ -69,7 +69,7 @@ if [ -n "${target}" ]; then
     [ -f "${here}/targets.txt" ] || die "no ${here}/targets.txt"
     read -r _ dist_suffix codename _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${here}/targets.txt")"
     [ -n "${dist_suffix}" ] && [ -n "${codename}" ] || die "the target ${target} is not in ${here}/targets.txt"
-    [ "${dist_suffix}" = "~${target}" ] || die "the suffix of ${target} in targets.txt is ${dist_suffix}, expected ~${target}"
+    [ "${dist_suffix}" = "+${target}" ] || die "the suffix of ${target} in targets.txt is ${dist_suffix}, expected +${target}"
 fi
 
 stage="${work}/stage"

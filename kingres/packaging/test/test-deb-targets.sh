@@ -4,7 +4,7 @@
 #
 # kingres/packaging/test/test-deb-targets.sh
 #
-# Checks the Debian targets (ADR 0076) without Docker, without a build and without a package manager: deb/targets.txt (the columns, the suffix "~" and
+# Checks the Debian targets (ADR 0076) without Docker, without a build and without a package manager: deb/targets.txt (the columns, the suffix "+" and
 # the target, the image pinned by digest and named like the release, the date of the snapshot), the file name that deb/build-deb-target.sh would make
 # for each target and major, that deb/build-deb.sh refuses a target that is not in the list, that the Dockerfile and the test host are wired to the
 # same list, and what the registry of the bundled extensions has for each target (information only: a missing set is the state before the discovery
@@ -27,7 +27,7 @@ note "the columns of each target"
 while read -r t dist codename image snapshot extra; do
     [ -n "${t}" ] || continue
     check "${t}: five columns, nothing more" test -n "${snapshot}" -a -z "${extra}"
-    check_eq "${t}: the suffix is ~ and the target" "~${t}" "${dist}"
+    check_eq "${t}: the suffix is + and the target" "+${t}" "${dist}"
     check "${t}: the target is deb and a number" bash -c '[[ "$1" =~ ^deb[0-9]+$ ]]' _ "${t}"
     check "${t}: the image is debian:${t#deb} pinned by a sha256 digest" bash -c '[[ "$1" =~ ^debian:'"${t#deb}"'@sha256:[0-9a-f]{64}$ ]]' _ "${image}"
     check "${t}: the codename is a lower-case name" bash -c '[[ "$1" =~ ^[a-z]+$ ]]' _ "${codename}"

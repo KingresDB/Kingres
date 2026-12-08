@@ -2,7 +2,7 @@
 # Copyright (c) 2026, RooyeKhat Media Co
 #
 # The Debian builder (ADR 0076): builds KingresDB from a clean source tree on one target of deb/targets.txt (Debian 12 = deb12,
-# Debian 13 = deb13) and makes kingres_<version>+pg<major>-<revision>~debNN_amd64.deb.  Two stages:
+# Debian 13 = deb13) and makes kingres_<version>+pg<major>-<revision>+debNN_amd64.deb.  Two stages:
 #   build   runs kingres/packaging/build/build.sh (the release recipe, unchanged) on the target, then kingres/packaging/deb/build-deb.sh
 #           --target <target>, with the dependency list that dpkg-shlibdeps finds against the libraries of THAT release;
 #   out     an empty image that holds only the files of the result, so that
