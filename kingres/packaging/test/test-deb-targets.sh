@@ -63,6 +63,9 @@ check "test-deb.sh runs under set -u" grep -q '^set -euo pipefail' "${here}/test
 check "test-deb.sh assigns tmp, name and image once each at the top level" bash -c 'for v in tmp name image; do [ "$(grep -c "^$v=" "$1")" -eq 1 ] || exit 1; done' _ "${here}/test-deb.sh"
 check "test-deb.sh expands no variable that it never assigns (set -u would stop every run; bash -n does not see it)" bash "${here}/unassigned-vars.sh" "${here}/test-deb.sh"
 check "the same for test-release.sh and release.sh" bash -c 'bash "$1" "$2" && bash "$1" "$3"' _ "${here}/unassigned-vars.sh" "${here}/test-release.sh" "${pkg}/release/release.sh"
+# A literal backslash and n where a line continuation was meant (a merge of 0.3.1 left "sh_", a backslash, an n and the indented argument on one line):
+# bash reads it as the word n, so the check runs the command n and tests nothing it names.
+check "no test script of the packages has a literal backslash-n before an indented argument" bash -c '! grep -nE " [\\]n {2,}" "$@"' _ "${here}"/test-*.sh
 
 note "the minimum list of targets"
 minfile="${pkg}/deb/targets-minimum.txt"

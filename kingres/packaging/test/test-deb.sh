@@ -232,7 +232,8 @@ check "every manual page of the commands is installed, has a NAME and a text" sh
 check "no manual page went to a wrongly named path" sh_ \
     '[ -z "$(dpkg -L kingres | grep "^/usr/share/man/" | grep -vE "^/usr/share/man(/man[0-9](/[^/ ]+\.gz)?)?$")" ]'
 check "kingres-verify runs" x kingres-verify --help
-check "the backup helper and the PostgreSQL tools of backup and restore are in /opt/kingres/bin" sh_ \n    'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
+check "the backup helper and the PostgreSQL tools of backup and restore are in /opt/kingres/bin" sh_ \
+    'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
 check "kingres-verify has the release subcommand" sh_ 'kingres-verify release --help | grep -q "release verify"'
 check "kingres-verify is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \
     '[ "$(readlink /usr/bin/kingres-verify)" = /opt/kingres/bin/kingres-verify ] && [ -x /opt/kingres/bin/kingres-verify ]'

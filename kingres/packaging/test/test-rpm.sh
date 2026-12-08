@@ -294,7 +294,8 @@ check "no linked name without the prefix (other than kingresd)" \
     sh_ "[ -z \"\$(rpm -ql ${pkg} | grep '^/usr/bin/' | grep -v '^/usr/bin/kingres')\" ]"
 check "man pages are in the package" sh_ "rpm -ql ${pkg} | grep -q man8/kingresd.8.gz && rpm -ql ${pkg} | grep -q man1/kingres-psql.1.gz"
 check "kingres-cli runs" sh_ 'kingres-cli version | grep -q "^kingres-cli "'
-check "the backup helper and the PostgreSQL tools of backup and restore are in /opt/kingres/bin" sh_ \n    'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
+check "the backup helper and the PostgreSQL tools of backup and restore are in /opt/kingres/bin" sh_ \
+    'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
 check "kingres-cli is the file of /opt/kingres/bin, linked from /usr/bin, and both belong to the package" sh_ \
     "[ \"\$(readlink /usr/bin/kingres-cli)\" = /opt/kingres/bin/kingres-cli ] && [ -x /opt/kingres/bin/kingres-cli ] && rpm -qf /usr/bin/kingres-cli | grep -q ^${pkg}-${rpm_vr}\.x86_64 && rpm -qf /opt/kingres/bin/kingres-cli | grep -q ^${pkg}-${rpm_vr}\.x86_64"
 check "every manual page of the commands is installed, has a NAME and a text (kingres-cli(1) included)" sh_ \
