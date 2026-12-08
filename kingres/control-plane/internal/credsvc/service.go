@@ -208,6 +208,7 @@ func (s *Service) Stage(ctx context.Context, req StageRequest) (Staged, error) {
 	defer wipeWire(w)
 	// the leader's own file first: it is the source of every later push
 	var blocked []string
+	why := map[string]string{}
 	for _, m := range orderedFirst(members, s.Self) {
 		start := time.Now()
 		_, err := s.node(m).Put(ctx, w)
@@ -217,9 +218,11 @@ func (s *Service) Stage(ctx context.Context, req StageRequest) (Staged, error) {
 			res.Servers[m] = "ok"
 		case isRefusal(err):
 			res.Servers[m] = "refused"
+			why[m] = "refused: " + err.Error()
 			blocked = append(blocked, m)
 		default:
 			res.Servers[m] = "unreachable"
+			why[m] = "unreachable"
 			blocked = append(blocked, m)
 		}
 		if m == s.Self && err != nil {
@@ -233,7 +236,7 @@ func (s *Service) Stage(ctx context.Context, req StageRequest) (Staged, error) {
 	}
 	s.audit(ctx, Event{Action: ActionStage, ID: id, Kind: req.Kind, Owner: req.Owner, Gen: gen, Servers: sorted(members), Actor: req.Actor, Result: code})
 	if len(blocked) > 0 {
-		return res, &ServersError{Op: "stage", Servers: sorted(blocked)}
+		return res, &ServersError{Op: "stage", Servers: sorted(blocked), Why: why}
 	}
 	return res, nil
 }

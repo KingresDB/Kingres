@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -33,9 +34,44 @@ func storeProblem(err error) error {
 	var se *credsvc.ServersError
 	switch {
 	case errors.As(err, &se):
-		return fmt.Errorf("%w: the keys did not reach every server (%v): the store sends them again every minute", ErrUnreachable, se.Servers)
+		named := make([]string, 0, len(se.Servers))
+		for _, sv := range se.Servers {
+			if r := se.Reason(sv); r != "" {
+				sv += " " + r
+			}
+			named = append(named, sv)
+		}
+		return fmt.Errorf("%w: the keys did not reach every server (%v): the store sends them again every minute", ErrUnreachable, named)
 	case errors.Is(err, credsvc.ErrKindUnavailable):
 		return ErrNoStore
+	}
+	return err
+}
+
+// A server that has just restarted may refuse or not answer the push of a key for a few seconds (its control plane is not level with the leader yet); a repository that is
+// being made is dropped when its key does not reach every server, so the push is tried again a few times before the repository is refused.
+const (
+	keyPushAttempts = 4
+	keyPushWait     = 8 * time.Second
+)
+
+// retryServers runs f again, up to attempts times in all and wait apart, while it fails because servers did not take what it pushed (*credsvc.ServersError); any other
+// result, and the end of ctx, stop it.
+func retryServers(ctx context.Context, attempts int, wait time.Duration, f func() error) error {
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = f(); err == nil {
+			return nil
+		}
+		var se *credsvc.ServersError
+		if !errors.As(err, &se) || i == attempts-1 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
 	}
 	return err
 }
