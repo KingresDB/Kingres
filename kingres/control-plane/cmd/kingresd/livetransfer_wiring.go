@@ -373,10 +373,14 @@ func vaultOrNil(v *livetransfer.RoleVault) liveRoleVault {
 
 // resumeLiveTransfers takes back the transfers that a secret paused and whose secrets open again (the key is back, or the login was entered again).
 func resumeLiveTransfers(ctx context.Context, p livetransfer.CredentialPauses, f liveFactory, w *pauseWatch, log *slog.Logger) {
+	w.begin()
 	ids, err := livetransfer.ResumeOpened(ctx, p, func(ctx context.Context, id int64) error {
 		return f.Credentials(ctx, id)
 	}, func(id int64, err error) { w.notOpen(log, id, err) })
 	w.forget(ids)
+	if err == nil {
+		w.prune()
+	}
 	if err != nil {
 		log.Warn("the transfers that a secret paused could not be looked at", "error", err)
 		return
@@ -470,6 +474,8 @@ func streamLiveCopies(ctx context.Context, s livetransfer.KeeperStore, f liveFac
 type pauseWatch struct {
 	mu   sync.Mutex
 	seen map[int64]string
+	// touched are the transfers that a pass found paused and not opening; what is in seen and not in touched at the end of a pass is gone (abandoned while paused)
+	touched map[int64]bool
 }
 
 func (w *pauseWatch) notOpen(log *slog.Logger, id int64, err error) {
@@ -478,6 +484,10 @@ func (w *pauseWatch) notOpen(log *slog.Logger, id int64, err error) {
 	if w.seen == nil {
 		w.seen = map[int64]string{}
 	}
+	if w.touched == nil {
+		w.touched = map[int64]bool{}
+	}
+	w.touched[id] = true
 	why := err.Error()
 	if w.seen[id] == why {
 		return
@@ -504,5 +514,24 @@ func redriveLivePrepares(ctx context.Context, r livetransfer.Redrives, submit fu
 	}
 	if len(ids) > 0 {
 		log.Info("the prepare of transfers that a secret paused is started again", "transfers", ids)
+	}
+}
+
+// begin starts a pass: nothing is touched yet.
+func (w *pauseWatch) begin() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.touched = map[int64]bool{}
+}
+
+// prune ends a pass that read the paused transfers: the reasons of the transfers that the pass did not find paused and not opening (abandoned or taken back some other
+// way) are dropped, so the map does not grow with transfers that are gone. A pass that failed to read the list must not call it.
+func (w *pauseWatch) prune() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id := range w.seen {
+		if !w.touched[id] {
+			delete(w.seen, id)
+		}
 	}
 }
