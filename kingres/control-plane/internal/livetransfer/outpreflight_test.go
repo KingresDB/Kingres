@@ -297,3 +297,49 @@ func TestTheDigestIgnoresTheCountersThatMoveOnTheirOwn(t *testing.T) {
 		t.Error("the digest changed the input")
 	}
 }
+
+// The free space of the WAL volume moves on its own (every write, every restart of a group), so it is not in the digest; the blocker that it decides is evaluated again
+// by the recheck of the prepare on the bytes of that moment, so a volume that really is short still refuses the transfer.
+func TestTheDigestIgnoresTheWALSpaceButTheRecheckStillRefusesWhenItIsShort(t *testing.T) {
+	started := goodInput()
+	rep := PreflightOut(started, []string{ItemTrustedTarget})
+	if !rep.CanStart {
+		t.Fatalf("%+v", rep.Items)
+	}
+	// the volume moved: other free space, and a resized volume
+	now := goodInput()
+	for i := range now.Groups {
+		now.Groups[i].WALFreeBytes -= 7 << 30
+		now.Groups[i].WALDeviceBytes += 100 << 30
+	}
+	if rep.Stale(now) {
+		t.Fatal("a change of the free space of the WAL volume made the report stale")
+	}
+	if r := PreflightOut(now, []string{ItemTrustedTarget}); !r.CanStart || r.Digest != rep.Digest {
+		t.Fatalf("the report of the moved volume: %+v", r.Items)
+	}
+	// the volume is short now: the digest is the same, and the report that the recheck builds again cannot start
+	short := goodInput()
+	short.Groups[1].WALFreeBytes = 100 << 30
+	if rep.Stale(short) {
+		t.Fatal("the free space is in the digest")
+	}
+	r := PreflightOut(short, []string{ItemTrustedTarget})
+	if r.CanStart || ids(r, Blocker)[ItemWALHeadroom] != 1 {
+		t.Fatalf("a short WAL volume did not refuse the transfer: %+v", r.Items)
+	}
+	// what is in the digest still makes the report stale
+	for name, mod := range map[string]func(in *OutInput){
+		"wal level":  func(in *OutInput) { in.Groups[0].WALLevel = "replica" },
+		"max slots":  func(in *OutInput) { in.Groups[0].MaxSlots = 3 },
+		"the leaves": func(in *OutInput) { in.Leaves[0].Identity = 'n' },
+		"the target": func(in *OutInput) { in.Target.Major = 18 },
+		"the budget": func(in *OutInput) { in.MaxRetainedWALBytes = 1 << 30 },
+	} {
+		in := goodInput()
+		mod(&in)
+		if !rep.Stale(in) {
+			t.Errorf("%s: the report is not stale", name)
+		}
+	}
+}

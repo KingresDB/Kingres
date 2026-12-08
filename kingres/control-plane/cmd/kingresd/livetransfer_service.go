@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -273,22 +274,32 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 	if rc.State != livetransfer.StateReady && rc.State != livetransfer.StatePreparing {
 		return problem.New(problem.Conflict, "The transfer is not waiting to prepare.")
 	}
-	stale := func() error {
+	// stale ends the transfer. why is made of codes and of names of this cluster, never of a text of another server: the log and the message of the task say which
+	// fact made the report stale, so that the administrator knows what to look at before starting again.
+	stale := func(why string) error {
+		slog.Warn("the recheck of a live transfer found the report stale", "transfer", id, "why", why)
 		// The state is ready (first run) or preparing (a run that is repeated): nothing exists on any server before the roles are made.
 		_, _ = s.store.Move(context.WithoutCancel(ctx), id, rc.State, livetransfer.StateFailed, "preflight_stale")
-		return problem.New(problem.PreflightStale, "The facts changed since the transfer was started; start it again.")
+		return problem.New(problem.PreflightStale, "The facts changed since the transfer was started ("+why+"); start it again.")
 	}
 	rep, err := s.feed.Report(ctx, livetransfer.StartRequest{Database: rc.Database, ConnectionID: rc.ConnectionID, AdoptTables: rc.AdoptTables, Acknowledge: rc.Acknowledge, Digest: rc.Digest})
 	switch {
 	case errors.Is(err, livetransfer.ErrStale):
-		return stale()
+		return stale("report: the facts of the report differ from the stored digest")
 	case err != nil:
 		return err
 	case !rep.CanStart:
-		return stale()
+		var ids []string
+		for _, it := range rep.Items {
+			if it.Severity == livetransfer.Blocker || (it.Severity == livetransfer.Acknowledge && !it.Given) {
+				ids = append(ids, it.ID)
+			}
+		}
+		sort.Strings(ids)
+		return stale("blocked: " + strings.Join(ids, ", "))
 	}
 	if rc.Pin == nil || rc.Baseline == nil {
-		return stale()
+		return stale("no_baseline")
 	}
 	c, err := s.world.Pinned(ctx, rc.Database, *rc.Pin)
 	if err != nil {
@@ -298,8 +309,13 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if len(rc.Baseline.changedTables(now)) > 0 || rc.Baseline.endpointsStale(now) {
-		return stale()
+	if ch := rc.Baseline.changedTables(now); len(ch) > 0 {
+		return stale("structure: " + strings.Join(ch, ", "))
+	}
+	// Only the primaries are compared here: nothing is made on any server yet, the prepare takes the instances of the moment, and a standby that is not running for a
+	// moment (every server was restarted while a secret paused the transfer) must not end a transfer that waited for its key (ADR 0077).
+	if gs := rc.Baseline.changedForPrepare(now); len(gs) > 0 {
+		return stale("instances of group: " + strings.Join(gs, ", "))
 	}
 	return nil
 }

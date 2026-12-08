@@ -150,6 +150,9 @@ type OutInput struct {
 
 // Digest is the identity of the input: the report is valid for it only. The counters that move on their own (slots and senders in use, large objects, the sync workers of
 // the target) are not in it (review N10): what they decide is a blocker of the report, and the recheck refuses a report that cannot start.
+// The free space of the WAL volume and the size of the volume (WALFreeBytes, WALDeviceBytes) are such facts too: the free space moves with every write and every
+// restart of a group, the size with a resize of the volume, and both decide only the blocker wal_headroom, which the recheck of the prepare evaluates again on the
+// bytes of that moment (ADR 0079). A change of the cluster, the tables, the replica identities, the target or the settings is in the digest.
 // The acknowledgements are not in it, so that a person can give
 // one without making the report stale.
 func (in OutInput) Digest() string {
@@ -157,6 +160,7 @@ func (in OutInput) Digest() string {
 	cp.Groups = append([]GroupFacts(nil), in.Groups...)
 	for i := range cp.Groups {
 		cp.Groups[i].UsedSlots, cp.Groups[i].UsedWALSenders = 0, 0
+		cp.Groups[i].WALFreeBytes, cp.Groups[i].WALDeviceBytes = 0, 0
 	}
 	cp.LargeObjects, cp.Target.SyncWorkers = 0, 0
 	b, _ := json.Marshal(cp)
