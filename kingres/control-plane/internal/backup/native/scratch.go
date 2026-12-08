@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
 // scratchGate counts the scratch instances of this process: restore.scratchPerServer of them run at once, the others wait (design 12, "one scratch instance at a time per
@@ -126,10 +125,6 @@ func (e *Engine) startScratch(ctx context.Context, dir, bin string) (*Scratch, e
 		logPath := filepath.Join(dir, "scratch.log")
 		opts := fmt.Sprintf("-p %d -c unix_socket_directories=%s", port, sock)
 		cmd := exec.CommandContext(ctx, filepath.Join(bin, "pg_ctl"), "-D", dir, "-l", logPath, "-o", opts, "-w", "-t", "180", "start") //nolint:gosec // the programs of the PostgreSQL install
-		// pg_ctl and the postmaster run the restore command of the repository: a test build of kingresd gives them its test settings (the same as for an instance).
-		if te := instance.TestEnv(); len(te) > 0 {
-			cmd.Env = append(os.Environ(), te...)
-		}
 		out, err := cmd.CombinedOutput()
 		if err == nil {
 			return &Scratch{Dir: dir, SocketDir: sock, Port: port, bin: bin}, nil

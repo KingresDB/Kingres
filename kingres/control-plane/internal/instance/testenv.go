@@ -23,9 +23,6 @@ func AddTestEnv(name, value string) {
 	testEnvMu.Unlock()
 }
 
-// TestEnv returns what AddTestEnv added (empty in the product), for a program that kingresd starts itself outside the manager and that PostgreSQL then lets run the restore command.
-func TestEnv() []string { return testEnvList() }
-
 func testEnvList() []string {
 	testEnvMu.Lock()
 	defer testEnvMu.Unlock()
