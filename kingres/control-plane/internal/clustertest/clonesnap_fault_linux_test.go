@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
 )
 
 // T6, T7, T27, T28 and T29 (design section 26): what a fault leaves behind. Whatever happens during a clone, the source is open at the end, no private database stays
@@ -92,23 +94,37 @@ func TestCloneWithAFailoverDuringTheCopy(t *testing.T) {
 
 // T29: the closure record of the system database is deleted by hand while the database is closed; the stamp in PostgreSQL still says it is closed, the alert
 // databaseClosedStale is raised, and reopenDatabase puts the connection limit back.
+//
+// The closure is held at a fault point (fault.Spec ClosureHoldPoint, the hook of the other closure tests; it is read only from the fault directory that the cluster tests
+// set) so the test does not race the task: a snapshot of a small database finishes and reopens the source in seconds, before a test that polls for the record could delete
+// it. The hold is at "closure:quiet:after", after the door was closed (every group carries the stamp and the limit 0) and before the copy, the first step that needs the
+// record. The task stays there until the fault file is cleared; nothing depends on timing.
 func TestClosureRecordDeletedByHandIsFoundByItsStamp(t *testing.T) {
 	c, leader := csReady(t)
 	_ = c
+	leader.SetFaults(fault.Spec{ClosureHoldPoint: "closure:quiet:after", ClosureHoldMaxSeconds: 600})
 	out := leader.Expect(202, "POST", "/databases/"+csDB+"/snapshots", map[string]any{"label": "stamp", "acknowledgeClosure": true, "expectedClosedSecondsMax": 900})
-	var closed bool
-	until(t, 5*time.Minute, "the closure record to exist", func() bool {
-		closed = csClosures(t, leader) > 0
-		return closed
+	// The door is closed (its step is done: the stamp is on every group) and the task is inside the step that is held, so it cannot go on to the copy or the reopening.
+	until(t, 5*time.Minute, "the door closed and the task held at the end of the quiet wait", func() bool {
+		_, tk := leader.Do("GET", fmt.Sprintf("/tasks/%v", out["id"]), nil, nil)
+		return bkStep(tk, "Close the door") == "done" && bkStep(tk, "Wait for quiet") == "running" && csClosures(t, leader) > 0
 	})
 	ctx := context.Background()
 	sys := leader.ServicePG("kingres_system")
 	if _, err := sys.Exec(ctx, `DELETE FROM kingres_cp.db_closure_group; DELETE FROM kingres_cp.db_closure`); err != nil {
-		t.Logf("the delete of the record was refused (the task holds it): %v", err)
+		t.Fatalf("the delete of the closure record by hand failed: %v", err)
 	}
 	_ = sys.Close(ctx)
+	if k := csClosures(t, leader); k != 0 {
+		t.Fatalf("the closure record is still there after the delete: %d", k)
+	}
+	leader.Heal() // the hold ends: the task meets a closed database without its record
 	res := leader.WaitTask(out["id"], 20*time.Minute)
 	t.Logf("the snapshot task ended %v: %v", res["state"], res["error"])
+	if res["state"] != "failed" {
+		t.Fatalf("the snapshot ended %v although its closure record was deleted by hand", res["state"])
+	}
+	// The record is lost but the stamp is on the groups: the product finds the database by it and reopens it.
 	leader.Expect(202, "POST", "/databases/"+csDB+"/reopen", nil)
 	until(t, 5*time.Minute, "the database open again", func() bool {
 		st, _ := leader.Do("POST", "/query", map[string]any{"database": csDB, "sql": "SELECT 1"}, nil)
