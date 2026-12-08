@@ -30,6 +30,8 @@ import (
 
 type snapCluster struct {
 	*closureCluster
+	// stateConn is the one connection that state() polls the system database with (a connection per poll would stay open until the end of the test and use up max_connections).
+	stateConn *pgx.Conn
 }
 
 // failNet makes one kind fail on one group, on top of the cluster of the test.
@@ -58,7 +60,7 @@ func (f *failNet) set(kind string, group int32) {
 
 func newSnapCluster(t *testing.T) *snapCluster {
 	t.Helper()
-	c := &snapCluster{newClosureCluster(t, nil)}
+	c := &snapCluster{closureCluster: newClosureCluster(t, nil)}
 	o := c.o
 	ctx := context.Background()
 	if _, _, err := o.UpdateCloneSnapshotSettings(ctx, clonesnap.Update{
@@ -160,7 +162,10 @@ func (c *snapCluster) requireNoSnapshotDatabases(why string) {
 
 func (c *snapCluster) state(id int64) (string, bool) {
 	var state string
-	sys := c.in[11].Connect(c.t, sysdb.Database)
+	if c.stateConn == nil {
+		c.stateConn = c.in[11].Connect(c.t, sysdb.Database)
+	}
+	sys := c.stateConn
 	if err := sys.QueryRow(context.Background(), `SELECT state FROM kingres_cp.db_snapshot WHERE id = $1`, id).Scan(&state); err != nil {
 		return "", false
 	}
