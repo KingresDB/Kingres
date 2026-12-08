@@ -301,7 +301,7 @@ func (f liveFeed) validate() error {
 // dependsSQL lists, for one table, what its structure needs besides itself, each with whether a push carries it (design section 27.16). Not carried (a blocker): a column of
 // a type that is not built in and is not an enum or a domain over a built-in type or a carried enum (a composite, a range, an extension's type, an enum or a domain that
 // an extension owns), and an index that uses an operator class that is not built in. Carried (the sequence note of the report, not a blocker): a default that takes its
-// value from a sequence (one the catalogue follows: nextval of a regclass; nextval of text has no dependency, so the target cannot be found out and it is a blocker, review F13)
+// value from a sequence (one the catalogue follows: nextval of a regclass; nextval of text has no dependency on a sequence, so the target cannot be found out and it is a blocker, review F13; the dependency of the default on its own table does not count)
 // and an identity column. Second column: "true" when carried.
 const dependsSQL = `/* kingres_depends */
 SELECT 'column ' || a.attname || ' has the type ' || format_type(a.atttypid, NULL), 'false'
@@ -316,8 +316,8 @@ WHERE a.attrelid = $1::text::regclass AND a.attnum > 0 AND NOT a.attisdropped AN
 			AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d2 WHERE d2.classid = 'pg_catalog.pg_type'::regclass AND d2.objid = bb.oid AND d2.deptype = 'e'))))))
 UNION ALL
 SELECT 'column ' || a.attname || CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_depend dd WHERE dd.classid = 'pg_catalog.pg_attrdef'::regclass AND dd.objid = d.oid
-	AND dd.refclassid = 'pg_catalog.pg_class'::regclass) THEN ' takes its default from a sequence' ELSE ' calls nextval on a name that the catalogue does not follow (nextval of text)' END,
-	EXISTS (SELECT 1 FROM pg_catalog.pg_depend dd WHERE dd.classid = 'pg_catalog.pg_attrdef'::regclass AND dd.objid = d.oid AND dd.refclassid = 'pg_catalog.pg_class'::regclass)::text
+	AND dd.refclassid = 'pg_catalog.pg_class'::regclass AND dd.refobjid <> d.adrelid) THEN ' takes its default from a sequence' ELSE ' calls nextval on a name that the catalogue does not follow (nextval of text)' END,
+	EXISTS (SELECT 1 FROM pg_catalog.pg_depend dd WHERE dd.classid = 'pg_catalog.pg_attrdef'::regclass AND dd.objid = d.oid AND dd.refclassid = 'pg_catalog.pg_class'::regclass AND dd.refobjid <> d.adrelid)::text
 FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
 WHERE d.adrelid = $1::text::regclass AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) LIKE '%nextval(%'
 UNION ALL
