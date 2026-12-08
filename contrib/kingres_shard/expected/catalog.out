@@ -10,6 +10,8 @@ SELECT c.relname
        relname        
 ----------------------
  add_node_progress
+ av_cluster
+ av_state
  bucket_map
  bucket_move
  bucket_split
@@ -22,6 +24,7 @@ SELECT c.relname
  dtx_epoch
  dtx_incident
  dtx_log
+ dtx_member
  dtx_unconfirmed
  extension_registry
  local_node
@@ -34,7 +37,7 @@ SELECT c.relname
  table_operation
  table_operation_item
  table_operation_lock
-(25 rows)
+(28 rows)
 
 SELECT conrelid::regclass AS tbl, conname, contype
   FROM pg_constraint
@@ -43,6 +46,10 @@ SELECT conrelid::regclass AS tbl, conname, contype
          tbl          |             conname             | contype 
 ----------------------+---------------------------------+---------
  add_node_progress    | add_node_progress_pkey          | p
+ av_cluster           | av_cluster_pkey                 | p
+ av_cluster           | av_cluster_single_row           | c
+ av_state             | av_state_group_check            | c
+ av_state             | av_state_pkey                   | p
  bucket_map           | bucket_map_bucket_check         | c
  bucket_map           | bucket_map_colocation_id_fkey   | f
  bucket_map           | bucket_map_group_id_check       | c
@@ -75,6 +82,7 @@ SELECT conrelid::regclass AS tbl, conname, contype
  dtx_applied          | dtx_applied_pkey                | p
  dtx_incident         | dtx_incident_pkey               | p
  dtx_log              | dtx_log_pkey                    | p
+ dtx_member           | dtx_member_pkey                 | p
  dtx_unconfirmed      | dtx_unconfirmed_pkey            | p
  extension_registry   | extension_registry_pkey         | p
  extension_registry   | extension_registry_state_check  | c
@@ -98,7 +106,7 @@ SELECT conrelid::regclass AS tbl, conname, contype
  table_operation      | table_operation_phase_check     | c
  table_operation      | table_operation_pkey            | p
  table_operation      | table_operation_verified_check  | c
-(56 rows)
+(61 rows)
 
 -- Nothing is created outside the kingres schema.
 SELECT count(*) AS tables_outside_kingres
@@ -237,66 +245,82 @@ SELECT count(*) AS buckets_of_undistributed_tables FROM kingres.buckets;
 -- The settings the extension defines.
 SELECT name, setting, unit, context
   FROM pg_settings WHERE name LIKE 'kingres_shard.%' ORDER BY name;
-                     name                     | setting | unit |  context   
-----------------------------------------------+---------+------+------------
- kingres_shard.add_node_batch_statements      | 100     |      | superuser
- kingres_shard.allow_unlisted_extensions      | off     |      | superuser
- kingres_shard.catalog_incremental            | on      |      | superuser
- kingres_shard.control_call_timeout           | 0       | s    | user
- kingres_shard.count_distinct_error_rate      | 0.01    |      | user
- kingres_shard.count_distinct_mode            | exact   |      | user
- kingres_shard.deadlock_check_interval        | 0       | s    | sighup
- kingres_shard.deadlock_confirm_delay         | 200     | ms   | sighup
- kingres_shard.decision_retention             | 300     | s    | sighup
- kingres_shard.default_bucket_count           | 128     |      | user
- kingres_shard.dependent_views                | refuse  |      | user
- kingres_shard.distribute_new_schemas         | default |      | superuser
- kingres_shard.enable_bulk_routing            | on      |      | user
- kingres_shard.enable_colocated_insert_select | on      |      | user
- kingres_shard.enable_copy_routing            | on      |      | user
- kingres_shard.enable_distributed_merge       | on      |      | user
- kingres_shard.enable_distributed_scan        | on      |      | user
- kingres_shard.enable_partial_aggregation     | on      |      | user
- kingres_shard.enable_pushdown                | on      |      | user
- kingres_shard.enable_pushdown_closed         | on      |      | user
- kingres_shard.enable_pushdown_join           | on      |      | user
- kingres_shard.enable_pushdown_sort           | on      |      | user
- kingres_shard.enable_repartition_join        | on      |      | user
- kingres_shard.enable_routing                 | on      |      | superuser
- kingres_shard.enable_schema_routing          | on      |      | user
- kingres_shard.enable_write_from              | on      |      | user
- kingres_shard.fault_injection                |         |      | superuser
- kingres_shard.feature_lock_timeout           | 30000   | ms   | superuser
- kingres_shard.fixture_extensions             |         |      | postmaster
- kingres_shard.forwarded                      | off     |      | backend
- kingres_shard.insert_batch_bytes             | 1048576 | B    | user
- kingres_shard.insert_batch_rows              | 1000    |      | user
- kingres_shard.max_distributed_schemas        | 10000   |      | sighup
- kingres_shard.max_partition_leaves           | 8192    |      | user
- kingres_shard.merge_max_source_bytes         | 65536   | kB   | user
- kingres_shard.min_bucket_cost                | 1024    | kB   | user
- kingres_shard.move_catchup_threshold         | 1024    | kB   | user
- kingres_shard.move_cleanup_delay             | 600     | s    | user
- kingres_shard.move_switch_attempts           | 20      |      | user
- kingres_shard.move_switch_timeout            | 10000   | ms   | user
- kingres_shard.node_connect_timeout           | 5       | s    | user
- kingres_shard.node_conninfo                  |         |      | sighup
- kingres_shard.node_timeout                   | 60      | s    | user
- kingres_shard.rebuild_batch_rows             | 10000   |      | user
- kingres_shard.rebuild_drain_threshold        | 1000    |      | user
- kingres_shard.rebuild_lock_timeout           | 200     | ms   | user
- kingres_shard.rebuild_switch_max_attempts    | 30      |      | user
- kingres_shard.rebuild_switch_timeout         | 10000   | ms   | user
- kingres_shard.rebuild_verify                 | on      |      | user
- kingres_shard.recovery_interval              | 0       | s    | sighup
- kingres_shard.repartition_max_bytes          | 65536   | kB   | user
- kingres_shard.scan_fetch_size                | 1000    |      | user
- kingres_shard.schema_placement_group         | -1      |      | superuser
- kingres_shard.serializable_across_groups     | warn    |      | superuser
- kingres_shard.shippable_extensions           | all     |      | user
- kingres_shard.table_cleanup_delay            | 600     | s    | user
- kingres_shard.write_from_max_source_bytes    | 65536   | kB   | user
-(57 rows)
+                       name                        |  setting   | unit |  context   
+---------------------------------------------------+------------+------+------------
+ kingres_shard.add_node_batch_statements           | 100        |      | superuser
+ kingres_shard.allow_unlisted_extensions           | off        |      | superuser
+ kingres_shard.atomic_visibility                   | off        |      | superuser
+ kingres_shard.atomic_visibility_avoid_repartition | on         |      | user
+ kingres_shard.atomic_visibility_kill              | off        |      | sighup
+ kingres_shard.atomic_visibility_scope             | autocommit |      | superuser
+ kingres_shard.atomic_visibility_strict            | off        |      | user
+ kingres_shard.av_max_parts                        | 16         |      | sighup
+ kingres_shard.av_max_report_rows                  | 100000     |      | sighup
+ kingres_shard.av_max_rounds                       | 20         |      | user
+ kingres_shard.av_sightings                        | 0          |      | postmaster
+ kingres_shard.av_slop                             | 500        | ms   | sighup
+ kingres_shard.av_wait_timeout                     | 5000       | ms   | user
+ kingres_shard.av_young_wait                       | 6000       | ms   | user
+ kingres_shard.catalog_incremental                 | on         |      | superuser
+ kingres_shard.control_call_timeout                | 0          | s    | user
+ kingres_shard.count_distinct_error_rate           | 0.01       |      | user
+ kingres_shard.count_distinct_mode                 | exact      |      | user
+ kingres_shard.deadlock_check_interval             | 0          | s    | sighup
+ kingres_shard.deadlock_confirm_delay              | 200        | ms   | sighup
+ kingres_shard.decision_retention                  | 300        | s    | sighup
+ kingres_shard.default_bucket_count                | 128        |      | user
+ kingres_shard.dependent_views                     | refuse     |      | user
+ kingres_shard.distribute_new_schemas              | default    |      | superuser
+ kingres_shard.dtx_member_max_rows                 | 5000000    |      | sighup
+ kingres_shard.dtx_member_retention                | 60000      | ms   | sighup
+ kingres_shard.dtx_window                          | 1000       | ms   | sighup
+ kingres_shard.dtx_window_action                   | count      |      | sighup
+ kingres_shard.enable_bulk_routing                 | on         |      | user
+ kingres_shard.enable_colocated_insert_select      | on         |      | user
+ kingres_shard.enable_copy_routing                 | on         |      | user
+ kingres_shard.enable_distributed_merge            | on         |      | user
+ kingres_shard.enable_distributed_scan             | on         |      | user
+ kingres_shard.enable_partial_aggregation          | on         |      | user
+ kingres_shard.enable_pushdown                     | on         |      | user
+ kingres_shard.enable_pushdown_closed              | on         |      | user
+ kingres_shard.enable_pushdown_join                | on         |      | user
+ kingres_shard.enable_pushdown_sort                | on         |      | user
+ kingres_shard.enable_repartition_join             | on         |      | user
+ kingres_shard.enable_routing                      | on         |      | superuser
+ kingres_shard.enable_schema_routing               | on         |      | user
+ kingres_shard.enable_write_from                   | on         |      | user
+ kingres_shard.fault_injection                     |            |      | superuser
+ kingres_shard.feature_lock_timeout                | 30000      | ms   | superuser
+ kingres_shard.fixture_extensions                  |            |      | postmaster
+ kingres_shard.forwarded                           | off        |      | backend
+ kingres_shard.insert_batch_bytes                  | 1048576    | B    | user
+ kingres_shard.insert_batch_rows                   | 1000       |      | user
+ kingres_shard.max_distributed_schemas             | 10000      |      | sighup
+ kingres_shard.max_partition_leaves                | 8192       |      | user
+ kingres_shard.merge_max_source_bytes              | 65536      | kB   | user
+ kingres_shard.min_bucket_cost                     | 1024       | kB   | user
+ kingres_shard.move_catchup_threshold              | 1024       | kB   | user
+ kingres_shard.move_cleanup_delay                  | 600        | s    | user
+ kingres_shard.move_switch_attempts                | 20         |      | user
+ kingres_shard.move_switch_timeout                 | 10000      | ms   | user
+ kingres_shard.node_connect_timeout                | 5          | s    | user
+ kingres_shard.node_conninfo                       |            |      | sighup
+ kingres_shard.node_timeout                        | 60         | s    | user
+ kingres_shard.rebuild_batch_rows                  | 10000      |      | user
+ kingres_shard.rebuild_drain_threshold             | 1000       |      | user
+ kingres_shard.rebuild_lock_timeout                | 200        | ms   | user
+ kingres_shard.rebuild_switch_max_attempts         | 30         |      | user
+ kingres_shard.rebuild_switch_timeout              | 10000      | ms   | user
+ kingres_shard.rebuild_verify                      | on         |      | user
+ kingres_shard.recovery_interval                   | 0          | s    | sighup
+ kingres_shard.repartition_max_bytes               | 65536      | kB   | user
+ kingres_shard.scan_fetch_size                     | 1000       |      | user
+ kingres_shard.schema_placement_group              | -1         |      | superuser
+ kingres_shard.serializable_across_groups          | warn       |      | superuser
+ kingres_shard.shippable_extensions                | all        |      | user
+ kingres_shard.table_cleanup_delay                 | 600        | s    | user
+ kingres_shard.write_from_max_source_bytes         | 65536      | kB   | user
+(73 rows)
 
 SET kingres_shard.default_bucket_count = 0;
 ERROR:  0 is outside the valid range for parameter "kingres_shard.default_bucket_count" (1 .. 4096)

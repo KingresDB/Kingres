@@ -362,6 +362,22 @@ export const endpoints = {
         body,
       }),
     ),
+  // --- atomic visibility of distributed transactions (contract 0.51.0, phase 8, not released)
+  getAtomicVisibility: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/atomic-visibility', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  setAtomicVisibility: (databaseName: string, body: S['SetAtomicVisibilityRequest']) =>
+    j(
+      api.PUT('/databases/{databaseName}/atomic-visibility', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  killAtomicVisibility: () => j(api.POST('/atomic-visibility/kill')),
+  unkillAtomicVisibility: () => j(api.DELETE('/atomic-visibility/kill')),
   setTableStorage: (
     databaseName: string,
     schemaName: string,
@@ -1004,8 +1020,20 @@ export const endpoints = {
       }),
     )) as Task,
   /** The trust file exactly as the server sent it (the bytes are saved unchanged; it is a download, not something to edit). */
-  getLedgerTrustFile: (): Promise<string> =>
-    j(api.GET('/ledger/signing/trust-file', { parseAs: 'text' })) as Promise<string>,
+  getLedgerTrustFile: (
+    opts: { witnessPolicy?: boolean; notaryPolicy?: boolean } = {},
+  ): Promise<string> =>
+    j(
+      api.GET('/ledger/signing/trust-file', {
+        params: {
+          query: {
+            ...(opts.witnessPolicy ? { witnessPolicy: true } : {}),
+            ...(opts.notaryPolicy ? { notaryPolicy: true } : {}),
+          },
+        },
+        parseAs: 'text',
+      }),
+    ) as Promise<string>,
   getLedgerPublication: () => j(api.GET('/ledger/publication')),
   // --- the check anchors and the audit of the publication (0.36.0, phase 18)
   getLedgerPublicationAudit: () => j(api.GET('/ledger/publication/audit')),
@@ -1051,6 +1079,43 @@ export const endpoints = {
       api.POST('/ledger/anchor-targets/{targetId}/test', {
         params: { path: { targetId } },
         body: {},
+      }),
+    ),
+  /** 0.51.0: the witnesses, the settings of their policy and the summary. */
+  listLedgerWitnesses: () => j(api.GET('/ledger/witnesses')),
+  addLedgerWitness: (body: S['LedgerWitnessCreate']) => j(api.POST('/ledger/witnesses', { body })),
+  updateLedgerWitness: (witnessId: number, body: S['LedgerWitnessUpdate']) =>
+    j(api.PATCH('/ledger/witnesses/{witnessId}', { params: { path: { witnessId } }, body })),
+  removeLedgerWitness: (witnessId: number) =>
+    j(api.DELETE('/ledger/witnesses/{witnessId}', { params: { path: { witnessId } } })),
+  updateLedgerWitnessSettings: (body: S['LedgerWitnessSettingsUpdate']) =>
+    j(api.PUT('/ledger/witness-settings', { body })),
+  getLedgerWitnessPolicy: () => j(api.GET('/ledger/witness-policy')),
+  getLedgerNotary: () => j(api.GET('/ledger/notary')),
+  updateLedgerNotarySettings: (body: S['LedgerNotarySettingsUpdate']) =>
+    j(api.PUT('/ledger/notary-settings', { body })),
+  /** 0.51.0: the origins of the next epoch of the aggregate log of a database, and whether a start froze it. */
+  getLedgerAggregateEpoch: (databaseName: string) =>
+    j(
+      api.GET('/databases/{databaseName}/ledger/aggregate-epoch', {
+        params: { path: { databaseName } },
+      }),
+    ),
+  abandonLedgerAggregateEpochStart: (
+    databaseName: string,
+    body: S['LedgerAggregateEpochAbandonRequest'],
+  ) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch/abandon', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
+  resendLedgerAggregateEpochClosing: (databaseName: string) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch/resend', {
+        params: { path: { databaseName } },
+        body: {} as never,
       }),
     ),
   getLedgerAggregate: (databaseName: string, size?: number) =>

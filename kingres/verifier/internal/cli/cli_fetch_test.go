@@ -124,3 +124,38 @@ func TestAggregateReadsChainLogsFromAnotherSource(t *testing.T) {
 	wantRun(t, 0, w.aggArgs("--chains-from", chains), "VERIFIED:")
 	_ = a
 }
+
+func TestBundleFetchCopiesTheNotaryProofOfAnAggregateLogAndNeverKeepsAStaleOne(t *testing.T) {
+	w, _, srv := fetchWorld(t)
+	out := filepath.Join(testdir.New(t), "mirror")
+	args := []string{"bundle", "fetch", "--source", srv.URL, "--out", out, "--log", "aggregate:" + w.aggID}
+	proofRel := "a/" + w.aggID + "/notary-proof.json"
+	// no proof is served: nothing is copied and the fetch is as before
+	wantRun(t, 0, args, "FETCHED:")
+	if filesOf(out)[proofRel] {
+		t.Fatal("a proof appeared from nowhere")
+	}
+	// a proof is served: it is copied as served
+	proof := []byte(`{"format":"kingres-notary-proof/v1"}`)
+	w.put(proofRel, proof)
+	wantRun(t, 0, args, "FETCHED:", "notary proof", "judged by --notary-proof or the notary_policy")
+	if got, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(proofRel))); err != nil || string(got) != string(proof) {
+		t.Fatalf("the copy: %q %v", got, err)
+	}
+	// a chain log has none: nothing is asked for it
+	wantRun(t, 0, []string{"bundle", "fetch", "--source", srv.URL, "--out", filepath.Join(testdir.New(t), "m2"), "--log", "chain:" + w.chains[0].idHex + ":e1"}, "FETCHED:")
+	// the proof is withdrawn (the log has a newer head and none for it yet): the copy of the old proof is removed, a proof of another head is never left
+	if err := os.Remove(filepath.Join(w.dir, filepath.FromSlash(proofRel))); err != nil {
+		t.Fatal(err)
+	}
+	wantRun(t, 0, args, "FETCHED:")
+	if filesOf(out)[proofRel] {
+		t.Fatal("a proof of an older checkpoint stayed beside the checkpoint")
+	}
+	// a file that is not a proof is not copied, and the output says so
+	w.put(proofRel, []byte(`<html>`))
+	wantRun(t, 0, args, "FETCHED:", "is not a notary proof")
+	if filesOf(out)[proofRel] {
+		t.Fatal("a file that is not a proof was copied")
+	}
+}

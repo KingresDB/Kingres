@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -169,6 +170,13 @@ type Config struct {
 	LedgerPublicationListen  string
 	LedgerPublicationTLSCert string
 	LedgerPublicationTLSKey  string
+	// The notary of the multi-node ledger (kingres-notary, design phase8-multinode-ledger.md 5.2 and 26). LedgerNotaryAPI is the address of the local API of the node that the
+	// manager leader submits to; LedgerNotaryBinary and LedgerNotaryHome, with it, make kingresd run that node as a child process on this server; LedgerNotaryNoTrustPoint
+	// adds -no-trust-point to its command (config file only).
+	LedgerNotaryAPI          string
+	LedgerNotaryBinary       string
+	LedgerNotaryHome         string
+	LedgerNotaryNoTrustPoint bool
 	// TransferDir is the directory of the staged files of the data transfer (design data-export-import.md); empty means
 	// <DataDir>/transfer. TransferKeyFile is the file with the master key that seals them; empty means <DataDir>/transfer.key
 	// (never inside TransferDir). TransferMaxDuration bounds one transfer task (the statement_timeout of the COPY is the time
@@ -303,6 +311,21 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationTLSCert })},
 	{key: "ledger-publication-tls-key", env: "KINGRES_LEDGER_PUBLICATION_TLS_KEY", usage: "TLS private key file of the publication listener",
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationTLSKey })},
+	{key: "ledger-notary-api", env: "KINGRES_LEDGER_NOTARY_API", usage: "address (http://host:port) of the local API of the notary node (kingres-notary) that the manager leader submits the aggregate checkpoints to; http only for a loopback address (it has no authentication), https for another host; empty: no notary on this server",
+		apply: str(func(c *Config) *string { return &c.LedgerNotaryAPI })},
+	{key: "ledger-notary-binary", env: "KINGRES_LEDGER_NOTARY_BINARY", usage: "path of kingres-notary: with ledger-notary-home and ledger-notary-api, kingresd starts it, restarts it when it exits and stops it with itself",
+		apply: str(func(c *Config) *string { return &c.LedgerNotaryBinary })},
+	{key: "ledger-notary-home", env: "KINGRES_LEDGER_NOTARY_HOME", usage: "home directory of the notary node (its keys, configuration and data; mode 0700; never part of a backup of the signing state)",
+		apply: str(func(c *Config) *string { return &c.LedgerNotaryHome })},
+	{key: "ledger-notary-no-trust-point", env: "KINGRES_LEDGER_NOTARY_NO_TRUST_POINT", fileOnly: true, usage: "config file only: true starts the supervised notary with -no-trust-point (the genesis document is the only anchor, for a validator that starts from the genesis; default false)",
+		apply: func(c *Config, v string) error {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return fmt.Errorf("invalid boolean %q", v)
+			}
+			c.LedgerNotaryNoTrustPoint = b
+			return nil
+		}},
 	{key: "transfer-dir", env: "KINGRES_TRANSFER_DIR", usage: "directory of the staged files of the data transfer (default <data-dir>/transfer; put it on a volume with room, not on the one of the database); kingresd refuses a directory that is not empty and not its own, or that is or holds a data directory",
 		apply: str(func(c *Config) *string { return &c.TransferDir })},
 	{key: "transfer-key-file", env: "KINGRES_TRANSFER_KEY_FILE", usage: "file (mode 0600) with the master key that encrypts the staged files of the data transfer (default <data-dir>/transfer.key; created at first use; part of file-level backups of the data directory)",
@@ -624,6 +647,20 @@ func (c *Config) Validate() error {
 	if c.LedgerPublicationListen == "" && c.LedgerPublicationTLSCert != "" {
 		errs = append(errs, errors.New("ledger-publication-tls-cert needs ledger-publication-listen"))
 	}
+	if (c.LedgerNotaryBinary == "") != (c.LedgerNotaryHome == "") {
+		errs = append(errs, errors.New("ledger-notary-binary and ledger-notary-home must be set together"))
+	}
+	if c.LedgerNotaryBinary != "" && c.LedgerNotaryAPI == "" {
+		errs = append(errs, errors.New("ledger-notary-binary needs ledger-notary-api (the address the supervised node listens on)"))
+	}
+	if c.LedgerNotaryNoTrustPoint && c.LedgerNotaryBinary == "" {
+		errs = append(errs, errors.New("ledger-notary-no-trust-point needs ledger-notary-binary"))
+	}
+	if c.LedgerNotaryAPI != "" {
+		if err := checkNotaryAPI(c.LedgerNotaryAPI); err != nil {
+			errs = append(errs, fmt.Errorf("ledger-notary-api: %w", err))
+		}
+	}
 	if c.SocketDir == "" {
 		c.SocketDir = filepath.Join(c.DataDir, "run")
 	}
@@ -697,6 +734,24 @@ func (c Config) ListenIsLoopback() bool {
 // terminating proxy in front of it is a valid set-up, but says so at every start.
 func (c Config) PlaintextOnNetwork() bool {
 	return c.TLSCertFile == "" && !c.ListenIsLoopback()
+}
+
+// checkNotaryAPI validates the address of the local API of the notary: http or https, a host and a port, nothing else. (internal/ledgernotary checks the
+// same again where it uses it; the configuration package imports nothing of the ledger.)
+func checkNotaryAPI(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.Port() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("must be http://HOST:PORT or https://HOST:PORT")
+	}
+	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return errors.New("has no user, path, query or fragment")
+	}
+	if u.Scheme == "http" {
+		if a, perr := netip.ParseAddr(u.Hostname()); u.Hostname() != "localhost" && (perr != nil || !a.IsLoopback()) {
+			return errors.New("the API has no authentication: http is for a loopback address only (127.0.0.1, ::1, localhost); another host needs https")
+		}
+	}
+	return nil
 }
 
 // PeerRefreshInterval is the interval of the refresh of peer addresses (K21-C3):

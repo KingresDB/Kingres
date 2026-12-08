@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres-witness prerm: stop the service before the program is removed (an upgrade restarts it in the postinst).
+
+set -e
+
+case "$1" in
+    remove | deconfigure)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system stop kingres-witness.service >/dev/null || true
+        fi
+        ;;
+    upgrade | failed-upgrade) ;;
+    *)
+        echo "prerm called with unknown argument '$1'" >&2
+        exit 1
+        ;;
+esac
+
+exit 0

@@ -105,6 +105,7 @@ export const keys = {
   relatedTables: (db: string, schema: string, table: string, column: string) =>
     ['relatedTables', db, schema, table, column] as const,
   approximateAggregates: (name: string) => ['approximateAggregates', name] as const,
+  atomicVisibility: (name: string) => ['atomicVisibility', name] as const,
   partitionPolicy: (db: string, schema: string, table: string) =>
     ['partitionPolicy', db, schema, table] as const,
   partitionRuns: (db: string, schema: string, table: string) =>
@@ -147,6 +148,9 @@ export const keys = {
   ledgerPublication: ['ledgerPublication'] as const,
   ledgerAudit: ['ledgerAudit'] as const,
   ledgerAnchorTargets: ['ledgerAnchorTargets'] as const,
+  ledgerWitnesses: ['ledgerWitnesses'] as const,
+  ledgerNotary: ['ledgerNotary'] as const,
+  ledgerEpoch: (name: string) => ['ledger', name, 'epoch'] as const,
   ledgerClientKeys: (name: string) => ['ledger', name, 'clientKeys'] as const,
   alerts: ['alerts'] as const,
   logs: ['logs'] as const,
@@ -438,6 +442,14 @@ export const useApproximateAggregates = (
     queryKey: computed(() => keys.approximateAggregates(toValue(name))),
     queryFn: () => endpoints.getApproximateAggregates(toValue(name)),
     enabled: computed(() => toValue(enabled)),
+    refetchInterval: every(POLL.normal),
+  })
+
+/** The atomic visibility state of a database: mode, readiness per node, what blocks, metrics, the kill switch (contract 0.51.0, phase 8, not released). */
+export const useAtomicVisibility = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.atomicVisibility(toValue(name))),
+    queryFn: () => endpoints.getAtomicVisibility(toValue(name)),
     refetchInterval: every(POLL.normal),
   })
 
@@ -789,6 +801,33 @@ export const useLedgerAnchorTargets = (enabled: MaybeRefOrGetter<boolean> = true
     queryFn: endpoints.listLedgerAnchorTargets,
     refetchInterval: every(POLL.normal),
     enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.51.0: the witnesses of the ledger with the settings of their policy. */
+export const useLedgerWitnesses = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerWitnesses,
+    queryFn: endpoints.listLedgerWitnesses,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.51.0: the notary of the ledger (the switch, the node, every aggregate log with its phase). */
+export const useLedgerNotary = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.ledgerNotary,
+    queryFn: endpoints.getLedgerNotary,
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(enabled)),
+  })
+
+/** 0.51.0: the epoch of the aggregate log of a database (frozen or not). */
+export const useLedgerAggregateEpoch = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => keys.ledgerEpoch(toValue(name))),
+    queryFn: () => endpoints.getLedgerAggregateEpoch(toValue(name)),
+    refetchInterval: every(POLL.normal),
+    enabled: computed(() => toValue(name) !== ''),
   })
 
 /** 0.11.0: the client keys of a database (a server may answer 422 `unsupported_operation`: extension older than 0.3, or not built). */

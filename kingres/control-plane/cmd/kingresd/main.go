@@ -680,6 +680,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if opsSvc != nil {
 		deps.CloneSnapshot = opsSvc
 	}
+	// Atomic visibility of distributed transactions (phase 8, part 1; not released): the service, its internal call and the hook after a promotion.
+	var avs *avParts
+	if opsSvc != nil && svc.Enabled() {
+		avs = newAtomicVisibility(svc, serverHost, log, members, opsSvc, haCalls, auditFn(sink, log))
+		deps.AtomicVisibility = avs.svc
+		if fos != nil {
+			fos.Runner.OnPromoted = avs.promotedHook
+			fos.Runner.BeforePromote = avs.beforePromoteHook
+		}
+	}
 	// The signing keys of the ledger and the scheduler that runs their jobs on the manager leader.
 	var lgs *ledgerParts
 	if opsSvc != nil && svc.Enabled() {
@@ -691,9 +701,16 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.LedgerSigning = lgs.svc
 		deps.LedgerPublication = lgs.coll
 		deps.LedgerAnchoring = lgs.anchor
+		deps.LedgerWitnesses = lgs.witness
+		deps.LedgerNotary = lgs.notary
 		deps.LedgerAudit = lgs.audit
 		if prev := deps.ExtraMetrics; prev != nil {
 			deps.ExtraMetrics = func(w io.Writer) { prev(w); lgs.audit.Metrics(w) }
+		}
+		if avs != nil {
+			if err := lgs.sched.Add(avs.schedulerJob(svc)); err != nil {
+				return fmt.Errorf("preparing the keeper of atomic visibility: %w", err)
+			}
 		}
 	}
 	// The upgrade of the cluster from the console (phase 19): the service, the backend of the two task kinds and the internal calls of the leader to the helpers. A server without the
@@ -780,6 +797,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			if lgs != nil {
 				defs = append(defs, lgs.svc.Definitions()...)
+			}
+			if avs != nil {
+				defs = append(defs, avs.svc.Definitions()...)
 			}
 			eng, err = task.NewEngine(task.NewPGStore(engSwap), defs, task.Options{
 				Holder: fmt.Sprintf("%s-%d", hostname, os.Getpid()), Logger: log, Fault: faultHook.TaskPoint, Gate: engineGate(foDeps),

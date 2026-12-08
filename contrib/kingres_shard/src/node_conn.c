@@ -83,6 +83,7 @@
 #include "utils/wait_classes.h"
 
 #include "catalog.h"
+#include "atomic_vis.h"
 #include "ext_manage.h"
 #include "forward_auth.h"
 #include "ha.h"
@@ -503,6 +504,9 @@ conn_label(KsConn *kc)
  * anything is committed or prepared (conn_xact_callback).
  */
 static char *session_lost_msg = NULL;
+/* the time of the first PREPARE of the distributed transaction that is committing, when it is recorded; 0 otherwise (atomic visibility, H1) */
+static int64 av_tx_started = 0;
+
 static bool in_xact_end = false;	/* inside the callback of the end of a transaction */
 
 static void
@@ -1011,6 +1015,17 @@ KsConn *
 kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 						char **errmsg_out)
 {
+	return kingres_shard_get_conn_role(host, port, missing_ok, errmsg_out, KS_CONN_TRANSACTION);
+}
+
+/*
+ * The same for a session of a role (atomic visibility, design 4.4): the transaction's own sessions, or the read helper of a covered statement, a
+ * session of its own to the same node whose transaction is REPEATABLE READ READ ONLY and holds the snapshot that the reader validated.
+ */
+KsConn *
+kingres_shard_get_conn_role(const char *host, int port, bool missing_ok,
+							char **errmsg_out, int role)
+{
 	KsConn		key;
 	KsConn	   *kc;
 	bool		found;
@@ -1032,6 +1047,7 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 	memset(&key, 0, sizeof(key));
 	strlcpy(key.host, host, sizeof(key.host));
 	key.port = port;
+	key.role = role;
 	strlcpy(key.user, user, sizeof(key.user));
 
 	kc = hash_search(conn_hash, &key, HASH_ENTER, &found);
@@ -1054,6 +1070,8 @@ kingres_shard_get_conn(const char *host, int port, bool missing_ok,
 		kc->wrote_user = false;
 		kc->control_work = false;
 		kc->gid[0] = '\0';
+		kc->av_dtx_id[0] = '\0';
+		kc->av_parts[0] = '\0';
 		kc->pending_owner = NULL;
 		kc->pending_finish = NULL;
 	}
@@ -1459,6 +1477,17 @@ void
 kingres_shard_begin_xact(KsConn *kc)
 {
 	int			curlevel = GetCurrentTransactionNestLevel();
+
+	/*
+	 * The runtime guard of atomic visibility (design 4.4, M5): while a covered statement runs on its validated helper sessions, a read through any
+	 * other session would read a state that was not validated.  The senders of a read ask kingres_shard_get_conn_for_read, so this is a bug when it
+	 * fires: the statement fails and says so.  The calls of the control plane (control_depth > 0) are not reads of the statement.
+	 */
+	if (kc->role != KS_CONN_HELPER && control_depth == 0 && kingres_shard_av_ctx_active())
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_AV_EVIDENCE_MISSING),
+				 errmsg("a covered statement read through a session that is not its validated helper session (node %s)", conn_label(kc)),
+				 errhint("This is a bug of atomic visibility: set kingres_shard.atomic_visibility_kill and report it.")));
 
 	kingres_shard_conn_quiesce(kc);
 
@@ -2166,6 +2195,7 @@ control_get_result(KsConn *kc, bool *timed_out, bool *cut_by_call, bool force_bo
 static void
 end_of_xact(void)
 {
+	av_tx_started = 0;
 	control_depth = 0;
 	free_stuck_nodes();
 	forget_session_lost();
@@ -2768,6 +2798,8 @@ reset_xact_state(KsConn *kc)
 	kc->prepared = false;
 	kc->commit_sent = false;
 	kc->gid[0] = '\0';
+	kc->av_dtx_id[0] = '\0';
+	kc->av_parts[0] = '\0';
 	/* Nothing that was in flight outlives the transaction. */
 	kc->pending_owner = NULL;
 	kc->pending_finish = NULL;
@@ -2957,13 +2989,18 @@ prepare_collect(KsConn *kc, bool *prepared, int *confirmed, bool *timed_out)
 static void
 prepare_one(KsConn *kc)
 {
-	char		sql[2 * KS_GID_LEN + 420];
+	char		sql[3 * KS_GID_LEN + 700];
+	char		avsql[2 * KS_GID_LEN];
 	PGresult   *res;
 	bool		prepared;
 	bool		timed_out;
 	int			confirmed;
 	bool		schema_missing;
 
+	/* the member row of this participant (atomic visibility, design 4.1): in the batch, before its PREPARE, so that it commits with the part */
+	avsql[0] = '\0';
+	if (kc->av_dtx_id[0] != '\0')
+		snprintf(avsql, sizeof(avsql), "SELECT " KINGRES_SHARD_SCHEMA ".internal_av_record('%s', '%s'::int4[], '%s'); ", kc->av_dtx_id, kc->av_parts, kc->av_tag);
 	/*
 	 * The participant acknowledges its PREPARE (and, on this session, the
 	 * COMMIT PREPARED or ROLLBACK PREPARED that follows) to its synchronous
@@ -2983,18 +3020,18 @@ prepare_one(KsConn *kc)
 	 */
 	if (kc->sync_exempt)
 		snprintf(sql, sizeof(sql),
-				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); "
+				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); %s"
 				 "SELECT set_config('synchronous_commit', 'local', false); "
 				 "PREPARE TRANSACTION '%s'; "
 				 "SELECT true",
-				 kc->gid, kc->gid);
+				 kc->gid, avsql, kc->gid);
 	else
 		snprintf(sql, sizeof(sql),
-				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); "
+				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); %s"
 				 "SELECT set_config('synchronous_commit', CASE WHEN current_setting('synchronous_commit') = 'remote_apply' THEN 'remote_apply' ELSE 'on' END, false); "
 				 "PREPARE TRANSACTION '%s'; "
 				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_sync_confirm(%d)",
-				 kc->gid, kc->gid, Min(kingres_shard_node_timeout, 5) * 1000);
+				 kc->gid, avsql, kc->gid, Min(kingres_shard_node_timeout, 5) * 1000);
 	kingres_shard_conn_quiesce(kc);
 	kc->in_query = true;
 	if (!PQsendQuery(kc->conn, sql))
@@ -3144,6 +3181,7 @@ log_decision(void)
  *
  * The first phase of the commit; see the file header.
  */
+/* the time of the first PREPARE of the distributed transaction that is committing, when it is recorded; 0 otherwise (atomic visibility, H1) */
 static void
 precommit(bool parallel)
 {
@@ -3157,6 +3195,16 @@ precommit(bool parallel)
 	int			origin_group;
 	TimeLineID	tli;
 	List	   *used_gids = NIL;
+	bool		av_record = false;
+	int			av_groups[KS_AV_PARTS_HARD_MAX];
+	int			av_ngroups = 0;
+	char	   *av_pcomp = NULL;
+	char	   *av_literal = NULL;
+	char	   *av_dtx_id = NULL;
+	int64		av_started = 0;
+
+	/* a start left by a transaction that did not get to its commit is not this one's (L-A) */
+	av_tx_started = 0;
 
 	hash_seq_init(&scan, conn_hash);
 	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
@@ -3218,20 +3266,117 @@ precommit(bool parallel)
 				 errmsg("this node is not the primary of a shard group, so it cannot commit a transaction that writes on several nodes"),
 				 errhint("The node was demoted by kingres.promote_node(); repeat the statement on the new primary.")));
 	tli = GetWALInsertionTimeLine();
+
+	/*
+	 * Atomic visibility (phase 8, design 4.1): when the database records, every participant writes a member row in the batch of its PREPARE
+	 * and the origin in its own transaction, and the gid carries the participant groups (a component before the target, covered by the tag),
+	 * so that a reader learns the participants of a prepared transaction without reading its invisible row.  The check of the settings and
+	 * the bound on the number of participants come before anything is prepared: a transaction is never half recorded.
+	 */
+	av_record = kingres_shard_av_recording();
+	av_tx_started = 0;
+	/*
+	 * A node that this call is adding to the cluster has no extension yet, no catalog row and so no member row: a transaction that has such a participant is not
+	 * recorded at all (L3), instead of listing a participant that writes no evidence.
+	 */
+	if (av_record)
+	{
+		hash_seq_init(&scan, conn_hash);
+		while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+			if (kc->xact_depth > 0 && kc->wrote && kc->new_node)
+			{
+				av_record = false;
+				hash_seq_term(&scan);
+				break;
+			}
+	}
+	if (av_record)
+	{
+		const KsCatalog *cat = kingres_shard_catalog();
+		ListCell   *nl;
+
+		kingres_shard_av_check_origin();
+		av_groups[av_ngroups++] = origin_group;
+		hash_seq_init(&scan, conn_hash);
+		while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+		{
+			int			g = -1;
+			int			i;
+
+			if (kc->xact_depth <= 0 || !kc->wrote)
+				continue;
+			foreach(nl, cat->nodes)
+			{
+				KsNode	   *nd = (KsNode *) lfirst(nl);
+
+				if (nd->port == kc->port && strcmp(nd->host, kc->host) == 0)
+				{
+					g = nd->group_id;
+					break;
+				}
+			}
+			if (g < 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_KINGRES_STALE_MAP),
+						 errmsg("node %s is not in the catalog, so its shard group is not known", conn_label(kc)),
+						 errhint("Repeat the statement; the catalog is read again.")));
+			for (i = 0; i < av_ngroups; i++)
+				if (av_groups[i] == g)
+					break;
+			if (i == av_ngroups)
+			{
+				if (av_ngroups >= KS_AV_PARTS_HARD_MAX)
+					ereport(ERROR,
+							(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+							 errmsg("a distributed transaction that is recorded for atomic visibility can have at most %d participants", KS_AV_PARTS_HARD_MAX)));
+				av_groups[av_ngroups++] = g;
+			}
+		}
+		if (av_ngroups > kingres_shard_av_max_parts)
+			ereport(ERROR,
+					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+					 errmsg("this transaction has %d participants, more than kingres_shard.av_max_parts (%d)", av_ngroups, kingres_shard_av_max_parts),
+					 errdetail("The participants are written into the 200 character name of the prepared transaction when atomic visibility records the database, and a transaction is never recorded in part."),
+					 errhint("Split the transaction, or switch atomic visibility off for the database.")));
+		/* ascending order, as the gid says (insertion sort: at most 16) */
+		{
+			int			i;
+			int			j;
+
+			for (i = 1; i < av_ngroups; i++)
+			{
+				int			v = av_groups[i];
+
+				for (j = i - 1; j >= 0 && av_groups[j] > v; j--)
+					av_groups[j + 1] = av_groups[j];
+				av_groups[j + 1] = v;
+			}
+		}
+		av_pcomp = kingres_shard_av_parts_component(av_groups, av_ngroups);
+		av_literal = kingres_shard_av_parts_literal(av_groups, av_ngroups);
+	}
 	kingres_shard_ha_commit_enter();
 
 	kingres_shard_fault_point("before_prepare");
+	av_started = kingres_shard_mono_us();
+	if (av_record)
+		av_tx_started = av_started;
 	hash_seq_init(&scan, conn_hash);
 	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
 	{
 		char	   *gid;
 		int			target;
+		bool		first_of_node = true;
 
 		if (kc->xact_depth <= 0 || !kc->wrote)
 			continue;
 		target = kingres_shard_conn_node_id(kc->host, kc->port);
-		gid = psprintf("kingres_h%d_%u_%d_" UINT64_FORMAT "_%d", origin_group, tli,
-					   MyProcPid, U64FromFullTransactionId(fxid), target);
+		if (av_record)
+			gid = psprintf("kingres_h%d_%u_%d_" UINT64_FORMAT "_%s_%d", origin_group, tli,
+						   MyProcPid, U64FromFullTransactionId(fxid), av_pcomp, target);
+		else
+			gid = psprintf("kingres_h%d_%u_%d_" UINT64_FORMAT "_%d", origin_group, tli,
+						   MyProcPid, U64FromFullTransactionId(fxid), target);
 		/* Two connections (two roles) to one node need two names. */
 		{
 			ListCell   *lc;
@@ -3246,15 +3391,48 @@ precommit(bool parallel)
 					if (strcmp((char *) lfirst(lc), gid) == 0)
 					{
 						dup = true;
-						gid = psprintf("kingres_h%d_%u_%d_" UINT64_FORMAT "_%d_%d", origin_group,
-									   tli, MyProcPid, U64FromFullTransactionId(fxid),
-									   target, ++n);
+						first_of_node = false;
+						if (av_record)
+							gid = psprintf("kingres_h%d_%u_%d_" UINT64_FORMAT "_%s_%d_%d", origin_group,
+										   tli, MyProcPid, U64FromFullTransactionId(fxid), av_pcomp,
+										   target, ++n);
+						else
+							gid = psprintf("kingres_h%d_%u_%d_" UINT64_FORMAT "_%d_%d", origin_group,
+										   tli, MyProcPid, U64FromFullTransactionId(fxid),
+										   target, ++n);
 						break;
 					}
 				}
 			}
 		}
 		used_gids = lappend(used_gids, gid);
+		/*
+		 * The member row of the participant: one per node (a second session of another role to the same node commits in a step of its own,
+		 * which the evidence does not follow: stated in the design, open question O-1 of the work log).  A node that this call is adding to
+		 * the cluster has no extension yet.
+		 */
+		if (av_record && first_of_node && !kc->new_node)
+		{
+			snprintf(kc->av_dtx_id, sizeof(kc->av_dtx_id), "kingres_h%d_%u_%d_" UINT64_FORMAT "_%s", origin_group, tli,
+					 MyProcPid, U64FromFullTransactionId(fxid), av_pcomp);
+			strlcpy(kc->av_parts, av_literal, sizeof(kc->av_parts));
+			{
+				char		dtag[KS_GID_TAG_CHARS + 1];
+
+				if (!kingres_shard_gid_tag(kc->av_dtx_id, dtag))
+					ereport(ERROR,
+							(errcode(ERRCODE_INTERNAL_ERROR),
+							 errmsg("could not compute the tag of a member row")));
+				strlcpy(kc->av_tag, dtag, sizeof(kc->av_tag));
+			}
+			if (av_dtx_id == NULL)
+				av_dtx_id = pstrdup(kc->av_dtx_id);
+		}
+		if (strlen(gid) + 1 + KS_GID_TAG_CHARS >= KS_GID_LEN)
+			ereport(ERROR,
+					(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+					 errmsg("the name of this distributed transaction is too long (%d characters, at most %d)", (int) strlen(gid) + 1 + KS_GID_TAG_CHARS, KS_GID_LEN - 1),
+					 errhint("Lower kingres_shard.av_max_parts or split the transaction.")));
 		/*
 		 * The tag makes the name the extension's own: any role can prepare a transaction
 		 * under any name, and recovery touches only the names whose tag verifies
@@ -3276,8 +3454,80 @@ precommit(bool parallel)
 			kingres_shard_fault_point("after_first_prepare");
 	}
 	kingres_shard_fault_point("after_prepare");
+	/* the member row of the origin, in this transaction, next to the decision rows (M7) */
+	if (nprepared > 0 && av_record && av_dtx_id != NULL)
+		kingres_shard_av_record_local(av_dtx_id, av_groups, av_ngroups);
 	log_decision();
+	if (nprepared > 0)
+	{
+		/*
+		 * The time from the first PREPARE to here is judged as late as it can be, after the origin's own work (its row, the decision rows) and before
+		 * the commit record: a rollback now cannot undo a transaction that any participant committed (design 4.1, N2).  What is left after this point is
+		 * the write of the commit record itself, which the origin cannot bound (open question B14 of section 21).  An overrun is counted in every mode.
+		 */
+		kingres_shard_av_window_check(av_started, kingres_shard_mono_us());
+	}
 	kingres_shard_fault_point("after_log");
+}
+
+/*
+ * commit_prepared_wait_busy
+ *
+ * COMMIT PREPARED of a gid that another backend is finishing at that very moment answers "prepared transaction ... is busy" (55000, object_not_in_prerequisite_state).  The other
+ * backend is the recovery worker of this or another node, which commits a participant of a decided transaction once the decision row is durable and
+ * does not wait for the origin's second phase; whoever takes the prepared transaction first wins, the other gets "busy".  The origin must not take
+ * "busy" for a failure: the transaction is committed, but its part at this participant becomes visible only when the other backend is done, and the
+ * client is acknowledged when the commit returns, so a reader of the participant right after the acknowledgement would still see the old rows
+ * (found by the avharness: a retire acknowledged, then 11 reads that saw one of its rows, for about 40 ms).  So the statement is repeated for a short
+ * while: either it commits, or the answer becomes "does not exist" (42704, undefined_object) after a "busy", which means the other backend finished it, and
+ * that is a success too.  Bounded by min(node_timeout, 5) s for this participant: every repeat is given at most what is left of that time, so one
+ * participant's wait never exceeds the bound by more than the pause of 5 ms.  When the bound is spent (or the connection broke) the caller's WARNING path
+ * follows and recovery commits the participant.  Nothing is thrown (the commit is decided): interrupts are held in the commit callback, so a cancel or a
+ * statement_timeout of the client is deferred until after the commit.  The participants are handled one after another, so the total is the sum over the
+ * participants that answer "busy", each bounded as said.
+ */
+static bool
+commit_prepared_wait_busy(KsConn *kc, const char *sql, PGresult **resp)
+{
+	PGresult   *res = *resp;
+	int64		start = kingres_shard_mono_us();
+	int64		bound_ms = (int64) Min(kingres_shard_node_timeout, 5) * 1000;
+	int64		left_ms;
+	bool		was_busy = false;
+
+	while (res != NULL && PQresultStatus(res) != PGRES_COMMAND_OK)
+	{
+		const char *state = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+
+		if (state != NULL && strcmp(state, "55000") == 0)
+			was_busy = true;
+		else if (was_busy && state != NULL && strcmp(state, "42704") == 0)
+		{
+			/* the other backend committed it while we waited: the part is committed */
+			*resp = res;
+			return true;
+		}
+		else
+			break;
+		left_ms = bound_ms - (kingres_shard_mono_us() - start) / 1000;
+		if (left_ms <= 0 || PQstatus(kc->conn) != CONNECTION_OK)
+			break;
+		PQclear(res);
+		pg_usleep(5000L);
+		left_ms = bound_ms - (kingres_shard_mono_us() - start) / 1000;
+		res = NULL;
+		if (left_ms > 0 && PQsendQuery(kc->conn, sql))
+		{
+			bool		failed;
+
+			/* at most what is left of the bound, not a whole node_timeout (the clamp) */
+			res = bounded_get_last_limit(kc->conn, false, left_ms, &failed);
+			if (failed)
+				res = NULL;
+		}
+	}
+	*resp = res;
+	return res != NULL && PQresultStatus(res) == PGRES_COMMAND_OK;
 }
 
 /*
@@ -3323,6 +3573,8 @@ postcommit(void)
 	{
 		int			nleft = 0;
 
+		av_tx_started = 0;
+
 		hash_seq_init(&scan, conn_hash);
 		while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
 		{
@@ -3337,11 +3589,22 @@ postcommit(void)
 		return;
 	}
 
+	/*
+	 * H1: the local commit is done.  When the time since the first PREPARE went over dtx_window the participants' rows are older than the readers' bound, and the
+	 * origin waits av_slop before it lets the participants commit, so that a round of a reader that straddles this commit is longer than the slop and is refused.
+	 */
+	if (av_tx_started != 0)
+	{
+		kingres_shard_av_after_decision(av_tx_started);
+		av_tx_started = 0;
+	}
+
 	hash_seq_init(&scan, conn_hash);
 	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
 	{
 		char		sql[KS_GID_LEN + 32];
 		PGresult   *res;
+		bool		committed;
 
 		if (!kc->prepared)
 		{
@@ -3365,7 +3628,8 @@ postcommit(void)
 		}
 		snprintf(sql, sizeof(sql), "COMMIT PREPARED '%s'", kc->gid);
 		res = kingres_shard_bounded_exec(kc->conn, sql, false);
-		if (res == NULL || PQresultStatus(res) != PGRES_COMMAND_OK)
+		committed = (res != NULL && PQresultStatus(res) == PGRES_COMMAND_OK) || commit_prepared_wait_busy(kc, sql, &res);
+		if (!committed)
 		{
 			ereport(WARNING,
 					(errmsg("could not commit prepared transaction \"%s\" on node %s:%d; recovery will commit it",
@@ -3800,4 +4064,158 @@ kingres_internal_scrub_conn_error(PG_FUNCTION_ARGS)
 	char	   *msg = text_to_cstring(PG_GETARG_TEXT_PP(0));
 
 	PG_RETURN_TEXT_P(cstring_to_text(kingres_shard_scrub_conn_error(msg)));
+}
+
+/* ------------------------------------------------------------------------
+ * Atomic visibility: the read helper sessions (phase 8, design 4.3 and 4.4)
+ * ---------------------------------------------------------------------- */
+
+/*
+ * Send, without waiting, the start of the helper transaction of a covered statement: BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY, the fixed
+ * settings, the identity of the distributed transaction and the claim of the term (as kingres_shard_begin_xact does for a session of the
+ * transaction), and then first_statement.  The snapshot of the helper is taken by that first statement and kept until the transaction ends, so
+ * first_statement must be the report.  The answer is read with kingres_shard_helper_collect.
+ */
+void
+kingres_shard_helper_send_begin(KsConn *kc, const char *first_statement)
+{
+	StringInfoData sql;
+
+	Assert(kc->role == KS_CONN_HELPER);
+	kingres_shard_conn_quiesce(kc);
+	if (kc->have_error || kc->conn == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("connection to node %s is in an unknown state", conn_label(kc)),
+				 errhint("Roll back the transaction and try again.")));
+	if (kc->xact_depth > 0)
+		kingres_shard_helper_end(kc);
+	initStringInfo(&sql);
+	appendStringInfo(&sql, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; %s", KS_FIXED_SETTINGS_SQL);
+	kc->tz_applied[0] = '\0';
+	kc->fwd_applied[0] = '\0';
+	append_timezone_setting(&sql);
+	append_dtx_label(&sql);
+	kingres_shard_append_term_claim(&sql);
+	appendStringInfo(&sql, "; %s", first_statement);
+	kc->in_query = true;
+	if (!PQsendQuery(kc->conn, sql.data))
+	{
+		kc->have_error = true;
+		kc->in_query = false;
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("could not send a command to node %s", conn_label(kc)),
+				 errdetail_internal("%s", kingres_shard_conn_error_text(kc->conn))));
+	}
+	/* the transaction exists from here on, whatever the answer is: it is ended by kingres_shard_helper_end or by the abort */
+	kc->xact_depth = 1;
+	kc->nstatements = 1;
+	remember_timezone(kc);
+	pfree(sql.data);
+}
+
+/* Send one more statement on a helper session whose transaction is open. */
+void
+kingres_shard_helper_send(KsConn *kc, const char *sql)
+{
+	kingres_shard_conn_quiesce(kc);
+	kc->in_query = true;
+	if (!PQsendQuery(kc->conn, sql))
+	{
+		kc->have_error = true;
+		kc->in_query = false;
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("could not send a command to node %s", conn_label(kc)),
+				 errdetail_internal("%s", kingres_shard_conn_error_text(kc->conn))));
+	}
+	kc->nstatements++;
+}
+
+/* The answer of what kingres_shard_helper_send_begin or _send sent: the last result (the caller clears it), NULL when the session broke. */
+PGresult *
+kingres_shard_helper_collect(KsConn *kc)
+{
+	PGresult   *res = libpqsrv_get_result_last(kc->conn, PG_WAIT_EXTENSION);
+
+	kc->in_query = false;
+	if (res == NULL)
+		kc->have_error = true;
+	return res;
+}
+
+/* The helper transaction of a statement ends (it only read): COMMIT, or the session is closed when that cannot be done. */
+void
+kingres_shard_helper_end(KsConn *kc)
+{
+	if (kc->xact_depth <= 0)
+		return;
+	if (kc->conn == NULL || kc->have_error || PQstatus(kc->conn) != CONNECTION_OK)
+		discard_connection(kc);
+	else
+	{
+		PGresult   *res;
+
+		kingres_shard_conn_quiesce_quiet(kc);
+		res = kingres_shard_bounded_exec(kc->conn, "COMMIT TRANSACTION", false);
+		if (res == NULL || PQresultStatus(res) != PGRES_COMMAND_OK)
+			discard_connection(kc);
+		PQclear(res);
+	}
+	reset_xact_state(kc);
+}
+
+void
+kingres_shard_helper_end_all(void)
+{
+	HASH_SEQ_STATUS scan;
+	KsConn	   *kc;
+
+	if (conn_hash == NULL)
+		return;
+	hash_seq_init(&scan, conn_hash);
+	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+		if (kc->role == KS_CONN_HELPER)
+			kingres_shard_helper_end(kc);
+}
+
+/* Has any session of this transaction written (a remote session that ran a writing statement)?  A covered statement needs none (design 3.4, 2). */
+bool
+kingres_shard_conn_any_wrote(void)
+{
+	HASH_SEQ_STATUS scan;
+	KsConn	   *kc;
+
+	if (conn_hash == NULL)
+		return false;
+	hash_seq_init(&scan, conn_hash);
+	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+		if (kc->role != KS_CONN_HELPER && kc->xact_depth > 0 && kc->wrote)
+		{
+			hash_seq_term(&scan);
+			return true;
+		}
+	return false;
+}
+
+/*
+ * The connection a READ of a covered statement uses (the two senders: the fragments of the distributed scan and the remote statement): the helper session
+ * of the node while a covered statement runs under atomic visibility, else the session of the transaction.  A covered statement that finds no helper for a
+ * node (its primary changed since the round) fails: it cannot read the node in the validated state.
+ */
+KsConn *
+kingres_shard_get_conn_for_read(const char *host, int port)
+{
+	KsConn	   *kc;
+
+	if (!kingres_shard_av_ctx_active())
+		return kingres_shard_get_conn(host, port, false, NULL);
+	kc = kingres_shard_get_conn_role(host, port, false, NULL, KS_CONN_HELPER);
+	if (kc->xact_depth <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_KINGRES_AV_EVIDENCE_MISSING),
+				 errmsg("atomic visibility has no validated snapshot of node %s", conn_label(kc)),
+				 errhint("The primary of a group changed while the statement started; repeat the statement.")));
+	return kc;
 }

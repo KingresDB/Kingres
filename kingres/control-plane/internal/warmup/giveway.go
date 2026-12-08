@@ -66,6 +66,8 @@ var notMatterKinds = map[string]bool{
 	"backup.run": true, "backup.expire": true, "backup.repository.probe": true, "backup.verify": true, "backup.restorepoint": true,
 	"backup.catalog.rebuild": true, "backup.enable": true, "backup.disable": true, "backup.restore.cleanup": true,
 	"backup.repository.credentials": true,
+	// Phase 8 (contract 0.51.0): a change of the atomic visibility mode of a database is a catalog and setting change on the nodes; it moves no buffer and restarts no instance.
+	"atomicVisibility.setMode": true,
 }
 
 // futureKinds are the kinds that giveWayKinds names before the contract has them.

@@ -76,8 +76,15 @@
 #include "utils/wait_classes.h"
 
 #include "catalog.h"
+#include "atomic_read.h"
 #include "fanout.h"
 #include "fragment_scan.h"
+
+/*
+ * Atomic visibility (design 3.4, N3): a statement that would be covered but for a repartitioned join is planned without repartitioning (the complete scan
+ * answers, ADR 0022), unless the user forced the repartition.
+ */
+#define AV_NO_REPART() (kingres_shard_enable_repartition_join != KS_REPART_FORCE && kingres_shard_av_planning_avoids_repartition())
 #include "repartition.h"
 #include "kingres_shard.h"
 #include "node_conn.h"
@@ -519,7 +526,7 @@ kingres_shard_fragset_start(KsFragSet *fs, const KsFragStart *st)
 	{
 		KsFrag	   *f = (KsFrag *) lfirst(lc);
 
-		f->kc = kingres_shard_get_conn(f->host, f->port, false, NULL);
+		f->kc = kingres_shard_get_conn_for_read(f->host, f->port);	/* a covered statement reads through its helper session (atomic visibility) */
 		kingres_shard_ser_note_conn(f->kc);
 		kingres_shard_begin_xact(f->kc);
 		f->kc->in_query = true;
@@ -1806,7 +1813,7 @@ fs_partial_paths(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *output_re
 {
 	KsPushdownInfo *pi = current_info;
 
-	if (pi->repart != NIL && kingres_shard_enable_repartition_join != KS_REPART_OFF)
+	if (pi->repart != NIL && kingres_shard_enable_repartition_join != KS_REPART_OFF && !AV_NO_REPART())
 	{
 		ListCell   *lc;
 
@@ -1838,7 +1845,7 @@ fs_repart_closed_paths(PlannerInfo *root, RelOptInfo *input_rel, RelOptInfo *out
 	ListCell   *lcand;
 	const KsCatalog *cat = kingres_shard_catalog();
 
-	if (target == NULL || target->exprs == NIL || !cat->present || kingres_shard_enable_repartition_join == KS_REPART_OFF)
+	if (target == NULL || target->exprs == NIL || !cat->present || kingres_shard_enable_repartition_join == KS_REPART_OFF || AV_NO_REPART())
 		return;
 	if (!(parse->hasAggs || parse->groupClause != NIL || parse->distinctClause != NIL) || parse->hasWindowFuncs ||
 		parse->groupingSets != NIL || parse->hasDistinctOn)
@@ -2011,7 +2018,7 @@ fs_repart_join_paths(PlannerInfo *root, RelOptInfo *joinrel, RelOptInfo *outerre
 	ListCell   *lcand;
 	const KsCatalog *cat = kingres_shard_catalog();
 
-	if (kingres_shard_enable_repartition_join == KS_REPART_OFF || !cat->present)
+	if (kingres_shard_enable_repartition_join == KS_REPART_OFF || AV_NO_REPART() || !cat->present)
 		return;
 	if (joinrel->reltarget == NULL || joinrel->reltarget->exprs == NIL)
 		return;
@@ -3392,6 +3399,7 @@ fs_explain_scan(CustomScanState *node, List *ancestors, ExplainState *es)
 	bool		local_possible = false;
 	List	   *frags = NIL;
 
+	kingres_shard_av_explain(es);
 	if (coloc != NULL)
 	{
 		int			b;
@@ -3495,4 +3503,39 @@ fs_explain_scan(CustomScanState *node, List *ancestors, ExplainState *es)
 		}
 		ExplainPropertyText("Rows from groups", rows.data, es);
 	}
+}
+
+/*
+ * Atomic visibility (phase 8, design 3.4): the groups that this fragment scan asks when it starts with these parameters (as fs_start chooses them), and
+ * whether it is a repartitioned join (the shipped relations are written into the transaction session of the target group: not covered).
+ */
+bool
+kingres_shard_fragscan_groups(CustomScan *cs, ParamListInfo params, Bitmapset **groups, bool *repartitioned)
+{
+	List	   *p = cs->custom_private;
+	const KsCatalog *cat = kingres_shard_catalog();
+	const KsColocation *coloc = kingres_shard_lookup_colocation(intVal(list_nth(p, FS_PRIV_COLOC)));
+	List	   *prune = NIL;
+	List	   *frags;
+	ListCell   *lc;
+	bool		local = false;
+
+	*repartitioned = list_length(p) > FS_PRIV_REPART && list_nth(p, FS_PRIV_REPART) != NIL;
+	if (coloc == NULL || !cat->present)
+		return false;
+	foreach(lc, (List *) list_nth(p, FS_PRIV_PRUNE))
+	{
+		List	   *pair = (List *) lfirst(lc);
+		KsFragPrune *item = palloc(sizeof(KsFragPrune));
+
+		item->relid = (Oid) intVal(linitial(pair));
+		item->terms = (List *) lsecond(pair);
+		prune = lappend(prune, item);
+	}
+	frags = kingres_shard_frag_choose(coloc, cat, prune, params, &local, NULL, NULL);
+	foreach(lc, frags)
+		*groups = bms_add_member(*groups, ((KsFrag *) lfirst(lc))->group_id);
+	if (local && cat->local_group_id >= 0)
+		*groups = bms_add_member(*groups, cat->local_group_id);
+	return true;
 }

@@ -32,6 +32,9 @@ type LedgerAggregate struct {
 	Members   []LedgerAggregateMember `json:"members"`
 	Anchors   []DigestAnchor          `json:"anchors"`
 	Statement string                  `json:"statement"`
+	// WitnessCosignatures and WitnessSummary are the cosignatures of witnesses of this checkpoint (contract 0.51.0); absent when the cluster has no witness.
+	WitnessCosignatures []LedgerWitnessCosignature `json:"witnessCosignatures,omitempty"`
+	WitnessSummary      *LedgerAggregateWitnesses  `json:"witnessSummary,omitempty"`
 }
 
 // LedgerAggregatePage is a page of aggregates, newest first.

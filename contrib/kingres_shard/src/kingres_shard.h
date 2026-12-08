@@ -22,7 +22,7 @@
 #include "fmgr.h"
 
 /* The version of the extension this library belongs to (the SQL objects of every node must match). */
-#define KINGRES_SHARD_EXT_VERSION "0.11"
+#define KINGRES_SHARD_EXT_VERSION "0.12"
 #include "nodes/params.h"
 #include "nodes/parsenodes.h"
 #include "nodes/plannodes.h"
@@ -143,6 +143,18 @@
 #define ERRCODE_KINGRES_SCHEMA_PINNED MAKE_SQLSTATE('K','S','0','2','0')
 #define ERRCODE_KINGRES_VERIFICATION_FAILED MAKE_SQLSTATE('K','S','0','2','1')
 #define ERRCODE_KINGRES_NOT_MAP_PRIMARY MAKE_SQLSTATE('K','S','0','2','2')
+
+/*
+ * Atomic visibility of distributed transactions (phase 8, design 7).  PLACEHOLDERS: the numbers are the next free ones of the series on this
+ * branch and are renumbered at the landing (phase 22 and 23 may take them first).
+ * Retryable: a bound was exceeded (wait, rounds, span, dtx_window), or a distributed transaction was refused because its prepare phase was
+ * longer than dtx_window.
+ */
+#define ERRCODE_KINGRES_AV_UNAVAILABLE MAKE_SQLSTATE('K','S','0','2','3')
+/* The evidence a covered statement needs is missing or not trustworthy (not ready, young, a clock anomaly, other settings, a missing object). */
+#define ERRCODE_KINGRES_AV_EVIDENCE_MISSING MAKE_SQLSTATE('K','S','0','2','4')
+/* Strict coverage was asked for (kingres_shard.atomic_visibility_strict) and the statement could not be covered. */
+#define ERRCODE_KINGRES_AV_NOT_COVERED MAKE_SQLSTATE('K','S','0','2','5')
 
 /*
  * The text that starts the statement of every fragment of a distributed scan

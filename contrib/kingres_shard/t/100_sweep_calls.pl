@@ -59,6 +59,21 @@ my $n4 = make_node('sw_4', tcp => 1, extra => $conf);
 my $proxy4 = KsProxy->new(backend_port => $n4->port, host => '127.0.0.1', ctl => "$tmp/proxy_sw4");
 my @nodes = ($n1, $n2, $n3, $n4);
 
+# A set-up or clean-up call (not the call under test) is repeated a few times: the 2 s node_timeout of this test can run out on a
+# machine that is busy with other work (KS007 "did not answer"), which says nothing about the code under test.
+sub call_setup
+{
+	my ($sql) = @_;
+	my ($rc, $out, $err);
+	for my $try (1 .. 4)
+	{
+		($rc, $out, $err) = call($sql);
+		return ($rc, $out, $err) if $rc == 0 || $err !~ /KS007/;
+		select(undef, undef, undef, 2);
+	}
+	return ($rc, $out, $err);
+}
+
 sub call
 {
 	my ($sql) = @_;
@@ -237,7 +252,7 @@ if (want('node'))
 		$n1->safe_psql('postgres', 'SELECT kingres.recover_prepared_transactions()');
 		if ($registered->($n1) ne '0')
 		{
-			my ($rc, $out, $err) = call(sprintf("SELECT kingres.remove_node((SELECT node_id FROM kingres.node WHERE host = '127.0.0.1' AND port = %d))", $p4));
+			my ($rc, $out, $err) = call_setup(sprintf("SELECT kingres.remove_node((SELECT node_id FROM kingres.node WHERE host = '127.0.0.1' AND port = %d))", $p4));
 			die "cleanup remove_node failed: $err" if $rc != 0;
 		}
 		$reset4->();
@@ -259,7 +274,7 @@ if (want('node'))
 		run => sprintf("SELECT kingres.remove_node((SELECT node_id FROM kingres.node WHERE host = '127.0.0.1' AND port = %d))", $p4),
 		prepare => sub {
 			$clear->();
-			my ($rc, $out, $err) = call("SELECT kingres.add_node('127.0.0.1', $p4)");
+			my ($rc, $out, $err) = call_setup("SELECT kingres.add_node('127.0.0.1', $p4)");
 			die "prepare add_node failed: $err" if $rc != 0;
 		},
 		state => $state,

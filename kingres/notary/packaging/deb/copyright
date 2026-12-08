@@ -1,0 +1,17 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: KingresDB
+Upstream-Contact: Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>
+Source: https://github.com/KingresDB/Kingres
+Comment: kingres-notary is KingresDB's own code, under the GNU Affero General Public License, version 3 only (the text is in
+ /usr/share/doc/kingres-notary/AGPL-3.0.txt). The program links third-party Go modules (CometBFT and others; Apache-2.0, BSD,
+ MIT, ISC and MPL-2.0). Their licence texts and notices are in /usr/share/doc/kingres-notary/licenses, and DEPENDENCIES.md lists them.
+
+Files: *
+Copyright: 2026, RooyeKhat Media Co
+License: AGPL-3.0-only
+ The licence text is in /usr/share/doc/kingres-notary/AGPL-3.0.txt.
+
+Files: usr/share/doc/kingres-notary/licenses/*
+Copyright: the authors of the modules named in MODULES.txt
+License: Apache-2.0 or BSD-3-Clause or MIT or ISC or MPL-2.0
+ The text of each module's licence is in its directory.

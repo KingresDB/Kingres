@@ -9,6 +9,7 @@ import { DEFAULT_AUTOMATIC } from './state'
 import { ledgerHandlers } from './ledger'
 import { decorateStatus, distributedSchemaCount, elasticityHandlers } from './elasticity'
 import { analyticsHandlers, describePartitions, describeTable, explainPlan } from './analytics'
+import { atomicVisibilityHandlers } from './atomic-visibility'
 import { transferHandlers } from './transfer'
 import { cloneSnapshotHandlers } from './clonesnap'
 import { snapshotHandlers } from './snapshots'
@@ -1444,6 +1445,7 @@ export function createHandlers(): HttpHandler[] {
     ...ledgerHandlers(),
     ...elasticityHandlers(),
     ...analyticsHandlers(),
+    ...atomicVisibilityHandlers(),
     ...archiveHandlers(),
     ...importHandlers(),
     ...extensionHandlers(),

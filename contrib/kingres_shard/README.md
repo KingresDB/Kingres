@@ -3972,6 +3972,9 @@ same thing for each.
 | `KS020` | the schema holds a ledger table and is pinned to its shard group: `move_schema`, `move_bucket` of its bucket and `undistribute_schema` refuse it (0.9) | not a retry; the control plane answers `schema_pinned` | "schema_pinned: schema \"S\" holds the ledger table(s) T on shard group G; ...", "the schema cannot move any more: ..." | `t/242` |
 | `KS021` | the verification of a table operation failed (`table_operation_advance(op, 'cleaning')`); the old copy is kept (0.9; 0.8 answered `XX001`) | not a retry; the control plane fails the task with `verification_failed` | "verification of table operation N failed: ..." | `t/149` |
 | `KS022` | a function that changes the catalog (`add_node`, `promote_node`, `sync_catalog`, `set_node_property`, ...) was called on a node that is not the map group primary (0.9; the library of 0.8 answered `KS010`) | call it on the map group primary; the control plane fails the run with `not_map_primary` or answers `node_state_invalid` | "this function can only run on the map group primary" | `t/082`, `t/091`, `t/093` |
+| `KS023` | atomic visibility (0.12, phase 8): a transaction was rolled back before its decision because the prepare phase passed `dtx_window` (`dtx_window_action = rollback`), or an `enforce` statement passed `av_wait_timeout` or `av_max_rounds`; retryable | repeat the statement or the transaction; look at `av_errors_total` and the alerts of atomic visibility | "atomic visibility: ..." | `t/373` |
+| `KS024` | atomic visibility (0.12, phase 8): the evidence is missing: the settings hash of the origin is not the one `av_cluster` expects, or a group cannot give the evidence | let the control plane push the cluster state, or wait until the group is ready | "the settings for atomic visibility ..." / "shard group N cannot give the evidence" | `t/371`, `t/373` |
+| `KS025` | atomic visibility (0.12, phase 8): a statement is not covered under `atomic_visibility_strict` | run it where it is covered or switch strict off for the session | "atomic visibility: the statement is not covered ..." | `t/373` |
 | `KS0C1` | a bucket split was cancelled (`cancel_bucket_split`); not `57014`, so that the undo of the split runs (0.8) | none: the control plane ends the split as cancelled | "split N was cancelled" | `t/204` |
 | `25001` | `recover_prepared_transactions()` and `promote_node()` (which runs a recovery pass first) in a `REPEATABLE READ` or `SERIALIZABLE` transaction: the call reads what other sessions committed meanwhile, which that snapshot does not show. A role whose `default_transaction_isolation` is one of them gets this for every call | run it in a `READ COMMITTED` transaction: `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT kingres.promote_node(N); COMMIT;`, or give the role of the control plane `default_transaction_isolation = 'read committed'`. Nothing was changed | "recover_prepared_transactions() must run in a READ COMMITTED transaction" | `t/104` (recovery), `t/101` (`promote_node`) |
 | `40P01` | distributed deadlock victim | retry the transaction | "distributed deadlock detected" | `t/052`, `t/065` |
@@ -4586,3 +4589,40 @@ transaction, in `kingres.dtx_log`) instead of for `decision_retention`: alert on
 standby back or take it out of the list (sequence 8). A node that does not answer `check_cluster()`
 shows as `node_unreachable`, with the text of what it was asked (`KS007`); the other nodes are still
 checked.
+
+## Atomic visibility of distributed transactions (phase 8, version 0.12)
+
+Design: [phase8-atomic-visibility.md](../../kingres/docs/design/phase8-atomic-visibility.md) and its seams document.  Off by default.  The version is 0.12 (the upgrade script is `kingres_shard--0.11--0.12.sql`; it was the placeholder 0.90 until the merge, after phase 23 which holds 0.11), and the
+codes KS023 to KS025 are free in this release (KS022 is the last of the others); the contract is 0.51.0 and the system-database migrations are 0056 to 0058.
+
+What the extension has, in the order of the increments:
+
+- **Settings** (all `kingres_shard.`): `atomic_visibility` (`off`, `record`, `observe`, `enforce`; per database, set by `kingres.av_set_mode`), `atomic_visibility_scope`
+  (`autocommit` or `statements`), `atomic_visibility_kill` (the kill switch of the instance), `atomic_visibility_strict`, `atomic_visibility_avoid_repartition`,
+  `dtx_window`, `dtx_window_action` (`count` or `rollback`), `av_slop`, `av_wait_timeout`, `av_max_rounds`, `av_young_wait`, `av_max_parts`, `dtx_member_retention`,
+  `dtx_member_max_rows`.
+- **The writer side (`record` and above).**  Every participant of a distributed transaction writes a row of `kingres.dtx_member` in the batch of its `PREPARE` (the function
+  `kingres.internal_av_record`, which only a node session or a superuser can call) and the origin writes its own next to the rows of `kingres.dtx_log`; the name of the
+  prepared transaction carries the participant groups (`kingres_h<origin>_<timeline>_<pid>_<xid>_p<g1>.<g2>_<node>_<tag>`, covered by the tag, at most `av_max_parts`
+  groups, otherwise the transaction is refused before anything is prepared).  The origin measures the prepare phase and counts a phase longer than `dtx_window`
+  (`dtx_window_overrun_total`, in every mode); with `dtx_window_action = rollback` and a database that records it rolls the transaction back before the decision is written
+  (KS023).  In `observe` and `enforce` an origin whose settings hash is not the one `av_cluster` expects refuses to start a distributed transaction (KS024).
+- **The collector** (the recovery worker, after the recovery pass): a row is removed when it is older than the retention (never less than `2 * Wt`), is not prepared here and
+  every participant has confirmed that it has no prepared transaction of that id and that the xid of the row is below its horizon of open snapshots; a participant that does not
+  answer keeps the rows.  Over `dtx_member_max_rows` the group is marked not ready first, in a transaction of its own, and only then are the oldest rows removed.  While a database
+  of the instance is in `enforce` the recovery passes run every second.
+- **The clock and the watcher.**  `kingres.mono_us()` is `CLOCK_BOOTTIME`; a watcher process compares it with `CLOCK_MONOTONIC` every 100 ms, reports `clock_anomaly` for `Wt`
+  after a jump of their difference of more than 100 ms, and makes the node `young` for `Wt + dtx_window` after the start, a promotion or a jump.
+- **The reader (`observe` and `enforce`).**  `kingres.av_report(window_us)` gives the report of a group in the snapshot of the caller; `kingres.av_lookup(ids)` the member rows
+  visible there.  A covered statement (a top-level `SELECT` of a transaction that has not written, in `READ COMMITTED`, over two or more groups, with no cursor, no function of the
+  user that is not immutable and no repartitioned join) runs ROUNDS: one acquisition at all groups in parallel (helper sessions in `REPEATABLE READ READ ONLY`, a candidate snapshot
+  at the local group), a span of at most `av_slop`, the evidence checks, the validation (seeds, pending, lookups) and, on a violation, a new round at ALL groups after a backoff.
+  In `observe` the protocol runs once as a shadow and counts (`av_shadow_violations_total`, `av_rounds_*`); the statement runs as without the mode.  In `enforce` the statement
+  reads the local group in the validated snapshot (the query descriptor and the active snapshot are swapped in `ExecutorStart`, no change of PostgreSQL) and the other groups through
+  the helper sessions of the round; it fails with KS023 when `av_wait_timeout` or `av_max_rounds` is passed, with KS024 when the evidence is missing and with KS025 under
+  `atomic_visibility_strict`.  `EXPLAIN` prints `Atomic visibility: <mode>, covered (groups: n)` or `..., not covered: <reason>` (nothing in the mode `off`).
+- **Tests**: `t/370` (the interface), `t/371` (the writer side, the collector, the cap), `t/372` (the report and the shadow), `t/373` (enforce, with a concurrent writer),
+  `t/374` (the registry of the senders: a new call of `kingres_shard_get_conn` or `kingres_shard_begin_xact` fails it until it is registered).
+  `t/377` to `t/380` (written, not yet run: the repartition gate, the placement check of a covered fragment scan during a move, a node that is being added, a failing subtransaction); the pause nemesis tests are in `control-plane/internal/avharness`.
+- **Rules that the guarantee rests on** (design section 21.1): in `enforce` the origin refuses a transaction whose prepare phase passed `dtx_window` whatever `dtx_window_action` says, and every node and the coordinator must say `rollback` (`av_set_mode('enforce')` refuses otherwise, a covered statement fails KS024); an origin that took longer than `dtx_window` from its first `PREPARE` to its commit waits `av_slop` before it sends `COMMIT PREPARED` (`dtx_commit_overrun_total`), and recovery leaves a decision younger than the slop alone; `t/375` tests each.
+- **Operator note on the wait of the origin.** When more than `dtx_window` has passed from the first `PREPARE` of a recorded transaction to its commit, the origin waits `av_slop` after the commit before it sends `COMMIT PREPARED`; during that wait the prepared transactions of the participants hold their row locks, and the wait cannot be cancelled (the transaction is committed; it ends with the postmaster).  `dtx_commit_overrun_total` counts it and a high value says that origins stall.  Recovery, in a database that records, leaves a decided transaction alone for `av_slop` after it first saw it.

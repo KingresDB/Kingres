@@ -91,6 +91,14 @@ func (c *Collector) aggregate(ctx context.Context, pc ledgersign.PubContext, ter
 	if agg != nil && agg.State == ledgerpub.StateDiverged {
 		return nil
 	}
+	if agg != nil && Frozen(*agg) {
+		// an epoch start froze the log at the head the witnesses hold (aggepoch_freeze.go): no new leaf, no new checkpoint of this origin
+		res.AggregateSize, res.AggregateHash = agg.Size, append([]byte(nil), agg.Root...)
+		if agg.Size == 0 {
+			res.AggregateSize, res.AggregateHash = 0, nil
+		}
+		return nil
+	}
 	if agg != nil {
 		// a leaf that was stored and not appended, or appended and not signed (a crash in the middle of an earlier round)
 		if err := c.finishAggregate(ctx, pc, term, db, agg); err != nil {

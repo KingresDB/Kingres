@@ -138,11 +138,14 @@ func (e *env) finishPub(r *result, asJSON bool, err error) int {
 type nowArg struct {
 	val   string
 	given bool
+	wit   witOpts // the witness flags of the command (cli_witness.go)
+	// chainCovered is not a flag: monitor sets it for the sub-runs of the chain logs when it polls an aggregate log in the same run.
+	chainCovered bool
 }
 
 // nowOf reads --now from a parsed flag set.
 func nowOf(fs *flag.FlagSet, val *string) nowArg {
-	a := nowArg{val: *val}
+	a := nowArg{val: *val, wit: witOf(fs)}
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "now" {
 			a.given = true
@@ -185,6 +188,11 @@ type logInputs struct {
 	now    time.Time
 	notes  []string
 	walk   *events.Walk // the events of the source, when they were read (applyEvents)
+	wit    witMode
+	// covered is set when the log is opened as a part of a publication check (aggregate, bundle, proof): the aggregate that commits to a chain
+	// log is checked in the same run, so a chain checkpoint is not judged on its own.
+	covered bool
+	pub     *pubInputs // the publication this log is opened in, when it is (nil for a log judged on its own)
 }
 
 // close releases the source directory.
@@ -269,7 +277,7 @@ func loadLogInputs(trustPath, logFlag, source string, nowFlag nowArg, noteGiven 
 	if logFlag == "" {
 		return nil, errors.New("missing --log")
 	}
-	in := &logInputs{source: source}
+	in := &logInputs{source: source, covered: nowFlag.chainCovered}
 	var err error
 	if in.spec, err = parseLogSpec(logFlag); err != nil {
 		return nil, err
@@ -280,6 +288,9 @@ func loadLogInputs(trustPath, logFlag, source string, nowFlag nowArg, noteGiven 
 	}
 	if in.trust, err = trust.Parse(data); err != nil {
 		return nil, fmt.Errorf("trust file %s: %w", trustPath, err)
+	}
+	if in.wit, err = nowFlag.wit.parse(); err != nil {
+		return nil, err
 	}
 	var fixed bool
 	if in.now, fixed, err = parseNow(nowFlag); err != nil {
@@ -310,6 +321,23 @@ func loadLogInputs(trustPath, logFlag, source string, nowFlag nowArg, noteGiven 
 // a trusted key that may be used now, and a tree size within what the trust file
 // allows for that key.
 func (in *logInputs) verifyNote(note []byte) (*checkpoint.Checkpoint, []signednote.Key, []string, error) {
+	cp, allowed, notes, err := in.verifyNoteBare(note)
+	if err != nil {
+		return cp, allowed, notes, err
+	}
+	wn, err := in.judgeWitnesses(note, cp)
+	notes = append(notes, wn...)
+	if err != nil {
+		return cp, allowed, notes, err
+	}
+	nn, err := in.judgeNotary(cp)
+	notes = append(notes, nn...)
+	return cp, allowed, notes, err
+}
+
+// verifyNoteBare is verifyNote without the witness policy: for a note that is not the published checkpoint of the log (the copy a
+// WORM store holds, which carries no cosignatures).
+func (in *logInputs) verifyNoteBare(note []byte) (*checkpoint.Checkpoint, []signednote.Key, []string, error) {
 	origin := in.spec.origin(in.trust.OriginPrefix)
 	keys, notes, err := in.trust.SignerKeys(origin, in.now)
 	if err != nil {
@@ -390,12 +418,13 @@ func (e *env) runCheckpoint(args []string) int {
 	statePath := fs.String("state", "", "state file: the last checkpoint proved here; moves only to a checkpoint proved to extend it")
 	allowShared := fs.Bool("allow-shared-state-dir", false, "accept a state directory or file that another user owns or that group or others can write (Unix); refused by default")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
 	const cmd = "checkpoint"
 	r := &result{cmd: cmd}
-	in, err := loadLogInputs(*trustPath, *logFlag, *source, nowOf(fs, nowFlag), *note != "")
+	in, err := loadLogInputs(*trustPath, *logFlag, *source, e.nowOfEnv(fs, nowFlag), *note != "")
 	if err != nil {
 		return e.finishPub(r, *asJSON, err)
 	}
@@ -490,6 +519,7 @@ func (e *env) runConsistency(args []string) int {
 	oldFlag := fs.String("old", "", "the earlier checkpoint: a note file or SIZE:ROOT")
 	newFlag := fs.String("new", "", "the later checkpoint file (default: the checkpoint in --source)")
 	nowFlag := fs.String("now", "", "time for key validity windows, RFC 3339 (default: system clock)")
+	addWitnessFlags(fs)
 	if code, done := e.parseFlags(fs, args); done {
 		return code
 	}
@@ -498,7 +528,7 @@ func (e *env) runConsistency(args []string) int {
 	if *oldFlag == "" {
 		return e.inputError(cmd, *asJSON, errors.New("missing --old"))
 	}
-	in, err := loadLogInputs(*trustPath, *logFlag, *source, nowOf(fs, nowFlag), *newFlag != "")
+	in, err := loadLogInputs(*trustPath, *logFlag, *source, e.nowOfEnv(fs, nowFlag), *newFlag != "")
 	if err != nil {
 		return e.finishPub(r, *asJSON, err)
 	}

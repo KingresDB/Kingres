@@ -16,6 +16,7 @@ import { keys } from '@/api/queries'
 import { formatDateTime, formatNumber, shortHash } from '@/lib/format'
 import { groupList } from '@/lib/ledger-coverage'
 import { memberFlagText, NOT_ANCHORED_TEXT } from '@/lib/ledger-signing'
+import { NO_INDEPENDENT_TEXT, TRUST_DOMAIN_TEXT } from '@/lib/ledger-witness'
 import { saveTextFile } from '@/lib/download'
 
 const props = defineProps<{ databaseName: string; size: number }>()
@@ -157,6 +158,53 @@ const KNOWN_ANCHOR_STATE: Record<string, string> = {
             <template v-if="a.lastError"
               >. <SafeName :value="a.lastError" kind="text" :max="200"
             /></template>
+          </li>
+        </ul>
+      </section>
+
+      <section
+        v-if="agg.witnessSummary || (agg.witnessCosignatures?.length ?? 0) > 0"
+        class="stack"
+        aria-labelledby="agg-witnesses-h"
+      >
+        <h3 id="agg-witnesses-h">Witnesses</h3>
+        <p v-if="agg.witnessSummary" data-testid="aggregate-witness-summary">
+          {{ agg.witnessSummary.cosigned }} cosignature{{
+            agg.witnessSummary.cosigned === 1 ? '' : 's'
+          }}
+          from {{ agg.witnessSummary.listed }} asked witness{{
+            agg.witnessSummary.listed === 1 ? '' : 'es'
+          }}; {{ agg.witnessSummary.counted }} count{{
+            agg.witnessSummary.counted === 1 ? 's' : ''
+          }}
+          now<template v-if="agg.witnessSummary.threshold > 0"
+            >, the threshold is {{ agg.witnessSummary.threshold }}</template
+          ><template v-else>, no threshold is set</template>. Independent among the counted:
+          {{ agg.witnessSummary.independent }}.
+          <template v-if="agg.witnessSummary.newest"
+            >Newest cosignature {{ formatDateTime(agg.witnessSummary.newest) }}.</template
+          >
+        </p>
+        <p
+          v-if="
+            agg.witnessSummary &&
+            agg.witnessSummary.cosigned > 0 &&
+            agg.witnessSummary.independent === 0
+          "
+          class="notice tone-warn"
+          data-testid="aggregate-no-independent"
+        >
+          <span aria-hidden="true">&#9650;</span>
+          <span
+            ><strong>{{ NO_INDEPENDENT_TEXT }}</strong
+            >. {{ TRUST_DOMAIN_TEXT }}</span
+          >
+        </p>
+        <ul v-if="agg.witnessCosignatures?.length" class="plain" data-testid="aggregate-witnesses">
+          <li v-for="c in agg.witnessCosignatures" :key="c.witness">
+            <SafeName :value="c.witness" kind="name" :max="63" />:
+            {{ c.valid ? 'valid' : 'does not verify' }}, time {{ formatDateTime(c.time) }},
+            {{ c.independent ? 'stated independent' : 'not stated independent' }}
           </li>
         </ul>
       </section>

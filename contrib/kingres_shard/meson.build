@@ -2,6 +2,9 @@
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 
 kingres_shard_sources = files(
+  'src/atomic_read.c',
+  'src/atomic_report.c',
+  'src/atomic_vis.c',
   'src/batch_sender.c',
   'src/bucket_move.c',
   'src/catalog.c',
@@ -82,6 +85,8 @@ install_data(
   'kingres_shard--0.10.sql',
   'kingres_shard--0.10--0.11.sql',
   'kingres_shard--0.11.sql',
+  'kingres_shard--0.11--0.12.sql',
+  'kingres_shard--0.12.sql',
   kwargs: contrib_data_args,
 )
 
@@ -92,6 +97,7 @@ tests += {
   'regress': {
     'sql': [
       'version',
+      'av_interface',
       'catalog',
       'ext_registry',
       'bucket_for',
@@ -405,6 +411,18 @@ tests += {
       't/366_routing_types.pl',
       't/370_lock_table_everywhere.pl',
       't/371_copy_table_cut.pl',
+      't/370_av_interface.pl',
+      't/371_av_record.pl',
+      't/372_av_reader.pl',
+      't/373_av_enforce.pl',
+      't/374_av_sender_registry.pl',
+      't/375_av_hardening.pl',
+      't/376_av_sightings.pl',
+      't/377_av_repartition_gate.pl',
+      't/378_av_fragment_recheck.pl',
+      't/379_av_node_added.pl',
+      't/380_av_subxact.pl',
+      't/381_commit_prepared_busy.pl',
     ],
   },
 }

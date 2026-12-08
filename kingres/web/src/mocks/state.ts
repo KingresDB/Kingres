@@ -41,6 +41,7 @@ import { createConfigState, type ConfigState } from './config-data'
 import { createLedger7State, type Ledger7State } from './ledger-data'
 import type { AnalyticsState } from './analytics'
 import type { ExtensionsState } from './extensions-data'
+import type { AtomicState } from './atomic-visibility'
 import type { WarmupState } from './warmup'
 import {
   createTransferState,
@@ -375,6 +376,8 @@ export interface MockState {
   nextSnapshotId?: number
   tableSnapshots?: Record<string, components['schemas']['TableSnapshot'][]>
   nextTableSnapshotId?: number
+  /** Atomic visibility of distributed transactions (0.51.0, phase 8, not released); see mocks/atomic-visibility.ts. */
+  atomic?: AtomicState
   /** Phase 20 (0.41.0): the Warm-up settings, policies and runs; see mocks/warmup.ts. */
   warmup?: WarmupState
   tasks: TaskRec[]

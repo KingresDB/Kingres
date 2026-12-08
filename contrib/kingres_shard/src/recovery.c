@@ -77,6 +77,7 @@
 #include "utils/timestamp.h"
 #include "utils/wait_classes.h"
 
+#include "atomic_vis.h"
 #include "catalog.h"
 #include "forward_auth.h"
 #include "ha.h"
@@ -170,7 +171,17 @@ typedef struct ParsedGid
 	uint32		tli;			/* 0 in the old format */
 	int			pid;
 	uint64		fxid;
+	/* atomic visibility (phase 8): the participant groups of the tagged form that carries them (the component "p1.2.3" before the target), and the dtx_id */
+	int			nparts;			/* 0: the name carries none */
+	int			parts[16];
+	int			dtx_id_len;		/* the length of the prefix of the name that is the dtx_id (up to and including the participants component) */
 } ParsedGid;
+
+/*
+ * The tagged form with participants (atomic visibility):
+ *	  kingres_h<og>_<tli>_<pid>_<fxid>_p<g1>.<g2>...<gk>_<target>[_<n>]_<tag>
+ * The dtx_id is the name up to and including the p component: the same for every participant of one distributed transaction.
+ */
 
 /* Is every character of s (starting at from) a decimal digit, and is there at least one? */
 static bool
@@ -195,6 +206,10 @@ parse_gid(const char *gid, ParsedGid *out)
 	bool		ok;
 	char		form;			/* 'h', 'g' or 'n' */
 	int			t;
+	bool		has_parts = false;
+	int			nparts = 0;
+	int			parts[16];
+	int			dtx_len = 0;
 
 	while (n < 12)
 	{
@@ -215,15 +230,41 @@ parse_gid(const char *gid, ParsedGid *out)
 		form = tok[1][0];
 	if (ok)
 	{
-		/* tagged: 7 or 8 numbers and the tag; group, untagged: 6 or 7; node: 5 or 6 */
+		/* tagged: 7 or 8 numbers and the tag (one more with the participants); group, untagged: 6 or 7; node: 5 or 6 */
+		has_parts = (form == 'h' && n >= 8 && tok[5][0] == 'p');
+		if (has_parts)
+			dtx_len = (int) ((tok[5] - copy) + strlen(tok[5]));
 		if (form == 'h')
-			ok = (n == 7 || n == 8);
+			ok = has_parts ? (n == 8 || n == 9) : (n == 7 || n == 8);
 		else if (form == 'g')
 			ok = (n == 6 || n == 7);
 		else
 			ok = (n == 5 || n == 6);
 		for (t = 1; ok && t < n - (form == 'h' ? 1 : 0); t++)
+		{
+			if (has_parts && t == 5)
+			{
+				/* p, then groups separated by dots, at most 16, each of digits */
+				char	   *q = tok[5] + 1;
+
+				nparts = 0;
+				while (ok)
+				{
+					char	   *dot = strchr(q, '.');
+
+					if (dot != NULL)
+						*dot = '\0';
+					ok = (all_digits(q) && nparts < 16);
+					if (ok)
+						parts[nparts++] = atoi(q);
+					if (dot == NULL)
+						break;
+					q = dot + 1;
+				}
+				continue;
+			}
 			ok = all_digits(form != 'n' && t == 1 ? tok[t] + 1 : tok[t]);
+		}
 		if (ok && form == 'h')
 		{
 			const char *tag = tok[n - 1];
@@ -237,6 +278,10 @@ parse_gid(const char *gid, ParsedGid *out)
 	{
 		out->is_group_format = (form != 'n');
 		out->kind = GID_UNTAGGED;
+		out->nparts = has_parts ? nparts : 0;
+		if (has_parts)
+			memcpy(out->parts, parts, sizeof(int) * nparts);
+		out->dtx_id_len = dtx_len;
 		if (form == 'n')
 		{
 			out->origin = atoi(tok[1]);
@@ -324,6 +369,13 @@ origin_decision(const char *gid, uint64 fxid, int pid, bool earlier_timeline, bo
 		return false;
 	/* (b), strictly after (a) */
 	*commit = decision_logged(gid);
+	/*
+	 * Atomic visibility (design 4.1, H1 and M-A): while a database records, a decision that recovery has seen as committed for less than av_slop is not carried out.  The
+	 * origin waits av_slop after its commit when the commit was slow, and the participants must stay prepared that long whoever sends the second phase.  The time is
+	 * measured from the first sighting, which is after the decision was visible.
+	 */
+	if (*commit && kingres_shard_av_recording() && kingres_shard_av_decision_age_ms(gid) < kingres_shard_av_slop)
+		return false;
 	return true;
 }
 
@@ -1419,11 +1471,27 @@ launch_workers(const char *mode)
 	MemoryContextDelete(cxt);
 }
 
+/*
+ * The time to the next recovery pass in milliseconds: kingres_shard.recovery_interval, and one second while a database of this instance is in the
+ * mode enforce (design 4.5: with the origin dead and a transaction decided, the readers wait for recovery to commit it).  The workers of the pass
+ * say that they saw such a database (kingres_shard_av_note_enforce).
+ */
+static long
+recovery_interval_ms(void)
+{
+	long		ms = kingres_shard_recovery_interval * 1000L;
+
+	if (ms > 1000 && kingres_shard_av_enforce_seen(false))
+		ms = 1000;
+	return ms;
+}
+
 void
 kingres_shard_recovery_launcher_main(Datum main_arg)
 {
 	TimestampTz next_recovery;
 	TimestampTz next_deadlock;
+	bool		enforce_logged = false;
 
 	pqsignal(SIGHUP, SignalHandlerForConfigReload);
 	pqsignal(SIGTERM, die);
@@ -1462,9 +1530,21 @@ kingres_shard_recovery_launcher_main(Datum main_arg)
 		now = GetCurrentTimestamp();
 		if (kingres_shard_recovery_interval > 0 && now >= next_recovery)
 		{
+			(void) kingres_shard_av_enforce_seen(true);
 			launch_workers("recovery");
 			now = GetCurrentTimestamp();
-			next_recovery = TimestampTzPlusMilliseconds(now, kingres_shard_recovery_interval * 1000L);
+			if (kingres_shard_av_enforce_seen(false) != enforce_logged)
+			{
+				enforce_logged = !enforce_logged;
+				if (enforce_logged)
+					ereport(LOG,
+							(errmsg("kingres_shard recovery: a database is in the mode enforce of atomic visibility, so the passes of recovery run every second")));
+				else
+					ereport(LOG,
+							(errmsg("kingres_shard recovery: no database is in the mode enforce of atomic visibility any more, the passes of recovery run every %d seconds",
+									kingres_shard_recovery_interval)));
+			}
+			next_recovery = TimestampTzPlusMilliseconds(now, recovery_interval_ms());
 		}
 		if (kingres_shard_deadlock_check_interval > 0 && now >= next_deadlock)
 		{
@@ -1473,8 +1553,8 @@ kingres_shard_recovery_launcher_main(Datum main_arg)
 			next_deadlock = TimestampTzPlusMilliseconds(now, kingres_shard_deadlock_check_interval * 1000L);
 		}
 		/* After a reload that switched a pass on, it is due one interval from now. */
-		if (kingres_shard_recovery_interval > 0 && next_recovery > TimestampTzPlusMilliseconds(now, kingres_shard_recovery_interval * 1000L))
-			next_recovery = TimestampTzPlusMilliseconds(now, kingres_shard_recovery_interval * 1000L);
+		if (kingres_shard_recovery_interval > 0 && next_recovery > TimestampTzPlusMilliseconds(now, recovery_interval_ms()))
+			next_recovery = TimestampTzPlusMilliseconds(now, recovery_interval_ms());
 		if (kingres_shard_deadlock_check_interval > 0 && next_deadlock > TimestampTzPlusMilliseconds(now, kingres_shard_deadlock_check_interval * 1000L))
 			next_deadlock = TimestampTzPlusMilliseconds(now, kingres_shard_deadlock_check_interval * 1000L);
 	}
@@ -1578,6 +1658,7 @@ kingres_shard_recovery_worker_main(Datum main_arg)
 	bool		run_table_ops = false;
 	bool		run_splits = false;
 	bool		run_deadlock = false;
+	bool		run_av_gc = false;
 	char		mode[16] = "recovery";
 
 	pqsignal(SIGTERM, die);
@@ -1615,6 +1696,16 @@ kingres_shard_recovery_worker_main(Datum main_arg)
 			(void) kingres_shard_recover_prepared();
 
 		/*
+		 * Atomic visibility (design 4.1, garbage): the member rows are removed here, after the recovery of the pass, when every participant
+		 * has confirmed them; a node that has the objects only.  A database in enforce makes the launcher run a pass every second.
+		 */
+		run_av_gc = strcmp(mode, "recovery") == 0 && cat->present && cat->local_node_id != 0 &&
+			OidIsValid(kingres_shard_catalog_relid("dtx_member")) &&
+			OidIsValid(kingres_shard_catalog_relid("av_state"));
+		if (run_av_gc && kingres_shard_av_mode == KS_AV_ENFORCE)
+			kingres_shard_av_note_enforce();
+
+		/*
 		 * Moves are recorded on the map group primary only, and only where the
 		 * SQL objects of 0.3 exist (a node whose library is newer than its SQL
 		 * objects has no such table: review finding S4-05).
@@ -1638,6 +1729,16 @@ kingres_shard_recovery_worker_main(Datum main_arg)
 
 	if (run_deadlock)
 		run_move_step("SELECT " KINGRES_SHARD_SCHEMA ".detect_distributed_deadlocks()");
+
+	/*
+	 * The cap first (design 4.1, N4 and F3): when the table is over kingres_shard.dtx_member_max_rows the group is marked not ready in a
+	 * transaction of its own, and only then (the next transaction) are the oldest rows removed.  Then the ordinary pass.
+	 */
+	if (run_av_gc)
+	{
+		run_move_step("SELECT " KINGRES_SHARD_SCHEMA ".internal_av_cap_mark()");
+		run_move_step("SELECT " KINGRES_SHARD_SCHEMA ".internal_av_gc()");
+	}
 
 	/*
 	 * Moves (review finding S4-02).  A move whose session died keeps its slot,
@@ -1701,4 +1802,50 @@ kingres_internal_gid_class(PG_FUNCTION_ARGS)
 	else
 		what = "untagged";
 	PG_RETURN_TEXT_P(cstring_to_text(what));
+}
+
+/*
+ * kingres.internal_gid_parts(gid text) returns int[]
+ *
+ * The participant groups that a tagged name carries (atomic visibility: the component p1.2.3 before the target), in the order of the name; NULL
+ * for a name that is not ours, whose tag does not verify, or that carries none.  The reader of atomic visibility learns the participants of a
+ * prepared transaction from here, without reading its invisible member row (design 4.1, F5).  Superusers only (the report is SECURITY DEFINER).
+ */
+PG_FUNCTION_INFO_V1(kingres_internal_gid_parts);
+
+Datum
+kingres_internal_gid_parts(PG_FUNCTION_ARGS)
+{
+	char	   *gid = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	ParsedGid	pg;
+	Datum		elems[16];
+	int			i;
+
+	if (!superuser())
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for function internal_gid_parts")));
+	if (!parse_gid(gid, &pg) || pg.kind != GID_TAGGED || pg.nparts == 0)
+		PG_RETURN_NULL();
+	for (i = 0; i < pg.nparts; i++)
+		elems[i] = Int32GetDatum(pg.parts[i]);
+	PG_RETURN_ARRAYTYPE_P(construct_array_builtin(elems, pg.nparts, INT4OID));
+}
+
+/* kingres.internal_gid_dtx_id(gid text) returns text: the name up to and including the participants component, NULL as above. */
+PG_FUNCTION_INFO_V1(kingres_internal_gid_dtx_id);
+
+Datum
+kingres_internal_gid_dtx_id(PG_FUNCTION_ARGS)
+{
+	char	   *gid = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	ParsedGid	pg;
+
+	if (!superuser())
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied for function internal_gid_dtx_id")));
+	if (!parse_gid(gid, &pg) || pg.kind != GID_TAGGED || pg.nparts == 0)
+		PG_RETURN_NULL();
+	PG_RETURN_TEXT_P(cstring_to_text_with_len(gid, pg.dtx_id_len));
 }

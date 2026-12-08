@@ -167,6 +167,7 @@ func (c *Collector) ensureCheckpoint(ctx context.Context, pc ledgersign.PubConte
 		}
 	}
 	cp := lg.Checkpoint()
+	cp.Extensions = aggregateExtensions(*l)                            // the lines that name the closing statement of an epoch, on every checkpoint of that log
 	if cp.Size != uint64(l.Size) || !bytes.Equal(cp.Root[:], l.Root) { //nolint:gosec // not negative
 		return fmt.Errorf("the log %s is at size %d and the stored frontier at %d: nothing is signed", l.Origin, cp.Size, l.Size)
 	}

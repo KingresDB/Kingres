@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.50.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.81.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -166,6 +166,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `database.reopen` (0.50.0) | `database` | the database name: one unfinished database task per database. Step: `Reopen the database` (on every group the recorded connection limit and comment go back and are read back; idempotent; the row of a group is removed when its database is open, the closure row with the last one) |
 | `database.clone` (0.50.0) | `database` | the name of the NEW database (the work is done in `kingres_clone_<task id>_<nonce>`): one unfinished database task per database; the source is protected by the exclusion rules, not by the subject. Steps: `Check the request`, `Plan the copy`, `Copy the snapshot` (only a clone from a snapshot, input field `snapshot`: the copy is made while nothing is closed, and the five steps of the closure then do nothing), `Record the closure`, `Close the door`, `Wait for quiet`, `Copy the database`, `Open the source`, `Check the copies`, `Make the copy new`, `Take the final name and check again`, `Open the database`, `Finish`. The commit mark `clone-committed:<private name>` is written at `Open the database`; from then on the task only goes forward and a failure pauses it. Failing codes of its own: `closure_deadline`, `layout_changed`, `in_doubt_transactions`, `ledger_in_use` |
 | `database.import` (0.30.0) | `database` | The name of the new database (the final name; the work is done in `kingres_import_<task id>`): one unfinished database task per database. Steps: `Check the archive`, `Create the private database` (and `Create the private database on server <id>` for each other server), `Install the extensions`, `Check the functions`, `Create the tables`, `Distribute the tables`, `Create the views`, `Load the data`, `Create the indexes and constraints`, `Set the sequences`, `Enable the ledger and the policies`, `Verify`, `Take the final name`; its `detail` when done lists the disabled time-partition policies and the ledger chains that started again. Failing codes of its own: `archive_statement_refused`, `foreign_key_violation` |
+| `atomicVisibility.setMode` (0.51.0, phase 8, not released) | `database` | The database name: one unfinished task per database, and not while another `database.*` task runs on it. Steps depend on the stage: `Check every node and the stage`, `Mark the cluster not ready and wait for every node to acknowledge` (to and from `off`), `Set the mode <mode> at every shard group`, `Set dtx_window_action to <action> on every node`, `Push the expected settings to every node and wait for the acknowledgements`, `Wait until recording is continuous, then mark the groups and the cluster ready` (`off` to `record`), `Wait for a window without a prepare overrun` and `Check again and set the mode enforce` (`observe` to `enforce`), `Record the change`. Failures carry the `av_*` problem codes |
 | `archive.validate` (0.29.0) | `upload` | `<upload id>`. Steps: `Check the upload`, `Read the archive`, `Check the plan`, `Store the report`; the report is stored with the upload and read with `getDataUpload` |
 | `table.export`, `table.import` (0.19.0) | `table` | `database/schema.table`: one unfinished task per table. `table.export` steps: `Check the request`, `Read the table class`, `Write the file`, `Seal`; its `detail` is `transfer <id>` when done. `table.import` steps: `Check the upload`, `Check the table`, `Load rows` (load and commit), `Confirm the commit`, `Clean up`; `Task.cancellable` is false once the commit was sent |
 | `rebalance` | `cluster` | `cluster` (0.9.0; one rebalance at a time, cluster-wide; the task id is the report id): steps `Check that the cluster can rebalance`, `Compute the plan`, `Move buckets`, `Write the report`; a stopped run is `paused` |
@@ -430,7 +431,60 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 - **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
+## Atomic visibility of distributed transactions (0.81.0, phase 8, not released)
+
+Tag `Atomic visibility`: four operations for phase 8, part 1 (`kingres/docs/design/phase8-atomic-visibility.md`, the seams in `kingres/docs/design/phase8-av-seams.md`). **Phase 8 is not released and the number 0.81.0 is a placeholder** of the work on the
+control plane: the other branches use their own placeholders, and the integrator renumbers this revision when it is merged. The extension side does not exist yet, and when it does it is **not recognised by a version number** (owner decision R-INT-1 of 2026-11-30: phase 8 takes the next free version of `kingres_shard` at its own merge): a server checks, on every primary, that the functions and tables that atomic visibility calls exist with the shape of the seams document, and answers `getAtomicVisibility` for a cluster whose primaries lack any of them with
+`supported: false` (the node's `detail` says what is missing) and refuses every stage above `off` with 422 `av_objects_missing`.
+
+- **`getAtomicVisibility`** (`GET /databases/{databaseName}/atomic-visibility`, `kingres_readonly`) reads what the manager keeps and what every node says: mode, scope, cluster readiness and its reason, the first group and node that block, one entry per node,
+  the effective settings with their problems, the metrics summed over the nodes, the kill switch, and `switch` (what the next stage needs now, with the reasons).
+- **`setAtomicVisibility`** (`PUT` on the same path, `kingres_admin`) starts the task `atomicVisibility.setMode` (subject `database`). Going up is one stage at a time (`off`, `record`, `observe`, `enforce`); going down may skip. Refusals carry the code of the first
+  reason and every reason in `Problem.reasons`.
+- **`killAtomicVisibility`** (`POST /atomic-visibility/kill`) and **`unkillAtomicVisibility`** (`DELETE`), `kingres_admin`: the cluster-wide kill switch, applied to every instance and repeated by the manager for the servers that were away. Not a task.
+- **Alerts** `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction`, `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady` (it names the group and the node that block), `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`
+  (subject `cluster` with `database`; the design's `clockSkew` is not raised: the existing `clockDifference` says when the wall clocks differ).
+- **Settings** are the `kingres_shard` settings of the design (`dtx_window`, `av_slop`, `av_wait_timeout`, ...); the answer shows the effective ones and whether they are valid together (`Wt = 2 * (dtx_window + av_slop)`, `av_young_wait >= Wt + dtx_window`,
+  `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
+
 ## Changelog
+
+### 0.51.0
+
+Revision for phase 8 (the multi-node ledger and atomic visibility of distributed transactions; **not released**, in the 0.4.0 integration line after phase 23). It is the one revision that two phase 8 lines held under the placeholders 0.80.0 (witnesses and notary of the ledger) and 0.81.0 (atomic visibility); the control plane and the console were built against them first. Summary for the panel and for `kingres-cli`:
+16 operations added (346 operations, 272 paths), on top of the 330 of 0.50.0: 12 of the ledger line and 4 of atomic visibility; one task kind, eleven problem codes, fifteen alert kinds, eleven audit actions and five audit events added; two optional members added to `LedgerAggregate`; two optional query parameters on `getLedgerTrustFile`; **no change that is not additive**.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+Atomic visibility (formerly the placeholder revision 0.81.0):
+
+- Tag `Atomic visibility` with `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`.
+- `TaskKind` has `atomicVisibility.setMode` (subject type `database`, id the database name: one unfinished task per database, and not while another `database.*` task runs on it).
+- `ProblemCode` has `av_objects_missing` (422), `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action`, `av_overrun_recent`, `av_prepared_too_old`, `av_invalid_transition` and `av_ack_timeout` (409). The refusals of `setAtomicVisibility`
+  carry every reason in `Problem.reasons` (the shape of `TableBlocker`).
+- `AlertKind` has `dtxMemberBacklog`, `atomicVisibilityWaitHigh`, `inDoubtDecidedTransaction`, `atomicVisibilityErrorsHigh`, `atomicVisibilityGroupNotReady`, `dtxWindowOverrun`, `dtxIncident` and `monotonicClockAnomaly`.
+- `AuditAction` has the operation ids `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility` and the events `atomicVisibilityNotReady`, `atomicVisibilityReady`, `atomicVisibilityModeChanged`, `atomicVisibilityKillApplied` and `atomicVisibilityPromotion`.
+- Schemas: `AtomicVisibility`, `AtomicVisibilityNode`, `AtomicVisibilityBlocking`, `AtomicVisibilitySettings`, `AtomicVisibilityMetric`, `AtomicVisibilityKill`, `AtomicVisibilitySwitch`, `AtomicVisibilityReason` and `SetAtomicVisibilityRequest` (closed).
+
+Witnesses and notary of the ledger (formerly the placeholder revision 0.80.0):
+
+- `listLedgerWitnesses` (`GET /ledger/witnesses`), `addLedgerWitness` (`POST`), `updateLedgerWitness` (`PATCH /ledger/witnesses/{witnessId}`), `removeLedgerWitness` (`DELETE`), `updateLedgerWitnessSettings` (`PUT /ledger/witness-settings`) and `getLedgerWitnessPolicy` (`GET /ledger/witness-policy`). Tag `Ledger`; the reads are `kingres_readonly`, the changes `kingres_admin`; all run on the manager leader.
+- `LedgerAggregate` gains the optional `witnessCosignatures` and `witnessSummary`; they are absent when the cluster lists no witness. The checkpoint file of the publication carries the cosignature lines of the witnesses as extra signature lines after those of the log.
+- `abandonLedgerAggregateEpochStart` (`POST /databases/{databaseName}/ledger/aggregate-epoch/abandon`) and `resendLedgerAggregateEpochClosing` (`POST /databases/{databaseName}/ledger/aggregate-epoch/resend`), both `kingres_admin`: a start of a new epoch freezes the aggregate log at the head it chose; abandon removes the freeze when no witness recorded the closing statement, resend sends the statement again to the witnesses that are behind at any time. `LedgerAggregateEpoch` gains `frozen` and `frozenHead`. Alert kind `ledgerEpochStartFrozen` (a freeze that lasts more than five minutes). Audit actions `abandonLedgerAggregateEpochStart` and `resendLedgerAggregateEpochClosing`.
+- `getLedgerNotary` (`GET /ledger/notary`, `kingres_readonly`) and `updateLedgerNotarySettings` (`PUT /ledger/notary-settings`, `kingres_admin`): the state of the notary as the manager leader knows it (the node, the process kingresd supervises, every aggregate log with its phase at the notary) and the switch of the submitter, off by default. `AlertKind` gains `ledgerNotaryStalled`, `ledgerNotaryEquivocation` and `ledgerNotaryRefused`; `AuditAction` gains `updateLedgerNotarySettings`. The registration proof of the notary is a file of the publication (`notary-proof.json` beside the checkpoint of an aggregate log, and in a bundle), not an operation.
+- `getLedgerTrustFile` gains the optional query parameter `witnessPolicy` (boolean, default false): with `true` the download also has the member `witness_policy` (the value of `getLedgerWitnessPolicy`), added after the last member the signer wrote; 400 for a value that is not a boolean and `ledger_witness_policy_invalid` (422) when the threshold is 0 or the policy is not valid. `LedgerTrustFile` gains the optional member `witness_policy`. Without the parameter the file is unchanged.
+- `getLedgerTrustFile` also gains the optional query parameter `notaryPolicy` (boolean, default false): with `true` the download also has the member `notary_policy` (the chain id and the validator set that the stored registration proofs of the notary name, pinned at the time of the download, trust period 720 hours, maximum notary age 24 hours, `independent_of_log_operator` false), added after the members before it (the witness policy, when asked for too); 400 for a value that is not a boolean, 409 `conflict` when no registration proof is stored yet or the stored proofs name different sets, 422 `unsupported_operation` on a server without the notary. `LedgerTrustFile` gains the optional member `notary_policy`. The member is the operator's statement; an auditor who needs protection from the operator takes the validator set from a channel of his own.
+- `getLedgerAggregateEpoch` (`GET /databases/{databaseName}/ledger/aggregate-epoch`) and `startLedgerAggregateEpoch` (`POST`, `kingres_admin`): after a restore of the system database that the operator accepted, the witnesses refuse the forked aggregate log; the operator reads the next origin, declares it as a successor at every witness and starts a new epoch (a new aggregate log under a new origin of the same prefix, accepted by the witnesses through a closing statement). The answer of the start lists the witnesses that recorded the statement and those that did not. The problem code `ledger_epoch_refused` (409) says that nothing was changed. `AuditAction` gains `startLedgerAggregateEpoch`.
+- `AuditAction` also gains `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. `AlertKind` gains `ledgerWitnessRefused`, `ledgerWitnessBelowThreshold` and `ledgerWitnessStale`. `ProblemCode` gains `ledger_witness_policy_invalid` (422).
+
+#### Documentation
+
+- The section "Atomic visibility of distributed transactions" says what is served now and what waits for the objects of the extension (checked by their presence, not by a version number). The table "Task kinds and subjects" has the new kind.
+- What witnesses prove: a witness run by the operator or by the project is one trust domain with the operator. `LedgerWitnessSummary` counts the witnesses that are stated independent, and its `statement` is the text the console shows.
 
 ### 0.50.0
 

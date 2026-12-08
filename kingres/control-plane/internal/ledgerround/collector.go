@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerlog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerpub"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgersign"
@@ -63,6 +64,13 @@ type Config struct {
 	// PullState asks the other holders of the keys for their copy (the first start of a server that has none).
 	Published PublishedState
 	PullState func(ctx context.Context) (ledgerstate.State, bool)
+	// EpochWitnesses is the witnesses, for StartAggregateEpoch; nil means none is configured. Hook is called at named points of a start
+	// ("after-witnesses", "after-close"); an error it returns ends the step as a crash would (tests).
+	EpochWitnesses EpochWitnesses
+	Hook           func(point string) error
+	// Witnesses gives the cosignatures of witnesses of the checkpoint (log id, size, signed note) and what they add up to, for getLedgerAggregate
+	// (contract 0.51.0); nil leaves both out. An error is logged and leaves them out: the aggregate is still answered.
+	Witnesses func(ctx context.Context, logID, size int64, note []byte) ([]api.LedgerWitnessCosignature, *api.LedgerAggregateWitnesses, error)
 	// OnNewChain is called after the log of a chain was created for the first time (a database that got its ledger, or a shard group that was
 	// added): the control plane copies the client keys of the registry to the new group (correction 211). Its error is only logged.
 	OnNewChain func(ctx context.Context, db string) error
