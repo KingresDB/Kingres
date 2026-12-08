@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# A clean Ubuntu 24.04 with systemd as PID 1, used by test-deb.sh to install
-# the .deb the way an administrator would.  It contains nothing of KingresDB.
-# Same pinned base image as kingres/packaging/docker/Dockerfile.
-ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
-FROM ${UBUNTU_IMAGE}
+# A clean system with systemd as PID 1, used by test-deb.sh to install the .deb the way an administrator would.  It contains nothing of KingresDB.
+# The default is Ubuntu 24.04 (same pinned base image as kingres/packaging/docker/Dockerfile); for a package of a Debian target test-deb.sh passes the
+# image of that target of kingres/packaging/deb/targets.txt (debian:12, debian:13, pinned by digest) as BASE_IMAGE.
+ARG BASE_IMAGE=ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+FROM ${BASE_IMAGE}
 ENV DEBIAN_FRONTEND=noninteractive container=docker
 RUN apt-get update \
  && apt-get install -y --no-install-recommends systemd systemd-sysv dbus curl ca-certificates procps \

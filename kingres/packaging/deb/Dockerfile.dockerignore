@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Build-context filter for kingres/packaging/deb/Dockerfile (BuildKit reads
+# <Dockerfile>.dockerignore).  The context is a clean snapshot made by
+# kingres/packaging/build/snapshot.sh (build-deb-target.sh makes it).
+.git
+.github
+**/node_modules
+kingres/web/dist
+kingres/docs
+kingres/packaging/out
+**/*.log
