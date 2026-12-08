@@ -175,7 +175,7 @@ func (r *OutRun) dropRoles(ctx context.Context, objs []Object) error {
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("livetransfer: %d old role(s) could not be dropped yet", failed)
+		return fmt.Errorf("%w: %d old role(s)", ErrOldRoleStays, failed)
 	}
 	return nil
 }
@@ -300,3 +300,7 @@ func (r *OutRun) ensureOnSource(ctx context.Context, have map[string]Object, o O
 // ErrOldRoleRemoved is the answer of a rotation that found the role of an older generation still on a group and only removed it: no new password was made (review
 // N9). Asking again rotates.
 var ErrOldRoleRemoved = errors.New("livetransfer: an older role was still there and was removed; no new password was made")
+
+// ErrOldRoleStays is the answer of a rotation that is complete in the record (the new role is in use) but could not drop an older role yet, for example because a
+// session of it has not ended: the next call or the next pass of the observer drops it. It is not a failure of the rotation.
+var ErrOldRoleStays = errors.New("livetransfer: the rotation is done but an older role could not be dropped yet")

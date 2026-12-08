@@ -85,6 +85,8 @@ func liveOutErr(err error) error {
 		return problem.New(problem.Conflict, "The transfer is not copying or streaming, so its sequences are not set now.")
 	case errors.Is(err, livetransfer.ErrOldRoleRemoved):
 		return problem.New(problem.Conflict, "An older role of the transfer was still on a group and was removed; no new password was made. Ask again to rotate.")
+	case errors.Is(err, livetransfer.ErrOldRoleStays):
+		return problem.New(problem.Conflict, "The password was rotated; an older role could not be removed yet and is removed at the next pass or at the next call.")
 	case errors.Is(err, livetransfer.ErrRotationStale):
 		return problem.New(problem.Conflict, "The password was rotated by another call; read the transfer and ask again if you still want a new one.")
 	case errors.Is(err, livetransfer.ErrTargetUnreachable):

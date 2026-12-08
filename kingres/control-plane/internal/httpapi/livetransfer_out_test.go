@@ -193,6 +193,7 @@ func TestRotateLiveTransferSecret(t *testing.T) {
 		{livetransfer.ErrNotRotatable, 409, "conflict"},
 		{livetransfer.ErrRotationStale, 409, "conflict"},
 		{livetransfer.ErrOldRoleRemoved, 409, "conflict"},
+		{livetransfer.ErrOldRoleStays, 409, "conflict"},
 		{livetransfer.ErrTargetUnreachable, 409, "target_unreachable"},
 	}
 	for _, c := range cases {
