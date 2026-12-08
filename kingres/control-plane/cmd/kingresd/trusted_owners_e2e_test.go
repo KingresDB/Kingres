@@ -13,6 +13,13 @@ import (
 // kingres_timepart and kingres_columnar (the preview reads the extensions).
 func TestTrustedOwnersEndToEnd(t *testing.T) {
 	e := shared(t)
+	// The shared cluster may carry the deprecated global switch: the fixture of the database export turns it on and leaves it on, and with it every owner is
+	// "trusted by switch". This test is about the list, so the switch is off while it runs and goes back to what it was.
+	was, _ := e.expect(t, 200, "GET", "/settings/cluster", nil)["analytics"].(map[string]any)["allowNonSuperuserOwners"].(bool)
+	e.expect(t, 200, "PATCH", "/settings/cluster", map[string]any{"analytics": map[string]any{"allowNonSuperuserOwners": false}})
+	t.Cleanup(func() {
+		e.expect(t, 200, "PATCH", "/settings/cluster", map[string]any{"analytics": map[string]any{"allowNonSuperuserOwners": was}})
+	})
 	q := xferDB(t, e, "db_trusted")
 	settings := func() map[string]any {
 		return e.expect(t, 200, "GET", "/settings/cluster", nil)["analytics"].(map[string]any)
