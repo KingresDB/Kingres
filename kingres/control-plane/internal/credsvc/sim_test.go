@@ -178,7 +178,7 @@ func newSim(t *testing.T, names ...string) *sim {
 		}
 		name := n
 		c.dirs[n] = dir
-		c.locals[n] = &Local{Store: st, ServerID: n, Records: c.records, Events: c.ev, InMapGroup: func(context.Context) bool {
+		c.locals[n] = &Local{Store: st, ServerID: n, RecordWait: -1, Records: c.records, Events: c.ev, InMapGroup: func(context.Context) bool {
 			for _, m := range c.mapGroup {
 				if m == name {
 					return true
