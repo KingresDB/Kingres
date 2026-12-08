@@ -65,6 +65,10 @@ var _ Driver = (*RunDriver)(nil)
 // can hold a step of a run before it opens its secrets (the pause for a missing secret only happens in a step).
 var StepHook func(ctx context.Context, step StepID)
 
+// StepPrepareRolesPreparing is the second point of the hook inside prepare.roles: after the transfer has moved to preparing and before the step opens anything else, so that a test
+// can hold the step in the state in which a missing secret pauses the transfer (prepare.roles itself is held before the move, while the transfer is still ready).
+const StepPrepareRolesPreparing StepID = "prepare.roles.preparing"
+
 func (d *RunDriver) poll() time.Duration {
 	if d.Poll > 0 {
 		return d.Poll
