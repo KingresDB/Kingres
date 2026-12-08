@@ -513,13 +513,16 @@ func CheckEnv(env map[string]string, root string) error {
 }
 
 // CheckCorePattern applies design 5.3 rule 13. A pattern that is a path must
-// lie inside the budget; a pipe pattern is allowed only when the probe showed
-// that nothing was written.
+// lie inside the budget; a pipe or a relative pattern is allowed only when the
+// probe showed that nothing was written.
 func CheckCorePattern(pattern, root string, probeWroteNothing bool) error {
 	pattern = strings.TrimSpace(pattern)
-	if strings.HasPrefix(pattern, "|") {
+	// A pipe, or a relative name such as "core" (written into the working
+	// directory of the crashing process, wherever that is), is allowed only when
+	// the probe showed that nothing was written under the hard core limit of zero.
+	if strings.HasPrefix(pattern, "|") || !strings.HasPrefix(pattern, "/") {
 		if !probeWroteNothing {
-			return fmt.Errorf("core_pattern %q is a pipe and the probe did not show that nothing is written: run refused", pattern)
+			return fmt.Errorf("core_pattern %q is a pipe or a relative name and the probe did not show that nothing is written: run refused", pattern)
 		}
 		return nil
 	}

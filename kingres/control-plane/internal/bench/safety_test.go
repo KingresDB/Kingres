@@ -283,6 +283,12 @@ func TestCheckCorePattern(t *testing.T) {
 	if CheckCorePattern("|/usr/lib/wsl/capture-crash %p", root, true) != nil {
 		t.Errorf("a pipe with a clean probe")
 	}
+	if CheckCorePattern("core", root, false) == nil {
+		t.Errorf("a relative name without a clean probe")
+	}
+	if CheckCorePattern("core", root, true) != nil {
+		t.Errorf("a relative name with a clean probe")
+	}
 }
 
 func TestCheckPrefix(t *testing.T) {

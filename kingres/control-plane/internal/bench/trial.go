@@ -141,7 +141,7 @@ func RunTrial(ctx context.Context, m TrialMachine, opt TrialOptions, out io.Writ
 		add("core-pattern", false, "%v", err)
 	} else {
 		wrote := false
-		if len(pat) > 0 && pat[0] == '|' {
+		if len(pat) > 0 && (pat[0] == '|' || pat[0] != '/') { // a pipe or a relative name: the probe must show that nothing is written
 			if wrote, err = m.ProbeCore(ctx); err != nil {
 				add("core-pattern", false, "the core probe failed: %v", err)
 			}
