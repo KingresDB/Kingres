@@ -334,6 +334,7 @@ var handled = map[string]bool{
 	"POST /config/state": true, "POST /config/apply": true, "POST /config/check": true, "POST /config/restart": true, "GET /time": true,
 	"POST /backup/probe": true, "POST /backup/instance/run": true, "POST /backup/instance/status": true, "POST /backup/control/run": true, "POST /backup/instance/switchwal": true, "POST /backup/report": true, "POST /backup/instance/enable-check": true, "POST /backup/instance/enable": true, "POST /backup/instance/disable": true, "POST /backup/restore/fence": true, "POST /backup/restore/instance": true, "POST /backup/state/put": true, "POST /backup/credentials/put": true, "POST /backup/credentials/generation": true, "POST /backup/restore/sequences": true, "POST /backup/restore/exit": true,
 	"POST /upgrade/verify": true, "GET /upgrade/status": true, "POST /upgrade/install": true, "POST /upgrade/keys": true, "POST /upgrade/clean": true,
+	"POST /atomicvis/call": true,
 }
 
 // fenceRequired are the destructive calls of the failover: they are accepted from the leader only with the fence
@@ -771,7 +772,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		if handled[key] {
 			s.handle(w, r, key, peer)
+			return
 		}
+		// a call of the table that nothing answers must not end in an empty 200
+		fail(w, http.StatusNotImplemented, "not_available", "This server cannot do that.")
 	}
 }
 

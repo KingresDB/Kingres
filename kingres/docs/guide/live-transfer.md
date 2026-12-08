@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# Live transfer of a database (release 0.4.0, in progress)
+# Live transfer of a database (release 0.4.0)
 
 This page describes the live transfer of a database to another PostgreSQL server, the **outgoing push**, as it is built in the tree today, and says in each section what is **not built**. The design is [../design/live-transfer-phase24.md](../design/live-transfer-phase24.md) and the decision is [ADR 0055](../adr/0055-a-live-transfer-is-applied-by-kingresd-through-the-router-and-the-outgoing-direction-is-pushed-first.md). The REST operations are in the tag `LiveTransfer` of [../../api/openapi.yaml](../../api/openapi.yaml) (contract 0.52.0).
 
@@ -62,7 +62,7 @@ The target must let this cluster in: the access rules of the transfer role are *
 kingres-cli live-transfer rotate-secret ID
 ```
 
-The server rotates the password once by itself when the first copy is over. This gives a transfer a new one at another time: the role of the next generation is made on every group with the same rights, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves every subscription on a role that still works, and the call can be made again. Only a transfer that is *copying* or *streaming* can be rotated (409 `conflict` otherwise); a target that does not answer refuses it with 409 `target_unreachable` and nothing is changed. The new password is never shown. The console has no button for it.
+The server rotates the password once by itself when the first copy is over. This gives a transfer a new one at another time: the role of the next generation is made on every group with the same rights, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves every subscription on a role that still works, and the call can be made again. Only a transfer that is *copying* or *streaming* can be rotated (409 `conflict` otherwise); the same 409 `conflict`, with another text, says that the rotation is done (the password is new) but an older role could not be dropped yet: its login is shut first, the server drops it again at every pass until it is gone, and a call made again drops it too; a target that does not answer refuses it with 409 `target_unreachable` and nothing is changed. The new password is never shown. The console has no button for it.
 
 ## Abandoning
 

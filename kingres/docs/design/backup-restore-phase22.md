@@ -1136,7 +1136,7 @@ export code can be driven from the scratch or whether a thin reader over the sam
 
 ### 15.5 Ledger tables in a table restore (B-j)
 
-The ledger tables are **not carried by logical tools** (K22): a restored ledger table is a plain table with its rows and **no chain, no capture trigger, no registry entry** (the import design drops the policy as it does for a restored database, K22), and the report labels it **"restored as an ordinary table: not a ledger"**. The administrator who needs the chain back restores the **database or the cluster** (a physical restore carries the ledger tables, K22). **Decided** (B-j, 2026-11-30): restoring a ledger table by itself **is allowed**, and the label above is shown in the plan, the report and the console.
+The ledger tables are **not carried by logical tools** (K22): a restored ledger table is a plain table with its rows and **no chain, no capture trigger, no registry entry** (the import design drops the policy as it does for a restored database, K22), and the report labels it **"restored as an ordinary table: not a ledger"**. The administrator who needs the chain back restores the **instance or the cluster** (a physical restore carries the ledger tables, K22; a database restore is a logical load into a new name and carries no chain either). **Decided** (B-j, 2026-11-30): restoring a ledger table by itself **is allowed**, and the label above is shown in the plan, the report and the console.
 
 ## 16. The ledger
 

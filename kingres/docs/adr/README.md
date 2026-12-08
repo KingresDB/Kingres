@@ -72,7 +72,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0063](0063-change-data-capture-is-one-release-for-six-sources-with-a-bundled-java-runtime-and-a-cutover-for-every-source.md) | Change data capture is one release for six sources, with a bundled Java runtime and a cutover for every source | Accepted | 2026-12-05 | - |
 | [0064](0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) | A SERIALIZABLE transaction that works on several shard groups warns, or is refused  | Accepted | 2026-12-05 | - |
 | [0065](0065-the-alerts-of-a-server-whose-system-database-is-a-standby-are-kept-in-a-local-file-store.md) | The alerts of a server whose system database is a standby are kept in a local file store | Accepted | 2026-12-05 | - |
-| 0066 | (number not used: it was reserved by the credential-store session and no branch took it; no file exists) | - | 2026-12-06 | - |
+| 0066 | Withdrawn: the number was reserved for a decision of the credential-store session and was never used; the decision was written as [ADR 0067](0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md) instead. No file exists. | Withdrawn | 2026-12-06 | - |
 | [0067](0067-one-credential-store-sealed-per-server-and-bound-to-where-a-secret-may-be-sent.md) | One credential store, sealed per server, with each secret bound to where it may be sent | Accepted | 2026-12-05 | - |
 | [0068](0068-a-cluster-setting-lists-the-table-owners-that-the-analytics-operations-trust.md) | A cluster setting lists the table owners that the analytics operations trust | Accepted | 2026-12-06 | - |
 | [0069](0069-a-default-partition-that-is-empty-at-run-time-is-accepted-by-the-partition-policy.md) | A default partition that is empty at run time is accepted by the partition policy | Accepted | 2026-12-06 | - |
@@ -83,6 +83,8 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0074](0074-release-0-4-0-also-carries-phase-8-after-phase-23.md) | Release 0.4.0 also carries phase 8, after phase 23 | Accepted | 2026-12-06 | changes 0058 point 6 |
 | [0075](0075-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md) | The operator upgrades a Kubernetes cluster by replacing pods in the order of an image run of kingresd | Accepted | 2026-12-06 | - |
 | [0076](0076-the-debian-package-is-also-built-for-debian-12-and-13-each-in-a-container-of-its-release.md) | The Debian package is also built for Debian 12 and 13, each in a container of its release | Accepted | 2026-12-08 | - |
+| [0077](0077-a-transfer-that-a-secret-paused-before-its-copy-goes-on-by-submitting-the-prepare-task-again.md) | A transfer that a secret paused before its copy goes on by submitting the prepare task again | Accepted | 2026-12-08 | - |
+| [0078](0078-a-server-without-an-instance-of-the-map-group-does-not-read-the-secret-records-from-its-home-instance.md) | A server without an instance of the map group does not read the secret records from its home instance | Accepted | 2026-12-08 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

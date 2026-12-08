@@ -251,10 +251,8 @@ func DisableRole(id int64) ([]Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []Stmt{
-		{SQL: fmt.Sprintf("ALTER ROLE %s NOLOGIN", sqlx.MustIdent(role))},
-		{SQL: "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", Args: []any{role}},
-	}, nil
+	// the same guarded statements as for a named role: a repeated abandon meets a role that an earlier one dropped
+	return DisableRoleNamed(id, role)
 }
 
 // DropObjects removes the publication and the role at the end of an abandon, when the slots are gone and the role has no session.
@@ -263,17 +261,17 @@ func DropObjects(id int64, database string) ([]Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sqlx.NewIdent(database)
+	role, err := RoleName(id)
 	if err != nil {
 		return nil, err
 	}
-	r := sqlx.MustIdent(pub)
-	return []Stmt{
-		{SQL: fmt.Sprintf("DROP PUBLICATION IF EXISTS %s", r)},
-		{SQL: fmt.Sprintf("REVOKE ALL ON DATABASE %s FROM %s", db, r)},
-		{SQL: fmt.Sprintf("DROP OWNED BY %s", r)},
-		{SQL: fmt.Sprintf("DROP ROLE IF EXISTS %s", r)},
-	}, nil
+	// The role goes the guarded way: a repeated abandon (for example one with the target gone after one that could not reach the target) meets a role that the first
+	// one dropped, and the revoke and the drop of a role that does not exist are errors.
+	drop, err := DropRoleSafe(id, role, database)
+	if err != nil {
+		return nil, err
+	}
+	return append([]Stmt{{SQL: fmt.Sprintf("DROP PUBLICATION IF EXISTS %s", sqlx.MustIdent(pub))}}, drop...), nil
 }
 
 // DisableRoleNamed is DisableRole for one named role of the transfer (any generation).
@@ -282,7 +280,7 @@ func DisableRoleNamed(id int64, role string) ([]Stmt, error) {
 		return nil, fmt.Errorf("%w: not a role of this transfer", ErrPlan)
 	}
 	return []Stmt{
-		{SQL: fmt.Sprintf("DO $kr$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN ALTER ROLE %s NOLOGIN; END IF; END $kr$", mustLit(role), sqlx.MustIdent(role))},
+		{SQL: fmt.Sprintf("DO $kr$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s) THEN ALTER ROLE %s NOLOGIN PASSWORD NULL; END IF; END $kr$", mustLit(role), sqlx.MustIdent(role))},
 		{SQL: "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", Args: []any{role}},
 	}, nil
 }

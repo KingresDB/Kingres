@@ -141,14 +141,14 @@ for _ in $(seq 1 60); do
     sleep 1
 done
 check "systemd is PID 1 and running (state: ${s:-unknown})" test -n "${s:-}" -a "${s:-}" != offline
-docker cp "${deb}" "${name}:/tmp/kingres.deb"
-if [ "${no_other}" -eq 0 ]; then docker cp "${other_deb}" "${name}:/tmp/kingres-other.deb"; fi
-docker cp "${here}/pg-smoke.sh" "${name}:/tmp/pg-smoke.sh"
+docker cp "${deb}" "${name}:/var/tmp/kingres.deb"
+if [ "${no_other}" -eq 0 ]; then docker cp "${other_deb}" "${name}:/var/tmp/kingres-other.deb"; fi
+docker cp "${here}/pg-smoke.sh" "${name}:/var/tmp/pg-smoke.sh"
 x apt-get update -qq >/dev/null
 
 # ---------------------------------------------------------------- install
 note "install"
-if x apt-get install -y --no-install-recommends /tmp/kingres.deb >"${tmp}/install.log" 2>&1; then
+if x apt-get install -y --no-install-recommends /var/tmp/kingres.deb >"${tmp}/install.log" 2>&1; then
     pass "apt-get install of the package"
 else
     fail "apt-get install of the package"
@@ -164,7 +164,8 @@ if [ -n "${target}" ]; then
     # BUILD-INFO to choose the digest set of the bundled extensions is the target.
     check_eq "the system is the release of the target (${target})" "debian ${target#deb}" "$(x sh -c '. /etc/os-release; echo "$ID $VERSION_ID"')"
     check_eq "BUILD-INFO names the platform of the target" "${target}" "$(x sed -n 's/^platform: //p' /opt/kingres/share/BUILD-INFO)"
-    check "the changelog names the release of the target" bash -c 'zcat /usr/share/doc/kingres/changelog.Debian.gz | head -1 | grep -Eq "^kingres \(.*[+]$1\) (bookworm|trixie);"' _ "${target}"
+    # (the changelog is in the container, so it is read through x; check itself runs on the host)
+    check "the changelog names the release of the target" bash -c 'grep -Eq "^kingres \(.*[+]$2\) (bookworm|trixie);" <<<"$1"' _ "$(x sh -c 'zcat /usr/share/doc/kingres/changelog.Debian.gz | head -1')" "${target}"
     # the order that ADR 0076 relies on: the revision decides first, then +deb12 < +deb13; the Ubuntu package of a revision is older than the Debian ones of it
     check "dpkg orders 1 < 1+deb12 < 1+deb13 < 2 and +pg18 < +pg19" bash -c 'dpkg --compare-versions 0.4.0+pg18-1 lt 0.4.0+pg18-1+deb12 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg18-1+deb13 && dpkg --compare-versions 0.4.0+pg18-1+deb13 lt 0.4.0+pg18-2 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg19-1+deb12'
 fi
@@ -273,7 +274,7 @@ note "every KingresDB extension is installed, and a throw-away server of the pac
 check_extension_files "package" docker exec "${name}"
 check_licence_files "package" docker exec "${name}"
 check_auth_build "package" docker exec "${name}"
-smoke="$(docker exec "${name}" runuser -u kingres -- bash /tmp/pg-smoke.sh /tmp/smoke 2>&1 || true)"
+smoke="$(docker exec "${name}" runuser -u kingres -- bash /var/tmp/pg-smoke.sh /tmp/smoke 2>&1 || true)"
 echo "${smoke}"
 check_smoke_output "package" "${major}" "${smoke}"
 
@@ -373,13 +374,13 @@ fi
 if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     note "upgrade to revision 2 with data present"
     "${here}/../deb/build-deb.sh" "${bt[@]+"${bt[@]}"}" --work "${work}" --revision 2 --out "${tmp}/up" >/dev/null
-    docker cp "${tmp}/up/kingres_"*"-2${dist}_amd64.deb" "${name}:/tmp/kingres2.deb"
+    docker cp "${tmp}/up/kingres_"*"-2${dist}_amd64.deb" "${name}:/var/tmp/kingres2.deb"
     sh_ 'echo "# local change" >>/etc/kingres/kingresd.env'
     sock_since="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     # A service that was stopped on purpose stays stopped over an upgrade (try-restart).
     x systemctl stop kingres
     check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
-    check "apt-get install of revision 2" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
+    check "apt-get install of revision 2" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /var/tmp/kingres2.deb
     check_eq "version after upgrade" "${base_version}-2${dist}" "$(x dpkg-query -W -f '${Version}' kingres)"
     check "an upgrade by apt (no helper instance is active) restarts the socket of the helper, so that a changed unit applies" test "${sock_since}" != "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     check_eq "the socket is still enabled and listening after the upgrade" "enabled active" "$(x systemctl is-enabled kingres-upgrade.socket) $(x systemctl is-active kingres-upgrade.socket)"
@@ -396,7 +397,7 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     wait_for "database is back after the upgrade" 60 db_up
     # A running service is restarted by an upgrade (a reinstall runs the same maintainer scripts).
     pm_before_up="$(postmaster_pid)"
-    check "apt-get install --reinstall of revision 2 while the service runs" x apt-get install -y --reinstall --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
+    check "apt-get install --reinstall of revision 2 while the service runs" x apt-get install -y --reinstall --no-install-recommends -o Dpkg::Options::=--force-confold /var/tmp/kingres2.deb
     check_eq "service active after the reinstall" active "$(x systemctl is-active kingres)"
     wait_ready
     wait_for "database is back after the restart" 60 db_up
@@ -424,13 +425,13 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
 
     note "the socket during maintainer scripts (H2, M1, M6)"
     since0="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
-    docker cp "$(ls "${tmp}"/r5/kingres_*-5${dist}_amd64.deb)" "${name}:/tmp/kingres5.deb"; docker cp "$(ls "${tmp}"/r6/kingres_*-6${dist}_amd64.deb)" "${name}:/tmp/kingres6.deb"
-    check "a direct upgrade (no helper instance is active)" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres5.deb
+    docker cp "$(ls "${tmp}"/r5/kingres_*-5${dist}_amd64.deb)" "${name}:/var/tmp/kingres5.deb"; docker cp "$(ls "${tmp}"/r6/kingres_*-6${dist}_amd64.deb)" "${name}:/var/tmp/kingres6.deb"
+    check "a direct upgrade (no helper instance is active)" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /var/tmp/kingres5.deb
     check "... restarted the socket, so that a changed unit reaches the running system" test "${since0}" != "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     check "... and left no note" sh_ '! test -e /run/kingres-upgrade-socket-restart-pending'
     check_eq "the socket listens again" active "$(x systemctl is-active kingres-upgrade.socket)"
     x systemctl disable --now kingres-upgrade.socket >/dev/null 2>&1 || true
-    check "an upgrade while the administrator disabled the socket" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres6.deb
+    check "an upgrade while the administrator disabled the socket" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /var/tmp/kingres6.deb
     check_eq "... leaves the socket disabled and stopped" "disabled inactive" "$(x systemctl is-enabled kingres-upgrade.socket || true) $(x systemctl is-active kingres-upgrade.socket || true)"
     x systemctl enable --now kingres-upgrade.socket >/dev/null 2>&1 || true
     hp_socket_stop_experiment
@@ -455,7 +456,7 @@ else
     pm_before="$(postmaster_pid)"
     svc_before="$(x systemctl is-active kingres || true)"
     info_before="$(x sha256sum /opt/kingres/share/BUILD-INFO)"
-    if x apt-get install -y --allow-downgrades --no-install-recommends /tmp/kingres-other.deb >"${tmp}/other-install.log" 2>&1; then
+    if x apt-get install -y --allow-downgrades --no-install-recommends /var/tmp/kingres-other.deb >"${tmp}/other-install.log" 2>&1; then
         fail "apt-get install of the package of the other major was accepted"
     else
         pass "apt-get install of the package of the other major fails"
@@ -480,7 +481,7 @@ else
         echo "NOT RUN  the API and the data after the refusal (the service does not come up, there is no cluster)"
     fi
     check "dpkg -i of the same package is refused the same way" \
-        sh_ '! dpkg -i /tmp/kingres-other.deb >/tmp/other-dpkg.log 2>&1 && grep -q "cannot be moved between PostgreSQL majors" /tmp/other-dpkg.log'
+        sh_ '! dpkg -i /var/tmp/kingres-other.deb >/tmp/other-dpkg.log 2>&1 && grep -q "cannot be moved between PostgreSQL majors" /tmp/other-dpkg.log'
     check_eq "installed version is still unchanged" "${cur_version}" "$(x dpkg-query -W -f '${Version}' kingres)"
 fi
 
@@ -502,7 +503,7 @@ check_eq "package state" "config-files" "$(x dpkg-query -W -f '${db:Status-Statu
 
 if [ "${no_other}" -eq 0 ]; then
     note "the package of PostgreSQL ${other_major} is refused after a removal that kept the data"
-    if x apt-get install -y --no-install-recommends /tmp/kingres-other.deb >"${tmp}/other-removed.log" 2>&1; then
+    if x apt-get install -y --no-install-recommends /var/tmp/kingres-other.deb >"${tmp}/other-removed.log" 2>&1; then
         fail "the package of the other major was accepted over a removed package with data"
     else
         pass "the package of the other major is refused over a removed package"
@@ -515,7 +516,7 @@ fi
 
 if [ "${node_down}" -eq 0 ]; then
 note "reinstall after remove: the cluster comes back"
-check "apt-get install again" x apt-get install -y --no-install-recommends /tmp/kingres.deb
+check "apt-get install again" x apt-get install -y --no-install-recommends /var/tmp/kingres.deb
 wait_ready
 wait_for "database is back" 60 db_up
 check_eq "node state: no wizard" clustered \
@@ -543,7 +544,7 @@ check "no kingres files left" sh_ '! test -e /opt/kingres && ! test -e /run/king
 if [ "${no_other}" -eq 0 ]; then
     note "a data directory of PostgreSQL ${major} left behind refuses the package of PostgreSQL ${other_major}, even when no package is installed"
     sh_ "mkdir -p /var/lib/kingres/instances/1/pgdata && echo ${major} >/var/lib/kingres/instances/1/pgdata/PG_VERSION"
-    if x apt-get install -y --no-install-recommends /tmp/kingres-other.deb >"${tmp}/other-data.log" 2>&1; then
+    if x apt-get install -y --no-install-recommends /var/tmp/kingres-other.deb >"${tmp}/other-data.log" 2>&1; then
         fail "the package of the other major was accepted over a data directory of this major"
     else
         pass "the package of the other major is refused over a data directory of this major"
@@ -553,7 +554,7 @@ if [ "${no_other}" -eq 0 ]; then
     sh_ 'rm -rf /var/lib/kingres'
 
     note "the package of PostgreSQL ${other_major} installs on a system without KingresDB data"
-    if x apt-get install -y --no-install-recommends /tmp/kingres-other.deb >"${tmp}/other-clean.log" 2>&1; then
+    if x apt-get install -y --no-install-recommends /var/tmp/kingres-other.deb >"${tmp}/other-clean.log" 2>&1; then
         pass "apt-get install of the other major after the purge"
     else
         fail "apt-get install of the other major after the purge"
@@ -571,7 +572,7 @@ if [ "${no_other}" -eq 0 ]; then
     check_eq "setup state" uninitialized \
         "$(x curl -fsS http://127.0.0.1:8091/api/v1/setup/state | sed -n 's/^{"state":"\([a-z]*\)".*/\1/p')"
     check "and the package of the first major is refused in turn" \
-        sh_ '! dpkg -i /tmp/kingres.deb >/tmp/back.log 2>&1 && grep -q "cannot be moved between PostgreSQL majors" /tmp/back.log'
+        sh_ '! dpkg -i /var/tmp/kingres.deb >/tmp/back.log 2>&1 && grep -q "cannot be moved between PostgreSQL majors" /tmp/back.log'
     x apt-get purge -y kingres >"${tmp}/purge2.log" 2>&1 || cat "${tmp}/purge2.log"
     check "purged again" sh_ '! test -e /var/lib/kingres && ! test -e /opt/kingres'
 fi

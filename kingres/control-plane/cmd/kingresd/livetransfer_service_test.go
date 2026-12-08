@@ -445,7 +445,7 @@ func TestARotationThatMeetsASecretATargetOrAGroupErrorIsRefusedWithAReason(t *te
 			t.Errorf("%s: %v", name, got)
 		}
 	}
-	for _, keep := range []error{livetransfer.ErrNotRotatable, livetransfer.ErrTargetUnreachable, livetransfer.ErrOldRoleRemoved, errors.New("something else")} {
+	for _, keep := range []error{livetransfer.ErrNotRotatable, livetransfer.ErrTargetUnreachable, livetransfer.ErrOldRoleRemoved, livetransfer.ErrOldRoleStays, errors.New("something else")} {
 		if got := rotationRefusal(keep); got != keep {
 			t.Errorf("%v became %v", keep, got)
 		}
@@ -483,5 +483,23 @@ func TestAFailedPrepareNamesWhatStaysOnTheTarget(t *testing.T) {
 	want := "preparing>failed:prepare_failed: prepare.push; made on the target and not removed: table public.a, sequence public.s"
 	if !reflect.DeepEqual(e.st.moves, []string{want}) {
 		t.Errorf("%v", e.st.moves)
+	}
+}
+
+// The clear of the mark after a hand rotation is bounded and a failure is reported, not swallowed.
+func TestClearRotatedMarkIsBoundedAndReportsAFailure(t *testing.T) {
+	old := unmarkTimeout
+	unmarkTimeout = 50 * time.Millisecond
+	defer func() { unmarkTimeout = old }()
+	s := &liveOutService{unmarkRotated: func(ctx context.Context, _ int64) error {
+		<-ctx.Done() // a hung database: only the deadline ends it
+		return ctx.Err()
+	}}
+	start := time.Now()
+	if err := s.clearRotatedMark(context.Background(), 5); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the deadline", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("took %s", d)
 	}
 }

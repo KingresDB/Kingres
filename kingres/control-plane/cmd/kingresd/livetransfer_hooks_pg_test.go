@@ -15,8 +15,8 @@ import (
 )
 
 // TestTheCutsAreKeptInTheProgressOfTheRecord runs SaveCuts and LoadCuts against the migration: the positions survive a round trip through the jsonb
-// column, a second save replaces the first, and the other members of the progress are kept. Written for the cluster run (a PostgreSQL instance); not run
-// on the host.
+// column, a second save replaces the first, and the other members of the progress are kept. Needs a PostgreSQL instance (the record has no
+// mode, as a push needs a connection that this record does not have).
 func TestTheCutsAreKeptInTheProgressOfTheRecord(t *testing.T) {
 	if !pgtest.Available() {
 		t.Skip("KINGRES_PG_BIN is not set; skipping the PostgreSQL integration test")
@@ -31,8 +31,8 @@ func TestTheCutsAreKeptInTheProgressOfTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id int64
-	if err := conn.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, mode, name_hex, cluster_id, options, progress, created_by, created_by_oid)
-		VALUES ('out', 'shop', 'streaming', 'push', '0123abcd', 'c1', '{}', '{"rows": 5}', 'alice', 16401) RETURNING transfer_id`).Scan(&id); err != nil {
+	if err := conn.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, name_hex, cluster_id, options, progress, created_by, created_by_oid)
+		VALUES ('out', 'shop', 'streaming', '0123abcd', 'c1', '{}', '{"rows": 5}', 'alice', 16401) RETURNING transfer_id`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	h := liveHooks{records: livetransfer.Records{Run: func(ctx context.Context, f func(tx pgx.Tx) error) error {

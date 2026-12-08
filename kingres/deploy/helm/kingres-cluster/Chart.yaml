@@ -8,8 +8,8 @@ type: application
 # that carries the chart (design section 18). The tree is at 0.2.0; this is the
 # version of the first release that will carry the chart. The release script
 # checks that they equal the product version.
-version: 0.3.1
-appVersion: "0.3.1"
+version: 0.4.0
+appVersion: "0.4.0"
 # The three newest Kubernetes minor versions at the release (decision K-d); the
 # lower bound is the oldest of them. Every API field the chart uses is stable
 # in that range (design 3.7, P8).

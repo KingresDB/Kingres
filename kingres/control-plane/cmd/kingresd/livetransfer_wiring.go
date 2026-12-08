@@ -90,6 +90,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		return secrets, nil, err
 	}
 	svc := &liveOutService{store: liveOutRecords{records: records, now: time.Now}, world: world, feed: feed, settings: factory.settings, open: factory.Open, sequences: livetransfer.RecordsSequences{Records: records},
+		unmarkRotated: func(ctx context.Context, id int64) error { return livetransfer.ClearRotatedAfterCopy(ctx, records, id) },
 		submit: func(ctx context.Context, kind string, id int64, in livetransfer.TaskInput, actor string) error {
 			_, err := o.StartTask(ctx, kind, "transfer", strconv.FormatInt(id, 10), in, actor)
 			if errors.Is(err, task.ErrSubjectBusy) {
@@ -117,10 +118,12 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			return vault.Remove(ctx, id)
 		},
 	}
+	installLiveStepHook()
 	o.LiveDriver = driver
 	o.LiveRecover = livetransfer.RunRecover(factory)
 
 	store := livetransfer.KeeperRecords{Records: records}
+	watch := &pauseWatch{}
 	keeper := &livetransfer.Keeper{
 		Store: store, Groups: readers, Needs: readers, Servers: readers,
 		Janitor: livetransfer.RunJanitor{Factory: factory, Finished: func(ctx context.Context, id int64) (bool, error) { return transferFinished(ctx, records, id) }},
@@ -147,7 +150,10 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
 		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
 		Run: func(ctx context.Context, _ scheduler.Term) error {
-			resumeLiveTransfers(ctx, pauses, factory, log)
+			resumeLiveTransfers(ctx, pauses, factory, watch, log)
+			redriveLivePrepares(ctx, pauses, func(ctx context.Context, id int64) error {
+				return svc.submit(ctx, livetransfer.KindOutPrepare, id, livetransfer.TaskInput{TransferID: id}, "system")
+			}, log)
 			streamLiveCopies(ctx, store, factory, livetransfer.RecordsStateMove{Records: records}, log)
 			rotateLiveCopies(ctx, store, factory, livetransfer.RecordsRotation{Records: records}, log)
 			res, err := keeper.Pass(ctx)
@@ -366,10 +372,15 @@ func vaultOrNil(v *livetransfer.RoleVault) liveRoleVault {
 }
 
 // resumeLiveTransfers takes back the transfers that a secret paused and whose secrets open again (the key is back, or the login was entered again).
-func resumeLiveTransfers(ctx context.Context, p livetransfer.CredentialPauses, f liveFactory, log *slog.Logger) {
+func resumeLiveTransfers(ctx context.Context, p livetransfer.CredentialPauses, f liveFactory, w *pauseWatch, log *slog.Logger) {
+	w.begin()
 	ids, err := livetransfer.ResumeOpened(ctx, p, func(ctx context.Context, id int64) error {
 		return f.Credentials(ctx, id)
-	})
+	}, func(id int64, err error) { w.notOpen(log, id, err) })
+	w.forget(ids)
+	if err == nil {
+		w.prune()
+	}
 	if err != nil {
 		log.Warn("the transfers that a secret paused could not be looked at", "error", err)
 		return
@@ -455,5 +466,72 @@ func streamLiveCopies(ctx context.Context, s livetransfer.KeeperStore, f liveFac
 	}
 	if len(done) > 0 {
 		log.Info("the copy of a transfer is over, it streams now", "transfers", done)
+	}
+}
+
+// pauseWatch remembers why each paused transfer does not open, so that a secret that still does not open after a pause is shown once per change of the reason and
+// not at every pass of the keeper.
+type pauseWatch struct {
+	mu   sync.Mutex
+	seen map[int64]string
+	// touched are the transfers that a pass found paused and not opening; what is in seen and not in touched at the end of a pass is gone (abandoned while paused)
+	touched map[int64]bool
+}
+
+func (w *pauseWatch) notOpen(log *slog.Logger, id int64, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.seen == nil {
+		w.seen = map[int64]string{}
+	}
+	if w.touched == nil {
+		w.touched = map[int64]bool{}
+	}
+	w.touched[id] = true
+	why := err.Error()
+	if w.seen[id] == why {
+		return
+	}
+	w.seen[id] = why
+	log.Warn("a transfer that a secret paused stays paused: its secrets do not open yet", "transfer", id, "reason", why)
+}
+
+// forget drops the transfers that were taken back.
+func (w *pauseWatch) forget(ids []int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, id := range ids {
+		delete(w.seen, id)
+	}
+}
+
+// redriveLivePrepares submits the prepare task again for the transfers that a resume put back to ready or preparing (ADR 0077). The submit is the one of the start of a
+// transfer: the task engine allows one unfinished task per transfer, so two passes cannot submit twice, and the mark is kept in the record, so a new leader goes on.
+func redriveLivePrepares(ctx context.Context, r livetransfer.Redrives, submit func(ctx context.Context, id int64) error, log *slog.Logger) {
+	ids, err := livetransfer.RedrivePrepare(ctx, r, submit)
+	if err != nil {
+		log.Warn("the prepare of a transfer that a secret paused could not be started again", "error", err)
+	}
+	if len(ids) > 0 {
+		log.Info("the prepare of transfers that a secret paused is started again", "transfers", ids)
+	}
+}
+
+// begin starts a pass: nothing is touched yet.
+func (w *pauseWatch) begin() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.touched = map[int64]bool{}
+}
+
+// prune ends a pass that read the paused transfers: the reasons of the transfers that the pass did not find paused and not opening (abandoned or taken back some other
+// way) are dropped, so the map does not grow with transfers that are gone. A pass that failed to read the list must not call it.
+func (w *pauseWatch) prune() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id := range w.seen {
+		if !w.touched[id] {
+			delete(w.seen, id)
+		}
 	}
 }

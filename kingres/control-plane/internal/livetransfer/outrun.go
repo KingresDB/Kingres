@@ -212,6 +212,12 @@ func (r *OutRun) PrepareRoles(ctx context.Context) error {
 	if err := r.Journal.Transition(ctx, StatePreparing, ""); err != nil {
 		return err
 	}
+	if h := StepHook; h != nil {
+		h(ctx, StepPrepareRolesPreparing)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	have, err := r.done(ctx)
 	if err != nil {
 		return err

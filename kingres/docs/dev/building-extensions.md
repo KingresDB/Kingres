@@ -234,8 +234,8 @@ After the archive is checked, the build runs as an unprivileged user (`KINGRES_E
 
 ```
 kingres/packaging/extensions/test/check-bundled.sh --tree /opt/kingres [--registry FILE]
-kingres/packaging/extensions/test/check-bundled.sh --image kingres:0.3.1-pg18
-kingres/packaging/extensions/test/check-bundled.sh --deb kingres_0.3.1+pg18-1_amd64.deb
+kingres/packaging/extensions/test/check-bundled.sh --image kingres:0.4.0-pg18
+kingres/packaging/extensions/test/check-bundled.sh --deb kingres_0.4.0+pg18-1_amd64.deb
 ```
 
 It compares the SHA-256 of every listed file with the registry for the major of the tree, checks the links, the licence files and the SBOM, and starts a throw-away server with the three libraries preloaded to create each extension and use it (a vector query with an index, a pg_cron job, an audit line).

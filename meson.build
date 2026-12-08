@@ -192,7 +192,7 @@ cdata.set_quoted('CONFIGURE_ARGS', '')
 # PostgreSQL version symbols above are deliberately left untouched, because
 # drivers, extensions and PGXS rely on them.
 # See kingres/docs/dev/core-patches.md, patch KP-0001.
-kingres_version = '0.3.1'
+kingres_version = '0.4.0'
 kingres_version_arr = kingres_version.split('.')
 kingres_version_num = (
   kingres_version_arr[0].to_int() * 10000

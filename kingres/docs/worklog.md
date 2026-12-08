@@ -6,6 +6,24 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-08 (late, branch rc040): the release step of 0.4.0 (versions, dates, texts, goldens), provisional date
+
+- **What the release-step commit changes.** `kingres_version` 0.4.0 (`meson.build`); `version` and `appVersion` 0.4.0 of both Helm charts and the golden renderings of the chart tests (made again with `go test -update`, helm 3.22.1: only the chart label and the image tags changed, 11 files); the default image tags of the chart tests (`render_test.go`, `operator_chart_test.go`, the operator values file of the multi-namespace test); the CHANGELOG heading `## [0.4.0] - 2026-12-10` with a new empty `[Unreleased]` above it, a lead, **Upgrade** and **Known issues** parts; the current release in the READMEs, the guide, `limitations.md`, the Kubernetes pages, the packaging READMEs and the example versions of the upgrade test scripts; the section of 0.4.0 in `releases.md`; chapter 20 of the operator guide (it said "not released: a draft, the extension side is not built"; the extension side is `kingres_shard` 0.12 and the chapter now says the feature is released and off by default).
+- **The date 2026-12-10 is provisional** and is changed in the final step if the day changes (the heading, the READMEs, the guide pages and `releases.md` name it; `release.sh` gate 6c checks the heading).
+- Checked: the columnar WAL resource manager id is 255 (`KC_RMGR_ID` in `kingres_columnar.h`, also in the tags 0.1.0 and 0.3.1; the TAP test `t/074_rmgr_id.pl` checks that no record is written under 128).
+
+---
+
+## 2026-12-08 (night): a transfer that a secret paused goes on (ADR 0077)
+
+### What was done
+
+- The paused transfer of the cluster test stayed paused after the key came back, and a resume of a ready or preparing transfer left it with no driver. Now the resume marks such a transfer and the keeper submits the prepare task again (record-driven steps skip what exists); ready is pausable; a secret that still does not open is logged once per change of the reason.
+
+### How it was verified
+
+- Unit tests of `RedrivePrepare` and `ResumeOpened`; cluster runs are recorded in the commit that follows.
+
 ## 2026-12-08 (late): Debian 12 and 13 packages, written and checked statically (branch `040-deb`, ADR 0076)
 
 ### What was done

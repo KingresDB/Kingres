@@ -6,19 +6,32 @@ package livetransfer
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
 type fakeRotRecords struct {
 	state  map[int64]RotationState
 	marked []int64
+	// beforeMark runs when a pass is about to mark: a hand rotation that moves the generation in the meantime
+	beforeMark func(id int64)
 }
 
 func (f *fakeRotRecords) State(_ context.Context, id int64) (RotationState, error) {
 	return f.state[id], nil
 }
-func (f *fakeRotRecords) MarkRotated(_ context.Context, id int64) error {
-	f.marked = append(f.marked, id)
+func (f *fakeRotRecords) MarkRotated(_ context.Context, id int64, gen int) error {
+	if f.beforeMark != nil {
+		f.beforeMark(id)
+	}
+	// compare-and-set like the record: a transfer that is at another generation is not marked
+	cur := f.state[id].RoleGen
+	if cur < 1 {
+		cur = 1
+	}
+	if cur == gen {
+		f.marked = append(f.marked, id)
+	}
 	return nil
 }
 
@@ -42,6 +55,8 @@ func TestTheRotationAfterTheCopyWaitsForEveryTableToBeReadyAndHappensOnce(t *tes
 	r, _, _, tg, rot, _ := rotatableRun(t)
 	f := &countingRun{run: r}
 	recs := &fakeRotRecords{state: map[int64]RotationState{7: {}}}
+	// the rotation moves the record to generation 2 before the mark is written
+	recs.beforeMark = func(id int64) { recs.state[id] = RotationState{RoleGen: 2} }
 	rows := []TransferRow{{ID: 7, State: StateCopying}}
 
 	// nothing listed yet, then a table that is still copying: not rotated
@@ -100,7 +115,77 @@ func TestTheRotationAfterTheCopyNeverRotatesATransferThatIsAtAHigherGeneration(t
 	f := &countingRun{run: r}
 	recs := &fakeRotRecords{state: map[int64]RotationState{7: {RoleGen: 2}}}
 	got, err := RotateFinishedCopies(ctx, []TransferRow{{ID: 7, State: StateStreaming}}, recs, f)
-	if err != nil || len(got) != 0 || rot.begins != 0 || f.opened != 0 || len(recs.marked) != 1 {
+	if err != nil || len(got) != 0 || rot.begins != 0 || len(recs.marked) != 1 {
 		t.Fatalf("%v %v begins %d opened %d marked %v", got, err, rot.begins, f.opened, recs.marked)
+	}
+}
+
+// A rotation whose old role could not be dropped is not marked: every later pass drops the stale role again, and the transfer is marked only when none is left (review M1).
+func TestTheRotationAfterTheCopyDropsAStaleRoleOnEveryPassUntilItIsGone(t *testing.T) {
+	ctx := context.Background()
+	r, j, s, _, _, log := rotatableRun(t)
+	s.failOn = `DROP ROLE "kingres_xfer_7"`
+	if err := r.Rotate(ctx); !errors.Is(err, ErrOldRoleStays) {
+		t.Fatalf("%v", err)
+	}
+	f := &countingRun{run: r}
+	recs := &fakeRotRecords{state: map[int64]RotationState{7: {RoleGen: 2}}}
+	rows := []TransferRow{{ID: 7, State: StateStreaming}}
+	for pass := 0; pass < 2; pass++ {
+		if _, err := RotateFinishedCopies(ctx, rows, recs, f); !errors.Is(err, ErrOldRoleStays) || len(recs.marked) != 0 {
+			t.Fatalf("pass %d: a stale role that stays was marked or not reported: %v %v", pass, err, recs.marked)
+		}
+	}
+	*log = (*log)[:0]
+	s.failOn = ""
+	if _, err := RotateFinishedCopies(ctx, rows, recs, f); err != nil || len(recs.marked) != 1 {
+		t.Fatalf("%v %v", err, recs.marked)
+	}
+	if all := strings.Join(*log, "\n"); !strings.Contains(all, `DROP ROLE "kingres_xfer_7"`) || strings.Contains(all, `DROP ROLE "kingres_xfer_7_r2"`) {
+		t.Fatalf("the stale role was not dropped, or the role in use was:\n%s", all)
+	}
+	for _, o := range j.objs {
+		if o.Kind == KindRole && o.Name == "kingres_xfer_7" && o.State != ObjDropped {
+			t.Error("the stale role is not marked dropped")
+		}
+	}
+	// nothing is left: a later pass drops nothing
+	recs.marked = nil
+	*log = (*log)[:0]
+	_, _ = RotateFinishedCopies(ctx, rows, recs, f)
+	if strings.Contains(strings.Join(*log, "\n"), "DROP ROLE") {
+		t.Error("a role that is gone was dropped again")
+	}
+}
+
+// A login that cannot be shut is not ignored: the error says so, the drop is still tried, and the next pass shuts it again (review M1).
+func TestAnOldRoleThatCannotBeDroppedKeepsItsLoginShutAndSaysWhenItCannot(t *testing.T) {
+	ctx := context.Background()
+	r, _, s, _, _, log := rotatableRun(t)
+	s.failOn = "NOLOGIN"
+	if err := r.Rotate(ctx); err != nil {
+		t.Fatalf("the drop worked, so the failed shut of the login does not matter: %v", err)
+	}
+	if !strings.Contains(strings.Join(*log, "\n"), "NOLOGIN PASSWORD NULL") {
+		t.Error("the login was not shut together with its password")
+	}
+	r2, j2, s2, _, _, _ := rotatableRun(t)
+	objs, _ := j2.Objects(ctx)
+	s2.failOn = `"kingres_xfer_7"` // both the NOLOGIN and the DROP of the old role fail
+	err := r2.dropRoles(ctx, r2.staleRoles(objs, 2))
+	if !errors.Is(err, ErrOldRoleStays) || !strings.Contains(err.Error(), "login") {
+		t.Fatalf("the open login was not reported: %v", err)
+	}
+}
+
+// The keeper pass that began before a hand rotation moved the record on must not mark it (review of ADR 0077 follow-up): the mark is a compare-and-set on the generation.
+func TestAStaleKeeperPassDoesNotMarkATransferThatAHandRotationMovedOn(t *testing.T) {
+	ctx := context.Background()
+	r, _, _, _, _, _ := rotatableRun(t)
+	f := &countingRun{run: r}
+	recs := &fakeRotRecords{state: map[int64]RotationState{7: {RoleGen: 2}}}
+	recs.beforeMark = func(id int64) { recs.state[id] = RotationState{RoleGen: 3} }
+	if _, err := RotateFinishedCopies(ctx, []TransferRow{{ID: 7, State: StateStreaming}}, recs, f); err != nil || len(recs.marked) != 0 {
+		t.Fatalf("a pass that saw generation 2 marked a transfer at generation 3: %v %v", err, recs.marked)
 	}
 }

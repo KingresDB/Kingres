@@ -16,10 +16,9 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
-// The keeper of the live transfer (phase 24) against a real cluster of one server. No push is started: the credential store that a push needs is not in this
-// tree, so the tests write the record of a transfer and the slot that it would hold by hand, in the system database and on the group's primary, and let the
-// keeper job of the leader find them. The switch liveTransfer.enabled stays off (it cannot be turned on without the store): the keeper looks after a record
-// that is active, which is the case that matters when a switch is turned off or a leader changes. Written and not run: they need KINGRESD_BIN and a PostgreSQL
+// The keeper of the live transfer (phase 24) against a real cluster of three servers (with TLS, as the switch liveTransfer.enabled is written over it). No push is
+// started: the tests write the record of a transfer and the slot that it would hold by hand, in the system database and on the group's primary, switch the
+// feature on (the write of the switch wakes the gated keeper job) and let the keeper job of the leader find them. They need KINGRESD_BIN and a PostgreSQL
 // build, and the second generates about 1.2 GiB of WAL.
 
 type liveKeeperRig struct {
@@ -34,10 +33,14 @@ type liveKeeperRig struct {
 // group 0 (the group of the system database), recorded as created.
 func newLiveKeeperRig(t *testing.T, state string, age time.Duration) *liveKeeperRig {
 	t.Helper()
-	c := clustertest.New(t, 1)
+	// the groups of the topology (where the keeper finds the slots) exist once a database is sharded, and the topology reads a primary over the certificates of the
+	// cluster, which a server that never joined another does not have: three servers
+	c := clustertest.FormTLS(t, 3, nil, func(leader *clustertest.Node) {
+		body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "shop", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
+		leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
+	})
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-keeper")
+	n.Login(clustertest.AdminUser, clustertest.AdminPass)
 	ctx := context.Background()
 	r := &liveKeeperRig{n: n, sys: n.ServicePG(sysdb.Database), pg: n.ServicePG("postgres")}
 	if err := r.sys.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, name_hex, cluster_id, options, created_by, created_by_oid, created_at, updated_at)
@@ -52,6 +55,19 @@ func newLiveKeeperRig(t *testing.T, state string, age time.Duration) *liveKeeper
 	if _, err := r.sys.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, group_id, state) VALUES ($1, 'source', 'slot', $2, 0, 'created')`, r.id, r.slot); err != nil {
 		t.Fatal(err)
 	}
+	// the keeper reads the slots from the topology of the groups: the slot is waited for there before the keeper may look
+	r.waitFor(t, "the slot in the replication topology", 3*time.Minute, func() bool {
+		for _, g := range items2(r.n.Expect(200, "GET", "/replication/topology", nil)["groups"]) {
+			for _, s := range items2(g["slots"]) {
+				if s["name"] == r.slot {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	// the keeper job is dormant while the switch is off and nothing woke it: the write of the switch is what reconciles it with the record that is active now
+	liveEnable(t, n)
 	return r
 }
 
@@ -151,8 +167,14 @@ func TestASlotOverTheCapIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var held int64
-	if err := r.pg.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint FROM pg_replication_slots WHERE slot_name = $1`, r.slot).Scan(&held); err != nil || held < 1<<30 {
-		t.Fatalf("the slot holds %d bytes, not enough to pass the cap: %v", held, err)
+	// The emission takes a while (seconds, longer on PostgreSQL 19): when the keeper looks while the WAL is still being written, the slot already holds more than the cap and
+	// is dropped, which is what this test wants. A slot that is still there must hold more than the cap.
+	err := r.pg.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint FROM pg_replication_slots WHERE slot_name = $1`, r.slot).Scan(&held)
+	if err != nil && err != pgx.ErrNoRows {
+		t.Fatal(err)
+	}
+	if err == nil && held < 1<<30 {
+		t.Fatalf("the slot holds %d bytes, not enough to pass the cap", held)
 	}
 	r.waitFor(t, "the transfer to be broken", 4*time.Minute, func() bool { st, _ := r.state(t); return st == "broken" })
 	if _, detail := r.state(t); detail != "retention_cap" {
@@ -168,4 +190,16 @@ func TestASlotOverTheCapIsDropped(t *testing.T) {
 	r.waitFor(t, "the alert liveTransferBroken", time.Minute, func() bool { return r.openAlert(t, "liveTransferBroken") })
 	// The instance reports nothing of this feature once the slot is gone: no alert of a slot that holds WAL stays open.
 	r.waitFor(t, "the alert liveTransferSlotBehind to close", 2*time.Minute, func() bool { return !r.openAlert(t, "liveTransferSlotBehind") })
+}
+
+// items2 reads a list of objects out of a decoded body.
+func items2(v any) []map[string]any {
+	var out []map[string]any
+	list, _ := v.([]any)
+	for _, x := range list {
+		if m, ok := x.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
 }

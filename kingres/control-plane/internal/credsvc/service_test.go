@@ -83,6 +83,14 @@ func TestOnlyTheLeaderPushes(t *testing.T) {
 	if !errors.As(err, &se) {
 		t.Fatalf("%v", err)
 	}
+	if len(se.Servers) == 0 {
+		t.Fatal("the error names no server")
+	}
+	for _, sv := range se.Servers {
+		if se.Reason(sv) == "" {
+			t.Errorf("the error does not say what %s answered: %v", sv, se.Why)
+		}
+	}
 	for _, n := range []string{"a", "b"} {
 		if d, err := c.locals[n].Store.OpenSlot(id, secretstore.SlotStaged); err != nil || d.Fields[secretstore.FieldSecretAccessKey].Reveal() == "sk-EVIL" {
 			t.Fatalf("server %s took the follower's write: %v", n, err)

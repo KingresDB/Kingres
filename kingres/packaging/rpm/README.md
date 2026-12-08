@@ -89,10 +89,10 @@ extensions (`-std=gnu17` in `extbuild/abi.go`: the debug information names `bool
 | Provides | `kingres`, `kingres-pg-major = 18` | `kingres`, `kingres-pg-major = 19` |
 | Conflicts with | `kingres-pg19` | `kingres-pg18` |
 
-`<version>` is `kingres_version` of `meson.build` (`0.3.1`; a `-` in it becomes `~`, so `0.3.1-rc1` is
-`0.3.1~rc1` and sorts before `0.3.1`); `<revision>` is the RPM release number (1 for the first build of a
+`<version>` is `kingres_version` of `meson.build` (`0.4.0`; a `-` in it becomes `~`, so `0.4.0-rc1` is
+`0.4.0~rc1` and sorts before `0.4.0`); `<revision>` is the RPM release number (1 for the first build of a
 version, `--revision N`), followed by the dist tag of the target (`.el9`, `.el10`, `.fc44`, `.fc45`). The package of one target is
-not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.3.1-1.el9` and `kingres-pg18-0.3.1-1.fc45` are
+not an upgrade of another target's package for `dnf` by design: `kingres-pg18-0.4.0-1.el9` and `kingres-pg18-0.4.0-1.fc45` are
 the same version of the same name, and a machine takes the file made for its own system.
 
 **Why the major is in the name and not in the version.** The Debian package is one name with `+pg18` or
@@ -111,7 +111,7 @@ the packages).
 ## Building
 
 ```
-kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.3.1-1.el9.x86_64.rpm
+kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --out ~/out18                      # el9: kingres-pg18-0.4.0-1.el9.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --target el10 --out ~/out18-el10   # ...-1.el10.x86_64.rpm
 kingres/packaging/rpm/build-rpm.sh --rev kingres-19 --target fc45 --out ~/out19-fc45 --revision 2
 kingres/packaging/rpm/build-rpm.sh --rev kingres-18 --list-targets                     # el9 el10 fc44 fc45

@@ -414,3 +414,55 @@ func (s *Service) HasLdapReject() bool {
 	}
 	return false
 }
+
+// MapGroupCopyConn opens a connection to the copy of the map group's system database that this server keeps as a standby: a server that runs a standby of group 0 and
+// no primary of it reads the system database there, and its home instance holds no rows of the tables that only the primary of the map group writes (the records of
+// the credential store). ok is false when this server runs no such standby (or its copy is not finished); the caller then uses ServiceConn. A server that runs no
+// instance of group 0 at all gets ok true and ErrNoMapGroupInstance: it has nothing to read, and the caller must not take the empty tables of its home instance for the
+// records of the cluster.
+func (s *Service) MapGroupCopyConn(ctx context.Context, db string) (c *pgx.Conn, ok bool, err error) {
+	_, primary := s.PrimaryOf(0)
+	route, li := routeMapGroup(s.LocalInstances(), primary)
+	switch route {
+	case routeCopy:
+		c, err = s.ServiceConnAt(ctx, li.ID, li.Port, db)
+		return c, true, err
+	case routeNone:
+		return nil, true, ErrNoMapGroupInstance
+	}
+	return nil, false, nil
+}
+
+// ErrNoMapGroupInstance is the answer of MapGroupCopyConn on a server that runs no instance of the map group at all (neither its primary nor a standby of it, and no
+// instance whose group is still unknown): the system database of its home instance is the one of its own group and holds no record of the credential store, and there is
+// no copy of the map group's system database on this server to read instead.
+var ErrNoMapGroupInstance = errors.New("cluster: this server runs no instance of the map group")
+
+type mapGroupRoute int
+
+const (
+	routeHome mapGroupRoute = iota // the system database as ServiceConn reaches it
+	routeCopy                      // the finished standby of group 0 (the instance in the result)
+	routeNone                      // no instance of group 0 on this server
+)
+
+// routeMapGroup decides where this server reads the system database of the map group from its instances. hasPrimary says that it runs the primary of group 0.
+func routeMapGroup(lis []LocalInstance, hasPrimary bool) (mapGroupRoute, LocalInstance) {
+	if hasPrimary || len(lis) == 0 {
+		return routeHome, LocalInstance{}
+	}
+	uncertain := false
+	for _, li := range lis {
+		switch {
+		case li.ID != NodeID && li.Role.Group == 0 && li.Role.IsStandby() && li.Port != 0 && !li.Unfinished:
+			return routeCopy, li
+		case li.Role.Group == 0, li.Role.Group == instance.GroupUnknown, li.Role.Role == instance.RoleUnknown, li.Unfinished:
+			// an instance that is, or may be, of group 0 (an unfinished copy, a role file that cannot be read, a group the catalog has not told yet)
+			uncertain = true
+		}
+	}
+	if uncertain {
+		return routeHome, LocalInstance{}
+	}
+	return routeNone, LocalInstance{}
+}

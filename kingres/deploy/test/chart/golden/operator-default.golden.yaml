@@ -10,7 +10,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.1"
+    helm.sh/chart: "kingres-operator-0.4.0"
 ---
 # Source: kingres-operator/templates/crd.yaml
 apiVersion: apiextensions.k8s.io/v1
@@ -1138,7 +1138,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.1"
+    helm.sh/chart: "kingres-operator-0.4.0"
 rules:
   - apiGroups: ["db.kingresdb.com"]
     resources: ["kingresclusters"]
@@ -1246,7 +1246,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.1"
+    helm.sh/chart: "kingres-operator-0.4.0"
 subjects:
   - kind: ServiceAccount
     name: kingres-operator
@@ -1267,7 +1267,7 @@ metadata:
     app.kubernetes.io/instance: "kop"
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-operator-0.3.1"
+    helm.sh/chart: "kingres-operator-0.4.0"
 spec:
   replicas: 1
   selector:
@@ -1281,7 +1281,7 @@ spec:
         app.kubernetes.io/instance: "kop"
         app.kubernetes.io/part-of: kingresdb
         app.kubernetes.io/managed-by: "Helm"
-        helm.sh/chart: "kingres-operator-0.3.1"
+        helm.sh/chart: "kingres-operator-0.4.0"
     spec:
       serviceAccountName: kingres-operator
       # The operator calls the Kubernetes API.
@@ -1298,7 +1298,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: manager
-          image: "kingres/operator:0.3.1"
+          image: "kingres/operator:0.4.0"
           imagePullPolicy: IfNotPresent
           args:
             - manager

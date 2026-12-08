@@ -138,6 +138,17 @@ Decided by the project owner on 2026-12-02 ([ADR 0060](../adr/0060-a-vanished-se
 - Checked on `kingres-19` after the merge: the tree builds with assertions enabled and without a compiler warning, the core regression suite passes, and the in-tree suites of the extensions pass (319 passed, 0 failed, 2 skipped: the test that needs an installation of the other major, and the columnar upgrade test that needs an older installation). The integration suite of the control plane runs against 19.0 installations from then on.
 - `kingres-19` is no longer a pre-release branch. The first release, 0.1.0, was tagged from the two branches on 2026-11-28 (`kingres-0.1.0-pg18`, `kingres-0.1.0-pg19`).
 
+## The release 0.4.0 (2026-12-10)
+
+0.4.0 is the fourth minor release (2026-12-10). It is made for both majors by the release script, with the tags `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19` (they name the commits), and the images `kingres/kingres:0.4.0-pg18` and `-pg19` go to Docker Hub and to GitHub Packages. The operator image `kingres/operator:0.4.0` and the two Helm charts go the same way.
+
+- **It is released from the main branches** `kingres-18` and `kingres-19`, as 0.3.0 was. The maintenance branches `kingres-18-0.4` and `kingres-19-0.4` are made at the tag commits afterwards, and the branches of the 0.3 line are deleted from GitHub (the tags stay), as the rule of the maintenance branches says.
+- **The version.** `kingres_version` in the top-level `meson.build` is 0.4.0 on both branches, and both Helm charts are at `version` and `appVersion` 0.4.0 with their golden renderings (made again with `go test -update`, helm 3.22.1). The date is set in the commit that is tagged: the heading of the `[0.4.0]` section of the CHANGELOG (a new empty `[Unreleased]` section stands above it), the READMEs, the guide, `limitations.md` and this section. The release script refuses a commit without that heading.
+- **What the release changes** (the CHANGELOG has the full text): backup and restore (phase 22), clone and snapshot (phase 23), live transfer of a database (phase 24), atomic visibility and the multi-node ledger (phase 8), the shared credential store, adoption of a database that SQL made (issue 59), trusted table owners (issue 57), a default partition under a time-partitioning policy (issue 58), the OpenAPI file served by the server (issue 61), the open alert counts (issue 66), the upgrade of a Kubernetes cluster by the operator (ADR 0075) and the Debian 12 and 13 packages (ADR 0076). REST contract 0.53.0, migrations 0050 to 0059, `kingres_shard` 0.12, `kingres_timepart` 0.5.
+- **The columnar WAL resource manager id** is 255, the id registered for the project on the PostgreSQL wiki.
+- **Upgrading from 0.3.1** is a package or image upgrade by hand ([../guide/upgrade.md](../guide/upgrade.md), "From 0.3.1 to 0.4.0"); on Kubernetes the step into 0.4.0 is manual, and from 0.4.0 on the operator upgrades a cluster by an image run.
+- **The final checks.** The record is written after the runs of the final commits; the work log carries the counts.
+
 ## State on 2026-11-15 (history)
 
 - `kingres-18` was on `REL_18_7` and is the default branch.

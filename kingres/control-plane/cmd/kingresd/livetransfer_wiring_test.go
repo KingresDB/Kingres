@@ -6,6 +6,8 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"reflect"
 	"sort"
 	"testing"
@@ -220,5 +222,24 @@ func TestTheStepsOfAPushSayThatTheirMappingIsNotBuilt(t *testing.T) {
 	var p *problem.Problem
 	if !errors.As(err, &p) || p.Code != problem.UnsupportedOp {
 		t.Errorf("%v", err)
+	}
+}
+
+// A transfer that was abandoned while paused is not remembered for ever: a pass that no longer finds it paused drops its reason.
+func TestPauseWatchPrunesTransfersThatAreGone(t *testing.T) {
+	w := &pauseWatch{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	w.begin()
+	w.notOpen(log, 1, errors.New("no key"))
+	w.notOpen(log, 2, errors.New("no key"))
+	w.prune()
+	if len(w.seen) != 2 {
+		t.Fatalf("seen = %v", w.seen)
+	}
+	w.begin()
+	w.notOpen(log, 2, errors.New("no key")) // transfer 1 was abandoned and is not listed any more
+	w.prune()
+	if _, ok := w.seen[1]; ok || len(w.seen) != 1 {
+		t.Fatalf("seen = %v, want only transfer 2", w.seen)
 	}
 }

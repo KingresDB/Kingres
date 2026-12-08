@@ -143,11 +143,12 @@ func (r *Runner) RestoreTable(ctx context.Context, lin engine.Lineage, ref engin
 	return rep, nil
 }
 
-// ledgerNote adds the label of B-j when the database has the ledger: a restored ledger table is a plain table with no chain and no capture (design 15.5).
+// ledgerNote adds the label of B-j when the database has the ledger (the extension kingres_ledger, which lives in the schema kingres): a restored ledger table is a
+// plain table with no chain and no capture (design 15.5).
 func ledgerNote(ctx context.Context, src *pgx.Conn, rep *Report) {
 	var has bool
-	if err := src.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'kingres_ledger')`).Scan(&has); err == nil && has {
-		rep.Notes = append(rep.Notes, "restored as an ordinary table: not a ledger (a table that was a ledger table has no chain, no capture and no registry entry here; restore the database or the cluster to get the chain back)")
+	if err := src.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'kingres_ledger')`).Scan(&has); err == nil && has {
+		rep.Notes = append(rep.Notes, "restored as an ordinary table: not a ledger (a table that was a ledger table has no chain, no capture and no registry entry here; only a restore of the instance or of the cluster brings the chain back)")
 	}
 }
 
