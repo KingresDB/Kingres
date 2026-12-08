@@ -82,6 +82,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0073](0073-stale-lock-files-are-removed-only-when-proved-stale-and-the-image-clears-its-sockets.md) | Stale lock files are removed only when proved stale, and the image clears its sockets | Accepted | 2026-12-06 | - |
 | [0074](0074-release-0-4-0-also-carries-phase-8-after-phase-23.md) | Release 0.4.0 also carries phase 8, after phase 23 | Accepted | 2026-12-06 | changes 0058 point 6 |
 | [0075](0075-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md) | The operator upgrades a Kubernetes cluster by replacing pods in the order of an image run of kingresd | Accepted | 2026-12-06 | - |
+| [0076](0076-the-debian-package-is-also-built-for-debian-12-and-13-each-in-a-container-of-its-release.md) | The Debian package is also built for Debian 12 and 13, each in a container of its release | Accepted | 2026-12-08 | - |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
