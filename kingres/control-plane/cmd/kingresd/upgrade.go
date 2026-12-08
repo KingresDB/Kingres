@@ -336,12 +336,14 @@ func nearestDir(p string) string {
 	}
 }
 
-func fromImage() bool {
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		return true
-	}
-	_, err := os.Stat("/run/.containerenv")
-	return err == nil
+func fromImage(orchestrator string) bool {
+	return fromImageOf(orchestrator, func(p string) bool { _, err := os.Stat(p); return err == nil })
+}
+
+// fromImageOf says that a server runs from a container image: the marker file of Docker or Podman exists, or the orchestrator is Kubernetes (a pod
+// of containerd or CRI-O has neither file, and a server of this orchestrator is always an image; without this the operator's upgrade reported NotAllImage).
+func fromImageOf(orchestrator string, exists func(string) bool) bool {
+	return orchestrator == "kubernetes" || exists("/.dockerenv") || exists("/run/.containerenv")
 }
 
 // newUpgradeParts builds the upgrade of this server. It returns nil where the feature has no backend: no internal API, or a platform without Unix sockets.
@@ -357,7 +359,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version, orchestrator stri
 	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve, Free: upgradeFreeSource(dataDir)}
 	_ = os.MkdirAll(store.Root, 0o700) // the store exists from the start: the status of a server that has received nothing can say how much room it has
 	installUpgradeStepHook(serverHost)
-	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(), Orchestrator: orchestrator, Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile)}
+	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(orchestrator), Orchestrator: orchestrator, Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
 	}

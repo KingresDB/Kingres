@@ -180,3 +180,26 @@ func TestTheSpaceOfAStoreThatDoesNotExistYet(t *testing.T) {
 		t.Errorf("%+v", sp)
 	}
 }
+
+// A pod of containerd or CRI-O has neither /.dockerenv nor /run/.containerenv: under Kubernetes the server is an image all the same, or the operator's
+// upgrade is refused with NotAllImage on every such cluster (found on kind when the 0.4.0 release candidate was tried).
+func TestAServerUnderKubernetesRunsFromAnImage(t *testing.T) {
+	none := func(string) bool { return false }
+	only := func(want string) func(string) bool { return func(p string) bool { return p == want } }
+	for _, tc := range []struct {
+		name         string
+		orchestrator string
+		exists       func(string) bool
+		want         bool
+	}{
+		{"kubernetes without a marker file", "kubernetes", none, true},
+		{"docker marker", "", only("/.dockerenv"), true},
+		{"podman marker", "docker", only("/run/.containerenv"), true},
+		{"a package install", "", none, false},
+		{"systemd orchestrator without a marker", "systemd", none, false},
+	} {
+		if got := fromImageOf(tc.orchestrator, tc.exists); got != tc.want {
+			t.Errorf("%s: fromImageOf = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
