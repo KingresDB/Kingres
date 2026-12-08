@@ -320,6 +320,7 @@ func TestSequencesAreRaisedInTheirOwnDirectionAfterAClusterRestore(t *testing.T)
 	task, _ := bkClusterRestore(t, e, pid)
 	bkWaitTask(t, e.leader, task, 60*time.Minute)
 	bkRelogin(t, e.c)
+	bkLogWatchdogs(t, e.c)
 	sc = e.leader.ServicePG("fo")
 	defer func() { _ = sc.Close(ctx) }()
 	var nu, nd, nl, nn int64
@@ -413,6 +414,7 @@ func TestAKilledExecutorAfterTheSystemDatabaseIsBackLeavesARestoreThatEnds(t *te
 	}
 	bkWaitTask(t, other, task, 60*time.Minute)
 	bkRelogin(t, e.c)
+	bkLogWatchdogs(t, e.c)
 	if got := bkRows(t, e.leader, "items"); got != 99 {
 		t.Fatalf("after the restore the cluster has %d rows, want the 99 of the restore point", got)
 	}

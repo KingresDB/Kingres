@@ -90,6 +90,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		return secrets, nil, err
 	}
 	svc := &liveOutService{store: liveOutRecords{records: records, now: time.Now}, world: world, feed: feed, settings: factory.settings, open: factory.Open, sequences: livetransfer.RecordsSequences{Records: records},
+		log:           log,
 		unmarkRotated: func(ctx context.Context, id int64) error { return livetransfer.ClearRotatedAfterCopy(ctx, records, id) },
 		submit: func(ctx context.Context, kind string, id int64, in livetransfer.TaskInput, actor string) error {
 			_, err := o.StartTask(ctx, kind, "transfer", strconv.FormatInt(id, 10), in, actor)

@@ -123,8 +123,11 @@ type OutRun struct {
 	SyncWorkers int
 	Failover    bool
 	RootCert    string
-	TargetMajor int
-	TargetSuper bool
+	// OnSubscribed is called just before the subscription of a group is made, with the endpoints that the subscription is made with (nil: nothing is recorded). The
+	// keeper compares the instances of the cluster with what it recorded, so that a standby that was not running at the prepare and comes back raises the connection hint.
+	OnSubscribed func(ctx context.Context, g GroupPlan) error
+	TargetMajor  int
+	TargetSuper  bool
 	// Structure gives the statements that make one table on the target (the structure of the normaliser without the bucket level); the marker
 	// comment is added by Prepare.
 	Structure func(Table) ([]Stmt, error)
@@ -339,6 +342,11 @@ func (r *OutRun) subscribe(ctx context.Context, have map[string]Object, g GroupP
 	}
 	o := Object{Side: SideTarget, Kind: KindSubscription, Name: name, Group: g.Group}
 	return r.make(ctx, have, o, func() error {
+		if r.OnSubscribed != nil {
+			if err := r.OnSubscribed(ctx, g); err != nil {
+				return err
+			}
+		}
 		if err := r.Target.ExecSecret(ctx, SessionHardening(r.TargetSuper), create); err != nil {
 			return err
 		}
