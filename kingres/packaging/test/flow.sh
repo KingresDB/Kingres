@@ -271,20 +271,20 @@ flow_check_extension_versions() {
 flow_update_step() {
     local o v
     # The output of a failed step is printed (check shows it under the FAIL line); a step that passes prints nothing.
-    # A step that failed leaves nothing behind for the next one: the extension is dropped again.
-    if ! o="$(svc -d ext_steps -v ON_ERROR_STOP=1 -c "create extension $1 version '$2'" -c "alter extension $1 update to '$3'" 2>&1)"; then
-        printf 'step %s %s -> %s failed (create or alter), psql said:\n%s\n' "$1" "$2" "$3" "${o}"
-        svc -d ext_steps -c "drop extension if exists $1" >/dev/null 2>&1 || true
+    # The create, the update, the read and the drop run in one transaction (psql -1). The kingresd job
+    # extension.update moves kingres_timepart to its default version in every database, ext_steps included; in
+    # separate transactions it could land between the update and the read. A step that failed leaves nothing
+    # behind: the transaction is rolled back, the extension with it.
+    if ! o="$(svc -d ext_steps -1 -v ON_ERROR_STOP=1 -At \
+            -c "create extension $1 version '$2'" -c "alter extension $1 update to '$3'" \
+            -c "select 'VERSION=' || extversion from pg_extension where extname = '$1'" \
+            -c "drop extension $1" 2>&1)"; then
+        printf 'step %s %s -> %s failed, psql said:\n%s\n' "$1" "$2" "$3" "${o}"
         return 1
     fi
-    v="$(svc -d ext_steps -Atc "select extversion from pg_extension where extname = '$1'" 2>&1)" || true
+    v="$(printf '%s\n' "${o}" | sed -n 's/^VERSION=//p')"
     if [ "${v}" != "$3" ]; then
         printf 'step %s %s -> %s: the catalog says [%s], expected [%s]\n' "$1" "$2" "$3" "${v}" "$3"
-        svc -d ext_steps -c "drop extension if exists $1" >/dev/null 2>&1 || true
-        return 1
-    fi
-    if ! o="$(svc -d ext_steps -v ON_ERROR_STOP=1 -c "drop extension $1" 2>&1)"; then
-        printf 'step %s %s -> %s failed (drop), psql said:\n%s\n' "$1" "$2" "$3" "${o}"
         return 1
     fi
 }
