@@ -403,8 +403,11 @@ func (s *Service) putKey(ctx context.Context, r catalog.Repository, keys repocre
 		return err
 	}
 	mode := modeOf(r)
-	if _, err := s.Creds.Rotate(ctx, credsvc.StageRequest{ID: r.KeySecretID, Kind: secretstore.KindBackupRepoKey, Owner: credsvc.OwnerRef{Kind: repocreds.OwnerKind, ID: fmt.Sprint(r.ID)},
-		Binding: repocreds.KeyBinding(r.ID, mode), Fields: keys.KeyFields(), Actor: actor}, nil); err != nil {
+	if err := retryServers(ctx, keyPushAttempts, keyPushWait, func() error {
+		_, err := s.Creds.Rotate(ctx, credsvc.StageRequest{ID: r.KeySecretID, Kind: secretstore.KindBackupRepoKey, Owner: credsvc.OwnerRef{Kind: repocreds.OwnerKind, ID: fmt.Sprint(r.ID)},
+			Binding: repocreds.KeyBinding(r.ID, mode), Fields: keys.KeyFields(), Actor: actor}, nil)
+		return err
+	}); err != nil {
 		return storeProblem(err)
 	}
 	return s.Sys(ctx, func(c *pgx.Conn) error {

@@ -208,7 +208,12 @@ var (
 type ServersError struct {
 	Op      string
 	Servers []string
+	// Why says, for a server of Servers, what it answered (a fixed word or the code of its refusal, never a value); a server that is only not level has no entry.
+	Why map[string]string
 }
+
+// Reason is the answer of a blocking server, or "" when it is not known.
+func (e *ServersError) Reason(server string) string { return e.Why[server] }
 
 func (e *ServersError) Error() string {
 	return fmt.Sprintf("credsvc: %s is blocked by the servers %s", e.Op, strings.Join(e.Servers, ", "))
