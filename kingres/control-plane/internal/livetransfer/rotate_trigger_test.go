@@ -13,13 +13,25 @@ import (
 type fakeRotRecords struct {
 	state  map[int64]RotationState
 	marked []int64
+	// beforeMark runs when a pass is about to mark: a hand rotation that moves the generation in the meantime
+	beforeMark func(id int64)
 }
 
 func (f *fakeRotRecords) State(_ context.Context, id int64) (RotationState, error) {
 	return f.state[id], nil
 }
-func (f *fakeRotRecords) MarkRotated(_ context.Context, id int64) error {
-	f.marked = append(f.marked, id)
+func (f *fakeRotRecords) MarkRotated(_ context.Context, id int64, gen int) error {
+	if f.beforeMark != nil {
+		f.beforeMark(id)
+	}
+	// compare-and-set like the record: a transfer that is at another generation is not marked
+	cur := f.state[id].RoleGen
+	if cur < 1 {
+		cur = 1
+	}
+	if cur == gen {
+		f.marked = append(f.marked, id)
+	}
 	return nil
 }
 
@@ -43,6 +55,8 @@ func TestTheRotationAfterTheCopyWaitsForEveryTableToBeReadyAndHappensOnce(t *tes
 	r, _, _, tg, rot, _ := rotatableRun(t)
 	f := &countingRun{run: r}
 	recs := &fakeRotRecords{state: map[int64]RotationState{7: {}}}
+	// the rotation moves the record to generation 2 before the mark is written
+	recs.beforeMark = func(id int64) { recs.state[id] = RotationState{RoleGen: 2} }
 	rows := []TransferRow{{ID: 7, State: StateCopying}}
 
 	// nothing listed yet, then a table that is still copying: not rotated
@@ -161,5 +175,17 @@ func TestAnOldRoleThatCannotBeDroppedKeepsItsLoginShutAndSaysWhenItCannot(t *tes
 	err := r2.dropRoles(ctx, r2.staleRoles(objs, 2))
 	if !errors.Is(err, ErrOldRoleStays) || !strings.Contains(err.Error(), "login") {
 		t.Fatalf("the open login was not reported: %v", err)
+	}
+}
+
+// The keeper pass that began before a hand rotation moved the record on must not mark it (review of ADR 0077 follow-up): the mark is a compare-and-set on the generation.
+func TestAStaleKeeperPassDoesNotMarkATransferThatAHandRotationMovedOn(t *testing.T) {
+	ctx := context.Background()
+	r, _, _, _, _, _ := rotatableRun(t)
+	f := &countingRun{run: r}
+	recs := &fakeRotRecords{state: map[int64]RotationState{7: {RoleGen: 2}}}
+	recs.beforeMark = func(id int64) { recs.state[id] = RotationState{RoleGen: 3} }
+	if _, err := RotateFinishedCopies(ctx, []TransferRow{{ID: 7, State: StateStreaming}}, recs, f); err != nil || len(recs.marked) != 0 {
+		t.Fatalf("a pass that saw generation 2 marked a transfer at generation 3: %v %v", err, recs.marked)
 	}
 }

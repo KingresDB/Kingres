@@ -257,10 +257,12 @@ func RotateFinishedCopies(ctx context.Context, rows []TransferRow, recs Rotation
 		}
 		ok, err := run.CopyFinished(ctx)
 		if err == nil && ok {
+			// the mark is made only while the record is still at the generation this pass made (see MarkRotatedAfterCopy)
+			wantGen := run.currentGen() + 1
 			err = run.Rotate(ctx)
 			if err == nil {
 				for try := 0; try < 3; try++ {
-					if err = recs.MarkRotated(ctx, t.ID); err == nil {
+					if err = recs.MarkRotated(ctx, t.ID, wantGen); err == nil {
 						break
 					}
 				}
@@ -337,5 +339,5 @@ func finishOldRoles(ctx context.Context, id int64, gen int, recs RotationRecords
 			return err
 		}
 	}
-	return recs.MarkRotated(ctx, id)
+	return recs.MarkRotated(ctx, id, gen)
 }

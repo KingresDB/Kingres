@@ -248,10 +248,14 @@ func ReadRotationState(ctx context.Context, r Records, id int64) (RotationState,
 	return s, err
 }
 
-// MarkRotatedAfterCopy records that the rotation that follows the copy phase was done.
-func MarkRotatedAfterCopy(ctx context.Context, r Records, id int64) error {
+// MarkRotatedAfterCopy records that the rotation that follows the copy phase was done, and only when the role generation of the record is still gen, the generation the
+// pass that marks has seen or made. The keeper runs without the lock of a rotation by hand (rotMu), and a hand rotation that answers ErrOldRoleStays clears the mark;
+// a keeper pass that began before that must not write the mark over the clear. The generation is in the same row, so the check holds across a change of leader. A
+// record that moved on is left unmarked and the next pass looks at it again.
+func MarkRotatedAfterCopy(ctx context.Context, r Records, id int64, gen int) error {
 	return r.Run(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || '{"rotatedAfterCopy": true}'::jsonb, updated_at = now() WHERE transfer_id = $1`, id)
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || '{"rotatedAfterCopy": true}'::jsonb, updated_at = now()
+			WHERE transfer_id = $1 AND coalesce((progress ->> 'roleGen')::int, 1) = $2`, id, gen)
 		return err
 	})
 }
@@ -268,7 +272,8 @@ func ClearRotatedAfterCopy(ctx context.Context, r Records, id int64) error {
 // RotationRecords is the record side of the automatic rotation.
 type RotationRecords interface {
 	State(ctx context.Context, transferID int64) (RotationState, error)
-	MarkRotated(ctx context.Context, transferID int64) error
+	// MarkRotated marks the transfer only when its role generation is still gen (compare-and-set); a record that moved on is left to the pass that moved it.
+	MarkRotated(ctx context.Context, transferID int64, gen int) error
 }
 
 // RecordsRotation is RotationRecords over the system database.
@@ -280,8 +285,8 @@ func (r RecordsRotation) State(ctx context.Context, id int64) (RotationState, er
 }
 
 // MarkRotated implements RotationRecords.
-func (r RecordsRotation) MarkRotated(ctx context.Context, id int64) error {
-	return MarkRotatedAfterCopy(ctx, r.Records, id)
+func (r RecordsRotation) MarkRotated(ctx context.Context, id int64, gen int) error {
+	return MarkRotatedAfterCopy(ctx, r.Records, id, gen)
 }
 
 // Generation implements RotationLink.
