@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 )
 
@@ -94,8 +96,8 @@ func startExternalPG(t *testing.T, root string, clusterCA []byte, nodeCert, node
 	if err := os.WriteFile(filepath.Join(data, "pg_hba.conf"), []byte(hba), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	opts := fmt.Sprintf("-c port=%d -c listen_addresses=127.0.0.1 -c unix_socket_directories=%s -c ssl=on -c ssl_cert_file=%s -c ssl_key_file=%s -c max_worker_processes=32 "+
-		"-c max_logical_replication_workers=16 -c max_sync_workers_per_subscription=2 -c password_encryption=scram-sha-256", e.port, e.dir, crt, keyf)
+	opts := strings.Join([]string{"-c port=" + strconv.Itoa(e.port), "-c listen_addresses=127.0.0.1", "-c unix_socket_directories=" + e.dir, "-c ssl=on", "-c ssl_cert_file=" + crt, "-c ssl_key_file=" + keyf,
+		"-c max_worker_processes=32", "-c max_logical_replication_workers=16", "-c max_sync_workers_per_subscription=2", "-c password_encryption=scram-sha-256"}, " ")
 	if out, err := e.pg("pg_ctl", "-D", data, "-o", opts, "-w", "-t", "120", "-l", filepath.Join(e.dir, "server.log"), "start"); err != nil {
 		t.Fatalf("pg_ctl start: %v\n%s\n%s", err, out, e.log())
 	}
@@ -119,7 +121,12 @@ func (e *externalPG) log() string {
 // admin connects as the superuser postgres (no TLS, trust).
 func (e *externalPG) admin(db string) *pgx.Conn {
 	e.t.Helper()
-	cfg, err := pgx.ParseConfig(fmt.Sprintf("host=127.0.0.1 port=%d user=postgres dbname=%s sslmode=disable connect_timeout=10", e.port, db))
+	dsn, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "127.0.0.1"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(e.port)}, pgconninfo.Pair{Key: "user", Value: "postgres"},
+		pgconninfo.Pair{Key: "dbname", Value: db}, pgconninfo.Pair{Key: "sslmode", Value: "disable"}, pgconninfo.Pair{Key: "connect_timeout", Value: "10"})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		e.t.Fatal(err)
 	}
