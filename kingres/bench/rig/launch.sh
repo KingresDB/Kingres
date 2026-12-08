@@ -64,7 +64,7 @@ env_args=(
 # The binaries and the port ranges of the cluster glue (the product server, the PostgreSQL installation of the major, the harness directory) are passed
 # through when set; nothing else of the caller's environment is. A dry run prints the fixed list only, so that its output does not depend on the host.
 if [ "${DRY_RUN}" -eq 0 ]; then
-  for v in KINGRESD_BIN KINGRES_PG_BIN KINGRES_PG18 KINGRES_PG19 KINGRES_BENCH_DIR KINGRES_TEST_PORT_BASE KINGRES_TEST_PORT_END KINGRES_TEST_STANDBY_PORT_BASE KINGRES_TEST_STANDBY_PORT_END; do
+  for v in KINGRES_BENCH_STAT_CONNSTRS KINGRESD_BIN KINGRES_PG_BIN KINGRES_PG18 KINGRES_PG19 KINGRES_BENCH_DIR KINGRES_TEST_PORT_BASE KINGRES_TEST_PORT_END KINGRES_TEST_STANDBY_PORT_BASE KINGRES_TEST_STANDBY_PORT_END; do
     [ -z "${!v:-}" ] || env_args+=("${v}=${!v}")
   done
 fi

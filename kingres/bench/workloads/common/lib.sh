@@ -73,21 +73,22 @@ log_percentiles() {
 }
 
 # stat_counter CONNSTR TABLE COLUMN prints a counter of pg_stat_user_tables (n_tup_ins, n_tup_upd) after the statistics are flushed. A distributed table
-# keeps its rows in the bucket tables TABLE_bNNNN, and a system of several servers (S4) spreads them over the primaries of its groups: the counters of the
-# table and of its bucket tables are summed over every primary that kingres.node lists (a plain instance has no such table and is read alone).
+# keeps its rows in the bucket tables TABLE_bNNNN, and a system of several servers (S4) spreads them over the primaries of its groups, each with its own
+# service password: the counters of the table and of its bucket tables are summed over the connection strings in KINGRES_BENCH_STAT_CONNSTRS (one per
+# line, set by the smoke for S4) and over CONNSTR alone when it is not set.
 stat_counter() {
-  local c="${1:?connstr}" t="${2:?table}" col="${3:?column}" q peers h p v total=0
+  local c="${1:?connstr}" t="${2:?table}" col="${3:?column}" q v total=0
   sleep 2 # a backend flushes its statistics at most once a second
   q="SELECT coalesce(sum(${col}), 0) FROM pg_stat_user_tables WHERE relname = '${t}' OR relname ~ ('^' || '${t}' || '_b[0-9]{4}\$')"
-  peers="$(psql -X -At -v ON_ERROR_STOP=1 "${c}" -c "SELECT host || ' ' || port FROM kingres.node WHERE role = 'primary' AND is_active ORDER BY node_id" 2>/dev/null || true)"
-  if [ -z "${peers}" ]; then
+  if [ -z "${KINGRES_BENCH_STAT_CONNSTRS:-}" ]; then
     psql_q "${c}" "${q}"
     return
   fi
-  while read -r h p; do
-    v="$(psql_q "${c} host=${h} port=${p}" "${q}")"
+  while read -r s; do
+    [ -n "${s}" ] || continue
+    v="$(psql_q "${s}" "${q}")"
     total=$((total + v))
-  done <<<"${peers}"
+  done <<<"${KINGRES_BENCH_STAT_CONNSTRS}"
   echo "${total}"
 }
 
