@@ -69,6 +69,10 @@ func TestLiveSecretsThreeServers(t *testing.T) {
 	}
 	leader.Kill()
 	c.Nodes[2].Start()
+	// the leader is the primary of the map group and the cluster has no standby for it: no other server can lead until it is back, so it is started again, and the
+	// manager that finishes or discards the staged generation is the one that reads the reports of the servers after the restart
+	leader.Start()
+	waitLogin(t, leader)
 	// whoever leads now: the connection still opens with the old password on every server, and no staged generation stays
 	var surviving *clustertest.Node
 	for _, n := range c.Nodes[1:] {
@@ -93,7 +97,7 @@ func TestLiveSecretsThreeServers(t *testing.T) {
 		}
 		time.Sleep(2 * time.Second)
 	}
-	// the delete is refused (503 leader_unavailable) until the servers that are left have elected a leader
+	// the delete is refused (503 leader_unavailable) until the restarted leader is found by the other servers
 	var delSt int
 	var delOut map[string]any
 	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(3 * time.Second) {
@@ -180,6 +184,7 @@ func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testi
 		t.Fatal(err)
 	}
 	n.Start()
+	waitLogin(t, n)
 	st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil)
 	if st != 503 {
 		t.Fatalf("the test of a connection whose secret is gone: %d %v", st, out)
@@ -259,7 +264,7 @@ func TestLiveSecretsARekeyDuringATransfer(t *testing.T) {
 	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-rekey", "203.0.113.5"))
 	id := fmt.Sprint(made["connectionId"])
 	before := secretRecords(t, n)
-	st, out := n.Do("POST", "/secrets/rekey", map[string]any{"serverId": n.Host}, nil)
+	st, out := n.Do("POST", "/servers/"+n.Host+"/secret-store/rekey", nil, nil)
 	if st >= 300 {
 		t.Fatalf("rekey: %d %v", st, out)
 	}
