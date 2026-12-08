@@ -72,11 +72,23 @@ log_percentiles() {
     }' >>"${sum}"
 }
 
-# stat_counter CONNSTR TABLE COLUMN prints a counter of pg_stat_user_tables (n_tup_ins, n_tup_upd) after the statistics are flushed.
+# stat_counter CONNSTR TABLE COLUMN prints a counter of pg_stat_user_tables (n_tup_ins, n_tup_upd) after the statistics are flushed. A distributed table
+# keeps its rows in the bucket tables TABLE_bNNNN, and a system of several servers (S4) spreads them over the primaries of its groups: the counters of the
+# table and of its bucket tables are summed over every primary that kingres.node lists (a plain instance has no such table and is read alone).
 stat_counter() {
+  local c="${1:?connstr}" t="${2:?table}" col="${3:?column}" q peers h p v total=0
   sleep 2 # a backend flushes its statistics at most once a second
-  # a distributed table keeps its rows in the bucket tables TABLE_bNNNN of the server, so their counters are part of the table's
-  psql_q "${1:?connstr}" "SELECT coalesce(sum(${3:?column}), 0) FROM pg_stat_user_tables WHERE relname = '${2:?table}' OR relname ~ ('^' || '${2}' || '_b[0-9]{4}$')"
+  q="SELECT coalesce(sum(${col}), 0) FROM pg_stat_user_tables WHERE relname = '${t}' OR relname ~ ('^' || '${t}' || '_b[0-9]{4}\$')"
+  peers="$(psql -X -At -v ON_ERROR_STOP=1 "${c}" -c "SELECT host || ' ' || port FROM kingres.node WHERE role = 'primary' AND is_active ORDER BY node_id" 2>/dev/null || true)"
+  if [ -z "${peers}" ]; then
+    psql_q "${c}" "${q}"
+    return
+  fi
+  while read -r h p; do
+    v="$(psql_q "${c} host=${h} port=${p}" "${q}")"
+    total=$((total + v))
+  done <<<"${peers}"
+  echo "${total}"
 }
 
 # check_rows NAME COUNTED ACTUAL SLACK: the rows-affected check of design 8.0 (H8 for writes). COUNTED is what pgbench reports; a client that is
