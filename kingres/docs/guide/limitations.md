@@ -46,6 +46,7 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 
 ## The control plane and the console
 
+- **The open alert counts were always 0 in 0.3.1 and earlier; fixed in 0.4.0 (issue 66).** `GET /api/v1/cluster` (`openAlerts`), `GET /api/v1/cluster/summary`, the alert banner and the Dashboard count of the console and `kingres-cli cluster status` showed 0 open alerts whatever was open, since 0.1.0. Read the alerts with the Alerts page or `kingres-cli alert list --state open` (every server, `partial` names the ones that did not answer). From 0.4.0 the counts are real, over all servers; while a mixed-version upgrade is under way the servers that still run 0.3.x are missing from them and the answer says `partial`.
 - Time-partition policies work on ordinary tables and on user-partitioned distributed tables (hash on top, range partitions below). Storage conversion by hand and approximate aggregates are for ordinary tables; any other table that lives on another shard group's instance is answered 404, and a distributed table is refused by a storage conversion.
 - A database import (phase 14c) is limited while it runs and when the primaries change. See [operator-guide.md](operator-guide.md), the section on the import.
   - It fails at its last step, and must be run again, when a primary of the cluster changed during it (a failover or a planned switchover) or a failover is unfinished. It also fails at its start when the primaries are not on their preferred servers (restore them first).
