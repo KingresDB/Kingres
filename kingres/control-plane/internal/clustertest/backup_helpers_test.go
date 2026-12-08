@@ -115,7 +115,7 @@ func bkProbe(t *testing.T, n *clustertest.Node, repo int64) any {
 
 // bkMaxWait is the longest a wait of these tests lasts: well under the 48 minutes of go test, so that a wait that never ends fails with its evidence (bkFailTask) and
 // is not cut by the timeout of the test binary, which prints no log of the servers.
-const bkMaxWait = 40 * time.Minute
+const bkMaxWait = 30 * time.Minute
 
 // bkPauseGrace is how long a task may stay paused before bkWaitTask fails: a pause that a person does not resume never ends. A takeover that follows a killed executor
 // may show a short pause first.
@@ -197,9 +197,20 @@ func bkFailTask(t *testing.T, n *clustertest.Node, id any, task map[string]any, 
 	tj, _ := json.Marshal(task)
 	fmt.Fprintf(&sb, "task %v %s\ntask: %s\n", id, why, tj)
 	for _, nd := range nodes {
-		st, rs := nd.Do("GET", "/backup/restores", nil, nil)
-		rj, _ := json.Marshal(rs)
-		fmt.Fprintf(&sb, "node %d: GET /backup/restores %d %s\n", nd.Index, st, rj)
+		// bounded: a node that does not answer would hold the call for the client timeout (minutes); the call is left behind after 10 s
+		type answer struct {
+			st int
+			rs map[string]any
+		}
+		ch := make(chan answer, 1)
+		go func() { st, rs := nd.Do("GET", "/backup/restores", nil, nil); ch <- answer{st, rs} }()
+		select {
+		case a := <-ch:
+			rj, _ := json.Marshal(a.rs)
+			fmt.Fprintf(&sb, "node %d: GET /backup/restores %d %s\n", nd.Index, a.st, rj)
+		case <-time.After(10 * time.Second):
+			fmt.Fprintf(&sb, "node %d: GET /backup/restores: no answer in 10s\n", nd.Index)
+		}
 		jb, err := os.ReadFile(filepath.Join(nd.DataDir, "restore", "journal.json"))
 		fmt.Fprintf(&sb, "node %d: restore journal (%v): %s\n", nd.Index, err, jb)
 		fmt.Fprintf(&sb, "node %d: kingresd running %v, watchdog lock held %v\n", nd.Index, nd.Running(), lease.LockHeld(filepath.Join(nd.DataDir, "lease", "watchdog.1.lock")))
@@ -484,10 +495,11 @@ func bkArchiveTimelines(repoDir string) map[string]int {
 	return out
 }
 
-// bkReviveWatchdogs: the lease watchdog of a primary ends when its instance is stopped (cmd/kingres-watchdog), and the manager starts one again only when it
-// acquires the lease (internal/lease, afterAcquired), so after the restart that archive_mode needs a primary has none and a failover or switchover is refused
-// (cluster_inconsistent, no watchdog). The same holds for any planned restart of a primary (0.3.0 too); the test restarts kingresd, which adopts the lease and
-// starts the watchdog, so that the cluster is as a failover test expects it. The finding is in the work log.
+// bkReviveWatchdogs: the lease watchdog of a primary ends when its instance is stopped (cmd/kingres-watchdog). Since 0.3.1 (ADR 0064) the instance manager's start
+// hook starts it again at once, and the lease manager ensures it after every successful lease round (internal/lease acquired, afterAcquired), not only at acquisition,
+// so a gap lasts at most one renewal. The revive still guards against the window of that renewal and against a group that was not enforced at the restart: setup waits
+// until every node has held its lock for 20 seconds in a row, and a node without one gets its kingresd restarted (which adopts the lease and starts the watchdog), so
+// that the cluster is as a failover test expects it (otherwise a failover or switchover is refused with cluster_inconsistent, no watchdog).
 func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
 	t.Helper()
 	// The restart is over when the overview says the archive is active, and a watchdog that was alive before can still end when its own instance restarts, so the locks are
