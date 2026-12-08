@@ -4,7 +4,52 @@
 
 Three things change when you upgrade: the package (the programs, including `kingresd` and the console), the extensions in each database (SQL objects), and the cluster's own state in the system database. The package does the first and the third by itself. The second you do by hand.
 
-Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 followed, then 0.3.0, and 0.3.1 followed: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021), [0.2.1 to 0.2.2](#from-021-to-022), [0.2.2 to 0.2.3](#from-022-to-023) and [0.2.x to 0.3.0](#from-02x-to-030).
+Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 followed, then 0.3.0, 0.3.1 and 0.4.0: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021), [0.2.1 to 0.2.2](#from-021-to-022), [0.2.2 to 0.2.3](#from-022-to-023) [0.2.x to 0.3.0](#from-02x-to-030), [0.3.0 to 0.3.1](#from-030-to-031) and [0.3.1 to 0.4.0](#from-031-to-040).
+
+## From 0.3.1 to 0.4.0
+
+0.4.0 is a large release: the shared credential store, backup and restore, clone and snapshot, live transfer of a database, atomic visibility and the multi-node ledger, the upgrade of a Kubernetes cluster by the operator, adoption of an existing database, and Debian 12 and 13 packages. What it changes is in the `[Unreleased]` section of the [CHANGELOG](../../CHANGELOG.md), which becomes `[0.4.0]` at the release. This section is for a cluster that runs 0.3.1. It is written from the code and the ADRs of the 0.4.0 line; the steps of a cluster that really ran the upgrade are not recorded here yet.
+
+### What you do, in order
+
+1. **Back up first, and test that the backup restores** ([operator-guide.md](operator-guide.md), section 7). There is no rollback of a package, of a system database migration or of an `ALTER EXTENSION ... UPDATE`. The managed backup of 0.4.0 (phase 22) is off until an administrator switches it on, so the first backup of the upgrade is one you make by other means.
+2. **Read [limitations.md](limitations.md) and the CHANGELOG section of 0.4.0.**
+3. **Upgrade the package or the image, one server at a time, the manager leader last**, as in "The package" and "An order for a whole cluster" below. The package upgrade restarts the service and with it the instances of the server; a group without a synchronous standby is unavailable while its server restarts. Servers of 0.3.1 and of 0.4.0 work together while it lasts and the alert `versionMismatch` shows the progress; finish without delay. The rolling upgrade from the console is possible from 0.3.0 on, and the preflight of the run decides whether it accepts the release. In the source the preload list of the instances and the version of the internal API (`1`) are the same as in 0.3.1, so neither of the checks that refuse a release for those reasons has cause to; this was not run against a signed 0.4.0 release yet. **Debian 12 and 13:** the signed manifest of 0.4.0 does not list the Debian files, because a node of 0.3.x refuses a manifest with a platform key it does not know ([ADR 0076](../adr/0076-the-debian-package-is-also-built-for-debian-12-and-13-each-in-a-container-of-its-release.md)). The `.deb` files of 0.3.1 and earlier were built for Ubuntu 24.04 and do not install on Debian at all, so there is no Debian upgrade into 0.4.0: a Debian host installs 0.4.0 as a new package ([install.md](install.md)), and the console upgrade of a Debian node is supported from 0.4.0 to later releases.
+4. **The system database is migrated by `kingresd` itself**, by ten new migrations, **0050** to **0059** (0.3.1 ends at 0049): 0050 the credential store, 0051 adoption of an existing database, 0052 the image run of the upgrade (it replaces the functions of migrations 0048 and 0049 so that the new task kind takes part in the exclusion rules `KX011` and `KX012`), 0053 and 0054 backup and restore, 0055 clone and snapshot, **0056** the witnesses and **0057** the notary of the ledger, **0058** atomic visibility, **0059** live transfer. Every server migrates its own system database at its own start, unless that database is a standby (it gets the migrations by replication); you do nothing. They are not reversible. A test migrates a system database up to 0049 (the schema of 0.3.1) and up to 0055 and checks that the result has exactly the schema of a fresh one.
+5. **Update the extensions** in every database that uses them, on every server, after every server runs the new package ([the section below](#the-extensions-alter-extension--update)). Two have a new version: **`kingres_shard` 0.10 to 0.12** (one `ALTER EXTENSION kingres_shard UPDATE` takes 0.10 through 0.11 to 0.12: 0.11 adds `kingres.lock_table_everywhere` for clone and snapshot, 0.12 the objects of atomic visibility) and **`kingres_timepart` 0.4 to 0.5** (a table with a DEFAULT partition can have a policy; until the update the behaviour is that of 0.4 and the console says "not read"). `kingres_ledger` stays 0.3, `kingres_columnar` 0.2 and `kingres_sketch` 1.0. The order rule of `kingres_shard` holds: update every node soon after the last restart, and start no bucket move before. The console does the update for you in the rolling upgrade, and by hand it is the operation `extension.update` (the console and REST), which takes a restore point first. The atomic visibility of a database cannot be switched on before every primary of its groups has the 0.12 objects: the page says what a node lacks.
+6. **Check at the end:** the alert list has no `versionMismatch`; `SELECT * FROM kingres.check_cluster()` on the map group primary is clean; the Servers page shows every server at 0.4.0.
+
+### Restart every instance before `secret rekey` or `secrets-key-file`
+
+See the section "From 0.3.x to 0.4.0: restart every instance before `secret rekey` or `secrets-key-file`" below. The credential store itself needs nothing from you: the default key file is `/var/lib/kingres/secrets/store.key`, and what it does and does not protect is said first in [credential-store.md](credential-store.md).
+
+### Contract and clients
+
+The REST contract goes from 0.42.0 (0.3.1) to **0.53.0**, additive in each revision (0.43.0 to 0.53.0; see [../../api/README.md](../../api/README.md)); a client written for 0.42.0 keeps working. `GET /api/v1/openapi.yaml` of a server returns the document of its own version ([ADR 0071](../adr/0071-kingresd-serves-the-openapi-document-of-its-own-version.md)). The console, `kingresd` and `kingres-cli` of one package belong together. Two answers are more correct than before, which a script may notice: `GET /api/v1/cluster` and `GET /api/v1/cluster/summary` now count the open alerts of all servers (they answered 0 in every release until 0.3.1), and say when the count may be incomplete (`openAlerts.partial`, `missingServers`) (issue 66).
+
+### Settings and features that are off by default
+
+Nothing below does anything until an administrator switches it on; the upgrade changes no behaviour of a running cluster by itself.
+
+- **Backup and restore** (phase 22): off until switched on; no schedule of restore points of its own.
+- **Clone and snapshot of a database and a table** (phase 23): the three parts are off (`getCloneSnapshotSettings`).
+- **Live transfer of a database** (phase 24): `liveTransfer.enabled` is false; switching it off is refused while a transfer is active.
+- **Atomic visibility** (phase 8): the mode of every database is `off`; it is set per database, one stage at a time, and has a cluster-wide kill switch.
+- **The ledger witnesses and the notary**: no witness is listed and the notary submitter is off.
+- **`analytics.trustedOwners`** is empty, so the analytics operations behave as in 0.3.x; the global setting `analytics.allowNonSuperuserOwners` stays, deprecated.
+- **`kingres_timepart.default_scan_max_mb`** is 0 (only an empty DEFAULT partition is accepted).
+- **The check for a new release and the fetch of one** stay as you left them (`checkEnabled`, `fetchEnabled`).
+- **The optional key `build_commit` of the signed upgrade manifest** is read and ignored by 0.4.0; nothing reads it yet.
+
+### Kubernetes
+
+**The step from 0.3.x into 0.4.0 is the manual procedure** of the [Kubernetes guide](kubernetes.md) ("What the chart alone does not do", the item "Upgrade"): the image run is a task of the running `kingresd`, and a cluster that runs 0.3.x has none ([ADR 0075](../adr/0075-the-operator-upgrades-a-kubernetes-cluster-by-replacing-pods-in-the-order-of-an-image-run-of-kingresd.md)). Upgrade the operator chart first: the Role gains `delete` on `pods`, and the CRD (a chart template guarded by `crds.install`, so `helm upgrade` carries it) gains `status.update.runId`, `releasedRevision` and `imageDigest`. Then change the image of the StatefulSet, delete the pods one at a time with the manager leader's server last, and update the extensions. **From 0.4.0 to the release after it** the operator does the upgrade: change `spec.version` and `spec.image.digest`, approve the staged revision (`spec.update.approve`), and the operator starts the image run and deletes the pod that the run awaits; see "Upgrade by the operator" in the Kubernetes guide. The check of the image on the nodes (`spec.update.imageCheck`) is `Manual` by default; `Pod` is available. The PostgreSQL server certificate on port 5432 now also names the client Service (`<name>-client` and its namespace forms), so `sslmode=verify-full` works through the Service.
+
+### What cannot be undone or needs care
+
+- **There is no rollback** of the package, of the migrations 0050 to 0059 or of the extension updates. Restore from the backup. A failed image upgrade on Kubernetes is rolled forward, not back.
+- **A snapshot of a database is a copy on the same servers and not a backup.**
+- **Atomic visibility is not a global snapshot**; write skew across groups remains ([limitations.md](limitations.md)).
 
 ## From 0.3.x to 0.4.0: restart every instance before `secret rekey` or `secrets-key-file`
 
@@ -138,13 +183,13 @@ A database keeps the SQL objects of the version it was created with. After the n
 
 | Extension | Default version of this release | Update paths | Notes |
 |---|---|---|---|
-| `kingres_shard` | 0.10 | 0.1 to 0.2 to 0.3 to 0.4 to 0.5 to 0.6 to 0.7 to 0.8 to 0.9 to 0.10, one `ALTER EXTENSION kingres_shard UPDATE` takes any of them to 0.10 | See the order below |
+| `kingres_shard` | 0.12 | 0.1 to 0.2 to ... to 0.9 to 0.10 to 0.11 to 0.12, one `ALTER EXTENSION kingres_shard UPDATE` takes any of them to 0.12 | See the order below |
 | `kingres_ledger` | 0.3 | 0.1 to 0.2, 0.2 to 0.3, and 0.1 to 0.3 in one step | See the note below |
 | `kingres_columnar` | 0.2 | 0.1 to 0.2 | Update it before `kingres_timepart` converts an indexed partition |
-| `kingres_timepart` | 0.4 | 0.1 to 0.2, 0.2 to 0.3, 0.3 to 0.4; one `ALTER EXTENSION kingres_timepart UPDATE` takes any of them to 0.4 | 0.4 honours the feature locks of extension management (`KE007`); 0.2 adds the conversion of old partitions to columnar storage; 0.3 adds policies on user-partitioned distributed tables, which need `kingres_shard` 0.9 |
+| `kingres_timepart` | 0.5 | 0.1 to 0.2, 0.2 to 0.3, 0.3 to 0.4, 0.4 to 0.5; one `ALTER EXTENSION kingres_timepart UPDATE` takes any of them to 0.5 | 0.5 accepts a table with a DEFAULT partition (issue 58); 0.4 honours the feature locks of extension management (`KE007`); 0.2 adds the conversion of old partitions to columnar storage; 0.3 adds policies on user-partitioned distributed tables, which need `kingres_shard` 0.9 |
 | `kingres_sketch` | 1.0 | none (one version) | |
 
-`kingres_shard` 0.8 is phases 10 and 11 (splitting a bucket, weights, plans by disk size, distributed schemas); 0.9 adds columnar tables, the refusal of ledger tables by `create_distributed_table`, approximate `count(DISTINCT)`, and schemas in the rebalance plan and in `check_cluster`. Repartitioned joins and `MERGE` on distributed tables add no SQL object. The version check of a bucket move asks for 0.9 on every active primary.
+`kingres_shard` 0.11 adds `kingres.lock_table_everywhere` (clone and snapshot, phase 23) and 0.12 the objects of atomic visibility (phase 8). `kingres_shard` 0.8 is phases 10 and 11 (splitting a bucket, weights, plans by disk size, distributed schemas); 0.9 adds columnar tables, the refusal of ledger tables by `create_distributed_table`, approximate `count(DISTINCT)`, and schemas in the rebalance plan and in `check_cluster`. Repartitioned joins and `MERGE` on distributed tables add no SQL object. The version check of a bucket move asks for 0.9 on every active primary.
 
 ```
 ALTER EXTENSION kingres_shard UPDATE;      -- in each database, on each server
