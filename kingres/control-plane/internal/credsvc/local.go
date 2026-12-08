@@ -191,7 +191,9 @@ func (l *Local) Start(_ context.Context) error {
 	if l.Store.KeyLost() {
 		return l.Store.MoveAside("")
 	}
-	return nil
+	// the key is here: files that an earlier start moved aside while it was away come back when it opens them
+	_, err := l.Store.RestoreAside()
+	return err
 }
 
 // Report is the state of this server: one entry per secret it has a file or a tombstone of, the mismatches since the last report, and the findings of the check of

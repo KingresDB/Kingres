@@ -205,6 +205,11 @@ func (s *Store) open(id, kind string) (slot, error) {
 		}
 		return slot{}, ErrUnreadable
 	}
+	return s.openBytes(b, id, kind)
+}
+
+// openBytes opens the content of a slot file.
+func (s *Store) openBytes(b []byte, id, kind string) (slot, error) {
 	ring, err := s.keyring(false)
 	if err != nil {
 		if errors.Is(err, ErrKeyLost) || errors.Is(err, ErrKeyUnavailable) {
