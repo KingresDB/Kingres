@@ -140,7 +140,7 @@ func (r *Recorder) Begin(client int, workload, op, key string, value int64, host
 		t, sqlstate, cause := Classify(err)
 		rec := Record{Rec: RecOp, ID: id, Client: client, Workload: workload, Op: op, Key: key, Value: value,
 			InvokeNs: inv, CompleteNs: comp, Type: t, SQLState: sqlstate, Host: host, Group: group}
-		if op == "read" && t == OK {
+		if (op == "read" || op == "nextval") && t == OK {
 			rec.Value = v
 		}
 		if err != nil {
@@ -317,4 +317,11 @@ func RunRegister(ctx context.Context, cfg RegisterConfig, dial Dialer, rec *Reco
 	}
 	wg.Wait()
 	return nil
+}
+
+// NewRecorderAt starts the monotonic clock of a run at an earlier instant, so
+// that a recorder created after the environment's clock began reads the same
+// elapsed time as the environment (the checker compares the two).
+func NewRecorderAt(start time.Time) *Recorder {
+	return &Recorder{start: start, counts: map[int64]map[string]int{}}
 }

@@ -38,11 +38,35 @@
 ## rig/budget-fs.sh create /mnt/kb /scratch/kb.img 4294967296
 + truncate -s 4294967296 /scratch/kb.img
 + mkfs.ext4 -F -q /scratch/kb.img
++ fallocate -l 4294967296 /scratch/kb.img
 ## rig/budget-fs.sh mount /mnt/kb /scratch/kb.img
 + mkdir -p /mnt/kb
 + mount -o loop,nodev,nosuid /scratch/kb.img /mnt/kb
 + touch /mnt/kb/.kingres-bench-root
++ chown --reference=/scratch/kb.img /mnt/kb /mnt/kb/.kingres-bench-root
 ## rig/budget-fs.sh umount /mnt/kb
 + umount /mnt/kb
 ## rig/launch.sh --root /mnt/kb --timeout 90 -- pgbench -T 30
 + env -i HOME=/mnt/kb/home TMPDIR=/mnt/kb/tmp XDG_CACHE_HOME=/mnt/kb/cache GOCACHE=/mnt/kb/gocache GOTMPDIR=/mnt/kb/gotmp KINGRES_TEST_ROOT=/mnt/kb/test PSQL_HISTORY=/dev/null GOMAXPROCS=2 PATH=/usr/local/bin:/usr/bin:/bin timeout --kill-after=10 90 prlimit --core=0:0 nice -n 10 ionice -c 3 taskset -c 0-N pgbench -T 30
+## rig/systems.sh --system s4 --connstr host=h1 --root /mnt/kb --out /mnt/kb/out --seconds 30
+s4: w1
++ mkdir -p /mnt/kb/out/s4
++ bash rig/launch.sh --root /mnt/kb --timeout 210 -- bash workloads/w01-single-key/run.sh --rows 100000 --clients 4 --rate 100 --mix 90/10 --distributed --connstr host=h1 --out /mnt/kb/out/s4/w1 --seconds 30
+s4: w2a
++ mkdir -p /mnt/kb/out/s4
++ bash rig/launch.sh --root /mnt/kb --timeout 210 -- bash workloads/w02a-routed-tpcb/run.sh --scale 2 --clients 4 --rate 100 --distributed --connstr host=h1 --out /mnt/kb/out/s4/w2a --seconds 30
+s4: w6
++ mkdir -p /mnt/kb/out/s4
++ bash rig/launch.sh --root /mnt/kb --timeout 210 -- bash workloads/w06-bulk-load/run.sh --rows 100000 --streams 4 --distributed --connstr host=h1 --out /mnt/kb/out/s4/w6 --seconds 30
+s4: W4 has no workload script in this build: the smoke is partial
+## rig/systems.sh --system s1b --connstr host=h1 --root /mnt/kb --out /mnt/kb/out --seconds 5
+s1b: w1
++ mkdir -p /mnt/kb/out/s1b
++ bash rig/launch.sh --root /mnt/kb --timeout 135 -- bash workloads/w01-single-key/run.sh --rows 100000 --clients 4 --rate 100 --mix 90/10 --connstr host=h1 --out /mnt/kb/out/s1b/w1 --seconds 5
+s1b: w2a
++ mkdir -p /mnt/kb/out/s1b
++ bash rig/launch.sh --root /mnt/kb --timeout 135 -- bash workloads/w02a-routed-tpcb/run.sh --scale 2 --clients 4 --rate 100 --connstr host=h1 --out /mnt/kb/out/s1b/w2a --seconds 5
+s1b: w6
++ mkdir -p /mnt/kb/out/s1b
++ bash rig/launch.sh --root /mnt/kb --timeout 135 -- bash workloads/w06-bulk-load/run.sh --rows 100000 --streams 4 --connstr host=h1 --out /mnt/kb/out/s1b/w6 --seconds 5
+s1b: W4 has no workload script in this build: the smoke is partial
