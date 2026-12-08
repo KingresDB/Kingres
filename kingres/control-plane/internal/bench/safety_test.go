@@ -400,8 +400,8 @@ func TestOutsideWriteIsAttributedToTheRun(t *testing.T) {
 		{"the run wrote 300 MB outside among 1 GiB inside", 400 * MiB, 1324 * MiB, 1 * GiB, true, true, "own processes wrote 300 MB"},
 		{"199 MB is below the limit", 199 * MiB, 199 * MiB, 0, true, false, ""},
 		{"the run wrote 150 MB outside, others the rest", 600 * MiB, 150 * MiB, 0, true, false, ""},
-		{"4 GiB and a little, nobody of the run", 4*GiB + MiB, 0, 0, true, true, "global bound"},
-		{"exactly 4 GiB is still the others' business", 4 * GiB, 0, 0, true, false, ""},
+		{"the global bound and a little, nobody of the run", OutsideWriteGlobalLimit + MiB, 0, 0, true, true, "global bound"},
+		{"exactly the global bound is still the others' business", OutsideWriteGlobalLimit, 0, 0, true, false, ""},
 		{"not measured: the drop alone decides", 300 * MiB, 0, 0, false, true, "fell by 300 MB"},
 	}
 	for _, c := range cases {

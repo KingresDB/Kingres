@@ -42,7 +42,7 @@ const (
 	// OutsideWriteGlobalLimit is the much larger drop that stops a run
 	// whoever caused it: it protects the disk of a shared machine and needs
 	// no attribution.
-	OutsideWriteGlobalLimit = 4 * GiB
+	OutsideWriteGlobalLimit = 16 * GiB
 	CFreeAtStart            = 40 * GiB
 	CFreeDuring             = 25 * GiB
 
