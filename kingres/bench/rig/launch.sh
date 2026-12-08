@@ -43,6 +43,12 @@ use=$((ncpu / 2))
 [ "${use}" -le "${ncpu}" ] || use="${ncpu}"
 cpus="0-$((use - 1))"
 
+# The scripts of the workloads call psql and pgbench: the bin directory of the PostgreSQL installation of the run (when given) comes first on the PATH.
+path_value="/usr/local/bin:/usr/bin:/bin"
+if [ "${DRY_RUN}" -eq 0 ] && [ -n "${KINGRES_PG_BIN:-}" ]; then
+  path_value="${KINGRES_PG_BIN}:${path_value}"
+fi
+
 env_args=(
   "HOME=${root}/home"
   "TMPDIR=${root}/tmp"
@@ -52,7 +58,7 @@ env_args=(
   "KINGRES_TEST_ROOT=${root}/test"
   "PSQL_HISTORY=/dev/null"
   "GOMAXPROCS=2"
-  "PATH=/usr/local/bin:/usr/bin:/bin"
+  "PATH=${path_value}"
 )
 
 # The binaries and the port ranges of the cluster glue (the product server, the PostgreSQL installation of the major, the harness directory) are passed
