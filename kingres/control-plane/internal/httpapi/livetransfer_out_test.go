@@ -123,6 +123,11 @@ func TestOutTransferListGetAbandon(t *testing.T) {
 	if w.Code != 400 {
 		t.Errorf("unknown member: %d", w.Code)
 	}
+	f.gotAb = livetransfer.AbandonRequest{}
+	w = e.do(req{method: "POST", path: "/api/v1/live-transfers/9/abandon", bearer: admin, tls: true, body: map[string]any{"removeTargetTables": true, "targetGone": true}})
+	if w.Code != 422 || f.gotAb.TargetGone || f.gotAb.RemoveTargetTables {
+		t.Errorf("removeTargetTables with targetGone: %d %s %+v", w.Code, w.Body.String(), f.gotAb)
+	}
 	f.abandon = livetransfer.ErrEnded
 	if w = e.do(req{method: "POST", path: "/api/v1/live-transfers/9/abandon", bearer: admin, tls: true}); w.Code != 409 {
 		t.Errorf("ended: %d", w.Code)

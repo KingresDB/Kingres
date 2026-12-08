@@ -81,6 +81,10 @@ func (s *SequenceSyncer) one(ctx context.Context, id int64, f RunFactory) error 
 	defer cancel()
 	run, err := f.Open(ctx, id)
 	if err != nil {
+		// a run that cannot be opened is a failed setting too: it is recorded, so the alert is raised (fourth review G6)
+		if s.Record != nil {
+			_ = s.Record.RecordSequences(context.WithoutCancel(ctx), id, time.Now(), SyncResult{}, err)
+		}
 		return err
 	}
 	defer CloseTarget(ctx, run)

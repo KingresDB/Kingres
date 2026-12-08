@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,42 @@ const SequenceMargin = 1000
 // SequenceSyncMinutes is how often the keeper sets the values of a streaming transfer.
 const SequenceSyncMinutes = 5
 
+// splitSequenceName splits the name of a sequence as the target reports it: schema.name where a part that needs it is quoted the way quote_ident does (a dot, a quote, a capital
+// or a space in it), the quotes doubled inside. A part is cut at the first dot outside quotes. A name that is not well formed this way is cut at the first dot as before
+// (fourth review G8).
+func splitSequenceName(s string) (schema, name string) {
+	part := func(i int) (string, int, bool) {
+		if i >= len(s) || s[i] != '"' {
+			j := strings.IndexByte(s[i:], '.')
+			if j < 0 {
+				return s[i:], len(s), true
+			}
+			return s[i : i+j], i + j, true
+		}
+		var b strings.Builder
+		for k := i + 1; k < len(s); k++ {
+			if s[k] != '"' {
+				b.WriteByte(s[k])
+				continue
+			}
+			if k+1 < len(s) && s[k+1] == '"' {
+				b.WriteByte('"')
+				k++
+				continue
+			}
+			return b.String(), k + 1, true
+		}
+		return "", 0, false
+	}
+	a, at, ok := part(0)
+	if ok && at < len(s) && s[at] == '.' {
+		if b, end, ok := part(at + 1); ok && end == len(s) {
+			return a, b
+		}
+	}
+	return splitTable(s)
+}
+
 // SequenceStaticSQL reads what does not depend on a privilege: the increment, the minimum and the maximum of a sequence, by schema and name (unquoted). No row: the
 // sequence is not there.
 const SequenceStaticSQL = `SELECT increment_by::text, min_value::text, max_value::text FROM pg_catalog.pg_sequences WHERE schemaname = $1 AND sequencename = $2`
@@ -32,7 +69,7 @@ const SequenceStaticSQL = `SELECT increment_by::text, min_value::text, max_value
 // SequenceValueSQL reads the value of one sequence: last_value and is_called (review F3). pg_sequences.last_value is NULL both for a sequence that was never called and
 // for a role that may not read it, so it cannot tell them apart; reading the sequence itself can: it answers or it fails. It is the same on every major version.
 func SequenceValueSQL(name string) (string, error) {
-	schema, n := splitTable(name)
+	schema, n := splitSequenceName(name)
 	q, err := sqlx.QualifiedIdent(schema, n)
 	if err != nil {
 		return "", err
@@ -56,7 +93,7 @@ type SequenceState struct {
 // that cannot be read does not hide the others; a failure of the first query is returned (the session is broken).
 func ReadSequence(ctx context.Context, name string, rows func(ctx context.Context, sql string, args ...any) ([][]string, error)) (SequenceState, error) {
 	st := SequenceState{Name: name}
-	schema, n := splitTable(name)
+	schema, n := splitSequenceName(name)
 	static, err := rows(ctx, SequenceStaticSQL, schema, n)
 	if err != nil {
 		return st, err
@@ -179,7 +216,7 @@ func addMargin(last, inc, min, max int64) int64 {
 // TableSequencesSQL finds, on the target, the sequences that the given tables (quoted schema-qualified names, as text[]) use: the ones that a column owns (a serial column,
 // an identity column) and the ones that a default calls nextval on. The values are set for exactly these, whatever the structure said, so an identity column and a table that
 // was adopted are covered.
-const TableSequencesSQL = `SELECT DISTINCT n.nspname || '.' || c.relname
+const TableSequencesSQL = `SELECT DISTINCT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname)
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind = 'S' AND c.oid IN (
 	SELECT d.objid FROM pg_catalog.pg_depend d
@@ -193,7 +230,7 @@ ORDER BY 1`
 
 // SetSequence is the statement that sets a sequence of the target: the next value after the given one is the one after it (is_called true).
 func SetSequence(name string, value int64) (Stmt, error) {
-	schema, n := splitTable(name)
+	schema, n := splitSequenceName(name)
 	q, err := sqlx.QualifiedIdent(schema, n)
 	if err != nil {
 		return Stmt{}, err

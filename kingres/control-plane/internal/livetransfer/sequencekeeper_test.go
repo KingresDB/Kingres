@@ -74,3 +74,26 @@ func TestOneTransfersFailureDoesNotStopTheOthersOrTheClock(t *testing.T) {
 		t.Errorf("opened %v", f.opened)
 	}
 }
+
+type recordedSetting struct {
+	id  int64
+	err error
+}
+
+type fakeRecorder struct{ got []recordedSetting }
+
+func (f *fakeRecorder) RecordSequences(_ context.Context, id int64, _ time.Time, _ SyncResult, err error) error {
+	f.got = append(f.got, recordedSetting{id, err})
+	return nil
+}
+
+// G6 of the fourth review: a run that cannot be opened is a failed setting that is recorded (the alert reads the record).
+func TestARunThatCannotBeOpenedRecordsAFailedSetting(t *testing.T) {
+	rec := &fakeRecorder{}
+	s := &SequenceSyncer{Record: rec}
+	f := &runsFactory{runs: map[int64]*OutRun{}}
+	_, err := s.Pass(context.Background(), []TransferRow{{ID: 4, State: StateStreaming}}, f)
+	if err == nil || len(rec.got) != 1 || rec.got[0].id != 4 || rec.got[0].err == nil {
+		t.Fatalf("%v %+v", err, rec.got)
+	}
+}

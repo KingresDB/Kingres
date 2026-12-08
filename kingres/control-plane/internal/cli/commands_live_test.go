@@ -239,3 +239,14 @@ func TestLiveTransferStartNamesTheLogAcknowledgement(t *testing.T) {
 		t.Errorf("%s", r.Body)
 	}
 }
+
+// G5 of the fourth review: set-sequences answers 200 with ok: false when a sequence failed; the command must then fail.
+func TestSetSequencesFailsWhenASequenceFailed(t *testing.T) {
+	for body, want := range map[string]int{`{"ok":false,"sequences":[]}`: ExitFailure, `{"ok":true,"sequences":[]}`: ExitOK} {
+		f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte) { writeJSONBody(w, 200, body) })
+		e := newEnv(t, f)
+		if code, out, errs := e.run("live-transfer", "set-sequences", "9"); code != want {
+			t.Errorf("%s: exit %d, want %d\n%s%s", body, code, want, out, errs)
+		}
+	}
+}

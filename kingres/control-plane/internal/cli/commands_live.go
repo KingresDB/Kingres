@@ -114,14 +114,23 @@ func init() {
 			Confirm: "abandon the transfer %s",
 			Flags: []FlagSpec{bf("remove-target-tables", "removeTargetTables", "bool", "also drop the tables on the target that carry this transfer's marker"),
 				bf("drop-untracked-slots", "dropUntrackedSlots", "list", "slots of the form of a tablesync slot that no record claims, to be dropped, comma separated"),
-				bf("target-gone", "targetGone", "bool", "the target will never answer again: it is not touched, the objects left on it are named in the state detail, and the transfer ends abandoned")}},
-		Spec{Name: "live-transfer set-sequences", Short: "set the sequences of the target of a live transfer now", Op: "setLiveTransferSequences", Args: []ArgSpec{transferArg},
+				bf("target-gone", "targetGone", "bool", "the target will never answer again: it is not contacted and the cluster does not verify that it is gone; its subscriptions and objects are named in the state detail as left, and the transfer ends abandoned; cannot be combined with --remove-target-tables. A target that is still reachable keeps its subscriptions: ALTER SUBSCRIPTION ... DISABLE; ALTER SUBSCRIPTION ... SET (slot_name = NONE); DROP SUBSCRIPTION")}},
+		Spec{Name: "live-transfer set-sequences", Short: "set the sequences of the target of a live transfer now", Op: "setLiveTransferSequences", Args: []ArgSpec{transferArg}, Verdict: sequencesVerdict,
 			Long: "Logical replication does not carry sequence values. The cluster sets every sequence of the target to the largest value that any group gave plus 1000 (never lower than the target is) every\n" +
 				"five minutes by itself; run this after the application is stopped and before it is switched over, and check that every sequence is ok: stop the application, run set-sequences,\n" +
-				"check the result, then switch. The result lists each sequence as set, unchanged, skipped or failed."},
+				"check the result, then switch. The result lists each sequence as set, unchanged, skipped or failed. The command exits with status 1 when any sequence failed (the answer is ok: false), so a script stops before the switch."},
 		Spec{Name: "live-transfer rotate-secret", Short: "give a live transfer a new replication password now", Op: "rotateLiveTransferSecret", Args: []ArgSpec{transferArg},
 			Long: "The role of the next generation is made on every group, every subscription on the target is moved to it, and only then the old role is dropped, so a step that fails leaves\n" +
 				"every subscription on a role that still works. The server also does this once by itself when the first copy is over. Only a transfer that is copying or streaming can be rotated; a\n" +
 				"target that does not answer refuses it (target_unreachable) and nothing is changed. The new password is never shown."},
 	)
+}
+
+// sequencesVerdict makes set-sequences fail when the server answers ok: false (a sequence that could not be set), so that a script "stop the application, set the
+// sequences, switch" does not go on to the switch (fourth review G5).
+func sequencesVerdict(obj map[string]any) error {
+	if ok, has := obj["ok"].(bool); has && !ok {
+		return exitf(ExitFailure, "a sequence could not be set: the target is not ready to take over")
+	}
+	return nil
 }

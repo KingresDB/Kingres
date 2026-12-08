@@ -191,6 +191,9 @@ func (s *Server) abandonLiveTransfer(c *call, w http.ResponseWriter, r *http.Req
 			return problem.New(problem.BadRequest, "The request body does not match the schema of the request.")
 		}
 	}
+	if req.TargetGone && req.RemoveTargetTables {
+		return problem.New(problem.Unprocessable, "removeTargetTables cannot be combined with targetGone: the target is not contacted, so no table of it can be removed.")
+	}
 	if s.deps.LiveOut == nil {
 		return problem.New(problem.NotFound, "There is no such transfer.")
 	}

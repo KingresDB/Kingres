@@ -334,7 +334,10 @@ func (s *liveOutService) SetSequences(ctx context.Context, id int64) (livetransf
 	}
 	defer livetransfer.CloseTarget(ctx, run)
 	at := time.Now().UTC()
-	res, err = run.SyncSequences(ctx)
+	// a group or a target that hangs must not hold the request for ever: the same deadline as the keeper's (fourth review G7)
+	sctx, cancel := context.WithTimeout(ctx, livetransfer.SequenceDeadline)
+	defer cancel()
+	res, err = run.SyncSequences(sctx)
 	if s.sequences != nil {
 		_ = s.sequences.RecordSequences(context.WithoutCancel(ctx), id, at, res, err)
 	}

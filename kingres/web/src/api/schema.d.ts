@@ -1294,7 +1294,7 @@ export interface paths {
          * @description Added in 0.49.0. Ends the transfer and removes what it made, in the order that keeps the groups safe: the target is stopped from reconnecting, every slot of the
          *     transfer on every group is dropped, the subscriptions on the target are detached and dropped, and then the publications, the role and the stored secrets are
          *     removed. The tables on the target are left unless `removeTargetTables` is true, and then only a table that still carries this transfer's marker is dropped.
-         *     Answers 200 with the transfer in the state `abandoning`. 409 `conflict`: the transfer is already over. Needs `liveTransfer.enabled` and a request over TLS.
+         *     Answers 200 with the transfer in the state `abandoning`. 409 `conflict`: the transfer is already over. 422 `unprocessable`: `removeTargetTables` together with `targetGone`. Needs `liveTransfer.enabled` and a request over TLS.
          */
         post: operations["abandonLiveTransfer"];
         delete?: never;
@@ -14647,7 +14647,7 @@ export interface components {
             /** @description Names of slots of the form of a tablesync slot that no record claims */
             dropUntrackedSlots?: string[];
             /**
-             * @description The administrator says the target will never answer again. The target is not touched: the subscriptions are recorded as dropped, its tables, sequences, types and domains as left, the source is cleaned as always, and the transfer ends `abandoned` with the objects left on the target named in `stateDetail` (`target_gone: ...`). Without it an abandon waits for the target.
+             * @description The administrator says the target will never answer again. The target is not contacted and the cluster does not verify that it is gone: its subscriptions, tables, sequences, types and domains are recorded as left (a target that is still reachable keeps its subscriptions and its apply workers keep retrying; drop them by hand with `ALTER SUBSCRIPTION ... DISABLE`, `ALTER SUBSCRIPTION ... SET (slot_name = NONE)` and `DROP SUBSCRIPTION`), the source is cleaned as always, and the transfer ends `abandoned` with the objects left on the target named in `stateDetail` (`target_gone: ...`). Cannot be combined with `removeTargetTables` (422). Without it an abandon waits for the target.
              * @default false
              */
             targetGone?: boolean;

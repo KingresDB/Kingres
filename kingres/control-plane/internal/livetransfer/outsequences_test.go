@@ -252,3 +252,23 @@ func TestTableSequencesSQLFindsOwnedAndDefaultSequences(t *testing.T) {
 		}
 	}
 }
+
+// G8 of the fourth review: a sequence name that carries a dot or a quote is read as the target gives it (quote_ident), not cut at the first dot.
+func TestSplitSequenceName(t *testing.T) {
+	for in, want := range map[string][2]string{
+		`public.s_seq`:      {"public", "s_seq"},
+		`public."My.Seq"`:   {"public", "My.Seq"},
+		`"a.b".s`:           {"a.b", "s"},
+		`"a.b"."c.d"`:       {"a.b", "c.d"},
+		`public."a""b"`:     {"public", `a"b`},
+		`public."odd name"`: {"public", "odd name"},
+		`s`:                 {"public", "s"},
+		`"unterminated.x`:   {`"unterminated`, "x"},
+		`public."x"junk`:    {"public", `"x"junk`},
+		`public.has"quote`:  {"public", `has"quote`},
+	} {
+		if s, n := splitSequenceName(in); s != want[0] || n != want[1] {
+			t.Errorf("%q: got (%q, %q), want %v", in, s, n, want)
+		}
+	}
+}
