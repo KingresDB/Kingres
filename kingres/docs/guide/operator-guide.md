@@ -775,4 +775,4 @@ and the stage is refused until the control plane reads the configuration (a late
 
 ## 21. Live transfer of a database
 
-The outgoing push of a database to another PostgreSQL server (16 to 19), its settings, connections, preflight, abandon and limits, is described in [live-transfer.md](live-transfer.md) with what is built and what is not. In this release line a start answers 503: the service that runs the steps against real servers is not built yet.
+The outgoing push of a database to another PostgreSQL server (16 to 19), its settings, connections, preflight, abandon and limits, is described in [live-transfer.md](live-transfer.md) with what is built and what is not. A start runs the preflight, refuses in a fixed order, writes the record of the transfer and submits the task that makes the objects on the groups and on the target, and it answers 201 with the transfer; the keeper, the rotation of the replication password and the setting of the sequences are built. The pull direction and the REST operations for the cutover and the finish on their own are not built.

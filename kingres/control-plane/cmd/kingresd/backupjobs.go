@@ -109,7 +109,7 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 		}}
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
 	p.switcher = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc),
-		SharedWAL: sharedWAL(svc), WalSpace: walSpace(serverHost)}
+		SharedWAL: sharedWAL(svc), WalSpace: walSpace(serverHost, opsSvc)}
 	p.worker.Switch = p.switcher
 	p.tasks.Restorer = &tablerestore.Runner{Eng: eng, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}
 	p.tasks.RoleConn = restoreRoleConn(opsSvc)

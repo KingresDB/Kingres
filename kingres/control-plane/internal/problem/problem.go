@@ -558,7 +558,7 @@ var specs = map[Code]struct {
 	UpgradeUploadOrder:                {409, "The sums and the note come first", "upgrade-upload-order"},
 	AdoptionRefused:                   {409, "The database cannot be adopted", "adoption-refused"},
 
-	// live transfer (contract 0.49.0 until the renumbering)
+	// live transfer (contract 0.52.0)
 	LiveTransferDisabled:      {403, "Live transfer is disabled", "live-transfer-disabled"},
 	TransferInProgress:        {409, "A transfer is in progress", "transfer-in-progress"},
 	CredentialSealUnavailable: {422, "A server cannot seal a secret", "credential-seal-unavailable"},

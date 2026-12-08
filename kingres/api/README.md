@@ -454,7 +454,7 @@ control plane: the other branches use their own placeholders, and the integrator
 ### 0.52.0
 
 Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number was taken at its merge into the 0.4.0 integration branch (after 0.51.0 of phase 8). Summary for the panel:
-12 operations added (358 operations, 280 paths), on top of the 346 of 0.51.0: `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, seven problem codes and seven audit actions added; **no change that is not additive**.
+12 operations added (358 operations, 280 paths), on top of the 346 of 0.51.0: `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); thirteen schemas added, one member added to two existing schemas, nine problem codes and eleven audit actions added; **no change that is not additive**.
 
 #### Breaking
 
