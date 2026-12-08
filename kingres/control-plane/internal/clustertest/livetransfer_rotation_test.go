@@ -22,8 +22,22 @@ func TestLiveTransferARotationThatCannotDropTheOldRole(t *testing.T) {
 	r.waitTargetCount(tgt, "public.orders", 300, time.Minute)
 	// the observer rotates once by itself soon after the copy: that one is waited for, so that the rotation by hand is the next one
 	r.waitRoles(func(n string) bool { return strings.HasSuffix(n, "_r2") }, 3*time.Minute)
-	old := r.roleNames()[0][0]
 	g := r.groupConns("ltx")[0]
+	rolesOnG := func() []string { // one connection for the whole test: every groupConns call opens (and keeps) new ones
+		rows, err := g.Query(context.Background(), `SELECT rolname FROM pg_roles WHERE rolname LIKE 'kingres_xfer_%' ORDER BY 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var n string
+			_ = rows.Scan(&n)
+			out = append(out, n)
+		}
+		return out
+	}
+	old := rolesOnG()[0]
 	ctx := context.Background()
 	if _, err := g.Exec(ctx, fmt.Sprintf(`CREATE DATABASE kr_hold OWNER "%s"`, old)); err != nil {
 		t.Fatalf("a database owned by the old role: %v", err)
@@ -36,7 +50,7 @@ func TestLiveTransferARotationThatCannotDropTheOldRole(t *testing.T) {
 	if login || !nullPw {
 		t.Errorf("the old role %s that could not be dropped has rolcanlogin=%v and a NULL password=%v: it must be NOLOGIN with no password", old, login, nullPw)
 	}
-	if names := r.roleNames()[0]; len(names) != 2 {
+	if names := rolesOnG(); len(names) != 2 {
 		t.Errorf("roles on the group: %v, wanted the old one and the new one", names)
 	}
 	// the stream runs through the new role
@@ -48,7 +62,7 @@ func TestLiveTransferARotationThatCannotDropTheOldRole(t *testing.T) {
 	}
 	end := time.Now().Add(8 * time.Minute)
 	for {
-		names := r.roleNames()[0]
+		names := rolesOnG()
 		if len(names) == 1 && names[0] != old {
 			break
 		}
