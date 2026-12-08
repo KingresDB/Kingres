@@ -250,7 +250,8 @@ else
 	is(barrier_active($n1), 'false', 'no barrier is left on node 1');
 	is(barrier_active($n2), 'false', 'nor on node 2');
 	($rc, $o, $e) = run_sql($n1, q{SELECT node_id || ':' || group_id || ':' || coalesce(version, 'NULL') FROM kingres.node_extension_versions() ORDER BY node_id});
-	is($o, "1:0:0.11\n2:1:0.11\n3:2:NULL",'the versions of the nodes are named, and a node that is down is NULL') or diag $e;
+	my $ver = $n1->safe_psql('postgres', q{SELECT extversion FROM pg_extension WHERE extname = 'kingres_shard'});
+	is($o, "1:0:$ver\n2:1:$ver\n3:2:NULL", 'the versions of the nodes are named, and a node that is down is NULL') or diag $e;
 	$n3->start;
 }
 

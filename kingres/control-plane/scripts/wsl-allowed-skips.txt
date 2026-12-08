@@ -49,3 +49,4 @@ TestSealForHook the fixture writer of the hook tests runs only when KINGRES_SEAL
 TestWriteHookKeyFormatFixtures the fixture writer of the hook tests runs only when KINGRES_WRITE_FIXTURE_KEYS names a directory
 TestRekeyForHook the fixture writer of the hook tests runs only when KINGRES_REKEY_DIR names a directory
 TestSealBadPlaintextForHook the fixture writer of the hook tests runs only when KINGRES_BADPT_DIR names a directory
+TestHelperNotary not a test: the process the supervisor tests start from the test binary itself (KINGRES_NOTARY_HELPER names what it does), it skips otherwise

@@ -17,10 +17,10 @@ use Test::More;
 my $src = "$FindBin::RealBin/../src";
 
 # calls of kingres_shard_get_conn( : a read of a covered statement never uses it (the two senders use kingres_shard_get_conn_for_read); the rest are writes
-# (through kingres_shard_begin_write_xact), administration, failover, recovery, the term and DDL, which run outside a covered SELECT
+# (through kingres_shard_begin_write_xact), administration, failover, recovery, the term, DDL and the table lock of lock_table_everywhere (table_lock.c, a write transaction), which run outside a covered SELECT
 my %get_conn = (
 	'batch_sender.c' => 1, 'bucket_move.c' => 1, 'copy_routed.c' => 1, 'dist_table.c' => 3, 'ext_manage.c' => 1, 'failover.c' => 3, 'fanout.c' => 4,
-	'node_admin.c' => 8, 'node_conn.c' => 2, 'rebuild.c' => 3, 'recovery.c' => 2, 'remote_scan.c' => 1, 'term.c' => 1, 'utility.c' => 2,
+	'node_admin.c' => 8, 'node_conn.c' => 2, 'rebuild.c' => 3, 'recovery.c' => 2, 'remote_scan.c' => 1, 'table_lock.c' => 1, 'term.c' => 1, 'utility.c' => 2,
 );
 
 # kingres_shard_begin_xact( : the two read senders (fragment_scan.c: the fragments of the distributed scan and its pushdown; remote_scan.c: the remote
@@ -30,7 +30,7 @@ my %begin_xact = ('fragment_scan.c' => 1, 'node_conn.c' => 2, 'remote_scan.c' =>
 # kingres_shard_begin_write_xact( : the writes
 my %begin_write = (
 	'batch_sender.c' => 1, 'bucket_move.c' => 1, 'copy_routed.c' => 1, 'dist_table.c' => 3, 'ext_manage.c' => 1, 'failover.c' => 3, 'fanout.c' => 3,
-	'node_admin.c' => 5, 'node_conn.c' => 1, 'rebuild.c' => 3, 'utility.c' => 1,
+	'node_admin.c' => 5, 'node_conn.c' => 1, 'rebuild.c' => 3, 'table_lock.c' => 1, 'utility.c' => 1,
 );
 
 # kingres_shard_get_conn_for_read( : the two senders and the definition
