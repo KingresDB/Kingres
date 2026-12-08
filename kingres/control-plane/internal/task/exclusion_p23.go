@@ -45,6 +45,7 @@ var actsInDatabase = map[string]bool{
 	"extension.install": true, "extension.update": true, "extension.remove": true, "partition.maintain": true,
 	"ledger.verify": true, "ledger.bundle.create": true, "ledger.epoch.start": true, "ledger.upgrade": true,
 	"backup.restore.table": true, "backup.restore.database": true, "database.adopt": true,
+	"atomicVisibility.setMode": true, // phase 8: the mode of one database (input field database); a closure or a copy of it does not run beside it
 }
 
 // layoutSet are the kinds of S: the tasks that change the layout, stop or change instances, or take a cluster-wide state.
