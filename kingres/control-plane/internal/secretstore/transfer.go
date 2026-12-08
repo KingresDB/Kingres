@@ -6,6 +6,8 @@ package secretstore
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -256,6 +258,9 @@ func (s *Store) RestoreAside() (int, error) {
 		return 0, nil // the key is still away (or there is none): nothing opens
 	}
 	ents, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil // no store directory, so no aside copies
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -283,7 +288,14 @@ func (s *Store) RestoreAside() (int, error) {
 		if err != nil {
 			continue
 		}
-		if _, err := s.openBytes(b, id, kind); err != nil {
+		sl, err := s.openBytes(b, id, kind)
+		if err != nil {
+			continue
+		}
+		// A secret that was deleted while this server was down has a tombstone here only when the delete reached this server; the aside copy of such a generation is not
+		// restored. When the tombstone is not known here, the copy is restored as it is: it is a copy this server held before, not new material, and the reconcile of the leader removes the slots of a
+		// deleted record at its next pass.
+		if sl.Gen <= s.tombstoneGen(id) {
 			continue
 		}
 		if err := renameFile(filepath.Join(s.dir, name), filepath.Join(s.dir, orig)); err != nil {

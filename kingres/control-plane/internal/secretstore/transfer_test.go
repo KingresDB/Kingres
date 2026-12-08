@@ -241,3 +241,36 @@ func TestRestoreAsideLeavesWhatTheKeyCannotOpen(t *testing.T) {
 		t.Fatalf("%d %v", g, err)
 	}
 }
+
+// An aside copy that a tombstone known here covers is not restored.
+func TestRestoreAsideSkipsATombstonedSecret(t *testing.T) {
+	s := newStore(t)
+	if err := s.Stage(tup("d"), 1, NewPassword("pw")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Promote("d", 1); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(s.dir, keyFile)
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(keyPath)
+	if err := s.MoveAside(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// the delete reached this server meanwhile: its tombstone is above the generation of the aside copy
+	if err := os.WriteFile(s.path("d", "tombstone"), []byte(`{"gen":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.RestoreAside(); n != 0 || err != nil {
+		t.Fatalf("a tombstoned secret was restored: %d %v", n, err)
+	}
+	if _, _, _, err := s.Active("d"); err == nil {
+		t.Fatal("the deleted secret is active again")
+	}
+}
