@@ -110,9 +110,18 @@ func (s *clusterSource) with(ctx context.Context, group int, f func(q liveSQL) e
 	return nil
 }
 
+// A statement of one group is meant for that group only: the router is switched off for the session, or a GRANT on a distributed table would be sent to the
+// other nodes, where the role of this group does not exist.
+const liveRoutingOff = "SET kingres_shard.enable_routing = off"
+
 // Exec implements livetransfer.Source.
 func (s *clusterSource) Exec(ctx context.Context, group int, st livetransfer.Stmt) error {
-	return s.with(ctx, group, func(q liveSQL) error { return q.Exec(ctx, st.SQL, st.Args...) })
+	return s.with(ctx, group, func(q liveSQL) error {
+		if err := q.Exec(ctx, liveRoutingOff); err != nil {
+			return err
+		}
+		return q.Exec(ctx, st.SQL, st.Args...)
+	})
 }
 
 // ListSlots implements livetransfer.Source: the main slot and the slots of the form of a tablesync slot (the caller decides which are this transfer's).
