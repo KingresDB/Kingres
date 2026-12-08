@@ -405,6 +405,9 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	if err := addClosureScanJob(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}
+	if err := addCloneSweepJob(sched, opsSvc, cfg.PartitionSchedulerInterval); err != nil {
+		return nil, err
+	}
 	if err := addSnapshotJobs(sched, opsSvc, sys, 60*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}

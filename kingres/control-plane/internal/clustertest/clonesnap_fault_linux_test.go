@@ -46,7 +46,9 @@ func TestCloneWithAServerKilledAtEachSecond(t *testing.T) {
 				})
 			}
 			if res["state"] == "failed" {
-				until(t, 3*time.Minute, "no private database left by the failed clone", func() bool { return len(csPrivateDatabases(t, c)) == 0 })
+				// The server that was killed may hold the private copy: cloneOnFail could not reach it. The sweep of the leader (design of phase 23, section 31) drops it on the first
+				// pass after the server answers and two minutes after the clone ended, so the wait is bounded by that grace, one pass of a minute and the work.
+				until(t, 8*time.Minute, "the sweep removes the private database of the failed clone", func() bool { return len(csPrivateDatabases(t, c)) == 0 })
 			} else {
 				csInvariant(t, leader, name)
 			}

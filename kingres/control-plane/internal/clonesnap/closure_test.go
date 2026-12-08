@@ -29,7 +29,7 @@ func TestStampRoundTripAndRefusals(t *testing.T) {
 
 func TestOnlyReadsNeedNoFence(t *testing.T) {
 	for _, k := range StepKinds {
-		want := k == StepInspect || k == StepStamps || k == StepCatalog
+		want := k == StepInspect || k == StepStamps || k == StepListPrivate || k == StepCatalog
 		if ReadOnlyStep(k) != want {
 			t.Errorf("kind %s: read only %v, want %v", k, ReadOnlyStep(k), want)
 		}

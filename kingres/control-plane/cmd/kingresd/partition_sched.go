@@ -208,3 +208,15 @@ func addSecretAlertJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx con
 		return o.CheckLdapRoleNames(ctx, sysAlerts{sys: sys})
 	}})
 }
+
+// addCloneSweepJob adds the job that drops the private clone databases that a failed clone left on a server that was down (phase 23, design section 31). It runs on the
+// manager leader every interval; a group that cannot be asked is skipped, so the first pass after a server answers again is the pass on its return.
+func addCloneSweepJob(sched *scheduler.Scheduler, o *ops.Ops, every time.Duration) error {
+	if o == nil {
+		return nil
+	}
+	return sched.Add(scheduler.Job{Name: "clone-leftover-sweep", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
+		_, err := o.SweepCloneLeftovers(ctx)
+		return err
+	}})
+}

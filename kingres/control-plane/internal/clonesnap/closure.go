@@ -61,6 +61,8 @@ const (
 	StepInspect = "inspect"
 	// StepStamps lists the databases of the instance that carry a closure stamp. Read only.
 	StepStamps = "stamps"
+	// StepListPrivate lists the private clone databases of the instance: the name has the clone prefix, the comment is the marker made from the name and the service role owns it. Read only.
+	StepListPrivate = "list-private"
 	// StepDoor stamps the database, sets its connection limit to 0 and ends the sessions of every role but the service role (phase A).
 	StepDoor = "door"
 	// StepQuiet resolves the prepared transactions of the extension and reports what remains (phase B).
@@ -107,8 +109,8 @@ const (
 
 // StepKinds are the kinds of the closure engine; ReadOnlyStep are those that need no fence header (they change nothing).
 var (
-	StepKinds    = []string{StepInspect, StepStamps, StepDoor, StepQuiet, StepEnd, StepOpen, StepCopy, StepCancelCopy, StepDropPrivate, StepRename, StepCatalog, StepProps, StepSwap, StepEndReaders, StepEmpty}
-	readOnlyStep = map[string]bool{StepInspect: true, StepStamps: true, StepCatalog: true}
+	StepKinds    = []string{StepInspect, StepStamps, StepListPrivate, StepDoor, StepQuiet, StepEnd, StepOpen, StepCopy, StepCancelCopy, StepDropPrivate, StepRename, StepCatalog, StepProps, StepSwap, StepEndReaders, StepEmpty}
+	readOnlyStep = map[string]bool{StepInspect: true, StepStamps: true, StepListPrivate: true, StepCatalog: true}
 )
 
 // ReadOnlyStep says whether a kind changes nothing, so that the internal API accepts it without the fence header of a task run.
@@ -237,6 +239,8 @@ type StepResult struct {
 	Resolved int `json:"resolved"`
 	// Stamped lists the databases that StepStamps found.
 	Stamped []StampedDatabase `json:"stamped,omitempty"`
+	// Private lists the private clone databases that StepListPrivate found.
+	Private []string `json:"private,omitempty"`
 	// Owner, Grants and Settings are what StepInspect reads of the properties of 7.2; Marked says that the database carries the marker of its own name (a private one).
 	Owner    string    `json:"owner,omitempty"`
 	Grants   []Grant   `json:"grants,omitempty"`

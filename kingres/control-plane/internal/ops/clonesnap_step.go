@@ -68,7 +68,7 @@ func (o *Ops) CloneStepLocal(ctx context.Context, req clonesnap.StepRequest) (cl
 	if !clonesnap.KnownStep(req.Kind) {
 		return clonesnap.StepResult{}, fmt.Errorf("%w: unknown kind", ErrCloneStep)
 	}
-	if req.Kind != clonesnap.StepStamps && (!dbNameRE.MatchString(req.Database) || protectedDB[req.Database]) {
+	if req.Kind != clonesnap.StepStamps && req.Kind != clonesnap.StepListPrivate && (!dbNameRE.MatchString(req.Database) || protectedDB[req.Database]) {
 		return clonesnap.StepResult{}, fmt.Errorf("%w: this database name cannot be closed", ErrCloneStep)
 	}
 	if req.Kind == clonesnap.StepEndReaders {
@@ -95,6 +95,8 @@ func (o *Ops) CloneStepLocal(ctx context.Context, req clonesnap.StepRequest) (cl
 		return r, err
 	case clonesnap.StepStamps:
 		return listStamps(ctx, c)
+	case clonesnap.StepListPrivate:
+		return listPrivateClones(ctx, c)
 	case clonesnap.StepDoor:
 		return o.stepDoor(ctx, c, req)
 	case clonesnap.StepQuiet:

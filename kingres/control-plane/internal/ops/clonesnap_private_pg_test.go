@@ -219,6 +219,17 @@ func TestIntegrationCloneStepPrivateKinds(t *testing.T) {
 	}
 	pc := in.Connect(t, privB)
 	_ = pc
+	// list-private: the marked copy is listed, a database that has the prefix but no marker (made by a person) is not, and the step changes nothing.
+	if _, err := c.Exec(ctx, `CREATE DATABASE kingres_clone_5_aaaaaaaaaaaa`); err != nil {
+		t.Fatal(err)
+	}
+	lr, err := o.CloneStepLocal(ctx, clonesnap.StepRequest{Kind: clonesnap.StepListPrivate, Instance: 11})
+	if err != nil || len(lr.Private) != 1 || lr.Private[0] != privB {
+		t.Fatalf("list-private: %+v %v (want only %s)", lr.Private, err, privB)
+	}
+	if _, err := c.Exec(ctx, `DROP DATABASE kingres_clone_5_aaaaaaaaaaaa`); err != nil {
+		t.Fatal(err)
+	}
 	r, err = stepDB(o, 11, clonesnap.StepDropPrivate, privB, clonesnap.StepParams{})
 	if err != nil || !r.Renamed {
 		t.Fatalf("drop-private: %+v %v", r, err)

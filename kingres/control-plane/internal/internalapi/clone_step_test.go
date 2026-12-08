@@ -41,7 +41,7 @@ func TestCloneStepIsFencedPerKind(t *testing.T) {
 		return resp.StatusCode, out.Error
 	}
 	// The decision is per kind and written out here, so that a kind that is made read only by mistake fails this test and not only the loop below (which asks the same function).
-	wantReadOnly := map[string]bool{"inspect": true, "stamps": true, "catalog": true, "door": false, "quiet": false, "end": false, "open": false, "copy": false, "cancelcopy": false, "drop-private": false, "rename": false, "props": false, "swap": false, "endstandby": false, "empty": false}
+	wantReadOnly := map[string]bool{"inspect": true, "stamps": true, "list-private": true, "catalog": true, "door": false, "quiet": false, "end": false, "open": false, "copy": false, "cancelcopy": false, "drop-private": false, "rename": false, "props": false, "swap": false, "endstandby": false, "empty": false}
 	if len(wantReadOnly) != len(clonesnap.StepKinds) {
 		t.Fatalf("the table names %d kinds and the call has %d: a new kind needs a decision here", len(wantReadOnly), len(clonesnap.StepKinds))
 	}
