@@ -4,9 +4,11 @@
 package ops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -29,6 +32,10 @@ type sweepNet struct {
 	down    map[int32]bool
 	dropped []string
 	listed  int
+	// fences, when set, makes the net refuse a step that changes something the way internalapi does: no token in the context is refused, a token is checked by the registry.
+	fences *fence.Registry
+	// skipGroups are the groups that SweepTopology leaves out (a server that cannot report its instances).
+	skipGroups []int32
 }
 
 func (n *sweepNet) Topology(context.Context) (closureTopo, error) {
@@ -39,11 +46,20 @@ func (n *sweepNet) Topology(context.Context) (closureTopo, error) {
 	return closureTopo{FP: fp}, nil
 }
 
-func (n *sweepNet) Step(_ context.Context, g closureGroup, req clonesnap.StepRequest) (clonesnap.StepResult, error) {
+func (n *sweepNet) Step(ctx context.Context, g closureGroup, req clonesnap.StepRequest) (clonesnap.StepResult, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.down[g.Group] {
 		return clonesnap.StepResult{}, errors.New("connection refused")
+	}
+	if n.fences != nil && !clonesnap.ReadOnlyStep(req.Kind) {
+		tok, ok := fence.From(ctx)
+		if !ok {
+			return clonesnap.StepResult{}, errors.New("400 bad_request: A step that changes a database must carry the fence header of the task run it is made for.")
+		}
+		if err := n.fences.Check(tok); err != nil {
+			return clonesnap.StepResult{}, errors.New("409 fenced: " + err.Error())
+		}
 	}
 	switch req.Kind {
 	case clonesnap.StepListPrivate:
@@ -158,7 +174,7 @@ func TestSweepDropsOnlyTheLeftoversOfEndedClones(t *testing.T) {
 	net.dbs[2] = []string{recentName, revertName, "kingres_clone_999_" + sweepNonce}
 	net.dbs[3] = []string{committedName}
 	// the failed clone left a copy on group 3 as well, which is up
-	res, err := o.SweepCloneLeftovers(context.Background())
+	res, err := o.SweepCloneLeftovers(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +206,7 @@ func TestSweepDropsOnlyTheLeftoversOfEndedClones(t *testing.T) {
 	_ = failed
 	// a second pass finds nothing to do
 	net.dropped = nil
-	res, err = o.SweepCloneLeftovers(context.Background())
+	res, err = o.SweepCloneLeftovers(context.Background(), 1)
 	if err != nil || len(net.dropped) != 0 || len(res.Removed) != 0 || len(*audits) != 2 {
 		t.Errorf("the second pass: %v %v %+v audits=%d", err, net.dropped, res, len(*audits))
 	}
@@ -202,7 +218,7 @@ func TestSweepWaitsForAServerThatIsDownAndDropsOnItsReturn(t *testing.T) {
 	o, store, audits := sweepWorld(t, net)
 	_, name := sweepTask(t, store, KindDatabaseClone, task.Failed, time.Hour, "", sweepNonce)
 	net.dbs[2] = []string{name}
-	res, err := o.SweepCloneLeftovers(context.Background())
+	res, err := o.SweepCloneLeftovers(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +226,7 @@ func TestSweepWaitsForAServerThatIsDownAndDropsOnItsReturn(t *testing.T) {
 		t.Fatalf("while the server is down: dropped %v, %+v", net.dropped, res)
 	}
 	net.down[2] = false
-	res, err = o.SweepCloneLeftovers(context.Background())
+	res, err = o.SweepCloneLeftovers(context.Background(), 1)
 	if err != nil || len(net.dropped) != 1 || net.dropped[0] != name || len(res.Removed) != 1 || len(res.Unreachable) != 0 || len(*audits) != 1 {
 		t.Fatalf("after the return: %v dropped %v %+v audits %d", err, net.dropped, res, len(*audits))
 	}
@@ -223,7 +239,7 @@ func TestSweepSurvivesAFailingDrop(t *testing.T) {
 	_, name := sweepTask(t, store, KindDatabaseClone, task.Failed, time.Hour, "", sweepNonce)
 	net.dbs[1] = []string{name}
 	o.closureNetOverride = &failingDrop{sweepNet: net}
-	res, err := o.SweepCloneLeftovers(context.Background())
+	res, err := o.SweepCloneLeftovers(context.Background(), 1)
 	if err != nil || len(res.Removed) != 0 || len(res.Unreachable) != 1 {
 		t.Fatalf("%v %+v", err, res)
 	}
@@ -240,8 +256,93 @@ func (f *failingDrop) Step(ctx context.Context, g closureGroup, req clonesnap.St
 
 func TestSweepWithoutAnEngineDoesNothing(t *testing.T) {
 	o := &Ops{closureNetOverride: &sweepNet{}}
-	res, err := o.SweepCloneLeftovers(context.Background())
+	res, err := o.SweepCloneLeftovers(context.Background(), 1)
 	if err != nil || len(res.Removed) != 0 {
 		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+// SweepTopology makes the fake net a topology that can skip groups, as the live net does for a server that cannot report its instances.
+func (n *sweepNet) SweepTopology(ctx context.Context) (closureTopo, []int32, error) {
+	t, err := n.Topology(ctx)
+	if err != nil || len(n.skipGroups) == 0 {
+		return t, nil, err
+	}
+	var keep []clonesnap.FPPrimary
+	for _, p := range t.FP.Primaries {
+		skip := false
+		for _, g := range n.skipGroups {
+			skip = skip || p.Group == g
+		}
+		if !skip {
+			keep = append(keep, p)
+		}
+	}
+	t.FP.Primaries = keep
+	return t, n.skipGroups, nil
+}
+
+// The drop carries the fence token of the sweep under the term of the job: a net that enforces the header as internalapi does accepts it, refuses a call without a
+// token, and refuses the term of a leader that was overtaken (the reported bug: the drop of a leftover on another server was answered 400 and never made).
+func TestSweepDropCarriesTheFenceTokenOfTheTerm(t *testing.T) {
+	net := &sweepNet{dbs: map[int32][]string{}, down: map[int32]bool{}, fences: fence.NewRegistry()}
+	o, store, _ := sweepWorld(t, net)
+	_, name := sweepTask(t, store, KindDatabaseClone, task.Failed, time.Hour, "", sweepNonce)
+	net.dbs[2] = []string{name}
+	// a leader of term 7 drops it
+	res, err := o.SweepCloneLeftovers(context.Background(), 7)
+	if err != nil || len(net.dropped) != 1 || len(res.Removed) != 1 || len(res.Unreachable) != 0 {
+		t.Fatalf("term 7: %v dropped %v %+v", err, net.dropped, res)
+	}
+	// a leader of term 6 (overtaken) is refused and the database stays
+	_, name2 := sweepTask(t, store, KindDatabaseClone, task.Failed, time.Hour, "", sweepNonce)
+	net.dbs[2] = []string{name2}
+	net.dropped = nil
+	res, err = o.SweepCloneLeftovers(context.Background(), 6)
+	if err != nil || len(net.dropped) != 0 || len(res.Removed) != 0 || len(res.Unreachable) != 1 || res.Unreachable[0] != 2 {
+		t.Fatalf("term 6 after 7: %v dropped %v %+v", err, net.dropped, res)
+	}
+	// the current leader (term 7 again, or a newer one) drops it
+	if _, err = o.SweepCloneLeftovers(context.Background(), 8); err != nil || len(net.dropped) != 1 || net.dropped[0] != name2 {
+		t.Fatalf("term 8: %v dropped %v", err, net.dropped)
+	}
+	// the token is the reserved sweep task under the term, and no task of the engine can carry that number
+	if err := net.fences.Check(fence.Token{Task: CloneSweepFenceTask, Epoch: 7}); !errors.Is(err, fence.ErrFenced) {
+		t.Errorf("the registry did not record the sweep token: %v", err)
+	}
+	if CloneSweepFenceTask != 1<<42 {
+		t.Error("the sweep fence number must stay 1<<42 (the internalapi test and the numbers of the credential store, 1<<40 and 1<<41, rely on it)")
+	}
+}
+
+// A server that cannot report its instances costs the pass its groups only: the other groups are swept and the skipped ones are named.
+func TestSweepGoesOnWithTheGroupsThatCanBeRead(t *testing.T) {
+	net := &sweepNet{dbs: map[int32][]string{}, down: map[int32]bool{}, skipGroups: []int32{3}}
+	o, store, _ := sweepWorld(t, net)
+	_, a := sweepTask(t, store, KindDatabaseClone, task.Failed, time.Hour, "", sweepNonce)
+	_, b := sweepTask(t, store, KindDatabaseClone, task.Failed, time.Hour, "", sweepNonce)
+	net.dbs[1], net.dbs[3] = []string{a}, []string{b}
+	res, err := o.SweepCloneLeftovers(context.Background(), 1)
+	if err != nil || len(net.dropped) != 1 || net.dropped[0] != a || len(res.Unreachable) != 1 || res.Unreachable[0] != 3 {
+		t.Fatalf("%v dropped %v %+v", err, net.dropped, res)
+	}
+}
+
+// A private database whose task row is gone is logged once per name, at warning, and never dropped.
+func TestSweepLogsAnOrphanOncePerName(t *testing.T) {
+	net := &sweepNet{dbs: map[int32][]string{}, down: map[int32]bool{}}
+	o, _, _ := sweepWorld(t, net)
+	var buf bytes.Buffer
+	o.Log = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	name := "kingres_clone_987654_" + sweepNonce
+	net.dbs[1] = []string{name}
+	for i := 0; i < 3; i++ {
+		res, err := o.SweepCloneLeftovers(context.Background(), 1)
+		if err != nil || len(res.Unknown) != 1 || len(net.dropped) != 0 {
+			t.Fatalf("%v %+v %v", err, res, net.dropped)
+		}
+	}
+	if n := strings.Count(buf.String(), name); n != 1 || !strings.Contains(buf.String(), "level=WARN") {
+		t.Errorf("the orphan was logged %d times:\n%s", n, buf.String())
 	}
 }

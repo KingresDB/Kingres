@@ -129,13 +129,24 @@ func (n liveClosureNet) Step(ctx context.Context, g closureGroup, req clonesnap.
 // Topology reads the fingerprint of 8.3: the nodes of the system catalog (the map group primary's copy), the catalog term, the map version, the active servers and, for
 // each group, the instance that is its primary (found from the instances that each server reports).
 func (n liveClosureNet) Topology(ctx context.Context) (closureTopo, error) {
+	t, _, err := n.topology(ctx, false)
+	return t, err
+}
+
+// SweepTopology is the topology for the sweep of the private clone databases: a server that cannot report its instances, and a group whose primary cannot be found, are
+// skipped and their groups are named in the second result, so that the groups that can be read are still swept. The closure of a clone uses Topology, which refuses.
+func (n liveClosureNet) SweepTopology(ctx context.Context) (closureTopo, []int32, error) {
+	return n.topology(ctx, true)
+}
+
+func (n liveClosureNet) topology(ctx context.Context, lenient bool) (closureTopo, []int32, error) {
 	o := n.o
 	var fp clonesnap.Fingerprint
 	servers := []string{o.ServerHost}
 	if o.Fanout != nil {
 		others, err := o.Fanout.Others(ctx)
 		if err != nil {
-			return closureTopo{}, closureErr(problem.ServerUnreachable, true, "the servers of the cluster cannot be read now")
+			return closureTopo{}, nil, closureErr(problem.ServerUnreachable, true, "the servers of the cluster cannot be read now")
 		}
 		for _, s := range others {
 			servers = append(servers, s.ID)
@@ -145,7 +156,7 @@ func (n liveClosureNet) Topology(ctx context.Context) (closureTopo, error) {
 	fp.Servers = servers
 	nodes, term, mapVersion, err := o.readFingerprintCatalog(ctx)
 	if err != nil {
-		return closureTopo{}, err
+		return closureTopo{}, nil, err
 	}
 	fp.Term, fp.MapVersion, fp.Nodes = term, mapVersion, nodes
 	type answer struct {
@@ -166,8 +177,11 @@ func (n liveClosureNet) Topology(ctx context.Context) (closureTopo, error) {
 	byAddr := map[string]int{}
 	for range servers {
 		a := <-out
+		if a.err != nil && lenient {
+			continue // its groups are not found below and are skipped
+		}
 		if a.err != nil {
-			return closureTopo{}, stepError(closureGroup{Server: a.server}, a.err)
+			return closureTopo{}, nil, stepError(closureGroup{Server: a.server}, a.err)
 		}
 		for _, i := range a.list {
 			if i.Role == "primary" && i.Running && !i.Copying && i.Port != 0 {
@@ -175,17 +189,22 @@ func (n liveClosureNet) Topology(ctx context.Context) (closureTopo, error) {
 			}
 		}
 	}
+	var skipped []int32
 	for _, nd := range nodes {
 		if nd.Role != "primary" || !nd.Active {
 			continue
 		}
 		id, ok := byAddr[fmt.Sprintf("%s:%d", nd.Host, nd.Port)]
+		if !ok && lenient {
+			skipped = append(skipped, nd.Group)
+			continue
+		}
 		if !ok {
-			return closureTopo{}, closureErr(problem.LayoutChanged, true, "the catalog names %s:%d as the primary of group %d and no instance of that server runs as a primary there", nd.Host, nd.Port, nd.Group)
+			return closureTopo{}, nil, closureErr(problem.LayoutChanged, true, "the catalog names %s:%d as the primary of group %d and no instance of that server runs as a primary there", nd.Host, nd.Port, nd.Group)
 		}
 		fp.Primaries = append(fp.Primaries, clonesnap.FPPrimary{Group: nd.Group, Server: nd.Host, Instance: id})
 	}
-	return closureTopo{FP: fp.Normalize()}, nil
+	return closureTopo{FP: fp.Normalize()}, skipped, nil
 }
 
 // readFingerprintCatalog reads kingres.node, the catalog term and the map version from the system database.

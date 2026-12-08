@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clonesnap"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -101,16 +102,37 @@ func listPrivateClones(ctx context.Context, c *pgx.Conn) (clonesnap.StepResult, 
 	return r, rows.Err()
 }
 
+// CloneSweepFenceTask is the number under which the drops of the sweep are fenced (the same convention as credsvc.ReconcileFenceTask and OpFenceTask, which are 1<<40 and
+// 1<<41): the sweep is not a step of a task, so its calls carry this reserved task id and the term of the scheduler as the epoch. The task ids of the engine count up from 1
+// and never reach it.
+const CloneSweepFenceTask int64 = 1 << 42
+
+// sweepOrphanLogged holds the names of the private databases whose task row is gone that were logged already (once per name and process).
+var sweepOrphanLogged sync.Map
+
+// sweepTopologist is the topology that does not fail for a server that cannot report its instances (liveClosureNet); a net without it is asked for Topology.
+type sweepTopologist interface {
+	SweepTopology(ctx context.Context) (closureTopo, []int32, error)
+}
+
 // SweepCloneLeftovers is one pass of the sweep: it asks the primary of every group for its private clone databases, and drops those that cloneLeftoverVerdict marks. A group
-// that cannot be asked (a server that is down, an earlier version) is skipped and named in the result. Every removal is audited and logged.
-func (o *Ops) SweepCloneLeftovers(ctx context.Context) (CloneSweep, error) {
+// that cannot be asked (a server that is down, an earlier version) is skipped and named in the result, and so is a group whose server cannot report its instances. The drops
+// carry the fence token of the sweep under term (the term of the scheduler job): a server refuses the drops of a leader that was overtaken. Every removal is audited and logged.
+func (o *Ops) SweepCloneLeftovers(ctx context.Context, term int64) (CloneSweep, error) {
 	var out CloneSweep
 	eng := o.Engine()
 	if eng == nil {
 		return out, nil
 	}
 	net := o.closureNet()
-	topo, err := net.Topology(ctx)
+	var topo closureTopo
+	var skipped []int32
+	var err error
+	if st, ok := net.(sweepTopologist); ok {
+		topo, skipped, err = st.SweepTopology(ctx)
+	} else {
+		topo, err = net.Topology(ctx)
+	}
 	if err != nil {
 		return out, fmt.Errorf("the sweep of the private clone databases: %w", err)
 	}
@@ -121,6 +143,10 @@ func (o *Ops) SweepCloneLeftovers(ctx context.Context) (CloneSweep, error) {
 	var mu sync.Mutex
 	var all []found
 	unreachable := map[int32]bool{}
+	for _, g := range skipped {
+		unreachable[g] = true
+	}
+	dropCtx := fence.With(ctx, fence.Token{Task: CloneSweepFenceTask, Epoch: term})
 	var wg sync.WaitGroup
 	for _, g := range topo.groups() {
 		wg.Add(1)
@@ -173,6 +199,11 @@ func (o *Ops) SweepCloneLeftovers(ctx context.Context) (CloneSweep, error) {
 		sweep, why := cloneLeftoverVerdict(f.name, t, ok, now)
 		label := fmt.Sprintf("%s on group %d", f.name, f.g.Group)
 		if !sweep {
+			if m != nil && !ok && o.Log != nil {
+				if _, seen := sweepOrphanLogged.LoadOrStore(f.name, true); !seen {
+					o.Log.Warn("a private clone database has no task row any more (purged or never written); the sweep never drops it, so it needs a manual cleanup by an administrator", "database", f.name, "group", f.g.Group, "server", f.g.Server)
+				}
+			}
 			if ok && t.Kind == KindDatabaseClone {
 				out.Waiting = append(out.Waiting, label+" ("+why+")")
 			} else {
@@ -180,7 +211,7 @@ func (o *Ops) SweepCloneLeftovers(ctx context.Context) (CloneSweep, error) {
 			}
 			continue
 		}
-		r, err := net.Step(ctx, f.g, clonesnap.StepRequest{Kind: clonesnap.StepDropPrivate, Database: f.name})
+		r, err := net.Step(dropCtx, f.g, clonesnap.StepRequest{Kind: clonesnap.StepDropPrivate, Database: f.name})
 		if err != nil {
 			unreachable[f.g.Group] = true
 			if o.Log != nil {

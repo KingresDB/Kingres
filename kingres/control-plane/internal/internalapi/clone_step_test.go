@@ -84,3 +84,38 @@ func TestCloneStepIsFencedPerKind(t *testing.T) {
 		t.Errorf("a peer: %d %q", st, code)
 	}
 }
+
+// The sweep of the private clone databases (design of phase 23, section 31) sends drop-private under the reserved task number of the sweep and the term of the scheduler as
+// the epoch: the receiver accepts the current leader's term and refuses the term of a leader that was overtaken. The number is the one that internal/ops builds the token with.
+func TestSweepDropIsAcceptedWithTheCurrentTermAndRefusedWithAnOldOne(t *testing.T) {
+	const sweepTask = int64(1) << 42 // ops.CloneSweepFenceTask (the ops package cannot be imported here)
+	e := newEnv(t)
+	lc := cert(t, e.ca, "leader")
+	c := e.client(&lc)
+	drop := func(tok string) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+Prefix+"/clone/step", bytes.NewBufferString(`{"kind":"drop-private","instance":1,"database":"kingres_clone_7_0123456789ab","params":{}}`))
+		req.Header.Set(HeaderVersion, Version)
+		if tok != "" {
+			req.Header.Set(fence.Header, tok)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if st := drop(""); st != 400 {
+		t.Fatalf("a drop without a token: %d, want 400", st)
+	}
+	// the test backend has no handler, so a call that passes the fence ends at 501
+	if st := drop(fence.Token{Task: sweepTask, Epoch: 9}.String()); st != 501 {
+		t.Fatalf("a sweep drop of term 9: %d, want 501 (accepted by the fence)", st)
+	}
+	if st := drop(fence.Token{Task: sweepTask, Epoch: 8}.String()); st != 409 {
+		t.Fatalf("a sweep drop of term 8 after 9: %d, want 409", st)
+	}
+	if st := drop(fence.Token{Task: sweepTask, Epoch: 10}.String()); st != 501 {
+		t.Fatalf("a sweep drop of term 10: %d, want 501", st)
+	}
+}

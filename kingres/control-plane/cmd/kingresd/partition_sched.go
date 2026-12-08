@@ -215,8 +215,8 @@ func addCloneSweepJob(sched *scheduler.Scheduler, o *ops.Ops, every time.Duratio
 	if o == nil {
 		return nil
 	}
-	return sched.Add(scheduler.Job{Name: "clone-leftover-sweep", Every: every, Jitter: 0.1, Run: func(ctx context.Context, _ scheduler.Term) error {
-		_, err := o.SweepCloneLeftovers(ctx)
+	return sched.Add(scheduler.Job{Name: "clone-leftover-sweep", Every: every, Jitter: 0.1, Run: func(ctx context.Context, term scheduler.Term) error {
+		_, err := o.SweepCloneLeftovers(ctx, int64(term))
 		return err
 	}})
 }
