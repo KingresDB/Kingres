@@ -8,7 +8,8 @@ KingresDB is released for two PostgreSQL majors at the same time. Choose one; a 
 |---|---|---|
 | Product branch | `kingres-18` | `kingres-19` |
 | Git tag of a release | `kingres-<version>-pg18` | `kingres-<version>-pg19` |
-| Debian package | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
+| Debian package (Ubuntu 24.04) | `kingres_<version>+pg18-<revision>_amd64.deb` | `kingres_<version>+pg19-<revision>_amd64.deb` |
+| Debian package for Debian 12 and Debian 13, since 0.4.0 | `kingres_<version>+pg18-<revision>+deb12_amd64.deb` and `...+deb13_amd64.deb` | `kingres_<version>+pg19-<revision>+deb12_amd64.deb` and `...+deb13_amd64.deb` |
 | RPM (RHEL 9 and 10 families, Fedora 44 and 45; one file per system), since 0.2.0 | `kingres-pg18-<version>-<revision><dist>.x86_64.rpm`, `<dist>` = `.el9`, `.el10`, `.fc44` or `.fc45` | `kingres-pg19-<version>-<revision><dist>.x86_64.rpm` |
 | Container image | `kingres:<version>-pg18` | `kingres:<version>-pg19` |
 | What the server reports | `18.x (KingresDB <version>)` | `19.x (KingresDB <version>)` |
@@ -24,7 +25,7 @@ The current release is KingresDB 0.3.1 (2026-12-07). Install 0.3.1, not 0.1.0, 0
 | PostgreSQL 18 | [kingres-0.3.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.1-pg18) | `kingres-0.3.1-pg18` |
 | PostgreSQL 19 | [kingres-0.3.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.1-pg19) | `kingres-0.3.1-pg19` |
 
-Each page carries the Debian package (`kingres_0.3.1+pg<N>-1_amd64.deb`), the RPM package of each target (`kingres-pg<N>-0.3.1-1.el9.x86_64.rpm`, `.el10`, `.fc44` and `.fc45`), the image archive (`kingres-0.3.1-pg<N>-image.tar.gz`, for `docker load`), the manifest `kingres-upgrade-0.3.1.json` that the upgrade from the console reads, and `kingres-SHA256SUMS` with its signed note `kingres-SHA256SUMS.note`. The sums name the files of both majors by their plain names, without a folder. The release pages of 0.1.1 ([kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18), [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)) and of 0.1.0 ([kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18), [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19)) are marked as superseded; 0.1.0 and 0.1.1 have no RPM. The files of the standalone verifier were not published again: they stay on the page of `kingres-0.1.0-pg18` (the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier named `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`).
+Each page carries the Debian package (`kingres_0.3.1+pg<N>-1_amd64.deb`; from 0.4.0 also `kingres_<version>+pg<N>-1+deb12_amd64.deb` and `...+deb13_amd64.deb` for Debian 12 and 13), the RPM package of each target (`kingres-pg<N>-0.3.1-1.el9.x86_64.rpm`, `.el10`, `.fc44` and `.fc45`), the image archive (`kingres-0.3.1-pg<N>-image.tar.gz`, for `docker load`), the manifest `kingres-upgrade-0.3.1.json` that the upgrade from the console reads, and `kingres-SHA256SUMS` with its signed note `kingres-SHA256SUMS.note`. The sums name the files of both majors by their plain names, without a folder. The release pages of 0.1.1 ([kingres-0.1.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg18), [kingres-0.1.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.1-pg19)) and of 0.1.0 ([kingres-0.1.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg18), [kingres-0.1.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.1.0-pg19)) are marked as superseded; 0.1.0 and 0.1.1 have no RPM. The files of the standalone verifier were not published again: they stay on the page of `kingres-0.1.0-pg18` (the binaries for linux-amd64, linux-arm64, darwin-arm64 and windows-amd64, `RELEASE`, and the signed sums of the verifier named `kingres-verify-SHA256SUMS` and `kingres-verify-SHA256SUMS.note`).
 
 Check the files before you install anything. Put the downloaded files into one folder, and let `sha256sum` skip the files of the other major:
 
@@ -56,11 +57,25 @@ The line you want is `VERIFIED`. The `kingres-verify` that the package installs 
 
 ## From the Debian package
 
-Supported: Ubuntu 24.04 on amd64 (the package is built there; other distributions are not tested). Install it with apt so that the run-time libraries come along:
+Supported, on amd64:
+
+| System | File | Since |
+|---|---|---|
+| Ubuntu 24.04 | `kingres_<version>+pg<N>-<revision>_amd64.deb` | 0.1.0 |
+| Debian 12 (bookworm) | `kingres_<version>+pg<N>-<revision>+deb12_amd64.deb` | 0.4.0 |
+| Debian 13 (trixie) | `kingres_<version>+pg<N>-<revision>+deb13_amd64.deb` | 0.4.0 |
+
+Take the file of your system: each package is built on its own release and depends on the libraries of that release, so the Ubuntu file does not install on Debian. Other distributions are not tested. Install it with apt so that the run-time libraries come along:
 
 ```
-sudo apt install ./kingres_<version>+pg18-<revision>_amd64.deb
+sudo apt install ./kingres_<version>+pg18-<revision>_amd64.deb            # Ubuntu 24.04
+sudo apt install ./kingres_<version>+pg18-<revision>+deb12_amd64.deb      # Debian 12
+sudo apt install ./kingres_<version>+pg18-<revision>+deb13_amd64.deb      # Debian 13
 ```
+
+**Debian and 0.3.x or earlier.** The `.deb` files of 0.3.1 and earlier were built on Ubuntu 24.04 only and do not install on Debian (`Depends: libicu74 ... but it is not installable`; Debian 12 has `libicu72`, Debian 13 `libicu76`). On Debian use 0.4.0 or later, or the container image, which carries its own libraries and runs on any Docker host.
+
+The Debian packages carry the same layout, service and scripts as the Ubuntu one, and the bundled pgvector, pg_cron and pgaudit (built on that release; a target whose digests are not pinned yet ships without them, and the release notes say so). PostGIS is a separate package, as before. The console upgrade of a Debian node starts with the release after 0.4.0: until then upgrade it with `sudo apt install ./<new file>`; there is no upgrade test for these packages in 0.4.0, because no earlier Debian package exists.
 
 What it does:
 

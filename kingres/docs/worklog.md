@@ -6,6 +6,31 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-08 (late): Debian 12 and 13 packages, written and checked statically (branch `040-deb`, ADR 0076)
+
+### What was done
+
+- Owner decision of 2026-12-08: the `.deb` is also built for Debian 12 and 13 for 0.4.0 (a user on Debian could not install the Ubuntu package: `libicu74` not installable). ADR 0076 first, then the code.
+- `packaging/deb/targets.txt` (deb12, deb13: image by digest, snapshot date), `deb/Dockerfile` and `deb/build-deb-target.sh` (the twin of the RPM builder), `build-deb.sh --target`, the changelog template with the name of the release, `test/Dockerfile.systemd` with the base image as an argument, `test/test-deb.sh` per target, the Docker-free `test/test-deb-targets.sh`, `release.sh` (gate 6d, the build loop, the Files list, the signed sums, `--skip-deb-targets`, `--deb-without-extensions`, no Debian file in the upgrade manifest), `test/test-release.sh` for all of it.
+- Decision taken on the way, inside the owner's rule "choose the safest scheme": the suffix is `+deb12` and `+deb13`, not `~deb12`: `validFileName` of the signed sums (`kingres/verifier/internal/release`) allows only letters, digits and `. - _ +`, so `~` would make `kingres-release-tool sums` and `kingres-verify release verify` refuse the file, and GitHub rewrites `~` in an asset name. Order: `1 < 1+deb12 < 1+deb13 < 2`.
+- Docs: the install guide, `packaging/README.md`, the quickstart, `docs/dev/releases.md`, `docs/dev/building-extensions.md`, the CHANGELOG `[Unreleased]`, the kingres-cli README line about the package, the comment of the upgrade helper unit.
+
+### How it was verified
+
+- Static only, by order (two heavy jobs were running; no Docker, no WSL): `bash -n` of every changed script, `test/test-deb-targets.sh` (28 checks passed in Git Bash: the columns of `targets.txt`, the file names that the builder makes, the refusal of an unknown target, the wiring of the Dockerfile and the test host). `shellcheck` is not installed on this machine. The builds, `test-deb.sh` per target and `test-release.sh` were NOT run.
+
+### Still open
+
+- The discovery builds per target and major and the digest sets of pgvector, pg_cron and pgaudit for `deb12` and `deb13` (until they are pinned the packages are built without the extensions, and `release.sh` refuses the targets unless `--deb-without-extensions` is given).
+- The builds and the package tests per target and both majors; `test/test-release.sh`; a lintian run (`KINGRES_DEB_LINT=1`).
+- The console upgrade of a Debian node (the platforms `deb12-amd64` and `deb13-amd64`, the version form with the suffix in `kingres/verifier`) and the upgrade test: the release after 0.4.0.
+- The wiki page of the installation, after the release is pushed.
+
+### Core patches
+
+None.
+
+---
 ## 2026-12-08 (night): phase 24 merged into the 0.4.0 integration line (`040-p24merge`), final numbers
 
 ### What was done

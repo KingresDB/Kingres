@@ -21,7 +21,7 @@
 # kingres.service restarted by the package during it and the helper answering after it, the
 # dependency check refusing a package with an unmet dependency, a bad signature, a replayed request
 # key, a package that is not newer, a user that is not the service user.  NOT tested here: Debian 12
-# and 13 (the package is built on Ubuntu 24.04), AlmaLinux 10, Fedora 44 and 45, PostgreSQL 19, and
+# and 13 (the packages exist from 0.4.0 and run the install life cycle of test-deb.sh; the helper flow needs a host work area and is not run on them in 0.4.0), AlmaLinux 10, Fedora 44 and 45, PostgreSQL 19, and
 # SELinux in enforcing mode (the kernel of the test host has none): on an RPM target with SELinux
 # enforcing this unit is untested and NoNewPrivileges may block a transition of the domain; the
 # manual upgrade procedure of the upgrade guide is the fallback.
