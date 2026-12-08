@@ -146,7 +146,7 @@ type Agent struct {
 	Helper Helper
 	// Store is the store of this server (a quota and a janitor of its own).
 	Store *upgradestore.Store
-	// Platform is the key of the manifest for this server ("deb-amd64"); FromImage says that the server runs from the container image and has no helper.
+	// Platform is the key of the manifest for this server ("deb-amd64" on Ubuntu, "deb12-amd64" and "deb13-amd64" on Debian 12 and 13, "el9-amd64", "fc45-amd64"); FromImage says that the server runs from the container image and has no helper.
 	Platform  string
 	FromImage bool
 	// Orchestrator is none or kubernetes (the setting of this server).

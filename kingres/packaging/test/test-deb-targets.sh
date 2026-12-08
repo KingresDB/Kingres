@@ -59,6 +59,10 @@ check "the changelog template names the release by a placeholder" bash -c 'head 
 check "the Ubuntu build is still the default: build-deb.sh names noble and the empty suffix" bash -c 'grep -q "^codename=noble$" "$1" && grep -q "^dist_suffix=\"\"$" "$1"' _ "${pkg}/deb/build-deb.sh"
 check "every script of the Debian targets passes bash -n" bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' _ "${pkg}/deb/build-deb.sh" "${pkg}/deb/build-deb-target.sh" "${here}/test-deb.sh" "${here}/test-deb-targets.sh"
 
+check "test-deb.sh runs under set -u" grep -q '^set -euo pipefail' "${here}/test-deb.sh"
+check "test-deb.sh assigns tmp, name and image once each at the top level" bash -c 'for v in tmp name image; do [ "$(grep -c "^$v=" "$1")" -eq 1 ] || exit 1; done' _ "${here}/test-deb.sh"
+check "test-deb.sh expands no variable that it never assigns (set -u would stop every run; bash -n does not see it)" bash "${here}/unassigned-vars.sh" "${here}/test-deb.sh"
+check "the same for test-release.sh and release.sh" bash -c 'bash "$1" "$2" && bash "$1" "$3"' _ "${here}/unassigned-vars.sh" "${here}/test-release.sh" "${pkg}/release/release.sh"
 
 note "the minimum list of targets"
 minfile="${pkg}/deb/targets-minimum.txt"

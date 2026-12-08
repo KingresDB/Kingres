@@ -120,7 +120,7 @@ func (m Manifest) Validate() error {
 		}
 		for plat, p := range plats {
 			if !manPlatformRE.MatchString(plat) {
-				return manErr("platform %q is not deb-amd64, el<N>-amd64 or fc<N>-amd64", plat)
+				return manErr("platform %q is not deb-amd64, deb<N>-amd64, el<N>-amd64 or fc<N>-amd64", plat)
 			}
 			if err := checkPlatform(m.Version, major, plat, p); err != nil {
 				return err
