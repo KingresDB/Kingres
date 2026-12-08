@@ -118,6 +118,13 @@ func (l *Local) Put(ctx context.Context, w PutWire) (Ack, error) {
 // the record a few milliseconds later, so a record that is not there is read again for a short time (RecordWait) before the push is refused as having no record; every
 // other answer (an error, a deleted record) is returned at once.
 func (l *Local) getRecordWaiting(ctx context.Context, id string) (Record, bool, error) {
+	return l.getRecordUntil(ctx, id, nil)
+}
+
+// getRecordUntil is getRecordWaiting with a second case that is waited for: when stale is not nil and says that the record that was read is not yet the one the caller
+// needs (a lagging standby that has not replayed the leader's last update, for example the staged generation), it is read again for the same bounded time. A deleted
+// record is never waited for. After the wait the last record read is returned, and the caller refuses on it.
+func (l *Local) getRecordUntil(ctx context.Context, id string, stale func(Record) bool) (Record, bool, error) {
 	wait := l.RecordWait
 	if wait == 0 {
 		wait = 3 * time.Second
@@ -125,7 +132,7 @@ func (l *Local) getRecordWaiting(ctx context.Context, id string) (Record, bool, 
 	end := time.Now().Add(wait)
 	for {
 		rec, ok, err := l.Records.Get(ctx, id)
-		if err != nil || ok || wait < 0 || !time.Now().Before(end) {
+		if err != nil || (ok && (rec.Deleted || stale == nil || !stale(rec))) || wait < 0 || !time.Now().Before(end) {
 			return rec, ok, err
 		}
 		select {
@@ -139,7 +146,8 @@ func (l *Local) getRecordWaiting(ctx context.Context, id string) (Record, bool, 
 // Promote makes the staged slot of the generation the active one (idempotent).
 func (l *Local) Promote(ctx context.Context, id string, gen int64) error {
 	if l.Records != nil {
-		rec, ok, err := l.Records.Get(ctx, id)
+		// the standby may not have replayed the stage yet: the same bounded wait as Put, for a missing record and for a generation that is not seen yet
+		rec, ok, err := l.getRecordUntil(ctx, id, func(r Record) bool { return r.StagedGen != gen && r.ActiveGen != gen })
 		switch {
 		case errors.Is(err, ErrRecordsNotHosted):
 		case err != nil:
