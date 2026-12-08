@@ -62,6 +62,9 @@ case "${action}" in
     fi
     run truncate -s "${size}" "${file}"
     run mkfs.ext4 -F -q "${file}"
+    # every block of the file is allocated now: a run that writes into untouched parts of the file system then does not grow the file, and so does
+    # not move the free space of / that the watcher of design 5.3 rule 2 reads as a write outside the budget
+    run fallocate -l "${size}" "${file}"
     ;;
   mount)
     [ -e "${file}" ] || [ "${DRY_RUN}" -eq 1 ] || die "${file} does not exist: run create first"
