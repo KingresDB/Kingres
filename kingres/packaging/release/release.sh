@@ -705,6 +705,9 @@ fi
 if [ "${skip_rpm}" -eq 1 ]; then
     printf 'SKIP  RPMs: --skip-rpm given; no RPM is built or tested, and the notes say so\n'
 fi
+if [ "${skip_debt}" -eq 1 ]; then
+    printf 'SKIP  Debian packages of the targets: --skip-deb-targets or --skip-rpm given; none is built or tested, and the notes say so\n'
+fi
 if [ "${skip_images}" -eq 1 ] && [ "${skip_rpm}" -eq 1 ]; then
     :
 elif command -v "${docker_cmd}" >/dev/null 2>&1; then
