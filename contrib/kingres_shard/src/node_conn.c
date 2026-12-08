@@ -3480,14 +3480,19 @@ precommit(bool parallel)
  * client is acknowledged when the commit returns, so a reader of the participant right after the acknowledgement would still see the old rows
  * (found by the avharness: a retire acknowledged, then 11 reads that saw one of its rows, for about 40 ms).  So the statement is repeated for a short
  * while: either it commits, or the answer becomes "does not exist" (42704, undefined_object) after a "busy", which means the other backend finished it, and
- * that is a success too.  Bounded by min(node_timeout, 5) s, and nothing is thrown (the commit is decided).
+ * that is a success too.  Bounded by min(node_timeout, 5) s for this participant: every repeat is given at most what is left of that time, so one
+ * participant's wait never exceeds the bound by more than the pause of 5 ms.  When the bound is spent (or the connection broke) the caller's WARNING path
+ * follows and recovery commits the participant.  Nothing is thrown (the commit is decided): interrupts are held in the commit callback, so a cancel or a
+ * statement_timeout of the client is deferred until after the commit.  The participants are handled one after another, so the total is the sum over the
+ * participants that answer "busy", each bounded as said.
  */
 static bool
 commit_prepared_wait_busy(KsConn *kc, const char *sql, PGresult **resp)
 {
 	PGresult   *res = *resp;
-	TimestampTz start = GetCurrentTimestamp();
-	long		bound_ms = (long) Min(kingres_shard_node_timeout, 5) * 1000;
+	int64		start = kingres_shard_mono_us();
+	int64		bound_ms = (int64) Min(kingres_shard_node_timeout, 5) * 1000;
+	int64		left_ms;
 	bool		was_busy = false;
 
 	while (res != NULL && PQresultStatus(res) != PGRES_COMMAND_OK)
@@ -3504,11 +3509,22 @@ commit_prepared_wait_busy(KsConn *kc, const char *sql, PGresult **resp)
 		}
 		else
 			break;
-		if (TimestampDifferenceExceeds(start, GetCurrentTimestamp(), bound_ms) || PQstatus(kc->conn) != CONNECTION_OK)
+		left_ms = bound_ms - (kingres_shard_mono_us() - start) / 1000;
+		if (left_ms <= 0 || PQstatus(kc->conn) != CONNECTION_OK)
 			break;
 		PQclear(res);
 		pg_usleep(5000L);
-		res = kingres_shard_bounded_exec(kc->conn, sql, false);
+		left_ms = bound_ms - (kingres_shard_mono_us() - start) / 1000;
+		res = NULL;
+		if (left_ms > 0 && PQsendQuery(kc->conn, sql))
+		{
+			bool		failed;
+
+			/* at most what is left of the bound, not a whole node_timeout (the clamp) */
+			res = bounded_get_last_limit(kc->conn, false, left_ms, &failed);
+			if (failed)
+				res = NULL;
+		}
 	}
 	*resp = res;
 	return res != NULL && PQresultStatus(res) == PGRES_COMMAND_OK;
