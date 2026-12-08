@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
@@ -219,7 +217,6 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	}
 	r := newLiveRig(t, 3, false)
 	n := r.leader
-	ctx := context.Background()
 	id := r.start()
 	// the step is held at its start: the transfer is preparing and no secret was opened by the step
 	deadline := time.Now().Add(2 * time.Minute)
@@ -238,7 +235,6 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	}
 	// every server keeps a file of the key (a cluster of three servers: the step runs on the leader, and the next leader after a restart must not find a good key either), so
 	// the files of all the servers are taken away and put back
-	var sys *pgx.Conn // one connection to the system database per start of the servers: ServicePG keeps every connection it opens until the end of the test
 	keys := map[*clustertest.Node][]byte{}
 	for _, nd := range r.c.Nodes {
 		b, err := os.ReadFile(filepath.Join(nd.DataDir, "secrets", "store.key"))
@@ -260,7 +256,12 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 		for _, nd := range r.c.Nodes {
 			nd.Start()
 		}
-		sys = nil
+		// a server starts its instance once it holds its group lease, which needs the others: the sign-in waits for that
+		for _, nd := range r.c.Nodes {
+			if !nd.Login(clustertest.AdminUser, clustertest.AdminPass) {
+				t.Fatalf("node %d did not sign in after the restart", nd.Index)
+			}
+		}
 	}
 	restart(func(nd *clustertest.Node) {
 		if err := os.Remove(filepath.Join(nd.DataDir, "secrets", "store.key")); err != nil && !os.IsNotExist(err) {
@@ -272,18 +273,13 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := func() (string, string) {
-		var s string
-		var d *string
-		if sys == nil {
-			sys = n.ServicePG(sysdb.Database)
+		st, out := n.Do("GET", fmt.Sprintf("/live-transfers/%d", id), nil, nil)
+		if st != 200 {
+			return "", ""
 		}
-		if err := sys.QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&s, &d); err != nil && err != pgx.ErrNoRows {
-			t.Fatal(err)
-		}
-		if d == nil {
-			return s, ""
-		}
-		return s, *d
+		s, _ := out["state"].(string)
+		d, _ := out["stateDetail"].(string)
+		return s, d
 	}
 	waitState := func(want string) {
 		t.Helper()
