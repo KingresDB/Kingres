@@ -141,8 +141,10 @@ func (l *live) setup(ctx context.Context) error {
 
 	hosts := make([]string, len(c.Nodes))
 	rest := make([]RestNode, len(c.Nodes))
+	sess := make([]*Session, len(c.Nodes))
 	for i, n := range c.Nodes {
-		hosts[i], rest[i] = n.Host, n
+		sess[i] = &Session{N: n, SetToken: func(t string) { n.Token = t }}
+		hosts[i], rest[i] = n.Host, sess[i]
 	}
 	feed := &RestFeed{Nodes: rest, Hosts: hosts, Durability: "sync", Phase: func(ctx context.Context) (string, error) {
 		d, err := open(ctx, 0)
@@ -163,10 +165,10 @@ func (l *live) setup(ctx context.Context) error {
 
 	l.st = NewStore(StoreConfig{Nodes: len(c.Nodes), Open: open, Keys: c.Layout, DB: avharness.DB,
 		Admin: func() Admin {
-			for _, n := range c.Nodes {
+			for i, n := range c.Nodes {
 				if n.Running() {
-					if st, _ := n.Do("GET", "/cluster", nil, nil); st == 200 {
-						return n
+					if st, _ := sess[i].Do("GET", "/cluster", nil, nil); st == 200 {
+						return sess[i]
 					}
 				}
 			}
