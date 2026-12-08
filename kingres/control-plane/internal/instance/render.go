@@ -133,15 +133,27 @@ type RenderPolicy struct {
 	// a bind DN and no resolver of secrets must not become a bind without a password (an unauthenticated bind that a directory may accept as anonymous): it is a
 	// reject line, like a rule whose stored password is missing.
 	Real bool
+	// Transfer is the set of rules of the outgoing live transfers of phase 24 (their lines are written after the rules of the nodes and of the service role and
+	// before the rules of the administrator, so that a general reject earlier in the administrator's list cannot silently stop a transfer that the administrator
+	// started, and so that a transfer rule can match nothing but its own role and database). The zero value writes no line.
+	Transfer TransferRules
 	// HookReady says whether this server can turn a reference into a password at login: the library kingres_ldap_password is in its installation (nil: yes). When
 	// it is not, a rule that names a stored password is a reject line, like a rule whose secret is missing: the reference would reach the directory as a password.
 	HookReady func() bool
+}
+
+// RenderHBAFull is RenderHBAForBuild with the rules of the outgoing live transfers (phase 24); with no transfer rule the text is that of RenderHBAWithNodes.
+func RenderHBAFull(rules []HBARule, tlsRequired bool, nodes NodeTrust, transfer TransferRules) (string, error) {
+	return RenderHBAForBuildPolicy(rules, tlsRequired, nodes, nil, RenderPolicy{Transfer: transfer})
 }
 
 // RenderHBAForBuildPolicy is RenderHBAForBuildSecrets with the policy of the server.
 func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust, caps *BuildOptions, pol RenderPolicy) (string, error) {
 	res := withHookReady(pol.Secrets, pol.HookReady)
 	if err := nodes.Validate(); err != nil {
+		return "", err
+	}
+	if err := pol.Transfer.Validate(); err != nil {
 		return "", err
 	}
 	var sb strings.Builder
@@ -155,6 +167,7 @@ func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust,
 	// kingresd (pg_ident.conf, see Manager.WriteIdent) so that kingresd can
 	// open connections as them over the unix socket without their password.
 	fmt.Fprintf(&sb, "local   all  all  peer map=%s\n", IdentMap)
+	sb.WriteString(pol.Transfer.hbaLines())
 	for i, r := range rules {
 		line, err := renderRuleWith(r, tlsRequired, res)
 		if err == nil && pol.LdapUnverified && r.Method == "ldap" {

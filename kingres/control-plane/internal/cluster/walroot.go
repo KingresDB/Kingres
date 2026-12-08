@@ -21,7 +21,7 @@ const defaultMaxWalSize = int64(1) << 30
 
 // SetupWalNeed is the size the WAL device needs for the instance the setup (or the join) creates: one instance of the server with the default WAL
 // settings, the slot retention of the standbys of its group (replicas), one max_wal_size as the margin for the logical slot of a bucket move, and the
-// allowance of other features (zero in 0.3.0).
+// allowance of other features (zero here: no feature that keeps WAL, such as a live transfer or a backup archive, can run in a cluster that is being made; the later checks add the terms, ops.WalAllowanceBytes).
 func SetupWalNeed(replicas int) int64 { return SetupWalNeedWith(replicas, 0) }
 
 // SetupWalNeedWith is SetupWalNeed with the allowance of other features for the one instance (bytes; the leader reads it at the join, backup and live transfer add theirs).

@@ -83,7 +83,7 @@ func FuzzFormatRoundTrip(f *testing.F) {
 
 // A string literal that looks like a connection string, or a URL of the
 // postgres scheme.
-var connLiteral = regexp.MustCompile(`(^|\s)(host|hostaddr|port|dbname|user|password|sslmode|sslcert|sslkey|sslrootcert|sslcrl|application_name)=|postgres(ql)?://`)
+var connLiteral = regexp.MustCompile(`(^|\s)(host|hostaddr|port|dbname|user|password|sslmode|sslcert|sslkey|sslrootcert|sslcrl|application_name|target_session_attrs)=|postgres(ql)?://`)
 
 // allowedLiterals are constants that carry no variable part.
 var allowedLiterals = map[string]bool{
@@ -146,6 +146,8 @@ func TestThePasswordKeywordIsFormattedOnlyInTheListedFiles(t *testing.T) {
 	allowed := map[string]bool{
 		filepath.ToSlash(filepath.Join("internal", "cluster", "cluster.go")):   true, // the service role of this instance, from the file of the instance
 		filepath.ToSlash(filepath.Join("internal", "cluster", "instances.go")): true,
+		// The text of CREATE SUBSCRIPTION ... CONNECTION that the target parses and stores: there is no connection struct to set a field on (design 27.14).
+		filepath.ToSlash(filepath.Join("internal", "livetransfer", "outtarget.go")): true,
 	}
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()

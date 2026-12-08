@@ -34,7 +34,9 @@ var giveWayKinds = map[string]bool{
 	"instance.stop": true, "instance.restart": true, "instance.start": true, "wal.move": true, "memory.apply": true,
 	"ledger.upgrade": true,
 	// Phase 19: a mixed cluster is never warmed (the kind is in the contract since 0.39.0).
-	"cluster.upgrade":       true,
+	"cluster.upgrade": true,
+	// Phase 24: the steps of a live transfer read and write the groups and a foreign server; the failover-slot task restarts WAL receivers. Nothing is warmed meanwhile.
+	"transfer.out.prepare": true, "transfer.out.cutover": true, "transfer.out.finish": true, "transfer.abandon": true, "transfer.failoverslots.apply": true,
 	"cluster.upgrade.image": true,
 	// Phase 23: a closure stops the clients of a database and a copy reads all of it; a snapshot delete and a table snapshot are heavy file and row work on the same disks
 	// (design section 24: every kind of the phase is listed). A clone from a snapshot is the kind database.clone.
@@ -57,6 +59,8 @@ var notMatterKinds = map[string]bool{
 	"memory.run": true, "warmup.install": true,
 	// Phase 19: the fetch of a release only fills the store and has every server verify the files; it installs nothing.
 	"upgrade.fetch": true,
+	// Phase 24: the preflight only reads.
+	"transfer.preflight": true,
 	// Phase 16: the stored LDAP bind password is a small file on each server and a rewrite of pg_hba.conf; it touches no instance and no buffer.
 	"ldapSecret.stage": true, "ldapSecret.activate": true, "ldapSecret.delete": true,
 	// Issue 59: the adoption of a database registers a row of the control plane and reads the servers; it moves no data and restarts no instance.

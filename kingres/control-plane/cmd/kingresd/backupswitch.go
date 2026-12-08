@@ -6,12 +6,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/switcher"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walcheck"
 )
@@ -108,9 +110,11 @@ func sharedWAL(svc *cluster.Service) func(id int) bool {
 const defaultMaxWalSize = int64(1) << 30
 
 // walSpaceOf reads the shared WAL device of this server for the instances on it: the room left, and the size of phase 20's formula for them without the allowance of
-// backup (every instance writes max_wal_size, and a primary may be held back by the slot of one standby; the margin of the logical slot is in the formula). check is the
-// check of the WAL root of this machine.
-func walSpaceOf(check func(walcheck.Options) walcheck.Result, host string, slotLimit int64, onDevice []switcher.Local) (switcher.WalSpace, error) {
+// backup (every instance writes max_wal_size, and a primary may be held back by the slot of one standby; the margin of the logical slot is in the formula) and with the term of the
+// live transfer (live, ops.WalAllowanceBytes: the same figure that the WAL move, the Configuration warning and the disk alert add). The term of backup is not here: the callers add
+// it from archive.walAllowanceSegments, so the two terms stay disjoint. A live term that cannot be read is an error, as the check must not pass on a figure it did not read. check is
+// the check of the WAL root of this machine.
+func walSpaceOf(ctx context.Context, check func(walcheck.Options) walcheck.Result, host string, slotLimit int64, live func(ctx context.Context, host string) (int64, error), onDevice []switcher.Local) (switcher.WalSpace, error) {
 	r := check(walcheck.Options{Path: walcheck.Root, ServerID: host})
 	if r.MountSource == "" && r.FreeBytes == 0 {
 		if f, bad := r.First(); bad {
@@ -126,13 +130,24 @@ func walSpaceOf(check func(walcheck.Options) walcheck.Result, host string, slotL
 		}
 		need = append(need, n)
 	}
-	return switcher.WalSpace{Device: strings.TrimSpace(r.MountSource + " " + r.FsType), FreeBytes: r.FreeBytes, NeedBytes: walcheck.NeedBytes(need, slotLimit, nil)}, nil
+	var extra int64
+	if live != nil {
+		var err error
+		if extra, err = live(ctx, host); err != nil {
+			return switcher.WalSpace{}, fmt.Errorf("the WAL allowance of the live transfers cannot be read: %w", err)
+		}
+	}
+	return switcher.WalSpace{Device: strings.TrimSpace(r.MountSource + " " + r.FsType), FreeBytes: r.FreeBytes, NeedBytes: walcheck.NeedBytes(need, slotLimit, nil) + extra}, nil
 }
 
 // walSpace is walSpaceOf for the WAL root of this machine.
-func walSpace(host string) func(context.Context, []switcher.Local) (switcher.WalSpace, error) {
+func walSpace(host string, o *ops.Ops) func(context.Context, []switcher.Local) (switcher.WalSpace, error) {
 	local := walcheck.NewLocal()
-	return func(_ context.Context, onDevice []switcher.Local) (switcher.WalSpace, error) {
-		return walSpaceOf(local.Check, host, config.DefaultHA().SlotLimitBytes, onDevice)
+	var live func(context.Context, string) (int64, error)
+	if o != nil {
+		live = o.WalAllowanceBytes
+	}
+	return func(ctx context.Context, onDevice []switcher.Local) (switcher.WalSpace, error) {
+		return walSpaceOf(ctx, local.Check, host, config.DefaultHA().SlotLimitBytes, live, onDevice)
 	}
 }

@@ -14,8 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -155,6 +157,64 @@ func walNeed(in []walMoveInstance, hasStandby map[int]bool, allowance walcheck.A
 	return walcheck.NeedBytes(need, config.DefaultHA().SlotLimitBytes, allowance)
 }
 
+// WalAllowanceBytes is the term of the live transfer (phase 24, R8) in the size of the WAL device of one server: the slots that active transfers hold on
+// the instances of the server that keep their WAL below the root, times liveTransfer.maxRetainedWalBytes. The size check of a WAL move, the warning of the
+// Configuration push and the disk alert all add it; the setup does not (a cluster that is being made has no transfer). An error means that the figure was
+// not read, and the caller then neither raises nor clears what it reports.
+func (o *Ops) WalAllowanceBytes(ctx context.Context, server string) (int64, error) {
+	remote, err := o.walRemote()
+	if err != nil {
+		return 0, err
+	}
+	list, listed, err := o.serverPreloadInstances(ctx, server)
+	if err != nil || !listed {
+		return 0, fmt.Errorf("the instances of the server cannot be read")
+	}
+	var in []walMoveInstance
+	for _, p := range list {
+		r, err := remote.WalState(ctx, server, wire.WalMoveRequest{Phase: wire.WalMoveInspect, InstanceID: p.ID})
+		if err != nil || r.Marker == "" {
+			continue // this instance keeps its WAL in its data directory
+		}
+		in = append(in, walMoveInstance{ID: p.ID})
+	}
+	if len(in) == 0 {
+		return 0, nil
+	}
+	f, err := o.liveWalAllowance(ctx, in)
+	if err != nil {
+		return 0, err
+	}
+	var sum int64
+	for i := range in {
+		sum += f(i)
+	}
+	return sum, nil
+}
+
+// liveWalAllowance is the term of the live transfer (phase 24, R8) for the instances in the order of in: the slots that active transfers hold on each
+// instance times liveTransfer.maxRetainedWalBytes. A read that fails is an error and not a zero: the size check must not pass on a figure it did not read.
+func (o *Ops) liveWalAllowance(ctx context.Context, in []walMoveInstance) (walcheck.AllowanceFunc, error) {
+	var slots map[int]int
+	var set api.LiveTransferSettings
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		var err error
+		if set, err = livetransfer.Load(ctx, tx); err != nil {
+			return err
+		}
+		slots, err = livetransfer.Records{Run: func(_ context.Context, f func(pgx.Tx) error) error { return f(tx) }}.SlotsPerNode(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]int, len(in))
+	for i, w := range in {
+		nodes[i] = w.ID
+	}
+	return livetransfer.WALAllowance(set.MaxRetainedWalBytes, nodes, slots), nil
+}
+
 // planWalMove reads the instances of the server and applies the refusals of the design that the roles decide. The same function is the step Check the
 // plan, because roles change between the request and the run.
 func (o *Ops) planWalMove(ctx context.Context, server string, ackOutage bool) ([]walMoveInstance, int64, error) {
@@ -212,7 +272,12 @@ func (o *Ops) planWalMove(ctx context.Context, server string, ackOutage bool) ([
 		}
 		return out[a].ID < out[b].ID
 	})
-	return out, walNeed(out, hasStandby, o.WalAllowanceFunc(ctx)), nil
+	live, err := o.liveWalAllowance(ctx, out)
+	if err != nil {
+		return nil, 0, problem.New(problem.ServiceUnavailable, "The WAL that the live transfers may hold cannot be read now.").WithRetryAfter(5)
+	}
+	// The terms of the other features (backup, read through Ops.WalAllowance) and the term of the live transfers (which needs the instances, so it is read here) are added.
+	return out, walNeed(out, hasStandby, walcheck.SumAllowances(o.WalAllowanceFunc(ctx), live)), nil
 }
 
 // PrepareWalMove reads the switches, checks the root on the server and the roles, and returns the task input; it is the whole of the refusals of the

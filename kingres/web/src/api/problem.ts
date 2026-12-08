@@ -1289,6 +1289,63 @@ const entries: Record<ProblemCode, Entry> = {
     withDetail: true,
     retryable: true,
   },
+  live_transfer_disabled: {
+    tone: 'warning',
+    heading: 'Live transfer is turned off',
+    message:
+      'An administrator has not turned on the live transfer of databases for this cluster. It is a cluster setting (Settings, Live transfer). Nothing was changed.',
+  },
+  transfer_in_progress: {
+    tone: 'warning',
+    heading: 'A transfer is in progress',
+    message:
+      'An active transfer of a database blocks this change. Finish or abandon the transfer first.',
+    withDetail: true,
+  },
+  credential_seal_unavailable: {
+    tone: 'warning',
+    heading: 'A server cannot seal a secret',
+    message:
+      'Every server of the cluster needs a passphrase file before a login for another server can be stored. Without one the secret would be written in clear on that server. Nothing was saved.',
+    withDetail: true,
+  },
+  address_refused: {
+    tone: 'danger',
+    heading: 'The address is refused',
+    message:
+      'The cluster does not connect to a loopback, link-local, unspecified or multicast address, nor to a server of this cluster, whether the address was typed or came from a name.',
+  },
+  connection_in_use: {
+    tone: 'warning',
+    heading: 'The connection is in use',
+    message: 'An active transfer uses this connection. End the transfer first.',
+    withDetail: true,
+  },
+  transfer_connection_failed: {
+    tone: 'warning',
+    heading: 'The connection to the other server failed',
+    message:
+      'The detail names the first check that failed. The text of the other server is never shown.',
+    withDetail: true,
+  },
+  preflight_failed: {
+    tone: 'danger',
+    heading: 'The transfer cannot start',
+    message:
+      'The preflight found a blocker or an acknowledgement that was not given. Each item is listed below; nothing was started.',
+    withDetail: true,
+  },
+  preflight_stale: {
+    tone: 'warning',
+    heading: 'The preflight is out of date',
+    message: 'The cluster or the target changed since the report was read. Read the report again.',
+  },
+  target_unreachable: {
+    tone: 'warning',
+    heading: 'The target does not answer',
+    message:
+      'The other server could not be reached, so the password was not rotated and nothing was changed. Try again when it is up.',
+  },
   chain_not_diverged: {
     tone: 'info',
     heading: 'This chain has not diverged',

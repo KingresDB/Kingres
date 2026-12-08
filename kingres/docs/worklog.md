@@ -5,6 +5,566 @@
 The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
+---
+## 2026-12-08 (night): phase 24 merged into the 0.4.0 integration line (`040-p24merge`), final numbers
+
+### What was done
+
+- Fifth review of phase 24 (READY): N1 and N2 fixed on `p24-impl` (design 27.19), with unit tests.
+- `p24-impl` merged into `040-int-next` in one merge commit, then a renumbering commit: contract 0.49.0 -> **0.52.0** (358 operations, 280 paths), migration 0053 -> **0059** (`0059_p24_live_transfer.sql`). KX020 and KX021 stay (free). The generated files (`openapi.yaml.gz`, `operations_gen.go`, `schema.d.ts`, `operations.generated.ts`) are rebuilt from the merged `openapi.yaml`.
+- The conflicts and what was kept are recorded in the log of the merge (scratch area, not in the tree); the one of substance is the WAL allowance: the integration line has `ops.SumWalAllowances`, the term of the live transfers needs the instances of the server, so it is added at the three places that size the WAL device (`planWalMove`, the Configuration warning, the disk alert) beside the other terms.
+
+### How it was verified
+
+- Windows only: go build, go vet, `GOOS=linux go vet` of the packages with Linux files, `go test ./...` of the control plane, check-contract, `npm run api:check`, vue-tsc, vitest and the tests of kingres-cli. No PostgreSQL run.
+
+---
+## 2026-12-08 (evening): phase 24, sequences, enum types and domains are carried
+
+### What was done
+
+- Owner decision (design 27.16): a push that refuses every table with a serial key is too narrow. `dumpnorm` describes sequences, types and domains and finds the names a statement refers to; `SupportOf` picks the enum types, domains and sequences that the tables use; they are made before the tables with the marker (one command each), dropped by the teardown after the tables, and a table that is made again makes its owned sequences again.
+- The values: `OutRun.SyncSequences` reads every group, takes the largest value plus 1000 increments, never lowers; the sequences are found on the target (serial, identity, nextval defaults). The keeper sets them every 5 minutes while a transfer streams and the steps `cutover.sequences` and `finish.sequences` do it in the tasks. The report says where (note `sequence_values`); the dependency query has a `carried` column; the baseline has an entry for the support objects; migration 0053 (placeholder) allows the journal kinds.
+- Mutant checks of the value step (no margin, smallest instead of largest, lowering, partial reading, is_called false, missing step, no due check, foreign object dropped) are all killed. The test of `cmd/kingresd` that failed once in the first full run of round 2 could not be named (not reproduced in 5 full runs); recorded as an unidentified flake.
+
+### Not run
+
+- No PostgreSQL run: the new DDL on a real target, `TableSequencesSQL`, the dependency query (`typcategory`, `pg_depend` on types), the marker reads (`to_regtype`), the check of migration 0053 and the keeper query are owed to the first PostgreSQL run.
+
+---
+## 2026-12-08 (later): phase 24, the fixes of the second review
+
+### What was done
+
+- N1 to N13 of the second review (report `rv24d`), one commit per topic; the decisions are in design 27.15. Highs: the dependencies that a push does not carry are a blocker and a failed prepare ends the transfer for the janitor; a removal opens without the target and an abandon can be repeated; one transfer's failing reading no longer ends the keeper pass. Mediums: a busy abandon is 409 and forward state moves are conditional; the baseline reading is cached an hour; target sessions are closed; the table and its marker are one transaction. Lows: N7, N9, N10, N11, N12 and N13.
+
+### How it was verified
+
+- Go unit tests with mutant checks on Windows; no PostgreSQL run.
+
+### Still open
+
+- PostgreSQL run of: the new keeper query (created and planned objects of an ended transfer count as left), the advisory-lock count in the insert, the multi-statement table command on a real target (one transaction, no aborted session), the dependency query and the `i.indclass::oid[]` cast, and the conditional journal move.
+- Carrying sequences (with their value at the cut) and types, so that `serial` tables can be pushed.
+---
+## 2026-12-08: phase 24, the start service, the observer, the rotation operation and the fixes of the review of the live world
+
+### What was done
+
+- **The start service of the push** (`cmd/kingresd/livetransfer_service.go`, `livetransfer_service_sql.go`, design 27.14 S1 to S4): `liveOutService` implements `livetransfer.OutService`. The refusals are in the order of the design (connection of purpose target, the plan read from the cluster so that a table that cannot be placed is refused by name, the preflight report with `preflight_stale` and the blockers, `liveTransfer.maxActive`, the unique index); the record is written in one transaction with the plan pinned in `progress.plan` and the baseline in `progress.baseline`; the task `transfer.out.prepare` is submitted, and a submit that fails ends the record as `failed` with `task_not_started`. Abandon moves from any active state and puts the state back when no task could be submitted. Wired into `Deps.LiveOut`.
+- **The observer** (`livetransfer.StreamFinishedCopies`, `RecordsStateMove`): a transfer that is copying moves to streaming by a conditional write when every table of every subscription is ready; it runs in the keeper job before the rotation.
+- **`rotateLiveTransferSecret`** (contract placeholder 0.49.0, now 278 operations and 222 paths, problem code `target_unreachable`): `POST /live-transfers/{transferId}/secret-rotations`, `kingres-cli live-transfer rotate-secret`, the console tables of problem codes and the generated types. The console has no button (design 27.14).
+- **The stubs**: `prepare.recheck` is real (the report again with the stored digest and acknowledgements, and the baseline against the cluster now; a difference ends the transfer as `failed` with `preflight_stale`); the other steps of `Hooks.Check` keep the refusal, now with the reason; `Hooks.Rules` applies nothing (the contract carries no target address) and removes the row of the transfer; `StructureChanged` and `HintStale` compare with the baseline (cached two minutes per transfer).
+- **The guard test of `pgconninfo`**: `internal/livetransfer/outtarget.go` is in the allow-list with its reason, and a test in `livetransfer` keeps it the only file of that package that names the keyword.
+- **The review of ce0db12171..53809263cc** (report `rv24c`): the structure now includes the post-data (constraints, indexes, replica identity), and a table whose identity the push does not carry is a blocker of the preflight; the plan is pinned at the start and a step opens from the pin; the hosts of the role binding are the group labels; the generation of the role is checked and compared and swapped; a rotation only while copying or streaming; the steps that make several statements resume; the table states of the target are read for this transfer only; a lost slot counts as the whole retention; a dotted table name is refused; the reservation of a rotation that never ended goes with the transfer.
+
+### How it was verified
+
+- Go unit tests with mutant checks on Windows (`internal/livetransfer`, `internal/transferconn`, `internal/dumpnorm`, `internal/pgconninfo`, `internal/httpapi`, `internal/cli`, `internal/contract`, `cmd/kingresd`); `check-contract.mjs`; the generated types check. No PostgreSQL run.
+
+### Still open
+
+- The SQL of `liveOutRecords` (the insert, the conditional moves, the recheck read), of `readBaseline` and the delete of the access row need a run on PostgreSQL; the unique-index refusal needs one too.
+- The rules of the transfer role in `pg_hba.conf` (needs `targetAddresses` in the contract), the automatic `ALTER SUBSCRIPTION ... CONNECTION` after a change of the instances, and the operations that the steps `preflight.*`, `cutover.confirm` and `failoverslots.apply` belong to.
+---
+## 2026-12-07: phase 24, the logins and the replication password move into the shared credential store
+
+### What was done
+
+- **Merged `040-int` into `p24-impl`.** The integration branch took contract 0.43.0 to 0.48.0 and migrations up to 0052, so the contract placeholder of phase 24 moved from 0.44.0 to 0.49.0 (every text of phase 24 follows; the number is still a placeholder that the coordinator takes at the merge) and the migration stays 0053 (the placeholder, after 0052). The guide section of the live transfer became 19 (adoption took 18).
+- **Design section 27 of [live-transfer-phase24.md](design/live-transfer-phase24.md)**: what moves into the store (kinds `transfer.connection` and `transfer.role`), how a write goes, the access rules, the rekey path, no export, the warning and the acknowledgement `target_may_log_password` for a push target, and what happens when the store is locked.
+- **The connections** (`transferconn.CredStore`, `OwnerProvider`, the service over them): the record is the owner and comes first, the secret is bound to the address and a changed address is a new secret, a changed password is tried on the other server first, a removal is a tombstone, and a login that cannot be read is entered again. `NoStore` stays only for a process without a store.
+- **The replication password** (`livetransfer.RoleVault`, `RoleOwner`, `RecordsRoleLink`; column `live_transfer.role_secret_id`): made by the leader, sealed as `transfer.role`, read again by a new leader.
+- **The acknowledgement `target_may_log_password`**, the six session settings and `Target.ExecSecret` (a session of its own, closed at once); the classification of a secret that cannot be used (`credential_missing`, `binding_mismatch`); `kingresd` registers the owners, opens the kinds and gives the switch its question (`wireLiveSecrets`); the console, `kingres-cli`, the contract texts and the guide say so.
+
+### How it was verified
+
+- Go unit tests and mutant checks of `transferconn`, `livetransfer` and `cmd/kingresd`; the PostgreSQL tests of `transferconn` and the other touched packages on PostgreSQL 18 in WSL; the console tests (vitest), type check and lint.
+
+### Second review (same day)
+
+- The reservation of the role's password that never became a secret is healed by the next `Ensure` (with a new password, only when nothing was ever activated); the old secret of a rebind is listed before the commit; a write is bounded to 3 minutes and the sweep waits 10; the sweep has its own job; the look that resumes a paused transfer only opens (`Service.Peek`, `RoleVault.Open`). Design section 27.11.
+
+- Third check: the remake of a reserved role id reads the record of the store again right before the stage and never replaces a password that was activated meanwhile (option 1: the re-read; the store has no way to pass the expected version into the stage without a change of its API).
+
+### Still open
+
+- The factory that maps a record to its run, so that the steps call `Service.Use` and `RoleVault`; the move of the keeper to `paused` with `credential_missing`; the automatic rotation after the copy phase; the reading of the logging settings of the target in the test of a connection; cluster tests (section 27.8).
+---
+## 2026-12-05: phase 24, increments 22 and 23: the driver over OutRun, and the live transfer wired into kingresd
+
+### What was done
+
+- **Increment 22, the real Driver, RecoverFor and Janitor** (`livetransfer/outdriver.go`): `RunDriver` maps each step of the tasks to one call of `OutRun` (or of a hook for what is not the engine's work: the preflight, the confirmations, the access rules, the cut positions). `OutRun.Prepare` was split into `PrepareRoles`, `PrepareSource` (publication, then the slot) and `PreparePush` (tables, then subscriptions), which the three steps run (`Prepare` still calls all three; the existing tests pass). The wait for the level polls until the target is level at the cut or the cutover wait is over. `RunRecover` runs `OutRun.Recover` (adopts what exists, refuses a table that is not this transfer's) and fails the task with `object_lost` when a created object is gone. `RunJanitor` runs the teardown as a sweep (`TeardownOptions.Sweep`: the same removals, no change of the state of an ended transfer) and counts what is left, not counting the tables of the target that a finish leaves. The step lists of the finish and the abandon were reduced to what the engine does (rules, then one teardown that keeps its own order), and their cancel guards follow.
+- **Increment 23, the wiring** (`cmd/kingresd/livetransfer_wiring.go`, `livetransfer_readers.go`): the keeper is a gated job of the leader's scheduler (`livetransfer.keeper`, 30 seconds; runs while the switch reads on or a record is active; a write of the settings reconciles it through `Ops.OnLiveTransferChange`; it ends with the term). The readers come from services that exist: slots, primaries and standbys from `ReplicationTopology` (cached for five seconds per pass) and the standby registry; `pgstore.Store.ConnectGroupPrimary` is the one new connection helper, for the free slots and senders, the lag of one slot and the drop of a slot. The standby slots are the required slots. Audit events `liveTransfer.slotDropped`, `liveTransfer.broken` and `liveTransfer.cleanup` are in the contract (0.44.0 placeholder), the console labels and the check of the contract; the series are written by `KeeperMetrics` through `Ops.LiveMetrics` into the page of metrics. `RecordsJournal` is the journal over the records; the table `live_transfer_object` got a `group_id` column (the same role and publication names are made on every group, so the group is part of the identity; the unique index follows; `node_id` stays the instance for the WAL allowance). A keeper pass counts a waiting push from the moment it began, so a new leader drops an idle slot on time. The cut positions are kept in the progress of the record.
+- **What is not wired, and why**: the factory that builds the run of a transfer from its record needs the replication password and the target connection, which need the shared credential store of phase 16, not in this tree; it answers `credential_seal_unavailable`, so a start still answers 503. The hooks for the preflight, the confirmations and the writing of the access rules answer `unsupported_operation`; removing rules succeeds (none can have been written). The reader of the structure digest and of the connection hint report nothing (neither is recorded at the start of a transfer). The slots of a running bucket move are not checked for existence (the extension of this tree has no catalog of moves).
+- **Cluster tests, written and not run** (`internal/clustertest/livetransfer_keeper_test.go`): a target that never connects (the record and its slot made by hand; the alert at half of the limit and the slot kept; then the limit shortened, the slot dropped, the transfer broken with `target_never_connected`, the audit events) and a slot over the cap (1 GiB, about 1.2 GiB of WAL; the slot dropped, `retention_cap`, the audit event, the alerts). PG tests written and not run: `TestRecordsJournalKeepsTheOrderPlanMakeMark`, `TestTheCutsAreKeptInTheProgressOfTheRecord`, and the earlier ones.
+
+### How it was verified
+
+- Host only: `go build`, `go vet`, `gofmt`, the tests of `livetransfer` (new: the driver over the fakes, the keeper's audit, metrics and idle rules), `cmd/kingresd` (the readers, the gate, the cache of the topology, the cuts, the answers without a store), the contract check and the label tests. The results of the full runs are in the report of the handback.
+
+### Still open
+
+- The credential store, then the factory (the mapping of the record to the run), the preflight and rules hooks, the Source adapter over the group primaries, and the incoming direction.
+- Running the two cluster tests and the PG tests on PostgreSQL 18 and 19.
+
+### Third review of phase 24 (2026-12-08)
+
+F1-F13 of the third review are fixed in design 27.17: roles recorded as dropped at teardown, per-group sequence reading, `last_value` with `is_called`, the sequence-setting record, alert and operation, the support objects of adopted tables, the target session settings, `targetGone` abandon, and the low findings. F10 (the marker is a catalog comment, not a secret) and the N7 leftover are documented in the guide.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-04: phase 24, increments 18 to 21: the other six alerts, the transfer tasks, the allowance everywhere, the keeper pass
+
+### What was done
+
+- **Increment 18, six alerts** (contract 0.44.0 placeholder): `clusterSlotMissing` (after `slotGraceSeconds`), `slotHeadroomLow`, `foreignSlotRetainsWal` (above `maxRetainedWalBytes`, never dropped), `transferSlotUntracked`, `liveTransferStructureChanged` and `liveTransferConnectionHint`, with their rules in `EvaluateAlerts`, labels, titles, the guide and tests. AlertKind now has 82 labels in the console.
+- **Increment 19, task kinds**: `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (subject type `transfer`, new in `TaskSubject`) and `transfer.failoverslots.apply` (subject `cluster/failover-slots`) in the contract, the README table, the console labels (66) and the task list filter. Placed for warm-up rule 6: the preflight in `notMatterKinds`, the other five in `giveWayKinds` (`TestEveryTaskKindIsPlaced` passes). `livetransfer.Definitions` builds the steps of each kind from a table over a `Driver` interface (one `Do(step, input)`), with the cancel guards of the design (the abandon never, the finish only before it did anything, the prepare until its last step), the slot and the subscription steps NonIdempotent with a Recover hook, and the removal of the slots irreversible. A cluster without a driver registers the kinds with a driver that answers 422 `unsupported_operation`. The kinds of the incoming direction (`transfer.in.*`) come with that direction. No task is in a failover exclusion (R5).
+- **Increment 20, the allowance everywhere**: `Ops.WalAllowanceBytes` (slots of active transfers on the instances that keep their WAL below the root, times `maxRetainedWalBytes`) is added to the Configuration push warning (`WalDeviceFacts.AllowanceBytes`) and to the disk alert of the WAL device; a figure that could not be read neither raises nor clears. The setup check adds none, and its comment says why (no feature that keeps WAL can run in a cluster that is being made). The instance ids were not missing: the sum of the term over the instances of the server is what the need adds, so the facts carry one number.
+- **Increment 21, the keeper pass** (`livetransfer/keeper.go`): over interfaces for the records (`KeeperStore`), the groups (`GroupReader`: slots, headroom, lag, structure, hint, drop), the needs of the cluster, the servers and the janitor. It drops a slot at the cap or after the idle time and breaks the transfer (a failed drop breaks nothing and the alert stays), breaks a live transfer whose recorded slot is gone, counts the janitor's passes, finds foreign and untracked slots, keeps the time since which a needed slot is missing (in memory), and ends with `EvaluateAlerts` and `Reconcile`. A failed read ends the pass and changes no alert. Real adapters: the SQL of the records (`KeeperRecords`) and of the slot reader (`ReadSlots`), and `GroupOfSlotName`.
+
+### How it was verified
+
+- Host only: `go vet`, `gofmt`, `go build ./...`; `go test` of `livetransfer`, `warmup`, `httpapi`, `ops`, `contract`, `cli`, `task`, `pgconfig`, `monitor`; `check-contract.mjs`; `vue-tsc`; the label tests of the console. New unit tests: the task kinds over the real task engine with a recording driver (6 tests in `outtasks_test.go`), 14 over fakes in `keeper_test.go`, 10 in `alerts_test.go`, the allowance in the push warning.
+- **Written and not run** (they need a PostgreSQL instance): `TestKeeperRecordsReadAndBreak`, `TestReadSlotsReadsAPhysicalSlot`, `TestSlotsPerNodeCountsActiveSourceSlots`, `TestTheWalAllowanceCountsTheSlotsOfActiveTransfers`. **No cluster test was written**: nothing of the keeper or of the tasks is wired into `kingresd` (no driver, no readers of the groups), so a cluster has no behaviour of them to observe yet.
+
+### Still open
+
+- The wiring: the readers of the groups (one connection per primary through the existing service sessions), of the standbys and bucket moves (`RequiredSlots`), of the servers (passphrase files), the janitor, the keeper job in the leader's term, the audit events and the metrics; the real `Driver` and `RecoverFor` over `OutRun`. Then a cluster test of a push with a target that never connects and of a slot over the cap.
+- The tasks of the incoming direction.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-04: phase 24, increment 17: the alerts of the outgoing push (contract, decision, console labels)
+
+### What was done
+
+- **Contract 0.44.0 (placeholder)**: eight new `AlertKind` members of the outgoing push (`liveTransferBehind`, `liveTransferSlotBehind`, `liveTransferBroken`, `liveTransferWaiting`, `liveTransferCleanupLeft`, `liveTransferExpiring`, `liveTransferUnusedLogin`, `liveTransferSecretUnsealed`), described in the `AlertKind` and `AlertSubject` text (subject `transfer:<id>`, read as the `aspect`, with `group:<n>`; `connection:<id>` for an unused login), the revision history of `api/README.md`, and the token list of `check-contract.mjs`. The Go and TypeScript generated files were generated again. No new operation, so the CLI needs no new command (it prints an alert kind as sent).
+- `internal/livetransfer/alerts.go`: the decisions of design section 18 as one pure function (`EvaluateAlerts` of a snapshot: lag at one and ten times `lagWarnSeconds`, retention at half and at the whole `maxRetainedWalBytes` through `CheckRetention`, broken, waiting longer than half of `maxIdleSlotMinutes`, janitor left after three passes, 80 percent of the life, unused login after 30 days, unsealed server) and `Reconcile` over an `AlertSink` (the shape that the keeper of phase 20 uses): it opens what the conditions say and closes only the open alerts of its own kinds that they no longer say; a failed read of the open alerts clears nothing.
+- Console: labels for the eight kinds in `web/src/lib/status.ts` and the count test (68 to 76); titles in the monitor.
+- Guide: a section "Alerts" in `docs/guide/live-transfer.md`, with what is not built marked.
+
+### How it was verified
+
+- `go vet`, `gofmt`, `go test` of `monitor`, `livetransfer`, `httpapi`, `contract` and `cli` (nine new unit tests in `alerts_test.go`); `check-contract.mjs` (211 paths, 267 operations); `vue-tsc --noEmit`; `vitest` of the label, contract and ledger-count tests (34 tests).
+
+### Still open
+
+- The keeper pass that reads the slots, the lag, the janitor and the servers and calls the decision, and the metrics of section 18 (they need the real reads of the groups). The alert kinds `clusterSlotMissing`, `slotHeadroomLow`, `foreignSlotRetainsWal`, `transferSlotUntracked`, `liveTransferStructureChanged` and `liveTransferConnectionHint` of the design are not in the contract yet: they belong with the keeper and the incoming side.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-04: phase 24, merge of kingres-18 (phases 19, 16, 21, 20) and increment 16: the WAL allowance of the push
+
+### What was done
+
+- **Merge of `kingres-18` into `p24-impl`** (414 commits: phases 19, 16 minimal, 21 and 20, ADR 0061 and 0062, migrations to 0049, contract 0.41.0 with 257 operations). Conflicts in 22 files, resolved by keeping both sides: the Problem codes and enum of `ProblemCode`, the operation lists, the revision history of `api/README.md` (0.44.0 above 0.41.0), the CHANGELOG (the security notes of phase 16 and the added notes of this phase), the tables of `control-plane/README.md`, the mocks of the console and the contract tests. The three generated files (`operations_gen.go`, `schema.d.ts`, `operations.generated.ts`) were generated again from the merged `openapi.yaml`, not merged by hand.
+- **The HBA render** takes both: phase 16's `RenderPolicy` (secrets, LDAP verification, real write) now carries the transfer rules as `RenderPolicy.Transfer`; `RenderHBAFull` stays as a thin wrapper, and `Manager.writeHBA` sets `Transfer` on the policy of the server. The CLI secret reader takes both `FileOnly` (this phase) and `Strict` (phase 16). The operator guide had two chapters 16: the live transfer chapter is now chapter 18.
+- **The numbers of this phase stay placeholders**: contract `0.44.0` (267 operations, 211 paths after the merge) and migration `0053`. Nothing takes a final number before the merge into the release line.
+- **Phase 20 against this phase.** Checked `giveWayKinds` and migration 0049 (`KX005`, `KX012`, `KX001`, `KX002`, `KX008`): this phase registers no task kind yet, so no kind is missing from `giveWayKinds` or `notMatterKinds`, and no exclusion with `wal.move` is added (the design says none). When the transfer tasks are registered, each kind must be placed in one of the two lists (`TestEveryTaskKindIsPlaced`); `transfer.failoverslots.apply` gives way and so belongs in `giveWayKinds`.
+- **Increment 16, the WAL allowance (R8, phase 20 section 17).** `walcheck.SumAllowances` adds the terms of several features; `livetransfer.Records.SlotsPerNode` counts the source-side slot records of active transfers per instance (a recorded slot is counted before it exists, rule R13); `livetransfer.WALAllowance` gives slots times `maxRetainedWalBytes` per instance. The size check of a WAL move (`planWalMove`) now passes this term, and a read that fails refuses with 503 and `Retry-After` instead of passing on a figure that was not read. The setup, the Configuration warning and the disk alert still pass no term: they have no instance ids at hand (open, below).
+- `kingres-cli`: the coverage list no longer names `updateClusterSettings` and `replaceNetworkAccess` as not covered (both have commands on the merged tree).
+
+### How it was verified
+
+- Host only (no Docker, no WSL): `go build ./...`, `go vet ./...`, `gofmt -l` clean; `go test ./... -count=1` on the whole control plane (92 packages ok; the one failure, the coverage test of the CLI, was fixed and `./internal/cli` passes); new unit tests `TestWALAllowanceTerm` and `TestWALAllowanceEntersTheNeed`; `node api/scripts/check-contract.mjs` (211 paths, 267 operations, all rules hold); `vue-tsc --noEmit` clean; `vitest run` 140 files, 2347 tests passed.
+- **Written and not run:** `TestSlotsPerNodeCountsActiveSourceSlots` (needs a PostgreSQL instance; compiles and vets).
+
+### Still open
+
+- The setup check, the Configuration push warning and the disk alert should also pass the transfer term (they need the node ids of the instances of the server).
+- The tests that were written and not run (increment 15 and the one above), on PostgreSQL 18 and 19.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 15: the guide of the push as built, and the PG tests written and not run
+
+### What was done
+
+- `docs/guide/live-transfer.md`: what a push is, what to do before it, how to start and abandon it, what each step does, and a marker on every part that is not built; linked from the guide index, the operator guide (section 16) and the limitations page. Design choice B29.
+- `internal/livetransfer/out_pg_test.go`: three tests against real servers, written and **not run** (no slot was free): the statements of the source side, a push between two servers with TLS verify-full, and an abandon at the start of a copy. They compile and vet, and skip without `KINGRES_PG_BIN`.
+
+### How it was verified
+
+- `go vet` for the test package and `go test ./internal/livetransfer/` (the three tests skip). The links of the guide page were checked by path. **The PG tests have not been run on PostgreSQL 18 or 19.**
+
+### Still open
+
+- The first run of the three tests, PG18 and PG19, about 10 minutes each (they start two instances with TLS). The wiki copy of the guide page is made at the merge, with the other pages of the release.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 14: the pure parts of the incoming direction
+
+### What was done
+
+- `innames.go`, `inapply.go`, `inrun.go` in `internal/livetransfer`: the names and replication commands of the source side, the decision and fence rules of the applier, the acknowledgement rule, the batch statements, the preflight of a source as a pure function and `InRun.Prepare` and `Teardown` over fakes. Design choice B28, which also lists what is not built.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 12 test functions (names and commands as golden text, `Decide` on the boundaries, the fence and its statements, the acknowledgement rule, the batch statements with a hostile column name and refused types, the preflight with 13 blocker cases, the keyless acknowledgement per table, the order of `Prepare` and `Teardown`, an own publication that is never dropped, a slot that cannot be dropped stopping the teardown). vet and gofmt.
+
+### Still open
+
+- The copier, the receiver, the applier loop, the structure and the distribution assistant, and the incoming direction as a whole until V4 passes (T-j). Heavy tests owed, PG15 to 19 for the source side and PG18 and PG19 for the cluster.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 13: Recover over fakes
+
+### What was done
+
+- `internal/livetransfer/recover.go`: `OutRun.Recover` compares the record with the groups and the target (a crash between making and marking, a lost object, a table that is not ours); the seams `Source.Exists` and `Target.Exists` were added. Design choice B27.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 5 tests with fakes that crash a step after the statement was logged: the publication adopted and not made twice, an object that is not there stays planned, a created slot that is gone is reported and not recorded as made again, the OID of a subscription read again, a table with another transfer's marker refused and the same table with this one's adopted.
+
+### Still open
+
+- The real `Exists` queries (catalog reads of the groups and of the target) and a cluster test that kills `kingresd` between make and mark: owed, PG18 and PG19.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 12: the steps of an outgoing push over fakes
+
+### What was done
+
+- `internal/livetransfer/outrun.go`: `OutRun` with `Prepare` (role, publication and slot on each publishing group; the tables and their marker on the target; the subscriptions with their OID; the session hardened first), `Observe` (copying against streaming, the caps of R8), `Cut` and `LevelNow`, `Compare` (counts on both sides, the tables that differ named) and `Teardown` (abandon and finish, in the order of the design). Seams: `Journal`, `Source`, `Target`, `Structure`. Design choice B26.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 11 tests with fakes that record every statement in order: the order of the steps and that each object is planned before it is made, the resume after a failed step (no object made twice), the missing structure, the adopted tables, copying against streaming and the cap, the cut and the level, the comparison, the abandon order (groups safe first, tablesync slots of the recorded OID dropped, an untracked slot only when named, a foreign slot never touched), the target down, a slot that cannot be dropped keeps the role, tables without the marker kept, and a finish that never drops a table. vet for linux and windows.
+
+### Still open
+
+- The real `Journal` (live_transfer_object over the system database), `Source` (primaries of the groups, the router for counts, `create_restore_point`) and `Target` (pgx with the guard, fixed formats), the tasks and the keeper that call the steps, the `Recover` step, the structure from the normaliser, the sequences at the finish: next. Heavy tests owed for all of them, PG18 and PG19.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 11: the outgoing push over REST (contract, handlers, CLI, console)
+
+### What was done
+
+- Contract 0.44.0 (placeholder) gains four operations in the tag `LiveTransfer` (209 operations, 165 paths), four schemas, the parameter `transferId`, the audit actions `startLiveTransfer` and `abandonLiveTransfer` and the problem codes `preflight_failed` and `preflight_stale`; `check-contract.mjs`, the generated types and operations, `api/README.md`, the README of the control plane and the counts in the tests follow.
+- `internal/livetransfer/outservice.go`: the interface `OutService` and its errors; `internal/httpapi/handlers_livetransfer_out.go`: the four handlers (strict bodies, the mapping of the preflight report to `preflight_failed`, the other errors to their codes), `Deps.LiveOut` (nil: nothing listed, 503 for a start); the list and show are the leader's like the rest of the tag.
+- `kingres-cli live-transfer list`, `show`, `start` (with `--acknowledge` required) and `abandon`; the console panel "Outgoing transfers" on the Settings page, with the mock. Design choice B25.
+
+### How it was verified
+
+- Host Go: `TestOutTransfersWithoutAServiceAreEmptyAndCannotStart`, `TestOutTransferStartValidation`, `TestOutTransferListGetAbandon`, `TestLiveOutErrMapping` (a fake service), the guard sweep over all ten operations, the routing test, the README table test; CLI tests for the five commands and for a start without acknowledgements. Console: 4 new tests, vue-tsc, eslint and prettier; the contract check passes.
+
+### Still open
+
+- The service behind the interface (records, preflight facts, tasks): the next increments. The start's happy path through `s.actor` (needs the role OID of a real system database) is a cluster test, owed.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 10: the target side of a push and the level test
+
+### What was done
+
+- `internal/livetransfer/outtarget.go`: the connection string of a subscription (through `pgconninfo`, verify-full, the host list of the group, `target_session_attrs=primary`), `CREATE SUBSCRIPTION` with the version-dependent options, the session hardening for a superuser login, the read of the subscription OID, the abandon statements (disable, detach the slot, drop), the marker comment and its read, and the drop of a table that the transfer made.
+- `internal/livetransfer/outlevel.go`: the WAL position type, "level at the cut" (R6: the slot position of every group and every table in state `r`), the retained WAL and the verdict of R8.
+- `pgconninfo` allows the keyword `target_session_attrs`. `transferconn/probe.go` (increment 6) assembled a connection string in pieces and failed the guard test of `pgconninfo`; it now uses `pgconninfo.Format`. Design choice B24.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 9 test functions (the string parsed back by pgx with every host and port and the password with a quote and a backslash, verify-full kept, 8 refusals, the subscription text by version, the hardening, the abandon text, the position parser, level at the cut with a table still copying and a missing slot, the retention verdicts); the whole `pgconninfo`, `livetransfer` and `transferconn` packages pass on the host; vet for linux and windows; `go build ./...`.
+
+### Still open
+
+- Heavy tests owed (see the report): the statements of increments 8 and 10 against real PostgreSQL 18 and 19 primaries and a target (V2, V5, V9, V12), the preflight facts read from real groups, then the tasks, the observer, the REST operations, the CLI and the console of the push.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 9: the preflight of an outgoing push as a pure function
+
+### What was done
+
+- `internal/livetransfer/outpreflight.go`: `PreflightOut(facts, acknowledgements)` gives the report of section 13 (blockers, acknowledgements, notes, a digest of the input, `CanStart`): container refusal, target major 16 to 19, encoding, existing target tables and adoption, `wal_level`, slots and senders per publishing group against `1 + sync workers`, WAL headroom against the retention cap, replica identity on every leaf (with the statement printed, never run), a running rebalance, large objects, columnar order, the trusted target, and the notes. Design choice B23.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 8 test functions (the good case, 13 blocker cases, adoption of an empty table, a group that publishes nothing, the replica identity rule and its printed statement with a hostile name, acknowledgements, the digest stale on a change and not on an acknowledgement); gofmt and vet.
+
+### Still open
+
+- Reading the facts from the groups and the target (cluster test, PG18 and PG19) and the REST operation that returns the report.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-03: phase 24, increment 8: the names and the source-side statements of an outgoing push
+
+### What was done
+
+- `internal/livetransfer/outnames.go`: the names of the publication, role, slots, cut, subscription and table marker (what reaches another server carries the cluster identity and the random part), the parse of a marker and the test that a marker is exactly this transfer's, and the recognition of a tablesync slot by the recorded subscription OID.
+- `internal/livetransfer/outplan.go`: the group that publishes each table (hash on every group, reference on the map group only, schema and local on their own group), and the statements for a group's primary: the role (SCRAM verifier only, routing off, no `GRANT SET`), the publication (insert, update and delete, no truncate, through the root), the slot (the failover argument from 17), and the abandon (NOLOGIN and end of sessions, slot drop, objects drop). Design choice B22.
+
+### How it was verified
+
+- Host Go, no PostgreSQL: 13 tests (golden statements, hostile identifiers quoted, a clear or `md5` password refused, a prefix of another subscription OID not matched, markers of another cluster or record not taken as ours, failover on 16 refused); gofmt and `go vet`.
+
+### Still open
+
+- Running these statements on real primaries (PG18 and PG19, cluster test), the target-side statements, the preflight and the tasks.
+
+### Core patches
+
+- None.
+
+
+---
+## 2026-12-02: phase 24, fixes after the review of the connection REST increment
+
+### What was done
+
+- Four commits and this one: the CLI (an update never reads the password from the environment, `--data @-` and `--password-file -` are refused together, a parse error of `--data` carries none of the document); the service (one lock on the row across the store for update, delete and test, the old secret put back, a test that writes only into the row it read, 404 for a row that went, the update of nothing, certificates checked against the stored key, the audit names members); the settings rows (logged once for each change, an unknown row called unknown); the console (the typed password dropped when the dialog closes); and `168.63.129.16` refused by the address rule. The limit of this build (no sealed credential store, so the switch cannot go on) is in the contract text, the CHANGELOG and the limits page. Choice B21.
+
+### How it was verified
+
+- Host: the CLI (the environment, the standard input, the fixed message), the guard (the Azure address, also inside NAT64), the settings. PostgreSQL 18 and 19: the whole transferconn package, with 6 new tests (a delete that waits for an update and leaves no secret, two updates that both keep their rotation, a failed row that keeps the old password, the update of nothing and of a certificate, a test that writes only into the row it read), and the settings log (damaged twice, unknown once, nothing on a second read). Console: the whole file of 7 tests. Mutants: the row lock removed, the restore removed, the condition of the test result removed, the watch of the dialog removed: each fails its test.
+
+### Merge checklist (phase 24, connections)
+
+- Wire the sealed credential store of phase 16 into `Deps.LiveSecrets` (`cmd/kingresd`) and into `livetransfer.RecordsGate.Sealed`; run the six operations on a cluster (a follower forwards to the leader, the audit events, a test from the leader); renumber contract 0.44.0, migration 0053 and the codes `KX020` and `KX021` at the merge.
+
+### Still open
+
+- The outgoing push and everything after it.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, increment 7: the REST operations of the connections (contract, handlers, CLI, console)
+
+### What was done
+
+- Contract 0.44.0 (placeholder) gains the tag `LiveTransfer` with six operations (205 operations, 162 paths), five schemas, the parameter `connectionId` and four audit actions; `check-contract.mjs`, `api/README.md`, the README of the control plane, the hard counts of `contract_test.go` and of the console tests, the generated operations and the generated types follow.
+- `internal/httpapi/handlers_livetransfer.go`: the six handlers over `transferconn.Service` on the system database of the leader, the guard of the switch (`live_transfer_disabled`), TLS for the tag, the leader for every operation, a strict body, a list of the cluster's addresses for the address rule from the catalog; `Deps.LiveSecrets` is the seam of the credential store. `Service.Test` runs the probe with the stored secrets and keeps the code; `Ops.SystemTx` and `Ops.RoleOID` serve the records.
+- `kingres-cli live-transfer connection list, show, create, update, delete, test`; the console panel "Connections to other servers" on the Settings page (visible while the switch is on) with the mock; choice B20.
+
+### How it was verified
+
+- Host: `TestLiveTransferGuards` (every one of the six operations: anonymous 401, a role below its own 403, plain HTTP 403, switch off 403, switch on passes the guards), the switch that cannot be read refuses, the record carries no secret and the body is strict, every operation goes to the leader; the role matrix with both switches on; CLI tests (7 cases of the bodies, no password in the output or as an argument); the contract check passes. Console: 6 new tests and the whole suite (128 files, 2279 tests), vue-tsc, eslint and prettier. Mutants: the TLS guard for the tag removed (6 failures), the sslmode of the form fixed to verify-ca (the body test).
+- The service itself was tested on PostgreSQL 18 and 19 in increments 3 and 6; the handlers over a real system database are not.
+
+### Still open
+
+- The handlers on a real cluster (leader relay from a follower, the catalog addresses, an audit event of each operation) and the real credential store: cluster tests, owed. Then the outgoing push.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, fixes after the independent review of increments 1 to 5
+
+### What was done
+
+- Five new commits, each with tests that fail without the fix: the address rule (IPv4 inside NAT64, 6to4 and IPv4-compatible addresses, site-local, the metadata addresses, a nil guard, no raw dial error; B17); the update of a connection (password again when host, port or user changes; encrypted PKCS#8 key refused, `EC PARAMETERS` accepted); switching off under an advisory lock that the creation of a transfer takes, a null in a settings row, a CHECK that a push has its connection; the decoder (bounded memory of relations, unchanged and binary markers where they are not allowed, clamped time); the transfer rules file (durable unique write, fail closed on a damaged record). Choices B17 to B19 record them and the items that are recorded and not changed.
+
+### How it was verified
+
+- Host: unit tests of the guard (15 IPv6 forms, nil guard, dial error), the key forms, the null row, the decoder bounds, the field kinds and the clamp. PostgreSQL 18 and 19: the update of a connection, the lock (a switch-off that starts while a creation is in flight waits for it and then sees the transfer), the CHECK, the manager with a damaged record, the decoder against the real server. Linux only: the concurrent durable writers. Mutants for each fix failed their test and were restored.
+
+### Still open
+
+- Items 15 to 17 of the review were given by number only; B19 records the pg_hba limits that the code has, and the review's own wording of them is to be added.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, increment 6: the test of a connection (the probe)
+
+### What was done
+
+- `internal/transferconn/probe.go`: `Guard.Probe` tests a connection with its secrets through the dial of the guard: address, connect, TLS (`verify-full` or `verify-ca`, the pinned root or the system roots, a client certificate when there is one), login, database, version, `wal_level` and the role's rights by purpose. The result is a code of the contract and the checks made; no text of the other server is kept. Choice B16.
+
+### How it was verified
+
+- PostgreSQL 18 and 19, single node, a private install with TLS on and a self-signed CA made by the test: 10 cases of one test (a source with every right, a target that may subscribe, `verify-ca` with a name that does not match, `verify-full` with it, no pinned root, another CA, a wrong password, a missing database, a source without REPLICATION, a target that may not subscribe) and a closed port, the strict guard that refuses the loopback before any connection, and the password absent from the result.
+- Mutant: the chain verification of `verify-ca` removed; the case "another CA" fails (restored).
+
+### Still open
+
+- The REST operations of the connections (list, create, get, update, delete, test), with the contract (hard counts), the CLI and the console, and the leader relay of the test; the outgoing push. Not started in this chunk: they need to land together and the independent review of the first five commits is under way.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, increment 5: the decoder of the logical replication protocol
+
+### What was done
+
+- `internal/pgoutput` (new package, pure: bytes in, values out): the messages of pgoutput version 1 (`Begin`, `Commit`, `Origin`, `Relation`, `Type`, `Insert`, `Update`, `Delete`, `Truncate`, `LogicalMessage`), the `Decoder` that remembers the relations of a stream and checks every tuple against them, `ParseCopyData` for the two messages of the replication connection (WAL data and keepalive), `StatusUpdate.Encode` for the answer, `LSN` with its text form, and the conversion of the timestamps of PostgreSQL.
+- Every length is checked against what is left before it is allocated; a cut, an unknown type, a lie about a count or a size, a byte too many and a tuple that does not fit its relation are errors; nothing panics.
+
+### How it was verified
+
+- Host: 10 tests and a fuzzer. Every message type is decoded and compared; every message cut at every byte, and with a byte too many, is an error (10 messages); 18 lies (2 GB fields, 65535 columns, 2^31 tables, a relation never described, an unknown identity, an insert without its tuple) are refused; messages of a later protocol version are `ErrUnsupported`; a failed relation does not replace the known one; the data is a copy; an allocation test (messages of a few bytes that claim a gigabyte allocate nothing). `FuzzDecode` ran 25 seconds, 5.1 million executions, no failure (capped, as the machine rules ask).
+- PostgreSQL 18 and 19 (single node, `wal_level = logical`, private installs): `TestDecodesWhatTheServerWrites` reads the real bytes of pgoutput that the server produces for an insert with a 640 KB TOAST value, an update that leaves the TOAST value alone (marker `u`), an update of the key (old key `K`), a delete, a message of the user and a truncate, and compares every value.
+- Mutants, each failing its test and restored: the check of a length before the allocation removed (the test of the allocation: 42 GB allocated). The mutant that removes the count check of a tuple survived, and rightly: the number of columns is bounded by 1664 and each field is checked, so that check is a second line and not the only one.
+
+### Decisions and deviations
+
+- Choices B14 and B15 of section 26 of the design. B15 is a finding of the test against a real server.
+
+### Still open
+
+- V6 (`pgx` replication commands on sources 15 to 19) and the receiver itself; a corpus from sources 15 to 17 (this machine has 18 and 19).
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, increment 4: the access rules of an outgoing transfer in pg_hba.conf
+
+### What was done
+
+- `internal/instance/transfer_rules.go`: `TransferRule` and `TransferRules` (the rules and the revision of the set), their validation, `Manager.SetTransfer` and `Manager.Transfer` (a file of its own in the directory of the instance, removed when the set is empty), `FirstMatch` and `AcceptsTransferRole` (which rule of a rendered `pg_hba.conf` a connection meets first, and whether it logs in with a password over TLS).
+- `RenderHBAFull` writes the transfer rules after the rules of the nodes, of the service role and of the local peer map and before the rules of the administrator; `RenderHBAWithNodes` is the same call without them, and `WriteHBA` reads the recorded set at every write, so a rewrite of the administrator's rules keeps them and a damaged record refuses the write.
+
+### How it was verified
+
+- Host, `internal/instance` (3 tests): no transfer rule gives the old text byte for byte; the order of the sections and the exact rule line; under an administrator's reject the role of the transfer still logs in from its network and nobody else does (another network, database, role); 17 refused rules and the accepted ones (keywords, quotes, commas, `all`, a host without a mask, a name, IPv4 wider than /24, IPv6 wider than /64, a mapped address, the acknowledgement that never opens `all`, the revision, the count); a node rule of a peer's network is seen to turn the target away, and so is no rule at all.
+- PostgreSQL 18 and 19 (single node): `TestManagerWritesTheTransferRules`: no file before use, `SetTransfer` leaves `pg_hba.conf` alone, a write carries the rules ahead of the reject, PostgreSQL reloads the file, a damaged record refuses the write and leaves the file as it was, an empty set leaves no trace.
+- Mutants, each failing its tests and restored: the call that writes the rules removed from the renderer (two unit tests), `WriteHBA` not passing them (the PostgreSQL test). `TestConcurrentModifyKeepsEveryWritersChange` failed once on Windows with a temporary directory that could not be removed and passes on every other run, with and without this change.
+
+### Decisions and deviations
+
+- Choices B11 to B13 of section 26 of the design. B11 differs from the design's text (a second list carried by `WriteHBA`); the recorded file keeps the signatures unchanged.
+
+### Still open
+
+- That a logical walsender of the role really matches the rule (V8), the apply call, and the reload of every instance: cluster tests, owed.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, increment 3: the connections of the live transfer (address rule, secrets, records)
+
+### What was done
+
+- `internal/transferconn` (new package). The **address rule** (R3): a loopback, link-local, unspecified or multicast address is refused whether typed or resolved, so is any address of a server or an instance of the cluster and of an interface of this machine; a name is resolved once and every address must pass; the dial function connects to the address that was checked (the host name stays the name for the certificate check) and a refused address is never dialed; an unreadable catalog refuses instead of passing; the refusal carries a reason and never the text of a resolver.
+- **The connection record and its checks** (`Input.Validate`): name, purpose (`source` or `target`), host, port, database, user, `sslmode` (only `verify-full` and `verify-ca`), the password or a client certificate with its key, root and client certificates as PEM (an encrypted key is refused, not decrypted), the sha-256 pin of the root certificate.
+- **Secrets** (R4): `Secrets` prints as `[redacted]` with every verb of fmt and as JSON, and `Redact` removes a secret, and each line of a PEM value, from any text before it is stored, logged or shown.
+- **The service** over `SecretStore` (the interface to the shared credential store of phase 16, which is not in this tree; `NoStore` seals nothing): create (validation, then the address, then the seal, then the secret, then the row; a failure removes the secret again), get, list, update (given secrets replace, others stay; the purpose cannot change; a new host is checked like a new address), delete (refused for an active transfer by the foreign key, an ended transfer loses the name, the secret is removed), record of a test. Migration 0053 gains `has_password` and `has_client_cert`.
+
+### How it was verified
+
+- Host: 10 unit tests (every class of address as a literal, a name with two addresses of which one is refused, the single lookup, the unreadable inputs, the dial, the validation table, no verb prints a secret, the redaction of a message that carries a password and a key line, the root pin).
+- PostgreSQL 18 and 19 (single node, private installs): 4 tests (the record holds no secret in any column; every refusal leaves no row and no secret; update; delete with an active and with an ended transfer).
+- Mutants, each failing its tests and restored: the cluster-address check removed (two unit tests), the removal of the secret after a failed insert removed (the PostgreSQL test of refusals).
+
+### Decisions and deviations
+
+- Choices B7 to B10 of section 26 of the design. Migration 0053 was amended in this branch (it is not applied anywhere else).
+
+### Still open
+
+- The REST operations of the connections, the test of a connection against a real server (TLS, login, version), the CLI and the console for them (next increment); the real credential store.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, increment 2: the settings of the live transfer (contract 0.44.0, console, kingres-cli)
+
+### What was done
+
+- `internal/livetransfer/settings.go`: the 25 settings of section 7 of the design as one table (name, range, default); `Defaults`, `Apply` (a value of the wrong type or outside its range changes nothing), `Load`, `Validate` (every error names `/liveTransfer/<name>` with `out_of_range`; an empty group is refused). `gate.go`: `CheckSwitch` (switching on needs every server to seal, 422 `credential_seal_unavailable`; switching off is refused while a transfer is active, 409 `transfer_in_progress`; a failed read refuses the change) and `RecordsGate`, which finds no credential store yet, so the feature cannot be switched on in this tree.
+- The settings are in `ClusterSettings.liveTransfer` and `ClusterSettingsUpdateRequest.liveTransfer` (api types, the stores, `UpdateClusterSettings` which decides the switch before it installs or stores anything, the audit detail with the old and new values). Six problem codes are added in the code, the contract and the console.
+- Contract 0.44.0 (placeholder): two schemas, the member in two schemas, the six codes, the description of `updateClusterSettings`; `check-contract.mjs`, `api/README.md`, `control-plane/README.md`, `ops.ContractRevision`, the generated operations and the generated types of the console follow; no operation is added yet (199 operations, 159 paths).
+- Console: the block "Live transfer of a database" on the Settings page (the switch and nine limits, with a form and a button of its own), and the mock with the ranges and the two refusals. `kingres-cli`: `live-transfer settings`, `enable`, `disable`, `set` (one flag for each setting); `updateClusterSettings` is no longer in the list of operations without a command.
+
+### How it was verified
+
+- Go, host: `internal/livetransfer` (table and types agree, defaults are the design's, every bound enforced at both edges, messages, `Apply` ignores damaged rows, `CheckSwitch` both ways with a failed read, `RecordsGate`), `internal/ops` (the gate is asked before anything is stored; a change that does not touch the switch never asks it; validation problems), `internal/cli` (flags are the settings, the bodies of `enable`, `disable` and `set`, the settings view; every spec still calls its operation).
+- PostgreSQL 18 and 19, single node, private installs: `TestIntegrationLiveTransferSettings` (defaults, stored values, an out-of-range row leaves the default).
+- Contract: `node scripts/check-contract.mjs` passes (159 paths, 199 operations); the console: `vue-tsc`, eslint, prettier, `livetransfer-settings-0-44.test.ts` (5 tests) and `contract-0-4.test.ts`.
+- Mutants, each failing its test and restored: the gate call removed from `UpdateClusterSettings` (ops test), the `Apply` call removed from the store (PostgreSQL test), the GiB to bytes conversion removed in the console (console test).
+
+### Decisions and deviations
+
+- Choices B3 to B6 of section 26 of the design.
+
+### Still open
+
+- The shared credential store (phase 16) is not in this tree, so the feature cannot be switched on; the connection records of the next increment have the same seam.
+
+### Core patches
+
+- None.
+
+---
+## 2026-12-02: phase 24, increment 1: the system-database tables of the live transfer
+
+### What was done
+
+- Started the build of phase 24 (live transfer) on the branch `p24-impl`, in a worktree of its own. Increments follow [the build order](design/live-transfer-phase24.md) (steps 1 and 3 to 4 first, then the decoder of step 6; everything that needs an extension change or a cluster waits).
+- Migration `0053_p24_live_transfer.sql`: `transfer_connection`, `live_transfer`, `live_transfer_table`, `live_transfer_object`, `live_transfer_group`, `live_transfer_access` and the one-row `live_transfer_access_revision`, as in section 6 of the design, with the constraints of the closed lists. No secret is in any row. No exclusion trigger (the matrix rows come with their own migration).
+- `internal/livetransfer` (new package): the state names, the list of end states and `Records.ActiveCount`, the count that the switch and `liveTransfer.maxActive` use.
+
+### How it was verified
+
+- `TestMigrationAndActiveCount` (PostgreSQL 18 and 19, single node, private install copies): one active transfer per database name, a finished or abandoned one frees the name, a paused one still counts, every closed list refuses a bad value, the children go with their transfer, the revision row cannot be doubled, a connection used by a transfer cannot be deleted. Mutant: `finished` removed from the list of end states makes it fail on two lines.
+
+### Decisions and deviations
+
+- Choices B1 and B2 of section 26 of the design (new section: the build record).
+
+### Still open
+
+- Everything after this increment; see the later entries. Needs-verification items V1 to V14 and S1 are not touched (they need clusters).
+
+### Core patches
+
+- None.
 
 ## 2026-12-08 (branch 040-int-next): the merges of 040-ldap-merge, 040-fu and 040-p8merge; a sweep for private clone databases that a killed server kept
 

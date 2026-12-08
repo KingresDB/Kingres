@@ -48,6 +48,7 @@ import {
   defaultDataTransferSettings,
   type TransferState,
 } from './transfer-data'
+import { defaultLiveTransferSettings } from './livetransfer'
 
 type S = components['schemas']
 
@@ -390,6 +391,12 @@ export interface MockState {
   nextAuditId: number
   alerts: Alert[]
   settings: ClusterSettings
+  /** The connections of the live transfer (0.52.0) and the next id. */
+  liveConnections: S['TransferConnection'][]
+  /** The live transfers (0.52.0) and the next id. */
+  liveTransfers: S['LiveTransfer'][]
+  nextLiveTransfer: number
+  nextLiveConnection: number
   /** The server a drain is emptying, null otherwise (the status says trigger drain meanwhile). */
   drain: string | null
   rebalance: {
@@ -969,6 +976,10 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
         resolvedAt: ago(86400 * 3 - 40),
       },
     ],
+    liveConnections: [],
+    liveTransfers: [],
+    nextLiveTransfer: 1,
+    nextLiveConnection: 1,
     settings: {
       defaultReplicaCount: 1,
       defaultDurability: 'sync',
@@ -988,6 +999,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
       clock: { maxDifferenceMs: 1000 },
       restart: { required: false, serverIds: [] },
       dataTransfer: defaultDataTransferSettings(),
+      liveTransfer: defaultLiveTransferSettings(),
     },
     failover: { reports: [], runs: [] },
     drain: null,

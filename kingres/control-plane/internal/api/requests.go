@@ -205,6 +205,8 @@ type ClusterSettingsUpdateRequest struct {
 	Analytics *AnalyticsSettingsUpdate `json:"analytics,omitempty"`
 	// DataTransfer is added in contract 0.19.0.
 	DataTransfer *DataTransferSettingsUpdate `json:"dataTransfer,omitempty"`
+	// LiveTransfer is added in contract 0.52.0.
+	LiveTransfer *LiveTransferSettingsUpdate `json:"liveTransfer,omitempty"`
 }
 
 // DataTransferSettingsUpdate is a partial update of DataTransferSettings (contract 0.19.0).

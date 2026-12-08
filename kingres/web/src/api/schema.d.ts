@@ -1838,6 +1838,239 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/transfer-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the connections to other servers
+         * @description Added in 0.52.0 (live transfer, phase 24). The connections that an administrator saved for the live transfer of a database: a `source` is read by an incoming
+         *     transfer, a `target` is written to by an outgoing push. No secret is ever returned: `hasPassword` and `hasClientCertificate` say only whether one is held.
+         *     Needs the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled` while it is off) and a request over TLS (403 `insecure_transport`). Not paginated.
+         */
+        get: operations["listTransferConnections"];
+        put?: never;
+        /**
+         * Save a connection to another server
+         * @description Added in 0.52.0. Saves the address and the login of another PostgreSQL server for the live transfer and answers 201 with the `TransferConnection`. The password,
+         *     the client key, the client certificate and the root certificate are write-only and are stored sealed on every server of the cluster, never in the system database.
+         *     `sslmode` is `verify-full` or `verify-ca`: every connection carries a password, and a mode that does not check who answers would give it to whoever stands in
+         *     between. 422 `address_refused`: the address is a loopback, link-local, site-local, unspecified or multicast address, a metadata address, or an address of this
+         *     cluster, whether typed or resolved. 422 `credential_seal_unavailable`: a server that can lead does not answer or cannot open the key of the credential store, so the login could not be stored on it (the
+         *     answer names the servers). The login is stored as a secret of the kind `transfer.connection`, bound to the purpose, host, port, database, user, TLS mode and pinned root
+         *     certificate: a later change of any of them is a new secret, and a change of the password is tried on the other server first (a refused try leaves the old login in force). 409 `already_exists`: the name is taken. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+         */
+        post: operations["createTransferConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/transfer-connections/{connectionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a connection to another server
+         * @description Added in 0.52.0. One connection, with the result of its last test. No secret is returned. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        get: operations["getTransferConnection"];
+        /**
+         * Change a connection to another server
+         * @description Added in 0.52.0. Changes the members that are given. The name and the purpose cannot change: make another connection. **When the host, the port or the user
+         *     changes, the password (or the client certificate with its key) is given again in the same request, and so is the root certificate if one was pinned; the old
+         *     login goes nowhere else (422 `validation_failed`, code `reenter_secret`).** A new host is checked like a new address (422 `address_refused`). A change forgets the
+         *     result of the last test. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
+         */
+        put: operations["updateTransferConnection"];
+        post?: never;
+        /**
+         * Delete a connection to another server
+         * @description Added in 0.52.0. Deletes the connection and removes its secrets from every server. 409 `connection_in_use` while an active transfer uses it; a transfer that
+         *     has ended only loses the name. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        delete: operations["deleteTransferConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/transfer-connections/{connectionId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a connection to another server
+         * @description Added in 0.52.0. The manager leader connects to the other server, in a session that cannot write, and checks in this order: the address, the connection, TLS and
+         *     the certificate, the login, the database, the version (a source 15 to 19, a push target 16 to 19), `wal_level = logical` and the role's attributes (a source),
+         *     and the rights of a target. It answers 200 with `code` (`ok`, or the first check that failed) and the checks made; the result is kept in the record. **The text
+         *     of the other server is never returned or kept**, only the code. A test that finds a fault is still 200: the fault is the answer. Needs `liveTransfer.enabled` and a
+         *     request over TLS.
+         */
+        post: operations["testTransferConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the live transfers
+         * @description Added in 0.52.0 (live transfer, phase 24). The transfers of this cluster, newest first, with their state. Needs `liveTransfer.enabled` (403 `live_transfer_disabled`
+         *     while it is off) and a request over TLS (403 `insecure_transport`). Not paginated.
+         */
+        get: operations["listLiveTransfers"];
+        put?: never;
+        /**
+         * Start an outgoing push of a database
+         * @description Added in 0.52.0. Runs the preflight and, when it has no blocker and every acknowledgement it asks for is named, records the transfer and answers 201 with it; the
+         *     keeper then prepares the role, the publications and the slots on the groups and the subscriptions on the target. Only the outgoing direction in `push` mode is
+         *     offered (`pull` is 422 `validation_failed` with the field code `mode_not_available`). `acknowledge` always has to name `trusted_target`: the target's administrators hold the replication login of the
+         *     cluster and see the subscription text. When the login of the connection is not a superuser of the target it also has to name `target_may_log_password`, at every
+         *     start: such a login cannot keep the replication password out of the target's log and statistics (a failed `CREATE SUBSCRIPTION` writes the statement to the log
+         *     whatever the settings look like), so nothing is silent and nothing is refused. The password is made by the cluster, kept in the credential store as a secret of the
+         *     kind `transfer.role`, and never shown. 422 `preflight_failed` carries the blockers and the open acknowledgements. 409 `preflight_stale`: the facts changed since
+         *     the digest was read. 409 `transfer_in_progress`: the database already has an active transfer. 503 `service_unavailable` while this build cannot run a transfer.
+         *     Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["startLiveTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a live transfer
+         * @description Added in 0.52.0. One transfer and its state. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        get: operations["getLiveTransfer"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}/abandon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Abandon a live transfer
+         * @description Added in 0.52.0. Ends the transfer and removes what it made, in the order that keeps the groups safe: the target is stopped from reconnecting, every slot of the
+         *     transfer on every group is dropped, the subscriptions on the target are detached and dropped, and then the publications, the role and the stored secrets are
+         *     removed. The tables on the target are left unless `removeTargetTables` is true, and then only a table that still carries this transfer's marker is dropped.
+         *     Answers 200 with the transfer in the state `abandoning`. 409 `conflict`: the transfer is already over. 422 `unprocessable`: `removeTargetTables` together with `targetGone`. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["abandonLiveTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}/secret-rotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the replication password of a live transfer
+         * @description Added in 0.52.0. Moves the transfer to the next generation of its replication role and password: the role of the next generation is made on every group with the same
+         *     rights, every subscription on the target is moved to it, the record is switched, and only then the old role is disabled and dropped, so a step that fails leaves every
+         *     subscription on a role that still works. The server does the same once by itself when the first copy is over; this operation is for an administrator who wants a new
+         *     password at another time. It is idempotent and goes on from the record after a crash. The new password is never returned. Answers 200 with the transfer when the rotation is done.
+         *     409 `conflict`: the transfer is not copying or streaming (before that no subscription exists, after that nothing streams), or another run rotated it first. 409 `target_unreachable`:
+         *     the target does not answer; nothing was changed. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["rotateLiveTransferSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}/sequence-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set the sequences of the target of a live transfer now
+         * @description Added in 0.52.0. Logical replication does not carry the value of a sequence. This sets every sequence that the tables of the transfer use on the target (a `serial` or identity
+         *     column, a `nextval` default) to the largest value that any group handed out plus 1000 increments, and never lower than the target already is. The server also does it every five
+         *     minutes by itself while the transfer streams; this operation is the confirmed setting that an administrator makes **after the application is stopped and before it is switched over**:
+         *     call it, check that `ok` is true, then switch. Every sequence is handled on its own: one that cannot be read or set is `failed` in the result and does not keep the others from
+         *     being set. Answers 200 with the result per sequence (`outcome` is `set`, `unchanged`, `skipped` or `failed`); the time and the result are also kept in the transfer
+         *     (`sequencesSetAt`, `sequencesResult`), and a failing setting of the keeper raises the alert `liveTransferSequencesFailed`. 409 `conflict`: the transfer is not copying or streaming.
+         *     409 `target_unreachable`: the target does not answer. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["setLiveTransferSequences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/database-create-options": {
         parameters: {
             query?: never;
@@ -4925,6 +5158,8 @@ export interface paths {
          *     The settings are stored before the task starts, and `GET /settings/cluster` returns them. A client that does
          *     not send the header gets 200 and the settings, as in 0.8.0, and finds the task in `GET /tasks`; the panel sends
          *     the header. The header is ignored for an update that starts no task.
+         *
+         *     **Live transfer (0.52.0).** The member `liveTransfer` changes the settings of the live transfer of a database. Switching `liveTransfer.enabled` on needs every server that can lead to answer and to be able to open the key of the credential store, because the logins of other servers are kept there (422 `credential_seal_unavailable`); switching it off is refused while a transfer is in an active state (409 `transfer_in_progress`). The other members are checked against their ranges (422 `validation_failed`, `out_of_range`).
          */
         patch: operations["updateClusterSettings"];
         trace?: never;
@@ -7418,6 +7653,7 @@ export interface components {
          *     422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
          *
          *     Added in 0.50.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
+         *     Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
          *
          *     Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
          *     Added in 0.51.0 (phase 8, atomic visibility; not released), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
@@ -7465,7 +7701,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -11883,10 +12119,10 @@ export interface components {
         };
         /**
          * @description Kind of task. Each kind has one fixed `subject.type`; the table is in the README
-         *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0.
+         *     (section "Task kinds and subjects"). `standby.reconcile` is added in 0.7.0; the `ledger.key.*`, `ledger.bundle.create`, `ledger.epoch.start` and `ledger.upgrade` kinds in 0.11.0; `table.export` and `table.import` (subject `database/schema.table`) in 0.19.0; `database.export` (subject type `database`) and `archive.validate` (subject type `upload`) in 0.29.0. `extension.install`, `extension.update`, `extension.remove` (subject type `extension`, id `database/name`), `preload.update` and `preload.check` (subject type `cluster`, id `preload`) in 0.35.0. Added in 0.52.0 (phase 24): `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish` and `transfer.abandon` (subject type `transfer`, id the numeric id of the transfer) and `transfer.failoverslots.apply` (subject type `cluster`, id `failover-slots`).
          * @enum {string}
          */
-        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "database.adopt" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "database.reopen" | "database.clone" | "database.snapshot.create" | "database.snapshot.delete" | "database.snapshot.revert" | "table.snapshot.create" | "table.snapshot.delete" | "table.snapshot.revert" | "backup.run" | "backup.expire" | "backup.repository.probe" | "backup.verify" | "backup.restorepoint" | "backup.catalog.rebuild" | "backup.enable" | "backup.disable" | "backup.restore.table" | "backup.restore.database" | "backup.restore.instance" | "backup.restore.cluster" | "backup.restore.rollback" | "backup.restore.cleanup" | "backup.repository.credentials" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "secret.rekey" | "cluster.upgrade" | "cluster.upgrade.image" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move" | "atomicVisibility.setMode";
+        TaskKind: "cluster.init" | "cluster.join" | "server.add" | "server.remove" | "server.failover" | "server.leave" | "instance.start" | "instance.stop" | "instance.restart" | "database.create" | "database.update" | "database.drop" | "database.adopt" | "table.distribute" | "rebalance" | "bucket.split" | "schema.distribute" | "schema.move" | "schema.undistribute" | "replication.restorePreferredPrimaries" | "ledger.verify" | "networkAccess.apply" | "replicate.apply" | "certificate.renew" | "certificate.revoke" | "standby.reconcile" | "config.apply" | "config.restart" | "ledger.key.create" | "ledger.key.rotate" | "ledger.key.retire" | "ledger.key.revoke" | "ledger.key.distribute" | "ledger.bundle.create" | "ledger.epoch.start" | "ledger.upgrade" | "table.undistribute" | "table.alter" | "table.partition" | "database.approximateAggregates" | "table.setStorage" | "partition.maintain" | "table.export" | "table.import" | "database.export" | "archive.validate" | "database.import" | "extension.install" | "extension.update" | "extension.remove" | "preload.update" | "preload.check" | "database.reopen" | "database.clone" | "database.snapshot.create" | "database.snapshot.delete" | "database.snapshot.revert" | "table.snapshot.create" | "table.snapshot.delete" | "table.snapshot.revert" | "backup.run" | "backup.expire" | "backup.repository.probe" | "backup.verify" | "backup.restorepoint" | "backup.catalog.rebuild" | "backup.enable" | "backup.disable" | "backup.restore.table" | "backup.restore.database" | "backup.restore.instance" | "backup.restore.cluster" | "backup.restore.rollback" | "backup.restore.cleanup" | "backup.repository.credentials" | "ldapSecret.stage" | "ldapSecret.activate" | "ldapSecret.delete" | "secret.rekey" | "cluster.upgrade" | "cluster.upgrade.image" | "upgrade.fetch" | "memory.run" | "memory.apply" | "warmup.install" | "wal.move" | "atomicVisibility.setMode" | "transfer.preflight" | "transfer.out.prepare" | "transfer.out.cutover" | "transfer.out.finish" | "transfer.abandon" | "transfer.failoverslots.apply";
         /** @description One step of a task. */
         TaskStep: {
             /** @description Step name. */
@@ -12477,7 +12713,7 @@ export interface components {
              * @description Resource type.
              * @enum {string}
              */
-            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "snapshot" | "repository-probe" | "repository" | "backup" | "repository-credentials" | "ldapSecret" | "secretStore" | "warmup" | "memory" | "walmove";
+            type: "cluster" | "server" | "instance" | "database" | "table" | "rebalance" | "replication" | "ledgerVerification" | "networkAccess" | "config" | "ledgerKey" | "bucket" | "schema" | "upload" | "extension" | "snapshot" | "repository-probe" | "repository" | "backup" | "repository-credentials" | "ldapSecret" | "secretStore" | "warmup" | "memory" | "walmove" | "transfer";
             /**
              * @description Resource identifier: database name; server id (`ServerId`); instance id (`node_id`) as a decimal
              *     string; `database/schema.table` for a table; the verification id; the task id for a rebalance;
@@ -12991,13 +13227,13 @@ export interface components {
          *     operation: `loginFailed` (a sign-in attempt that was rejected, also for an unknown user), `setupTokenRejected`
          *     (a wrong setup token), `autoFailover` (a failover started by the manager, actor `system`). From 0.43.0 the events of the credential store, each with the secret id, the kind, the owner, the generation, the servers, the actor and a result code, and never a value: `secret.stage`, `secret.activate`, `secret.discard`, `secret.delete`, `secret.rekey`, `secret.use` (one entry for each task that used a secret, not one for each use), `secret.unreadable`, `secret.bindingMismatch` and `secret.pushRefused` (a server refused a push); and the operations `discardStagedSecret`, `confirmSecretRotated` and `rekeyServerStore`. From 0.5.0 also `certificateRenewed` and `certificateRenewalFailed` (a server renewed its certificates by itself, or failed to; actor `system`). From 0.7.0 also `leaseLost`, `leaseFenced` and `leaseAcquired` (the lease of a shard group, actor `system`, resource type `shardGroup`, resource id the group id) and the operation `cancelStatement`; and the standby events `standbyCreated`, `standbyRemoved`, `standbyRebuilt` (resource type `standby`, by the leader), `standbyInstanceStarted`, `standbyInstanceRemoved`, `standbyInstanceRebuilt` (by the server that runs the instance), `synchronousStandbyNamesChanged` and `replicationSlotDropped` (by the server that runs the primary), all with actor `system` unless an administrator started the task. A denied
          *     or failed call of an operation is recorded under that operation's id with `outcome` `denied` or
-         *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event.
+         *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event. From 0.52.0 (phase 24) the keeper of the live transfer writes `liveTransfer.slotDropped` (a slot was dropped at the cap or after the idle time, with the transfer id, the server, the slot and the reason code), `liveTransfer.broken` (a transfer was broken, with its id and code) and `liveTransfer.cleanup` (a pass of the janitor, with the objects still left), actor `system`; none carries a secret or a text of another server.
          *     From 0.51.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. From 0.51.0 also `updateLedgerNotarySettings`.
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          *     From 0.51.0 (phase 8, not released) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -13829,6 +14065,7 @@ export interface components {
                 trustedOwnersWarnings?: string[];
             };
             dataTransfer?: components["schemas"]["DataTransferSettings"];
+            liveTransfer?: components["schemas"]["LiveTransferSettings"];
             /** @description Pending restart caused by enabling a feature. */
             restart: {
                 /** @description True while some server must restart to load an enabled extension. */
@@ -14038,6 +14275,7 @@ export interface components {
                 };
             };
             dataTransfer?: components["schemas"]["DataTransferSettingsUpdate"];
+            liveTransfer?: components["schemas"]["LiveTransferSettingsUpdate"];
             /** @description Features to turn on. `false` is rejected for a feature that is already on. */
             features?: {
                 /** @description Turn the sharding extension on. */
@@ -16113,7 +16351,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.50.0 (phase 23): `cloneOverDeadline` (a closure of a database by a clone, a snapshot or a going back is past 80 percent of `clone.maxClosedSeconds` and the task is still running; subject `database:<name>`; `warning`; the manager leader scans every few minutes and clears it when the database is open; the engine cancels the copy and reopens the database at the limit), `snapshotIncomplete` (a snapshot of a database exists on some groups and could not be removed from the others; subject `databaseName`, `aspect` `snapshot:<id>`; `warning`; deleting the snapshot finishes it), `snapshotExpiring` (a snapshot that an administrator gave a date will be deleted within 14 days; subject `databaseName`, `aspect` `snapshot:<id>`; `info`), `snapshotSpaceHigh` (the snapshots of a shard group hold at least 80 percent of `databaseSnapshots.maxBytesPercent` of the data disk; subject `group:<n>`; `warning`), `snapshotKeptStateOld` (a state kept before a going back is older than 90 days and still holds a full copy; subject `databaseName`, `aspect` `snapshot:<id>`; `info`; nothing is deleted), `databaseClosedStale` (a database that a clone or a snapshot closed and that no task is putting back: a closure whose task ended, or a closure stamp with no record; subject `database:<name>`; `warning`; the manager leader scans at its start and raises or clears it; `reopenDatabase` puts the database back). Added in 0.42.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.42.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.49.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.49.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.44.0: `trustedOwnerMissing` (a role on the list of trusted table owners, `ClusterSettings.analytics.trustedOwners`, is no longer the role that was listed on some server: it was dropped, or dropped and made again under the same name; it is trusted nowhere there; `critical`; subject `aspect` `role:<name>`; cleared when the entry is removed or the role is the listed one again; a `warning` with the same subject says that a server group has no recorded identity for the role, so it is trusted nowhere there until an administrator adds the role again). Added in 0.50.0 (the shared credential store, subjects `server:<id>|secret:<id>` unless said otherwise): `secretMissing` (no server holds a secret that has a record, as after a restore of the cluster; subject `secret:<id>`; `warning`; enter it again at its owner), `secretBehind` (a server holds an older generation than the record; the leader pushes it again; `warning`), `secretUnreadable` (a server cannot open its file of a secret: the key is lost or the file is damaged; `warning`), `secretBindingMismatch` (a file does not carry the binding of its record, or a user refused to use a secret for a place other than its binding; `critical`), `secretReadableByDbRole` (a database role can read the files of the store because the instances run as the service user; subject `role:<name>`; `warning`), `secretRotationDue` (a server that held a secret was removed or left; subject `secret:<id>|server:<id>`; `warning`; it stays until `confirmSecretRotated`), `secretKeyLocationWarning` (the key lies beside the sealed files below a path that a file backup of the product carries; subject `server:<id>`; `warning`) and `secretSurroundingsUnsafe` (the store directory or a file is too wide, a symbolic link, or a temp file is stale; `warning`). Added in 0.40.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`) and `serverFactsUnreadable` (the facts of a server, its build options, packages, keytab file and LDAP TLS state, could not be read for ten minutes; the alerts that depend on them are neither raised nor cleared for it; `warning`; subject `serverId`; cleared when they can be read again). Added in 0.51.0 (phase 8, atomic visibility; not released; subject `cluster` with `database`, and `shardGroupId` and `serverId` where a group or node is named): `dtxMemberBacklog` (`dtx_member` holds half or all of `dtx_member_max_rows` on a node; `warning`, `critical`), `atomicVisibilityWaitHigh` (covered statements wait long for decided transactions; `warning`), `inDoubtDecidedTransaction` (a transaction that is committed on one group is still prepared on another after 10 s, `critical` after 60 s), `atomicVisibilityErrorsHigh` (statements fail with the protocol's errors; `warning`, `critical` from 10 percent), `atomicVisibilityGroupNotReady` (a group, the cluster, or the settings of a node block covered statements; the group and node are named; `critical` in `enforce`, `warning` in `observe`, `info` for a young group), `dtxWindowOverrun` (a prepare phase was longer than `dtx_window`; only counted in `record` and `observe`, the transaction was rolled back in `enforce`), `dtxIncident` (a distributed transaction lost its part after an asynchronous failover; `warning`) and `monotonicClockAnomaly` (a node's clock check diverges; `warning`, `critical` in `enforce`). Added in 0.51.0 (the notary): `ledgerNotaryStalled` (the notary node of this cluster has been unreachable, catching up or without a new block for five minutes while the switch is on; new checkpoints are not recorded, the ledger keeps building; subject `cluster`; `warning`), `ledgerNotaryEquivocation` (the notary and the aggregate log of the database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster; subject `databaseName`; `critical`) and `ledgerNotaryRefused` (the notary has not taken the checkpoints of the aggregate log of the database for ten minutes: it is not registered there, or the submission was refused; subject `databaseName`; `warning`). Added in 0.51.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.52.0 (phase 24, the outgoing push): `liveTransferBehind` (the stream of a transfer lags by more than `liveTransfer.lagWarnSeconds`; `warning`, `critical` at ten times; aspect `transfer:<id>`, with `group:<n>` when one group lags), `liveTransferSlotBehind` (a slot of a transfer holds back more than half of `liveTransfer.maxRetainedWalBytes` of WAL; `warning`, `critical` at the whole, when the keeper drops the slot; aspect `transfer:<id>`, `group:<n>`), `liveTransferBroken` (the slot is lost or the stream cannot go on, the transfer is `broken`; `critical`; aspect `transfer:<id>`), `liveTransferWaiting` (the target did not connect within half of `liveTransfer.maxIdleSlotMinutes`; `warning`), `liveTransferCleanupLeft` (an object of a transfer is still `left` after three passes of the janitor; `warning`), `liveTransferExpiring` (the role of an outgoing transfer is past 80 percent of its life; `warning`, `critical` when the transfer has `expired`), `liveTransferUnusedLogin` (a `target` connection has not been used for 30 days; `info`; aspect `connection:<id>`) and `liveTransferSecretUnsealed` (a server that can lead does not answer or cannot open the key of the credential store, so a secret of the live transfer cannot be used there; `warning`; subject `serverId`; the store's own alerts name the secrets). Also added in 0.52.0: `clusterSlotMissing` (a slot that a standby, a running bucket move or another transfer needs is missing on a server for longer than `liveTransfer.slotGraceSeconds`; `critical`; subject `serverId` and `aspect` `slot:<name>`), `slotHeadroomLow` (the free replication slots or senders of a primary fall under what a standby build and a move need; `warning`; `serverId`), `foreignSlotRetainsWal` (a logical slot that is not the cluster's own holds more than `liveTransfer.maxRetainedWalBytes`; `warning`, never dropped; `serverId` and `aspect` `slot:<name>`), `transferSlotUntracked` (a slot looks like a tablesync slot of a transfer and no recorded subscription owns it; `critical`; `serverId` and `aspect` `slot:<name>`), `liveTransferStructureChanged` (the structure of a published table changed; `warning`; `aspect` `transfer:<id>` with `tableSchema` and `tableName`) and `liveTransferConnectionHint` (the instances of a group changed after the subscriptions were made; `info`; `aspect` `transfer:<id>`) and `liveTransferSequencesFailed` (the last setting of the sequences of the target failed, so the target could hand out a value that the cluster gave; `warning`; `aspect` `transfer:<id>`; cleared by the next setting that works). Added in 0.50.0 (phase 23): `cloneOverDeadline` (a closure of a database by a clone, a snapshot or a going back is past 80 percent of `clone.maxClosedSeconds` and the task is still running; subject `database:<name>`; `warning`; the manager leader scans every few minutes and clears it when the database is open; the engine cancels the copy and reopens the database at the limit), `snapshotIncomplete` (a snapshot of a database exists on some groups and could not be removed from the others; subject `databaseName`, `aspect` `snapshot:<id>`; `warning`; deleting the snapshot finishes it), `snapshotExpiring` (a snapshot that an administrator gave a date will be deleted within 14 days; subject `databaseName`, `aspect` `snapshot:<id>`; `info`), `snapshotSpaceHigh` (the snapshots of a shard group hold at least 80 percent of `databaseSnapshots.maxBytesPercent` of the data disk; subject `group:<n>`; `warning`), `snapshotKeptStateOld` (a state kept before a going back is older than 90 days and still holds a full copy; subject `databaseName`, `aspect` `snapshot:<id>`; `info`; nothing is deleted), `databaseClosedStale` (a database that a clone or a snapshot closed and that no task is putting back: a closure whose task ended, or a closure stamp with no record; subject `database:<name>`; `warning`; the manager leader scans at its start and raises or clears it; `reopenDatabase` puts the database back). Added in 0.42.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.42.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.49.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.49.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.44.0: `trustedOwnerMissing` (a role on the list of trusted table owners, `ClusterSettings.analytics.trustedOwners`, is no longer the role that was listed on some server: it was dropped, or dropped and made again under the same name; it is trusted nowhere there; `critical`; subject `aspect` `role:<name>`; cleared when the entry is removed or the role is the listed one again; a `warning` with the same subject says that a server group has no recorded identity for the role, so it is trusted nowhere there until an administrator adds the role again). Added in 0.50.0 (the shared credential store, subjects `server:<id>|secret:<id>` unless said otherwise): `secretMissing` (no server holds a secret that has a record, as after a restore of the cluster; subject `secret:<id>`; `warning`; enter it again at its owner), `secretBehind` (a server holds an older generation than the record; the leader pushes it again; `warning`), `secretUnreadable` (a server cannot open its file of a secret: the key is lost or the file is damaged; `warning`), `secretBindingMismatch` (a file does not carry the binding of its record, or a user refused to use a secret for a place other than its binding; `critical`), `secretReadableByDbRole` (a database role can read the files of the store because the instances run as the service user; subject `role:<name>`; `warning`), `secretRotationDue` (a server that held a secret was removed or left; subject `secret:<id>|server:<id>`; `warning`; it stays until `confirmSecretRotated`), `secretKeyLocationWarning` (the key lies beside the sealed files below a path that a file backup of the product carries; subject `server:<id>`; `warning`) and `secretSurroundingsUnsafe` (the store directory or a file is too wide, a symbolic link, or a temp file is stale; `warning`). Added in 0.40.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`) and `serverFactsUnreadable` (the facts of a server, its build options, packages, keytab file and LDAP TLS state, could not be read for ten minutes; the alerts that depend on them are neither raised nor cleared for it; `warning`; subject `serverId`; cleared when they can be read again). Added in 0.51.0 (phase 8, atomic visibility; not released; subject `cluster` with `database`, and `shardGroupId` and `serverId` where a group or node is named): `dtxMemberBacklog` (`dtx_member` holds half or all of `dtx_member_max_rows` on a node; `warning`, `critical`), `atomicVisibilityWaitHigh` (covered statements wait long for decided transactions; `warning`), `inDoubtDecidedTransaction` (a transaction that is committed on one group is still prepared on another after 10 s, `critical` after 60 s), `atomicVisibilityErrorsHigh` (statements fail with the protocol's errors; `warning`, `critical` from 10 percent), `atomicVisibilityGroupNotReady` (a group, the cluster, or the settings of a node block covered statements; the group and node are named; `critical` in `enforce`, `warning` in `observe`, `info` for a young group), `dtxWindowOverrun` (a prepare phase was longer than `dtx_window`; only counted in `record` and `observe`, the transaction was rolled back in `enforce`), `dtxIncident` (a distributed transaction lost its part after an asynchronous failover; `warning`) and `monotonicClockAnomaly` (a node's clock check diverges; `warning`, `critical` in `enforce`). Added in 0.51.0 (the notary): `ledgerNotaryStalled` (the notary node of this cluster has been unreachable, catching up or without a new block for five minutes while the switch is on; new checkpoints are not recorded, the ledger keeps building; subject `cluster`; `warning`), `ledgerNotaryEquivocation` (the notary and the aggregate log of the database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster; subject `databaseName`; `critical`) and `ledgerNotaryRefused` (the notary has not taken the checkpoints of the aggregate log of the database for ten minutes: it is not registered there, or the submission was refused; subject `databaseName`; `warning`). Added in 0.51.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -16127,7 +16365,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "databaseClosedStale" | "snapshotIncomplete" | "snapshotExpiring" | "snapshotSpaceHigh" | "snapshotKeptStateOld" | "cloneOverDeadline" | "archiveBehind" | "archiveBehindCritical" | "archiveFailing" | "archiveWalDiskLow" | "archiveStuck" | "summarizerBehind" | "summarizerBehindCritical" | "summarizerOnStandby" | "summarizerStopped" | "archiveAbandoned" | "backupRestartPending" | "restorePointFailing" | "keySheetUnchecked" | "backupOverdue" | "repositoryFull" | "restoreNeedsAttention" | "restoreRunning" | "noVerifiedBackup" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "secretMissing" | "secretBehind" | "secretUnreadable" | "secretBindingMismatch" | "secretReadableByDbRole" | "secretRotationDue" | "secretKeyLocationWarning" | "secretSurroundingsUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised" | "trustedOwnerMissing";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "databaseClosedStale" | "snapshotIncomplete" | "snapshotExpiring" | "snapshotSpaceHigh" | "snapshotKeptStateOld" | "cloneOverDeadline" | "archiveBehind" | "archiveBehindCritical" | "archiveFailing" | "archiveWalDiskLow" | "archiveStuck" | "summarizerBehind" | "summarizerBehindCritical" | "summarizerOnStandby" | "summarizerStopped" | "archiveAbandoned" | "backupRestartPending" | "restorePointFailing" | "keySheetUnchecked" | "backupOverdue" | "repositoryFull" | "restoreNeedsAttention" | "restoreRunning" | "noVerifiedBackup" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "secretMissing" | "secretBehind" | "secretUnreadable" | "secretBindingMismatch" | "secretReadableByDbRole" | "secretRotationDue" | "secretKeyLocationWarning" | "secretSurroundingsUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised" | "liveTransferBehind" | "liveTransferSlotBehind" | "liveTransferBroken" | "liveTransferWaiting" | "liveTransferCleanupLeft" | "liveTransferExpiring" | "liveTransferUnusedLogin" | "liveTransferSecretUnsealed" | "clusterSlotMissing" | "slotHeadroomLow" | "foreignSlotRetainsWal" | "transferSlotUntracked" | "liveTransferStructureChanged" | "liveTransferConnectionHint" | "liveTransferSequencesFailed" | "trustedOwnerMissing";
         /** @description An alert. */
         Alert: {
             /**
@@ -16176,7 +16414,7 @@ export interface components {
          *     `groupWithoutSynchronousStandby`, `groupUnderReplicated`: `shardGroupId`, and `serverId` the server that
          *     runs the group's primary. `clockDifference` (0.8.0): `serverId` is the server whose clock differs. `versionMismatch`: all null.
          *     Added in 0.11.0: `ledgerNotAnchored`, `ledgerDigestOverdue`: `databaseName`. `ledgerAnchorBehind`, `ledgerAnchorFailed`: `aspect` is `target:<id>`. `ledgerAnchorConflict`: `databaseName` and `aspect` `target:<id>`. `ledgerChainDiverged`, `ledgerGroupUnread`, `ledgerPublicationBehind`: `databaseName` and `shardGroupId`. `ledgerSignerUnavailable`: all null.
-         *     Added in 0.51.0: `ledgerNotaryEquivocation` and `ledgerNotaryRefused` set `databaseName`; `ledgerNotaryStalled` has the subject `cluster` and sets nothing. Added in 0.17.0: `partitionsAheadLow` and `partitionPolicyFailed` set `databaseName`, `tableSchema` and `tableName` (the table), and leave `aspect` null. `taskId` (0.9.0, optional) names a task the alert is about, so that a client can link to it; `kingresd` sets it for
+         *     Added in 0.51.0: `ledgerNotaryEquivocation` and `ledgerNotaryRefused` set `databaseName`; `ledgerNotaryStalled` has the subject `cluster` and sets nothing. Added in 0.17.0: `partitionsAheadLow` and `partitionPolicyFailed` set `databaseName`, `tableSchema` and `tableName` (the table), and leave `aspect` null. Added in 0.52.0: the alerts of the live transfer set `aspect` to `transfer:<id>` (the numeric id of the transfer, never a database or a host name) or `connection:<id>`, and `shardGroupId` when they are about one group; `liveTransferSecretUnsealed` sets `serverId`. `taskId` (0.9.0, optional) names a task the alert is about, so that a client can link to it; `kingresd` sets it for
          *     `taskFailed` alerts (the only kind about a task; `kingresd` raises it for a rebalance that ended failed, subject `task:<id>`), and no other kind sets it.
          */
         AlertSubject: {
@@ -17473,6 +17711,394 @@ export interface components {
             /** @description New limit of running transfers. */
             maxConcurrent?: number;
         };
+        /** @description Added in 0.52.0 (live transfer, phase 24). The cluster settings of the live transfer of a database, in and out. Every value is read at the moment of use and none needs a restart. The feature is off until `enabled` is true. */
+        LiveTransferSettings: {
+            /**
+             * @description While false every operation of the tag `LiveTransfer` answers 403 `live_transfer_disabled`. Switching it on needs every server that can lead to be able to open the key of the credential store (422 `credential_seal_unavailable`), and switching it off is refused while a transfer is active (409 `transfer_in_progress`).
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description Stops the receiver, the applier and the copiers at a transaction boundary; the slots stay and the caps on retained WAL still run.
+             * @default false
+             */
+            paused: boolean;
+            /**
+             * @description Transfers in an active state at once in the cluster.
+             * @default 2
+             */
+            maxActive: number;
+            /**
+             * @description Tables copied at once by one incoming transfer.
+             * @default 4
+             */
+            copyWorkers: number;
+            /**
+             * @description Speed limit of a copy in MB a second; 0 is no limit.
+             * @default 200
+             */
+            copyMaxMBps: number;
+            /**
+             * @description Limit of the source transactions a second that the applier writes; 0 is no limit.
+             * @default 0
+             */
+            applyMaxTps: number;
+            /**
+             * @description Rows of one statement of the applier (consecutive inserts of one table in one source transaction are sent as one statement of at most this many rows).
+             * @default 500
+             */
+            applyBatchRows: number;
+            /**
+             * @description The applier gives way to the cluster's own operations (a rebalance, a failover).
+             * @default true
+             */
+            giveWay: boolean;
+            /**
+             * Format: int64
+             * @description The WAL that one slot of a transfer may hold back before the keeper drops it.
+             * @default 21474836480
+             */
+            maxRetainedWalBytes: number;
+            /**
+             * @description How long a slot without a reader is kept.
+             * @default 1440
+             */
+            maxIdleSlotMinutes: number;
+            /**
+             * Format: int64
+             * @description The largest source transaction that the applier accepts.
+             * @default 8589934592
+             */
+            maxTransactionBytes: number;
+            /**
+             * Format: int64
+             * @description The quota of the spool of large transactions.
+             * @default 10737418240
+             */
+            spoolQuotaBytes: number;
+            /**
+             * @description The lag above which the alert `liveTransferBehind` is raised.
+             * @default 300
+             */
+            lagWarnSeconds: number;
+            /**
+             * @description The timeout of a connection to another server.
+             * @default 10
+             */
+            connectTimeoutSeconds: number;
+            /**
+             * @description How long the record of an ended transfer is kept.
+             * @default 30
+             */
+            retentionDays: number;
+            /**
+             * Format: int64
+             * @description The size of one chunk of the copy of a table.
+             * @default 268435456
+             */
+            copyChunkBytes: number;
+            /**
+             * @description How long the creation of a temporary slot may wait for the running transactions of the source.
+             * @default 300
+             */
+            slotWaitSeconds: number;
+            /**
+             * Format: int64
+             * @description The size above which a source transaction goes to the spool.
+             * @default 67108864
+             */
+            spoolMemBytes: number;
+            /**
+             * @description The number of source transactions that the applier joins into one cluster transaction (with a 50 ms limit).
+             * @default 100
+             */
+            applyGroupTx: number;
+            /**
+             * @description How long a cutover waits for the stream to be level before the task pauses.
+             * @default 30
+             */
+            cutoverWaitMinutes: number;
+            /**
+             * @description The life of the role of an outgoing transfer and the hard end of the transfer; an extension never goes past 90 days from the start.
+             * @default 14
+             */
+            maxOutDays: number;
+            /**
+             * @description Below this free fraction of the WAL device of a group server the keeper drops the slots of transfers.
+             * @default 15
+             */
+            walFreeMinPercent: number;
+            /**
+             * @description The time after a failover of a group during which a missing slot is a warning.
+             * @default 300
+             */
+            slotGraceSeconds: number;
+            /**
+             * @description The hard deadline of every call to a target.
+             * @default 15
+             */
+            observerTimeoutSeconds: number;
+            /**
+             * @description How long a cutover waits for the cluster-wide commit barrier of the restore point.
+             * @default 60
+             */
+            barrierWaitSeconds: number;
+        };
+        /** @description Added in 0.52.0. A partial update of `LiveTransferSettings`; a member that is absent is not changed. */
+        LiveTransferSettingsUpdate: {
+            /** @description See LiveTransferSettings.enabled. */
+            enabled?: boolean;
+            /** @description See LiveTransferSettings.paused. */
+            paused?: boolean;
+            /** @description See LiveTransferSettings.maxActive. */
+            maxActive?: number;
+            /** @description See LiveTransferSettings.copyWorkers. */
+            copyWorkers?: number;
+            /** @description See LiveTransferSettings.copyMaxMBps. */
+            copyMaxMBps?: number;
+            /** @description See LiveTransferSettings.applyMaxTps. */
+            applyMaxTps?: number;
+            /** @description See LiveTransferSettings.applyBatchRows. */
+            applyBatchRows?: number;
+            /** @description See LiveTransferSettings.giveWay. */
+            giveWay?: boolean;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.maxRetainedWalBytes.
+             */
+            maxRetainedWalBytes?: number;
+            /** @description See LiveTransferSettings.maxIdleSlotMinutes. */
+            maxIdleSlotMinutes?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.maxTransactionBytes.
+             */
+            maxTransactionBytes?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.spoolQuotaBytes.
+             */
+            spoolQuotaBytes?: number;
+            /** @description See LiveTransferSettings.lagWarnSeconds. */
+            lagWarnSeconds?: number;
+            /** @description See LiveTransferSettings.connectTimeoutSeconds. */
+            connectTimeoutSeconds?: number;
+            /** @description See LiveTransferSettings.retentionDays. */
+            retentionDays?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.copyChunkBytes.
+             */
+            copyChunkBytes?: number;
+            /** @description See LiveTransferSettings.slotWaitSeconds. */
+            slotWaitSeconds?: number;
+            /**
+             * Format: int64
+             * @description See LiveTransferSettings.spoolMemBytes.
+             */
+            spoolMemBytes?: number;
+            /** @description See LiveTransferSettings.applyGroupTx. */
+            applyGroupTx?: number;
+            /** @description See LiveTransferSettings.cutoverWaitMinutes. */
+            cutoverWaitMinutes?: number;
+            /** @description See LiveTransferSettings.maxOutDays. */
+            maxOutDays?: number;
+            /** @description See LiveTransferSettings.walFreeMinPercent. */
+            walFreeMinPercent?: number;
+            /** @description See LiveTransferSettings.slotGraceSeconds. */
+            slotGraceSeconds?: number;
+            /** @description See LiveTransferSettings.observerTimeoutSeconds. */
+            observerTimeoutSeconds?: number;
+            /** @description See LiveTransferSettings.barrierWaitSeconds. */
+            barrierWaitSeconds?: number;
+        };
+        /** @description Added in 0.52.0. The connections to other servers. */
+        TransferConnectionList: {
+            items: components["schemas"]["TransferConnection"][];
+        };
+        /** @description Added in 0.52.0. A connection to another server, as an administrator described it. No secret is a member of it. */
+        TransferConnection: {
+            /** Format: int64 */
+            connectionId: number;
+            name: string;
+            /**
+             * @description A `source` is read by an incoming transfer; a `target` is written to by an outgoing push.
+             * @enum {string}
+             */
+            purpose: "source" | "target";
+            /** @description Removed with its secrets when the transfer that uses it ends. */
+            singleUse: boolean;
+            host: string;
+            port: number;
+            databaseName: string;
+            userName: string;
+            /** @enum {string} */
+            sslmode: "verify-full" | "verify-ca";
+            hasPassword: boolean;
+            hasClientCertificate: boolean;
+            /** @description The sha-256 of the pinned root certificate */
+            rootCertificateDigest: string | null;
+            createdBy: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description The result of the last test, or null when there has been none since the last change. */
+            lastTest: null | {
+                /** Format: date-time */
+                at: string;
+                code: string;
+                /** @description server_version_num that the test saw. */
+                serverVersion: number | null;
+            };
+        };
+        /** @description Added in 0.52.0. A new connection. The four secret members are write-only. */
+        TransferConnectionCreate: {
+            name: string;
+            /** @enum {string} */
+            purpose: "source" | "target";
+            /** @default false */
+            singleUse?: boolean;
+            host: string;
+            port: number;
+            databaseName: string;
+            userName: string;
+            /** @enum {string} */
+            sslmode: "verify-full" | "verify-ca";
+            /** @description A password */
+            password?: string;
+            /** @description PEM; not encrypted with a passphrase. Given with the certificate. */
+            clientKey?: string;
+            /** @description PEM. Given with the key. */
+            clientCertificate?: string;
+            /** @description PEM; the certificates that the certificate of the other server must chain to. Without it the roots of the system are used. */
+            rootCertificate?: string;
+        };
+        /** @description Added in 0.52.0. A partial update. The name, the purpose and `singleUse` cannot change. See `updateTransferConnection` for what a change of the host, the port or the user needs. */
+        TransferConnectionUpdate: {
+            host?: string;
+            port?: number;
+            databaseName?: string;
+            userName?: string;
+            /** @enum {string} */
+            sslmode?: "verify-full" | "verify-ca";
+            password?: string;
+            clientKey?: string;
+            clientCertificate?: string;
+            rootCertificate?: string;
+        };
+        /** @description Added in 0.52.0. The result of a test of a connection. It carries a code and the checks that were made, and never a text of the other server. */
+        ConnectionTest: {
+            /**
+             * @description `ok`, or the first check that failed.
+             * @enum {string}
+             */
+            code: "ok" | "address_refused" | "unreachable" | "tls_failed" | "auth_failed" | "no_database" | "version_unsupported" | "wal_level_not_logical" | "role_lacks_rights";
+            /** @description server_version_num, when the login worked. */
+            serverVersion: number | null;
+            /** @description The checks that were made, in order (address, connect, tls, login, database, version, wal_level, role). */
+            checks: {
+                name: string;
+                ok: boolean;
+            }[];
+        };
+        /** @description Added in 0.52.0. A live transfer of a database. `state` is one of the sixteen states of the record; `stateDetail` is a code and never the text of another server. */
+        LiveTransfer: {
+            /** Format: int64 */
+            transferId: number;
+            /** @enum {string} */
+            direction: "out" | "in";
+            /**
+             * @description Only an outgoing transfer has a mode; `pull` is refused until it is built.
+             * @enum {string|null}
+             */
+            mode: "push" | "pull" | null;
+            databaseName: string;
+            /**
+             * Format: int64
+             * @description The target of a push. Null once the connection of an ended transfer was deleted.
+             */
+            connectionId: number | null;
+            /** @enum {string} */
+            state: "draft" | "preflight" | "ready" | "preparing" | "copying" | "streaming" | "waiting_target" | "cutover" | "finishing" | "finished" | "paused" | "broken" | "expired" | "abandoning" | "abandoned" | "failed";
+            stateDetail: string | null;
+            createdBy: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /**
+             * Format: date-time
+             * @description The end of the life of the role of an outgoing transfer.
+             */
+            expiresAt: string | null;
+            /**
+             * Format: date-time
+             * @description When the sequences of the target were last set (by the keeper or by `setLiveTransferSequences`); null before the first setting.
+             */
+            sequencesSetAt?: string | null;
+            /** @description `ok`, or how many sequences failed and the first failure. Null before the first setting. */
+            sequencesResult?: string | null;
+        };
+        /** @description Added in 0.52.0. The result of a setting of the sequences of the target of a live transfer. */
+        LiveTransferSequences: {
+            /** Format: int64 */
+            transferId: number;
+            /** Format: date-time */
+            setAt: string;
+            /** @description True when no sequence failed. */
+            ok: boolean;
+            results: components["schemas"]["LiveTransferSequenceResult"][];
+        };
+        /** @description Added in 0.52.0. What happened to one sequence. */
+        LiveTransferSequenceResult: {
+            /** @description The sequence as schema.name. */
+            name: string;
+            /**
+             * @description `set` the target was behind and is set; `unchanged` the target is ahead already; `skipped` no group has the sequence (it belongs to the target only); `failed` see `detail`.
+             * @enum {string}
+             */
+            outcome: "set" | "unchanged" | "skipped" | "failed";
+            /**
+             * Format: int64
+             * @description The value that the target was set to (`set`)
+             */
+            value?: number;
+            /** @description The reason of a failure */
+            detail?: string;
+        };
+        /** @description Added in 0.52.0. The live transfers, newest first. */
+        LiveTransferList: {
+            items: components["schemas"]["LiveTransfer"][];
+        };
+        /** @description Added in 0.52.0. The request that starts an outgoing push. `acknowledge` names the ids of the open items of the preflight (always `trusted_target`, at every start; also `target_may_log_password` when the login is not a superuser of the target). `preflightDigest`, when given, makes the request fail with 409 `preflight_stale` if the facts changed since the report was read. */
+        LiveTransferStart: {
+            databaseName: string;
+            /** @enum {string} */
+            mode: "push";
+            /**
+             * Format: int64
+             * @description A connection of purpose `target`.
+             */
+            connectionId: number;
+            /** @description Tables, as schema.name, that exist empty on the target and may be filled. */
+            adoptTables?: string[];
+            acknowledge: string[];
+            preflightDigest?: string;
+        };
+        /** @description Added in 0.52.0. The request that ends a transfer and removes what it made. */
+        LiveTransferAbandon: {
+            /**
+             * @description Also drop the tables on the target that still carry the marker of this transfer.
+             * @default false
+             */
+            removeTargetTables?: boolean;
+            /** @description Names of slots of the form of a tablesync slot that no record claims */
+            dropUntrackedSlots?: string[];
+            /**
+             * @description The administrator says the target will never answer again. The target is not contacted and the cluster does not verify that it is gone: its subscriptions, tables, sequences, types and domains are recorded as left (a target that is still reachable keeps its subscriptions and its apply workers keep retrying; drop them by hand with `ALTER SUBSCRIPTION ... DISABLE`, `ALTER SUBSCRIPTION ... SET (slot_name = NONE)` and `DROP SUBSCRIPTION`), the source is cleaned as always, and the transfer ends `abandoned` with the objects left on the target named in `stateDetail` (`target_gone: ...`). Cannot be combined with `removeTargetTables` (422). Without it an abandon waits for the target.
+             * @default false
+             */
+            targetGone?: boolean;
+        };
         /** @description The settings of the check for a newer release (added in 0.39.0, phase 19). */
         UpgradeSettings: {
             /** @description The manager leader asks GitHub for a newer release at the interval. Default false. */
@@ -17997,6 +18623,10 @@ export interface components {
         ConfigChangeId: number;
         /** @description Server group name. */
         ServerGroupName: string;
+        /** @description The id of a connection to another server. */
+        ConnectionId: number;
+        /** @description The id of a live transfer. */
+        TransferId: number;
         /** @description Added in 0.35.0. Name of an extension as `pg_extension.extname` spells it. */
         ExtensionName: components["schemas"]["ExtensionName"];
         /** @description Database name. */
@@ -20313,6 +20943,365 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listTransferConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The connections, by name. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnectionList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferConnectionCreate"];
+            };
+        };
+        responses: {
+            /** @description Saved. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnection"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The connection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnection"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferConnectionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferConnection"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    testTransferConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a connection to another server. */
+                connectionId: components["parameters"]["ConnectionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result of the test. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionTest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listLiveTransfers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The transfers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransferList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startLiveTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferStart"];
+            };
+        };
+        responses: {
+            /** @description Recorded; the keeper prepares it. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getLiveTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The transfer. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    abandonLiveTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferAbandon"];
+            };
+        };
+        responses: {
+            /** @description The transfer, in the state abandoning. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    rotateLiveTransferSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The transfer, with the new password in place. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    setLiveTransferSequences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result of the setting. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransferSequences"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

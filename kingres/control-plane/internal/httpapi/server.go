@@ -25,6 +25,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/localsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
@@ -32,6 +33,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
 
@@ -145,6 +147,11 @@ type Deps struct {
 	ListenAddr string
 	// LoopbackOnly tells whether the listen address is loopback only.
 	LoopbackOnly bool
+	// LiveSecrets is the credential store that keeps the logins of the connections of the live transfer sealed on every server (the shared
+	// store of the cluster); nil: there is none, so no connection can be saved.
+	LiveSecrets transferconn.SecretStore
+	// LiveOut is the service of the outgoing transfers (records and keeper); nil: this build lists none and cannot start one.
+	LiveOut livetransfer.OutService
 	// MaxBodyBytes limits request bodies.
 	MaxBodyBytes int64
 	// RequestTimeout bounds the processing of one API request.

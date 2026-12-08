@@ -56,6 +56,8 @@ type ledgerParts struct {
 	// audit is the scheduled audit of the publication (phase 18).
 	audit *ledgeraudit.Service
 	log   *slog.Logger
+	// sys runs a function on the system database of this server (the alert table and the other records of the leader).
+	sys func(ctx context.Context, f func(c *pgx.Conn) error) error
 }
 
 // defaultOriginPrefix is the origin prefix used until the operator sets one: the address of this server and
@@ -411,7 +413,7 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	if err := addSnapshotJobs(sched, opsSvc, sys, 60*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}
-	return &ledgerParts{svc: s, sched: sched, coll: coll, listener: listener, anchor: anch, witness: wit, notary: not, notarySup: sup, audit: aud, log: log}, nil
+	return &ledgerParts{svc: s, sched: sched, coll: coll, listener: listener, anchor: anch, witness: wit, notary: not, notarySup: sup, audit: aud, log: log, sys: sys}, nil
 }
 
 // run is the loop of the scheduler; it ends when ctx ends and zeroes the opened keys then. The publication listener, when one is configured,

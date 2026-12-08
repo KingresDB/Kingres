@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -393,5 +394,40 @@ func TestTheReadsOfTheWalDirectoryGoThroughTheCallWithoutAFence(t *testing.T) {
 	defer r.fake.mu.Unlock()
 	if r.fake.stateReads == 0 {
 		t.Fatal("no read went through WalState")
+	}
+}
+
+// The slots of active live transfers on the instances that keep their WAL below the root are the allowance of the push (phase 24, R8): slots times
+// liveTransfer.maxRetainedWalBytes. Written for the cluster run (a PostgreSQL instance); not run on the host.
+func TestTheWalAllowanceCountsTheSlotsOfActiveTransfers(t *testing.T) {
+	list := []PreloadInstance{{ID: 1, Port: 1, Role: "primary", Group: 1}, {ID: 101, Port: 2, Role: "primary", Group: 2}}
+	r := newWalRig(t, list, nil)
+	ctx := context.Background()
+	r.fake.markers = map[int]string{1: "ok"} // only instance 1 keeps its WAL below the root
+	var id int64
+	if err := r.sys.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, mode, name_hex, cluster_id, options, created_by, created_by_oid)
+		VALUES ('out', 'shop', 'streaming', 'push', '0123abcd', 'c-1', '{}', 'alice', 16401) RETURNING transfer_id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []struct {
+		name string
+		node int
+	}{{"main", 1}, {"sync", 1}, {"other", 101}} {
+		if _, err := r.sys.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, node_id, state) VALUES ($1, 'source', 'slot', $2, $3, 'created')`, id, o.name, o.node); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := r.o.WalAllowanceBytes(ctx, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 2 * livetransfer.Defaults().MaxRetainedWalBytes; got != want {
+		t.Errorf("allowance %d, want %d (two slots on instance 1; instance 101 keeps its WAL elsewhere)", got, want)
+	}
+	// The size check of a move counts the same slots.
+	if _, need, err := r.o.planWalMove(ctx, "s1", true); err == nil {
+		if need < 2*livetransfer.Defaults().MaxRetainedWalBytes {
+			t.Errorf("the need of the move %d does not include the allowance", need)
+		}
 	}
 }

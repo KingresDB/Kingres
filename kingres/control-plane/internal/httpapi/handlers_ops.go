@@ -64,6 +64,12 @@ func (s *Server) opsHandlers() map[string]handlerFunc {
 	for id, h := range s.transferHandlers() {
 		m[id] = h
 	}
+	for id, h := range s.liveOutHandlers() {
+		m[id] = h
+	}
+	for id, h := range s.liveHandlers() {
+		m[id] = h
+	}
 	for id, h := range s.adoptHandlers() {
 		m[id] = h
 	}
@@ -710,6 +716,13 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 			oldDT = cur.DataTransfer
 		}
 	}
+	// The audit event of a change of the live transfer setting names the old and the new values too (never data; none is secret).
+	var oldLT *api.LiveTransferSettings
+	if req.LiveTransfer != nil {
+		if cur, err := s.deps.Store.ClusterSettings(r.Context()); err == nil {
+			oldLT = cur.LiveTransfer
+		}
+	}
 	// The audit event of a change of an analytics setting names the old and the new values (role names and booleans only); the names that were asked for are kept when the call
 	// is refused.
 	ctx, notes := ops.WithAuditNotes(r.Context())
@@ -729,6 +742,13 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 			d["new"] = cur.DataTransfer
 		}
 		c.addDetails(map[string]any{"dataTransfer": d})
+	}
+	if req.LiveTransfer != nil {
+		d := map[string]any{"old": oldLT}
+		if cur, err := s.deps.Store.ClusterSettings(r.Context()); err == nil {
+			d["new"] = cur.LiveTransfer
+		}
+		c.addDetails(map[string]any{"liveTransfer": d})
 	}
 	// An update that started a task (a new replica count starts standby.reconcile) answers 202
 	// with the Task and a Location, as every operation that starts a task does, to a client that
