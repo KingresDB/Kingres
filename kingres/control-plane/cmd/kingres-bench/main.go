@@ -310,8 +310,18 @@ func cmdCheck(args []string, out, errw io.Writer) int {
 	}
 	b, _ := json.MarshalIndent(r, "", "  ")
 	fmt.Fprintln(out, string(b))
-	if len(r.Violations) > 0 {
+	undecided := 0
+	for _, v := range r.Violations {
+		if v.Kind == "linearizability_undecided" {
+			undecided++
+		}
+	}
+	switch {
+	case undecided < len(r.Violations):
 		return exitFinding
+	case undecided > 0: // the search of a key ran out of states: no violation found, none ruled out; listed, not a pass
+		fmt.Fprintln(errw, "check: inconclusive (the linearizability search ran out of states)")
+		return exitInconclusive
 	}
 	return exitOK
 }

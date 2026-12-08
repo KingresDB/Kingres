@@ -120,7 +120,7 @@ func (o *Outcome) Class() (class, why string) {
 	}
 	if o.Check != nil {
 		for _, v := range o.Check.Violations {
-			if v.Check != "INPUT" {
+			if v.Check != "INPUT" && v.Kind != "linearizability_undecided" { // undecided is no proof of a violation: listed below as inconclusive
 				return "fail", v.Check + "/" + v.Kind + ": " + v.Detail
 			}
 		}

@@ -278,3 +278,16 @@ func TestClassOfAnOutcome(t *testing.T) {
 		t.Errorf("input only: %s", cl)
 	}
 }
+
+// a key whose linearizability search ran out of states is no finding: the run is inconclusive, never a pass
+func TestClassOfAnUndecidedKey(t *testing.T) {
+	o := &Outcome{Status: StatusComplete, Record: &RunRecord{}, Check: &Result{}}
+	o.Check.violate("HL", "linearizability_undecided", "the search of key k0 stopped")
+	if cl, _ := o.Class(); cl != "inconclusive" {
+		t.Fatalf("class %s", cl)
+	}
+	o.Check.violate("C1", "lost_write", "x")
+	if cl, _ := o.Class(); cl != "fail" {
+		t.Fatalf("class %s", cl)
+	}
+}

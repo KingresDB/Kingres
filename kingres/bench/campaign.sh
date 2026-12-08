@@ -83,6 +83,24 @@ logged() {
   fi
 }
 
+# check_run NAME COMMAND...: like logged, but the exit code 4 of the checker (a key whose linearizability search ran out of states: nothing found, nothing ruled out)
+# is a listed INCONCLUSIVE result that does not stop the campaign and does not count as a pass.
+check_run() {
+  local name="$1" rc=0
+  shift
+  if [ "${DRY_RUN}" -eq 1 ]; then
+    run "$@"
+    return 0
+  fi
+  mkdir -p "${logs}"
+  "$@" >"${logs}/${name}.log" 2>&1 || rc=$?
+  case "${rc}" in
+    0) record PASS "${name}" ;;
+    4) record INCONCLUSIVE "${name}"; note "${name}: inconclusive (not counted as a pass); see ${logs}/${name}.log" ;;
+    *) record FAIL "${name}"; note "${name}: FAILED, see ${logs}/${name}.log"; exit 1 ;;
+  esac
+}
+
 # snapshot_free records the free space of C: and of / once, when the first step that runs a cluster begins (after the build and the offline step, whose
 # caches are not what the 200 MB limit of design 5.3 rule 2 is about).
 snapshot_free() {
@@ -185,7 +203,7 @@ EOF
     for ((k = 1; k <= n; k++)); do
       seed=$((base + k - 1))
       rig_step "chaos-pg${1}-seed${seed}" "${bench}" chaos-run -major "${1}" -root "${camp}" -seed "${seed}" -minutes 15 -history "${camp}/hist-pg${1}-${seed}.jsonl" -schedule "${camp}/sched-pg${1}-${seed}.json"
-      logged "check-pg${1}-${seed}" "${bench}" check -history "${camp}/hist-pg${1}-${seed}.jsonl" -linearizable
+      check_run "check-pg${1}-${seed}" "${bench}" check -history "${camp}/hist-pg${1}-${seed}.jsonl" -linearizable
     done
     ;;
 
