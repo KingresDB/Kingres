@@ -75,7 +75,8 @@ log_percentiles() {
 # stat_counter CONNSTR TABLE COLUMN prints a counter of pg_stat_user_tables (n_tup_ins, n_tup_upd) after the statistics are flushed.
 stat_counter() {
   sleep 2 # a backend flushes its statistics at most once a second
-  psql_q "${1:?connstr}" "SELECT coalesce(sum(${3:?column}), 0) FROM pg_stat_user_tables WHERE relname = '${2:?table}'"
+  # a distributed table keeps its rows in the bucket tables TABLE_bNNNN of the server, so their counters are part of the table's
+  psql_q "${1:?connstr}" "SELECT coalesce(sum(${3:?column}), 0) FROM pg_stat_user_tables WHERE relname = '${2:?table}' OR relname ~ ('^' || '${2}' || '_b[0-9]{4}$')"
 }
 
 # check_rows NAME COUNTED ACTUAL SLACK: the rows-affected check of design 8.0 (H8 for writes). COUNTED is what pgbench reports; a client that is
