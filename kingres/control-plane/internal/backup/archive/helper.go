@@ -14,12 +14,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 )
 
 // The states of an instance's archive, in its state file (design 9.2).
@@ -44,6 +46,8 @@ type RepoRef struct {
 	S3           *storeopen.S3Config `json:"s3,omitempty"`
 	RepositoryID int64               `json:"repositoryId,omitempty"`
 	Encryption   string              `json:"encryption,omitempty"`
+	// Refs are the ids of the secrets of the repository in the shared credential store (names, no secret); the helper opens them in its own process.
+	Refs repocreds.Refs `json:"refs,omitempty"`
 }
 
 // Tunables are the settings of the archive that the helper reads at every push from the state file (design 7): the number of parts of an upload that are in flight
@@ -69,6 +73,9 @@ type State struct {
 	Tunables
 	// Abandoned is set by the abandon of the archive (design 9.5): only then does the state off drop segments and answer success for them.
 	Abandoned bool `json:"abandoned,omitempty"`
+	// SecretsKeyFile is the key file of an external key provider (the setting secrets-key-file of kingresd; a path, no secret), written by WriteState from SetSecretsKeyFile: the
+	// helper opens the store of the secrets with it. Empty is the key file in the store directory.
+	SecretsKeyFile string `json:"secretsKeyFile,omitempty"`
 	// SummariesOff is set by the local exit for a summarizer that holds WAL back (design 9.5, exit 2a): the monitor then leaves summarize_wal off in the primary,
 	// whatever its role says, until the next full backup (or a new switch-on) clears it.
 	SummariesOff bool `json:"summariesOff,omitempty"`
@@ -141,6 +148,9 @@ func ReadState(path string) (State, error) {
 // WriteState writes a state file with a rename.
 func WriteState(path string, st State) error {
 	st.Format = 1
+	if secretsKeyFileSet || st.SecretsKeyFile == "" {
+		st.SecretsKeyFile = secretsKeyFile
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -165,29 +175,121 @@ func WriteState(path string, st State) error {
 	return os.Rename(tf.Name(), path)
 }
 
-// PrivateKeyEnv is the environment variable that a restore of a public-key repository gives the process of the restore command: the 32 bytes of the administrator's private key
-// in hexadecimal. It lives in the environment of the processes of that one restore and in no file, no log and no state file.
-const PrivateKeyEnv = "KINGRES_BACKUP_PRIVATE_KEY"
+// secretsKeyFile is the key file of an external key provider that kingresd gives every state file it writes (SetSecretsKeyFile).
+var secretsKeyFile string
+
+// secretsKeyFileSet is true once kingresd has said which key file it uses (also none): from then on every state file it writes carries that path, so a key file that was moved or
+// taken away is not kept by an older state file (review M2 of 2026-12-08).
+var secretsKeyFileSet bool
+
+// SetSecretsKeyFile sets the path that WriteState records in the state files, so that the helper, which is a process of its own, finds the key of the store of the secrets.
+func SetSecretsKeyFile(path string) { secretsKeyFile, secretsKeyFileSet = path, true }
+
+// RefreshStateFiles rewrites the state files of the instances and of the restores of this server whose key file is not the one kingresd uses now (SetSecretsKeyFile), so that
+// the helper, which reads nothing but its state file, finds the key of the store of the secrets after the setting secrets-key-file was set, changed or removed. It is called at
+// the start of kingresd, before any backup task runs. It returns the number of files that it rewrote; a file that cannot be read or written is named in the error and the
+// others are still done.
+func RefreshStateFiles(dataDir string) (int, error) {
+	if !secretsKeyFileSet {
+		return 0, nil
+	}
+	var bad []string
+	n := 0
+	for _, restore := range []bool{false, true} {
+		dir := filepath.Dir(StatePath(dataDir, restore, 0))
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		for _, p := range files {
+			st, err := ReadState(p)
+			if err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			if st.SecretsKeyFile == secretsKeyFile {
+				continue
+			}
+			st.SecretsKeyFile = secretsKeyFile
+			if err := WriteState(p, st); err != nil {
+				bad = append(bad, err.Error())
+				continue
+			}
+			n++
+		}
+	}
+	if len(bad) > 0 {
+		return n, fmt.Errorf("state files that could not be refreshed: %s", strings.Join(bad, "; "))
+	}
+	return n, nil
+}
+
+// SecretsDir is the directory of the store of the secrets of the server whose data directory is dataDir.
+func SecretsDir(dataDir string) string { return filepath.Join(dataDir, "secrets") }
 
 // Open returns the archive that a state file names, for a server that holds no credentials (a directory repository that is not encrypted).
 func (st State) Open() (Archive, repo.Store, error) { return st.OpenIn("") }
 
-// OpenIn returns the archive that a state file names. dataDir is the data directory of kingresd, where this server keeps the sealed credentials and keys of S3 and of encrypted
-// repositories.
-func (st State) OpenIn(dataDir string) (Archive, repo.Store, error) {
-	var priv *ecdh.PrivateKey
-	if h := os.Getenv(PrivateKeyEnv); h != "" && st.Repository.Encryption == "public-key" {
-		b, err := hex.DecodeString(h)
-		if err == nil {
-			priv, err = ecdh.X25519().NewPrivateKey(b)
+// OpenIn returns the archive that a state file names. dataDir is the data directory of kingresd, below which this server keeps the store of the secrets (the keys of S3 and of
+// encrypted repositories are opened from it, in this process, with the binding of what the helper is about to do: design credential-store-040.md 11.1).
+func (st State) OpenIn(dataDir string) (Archive, repo.Store, error) { return st.OpenWith(dataDir, "") }
+
+// ReadPrivateKeyFile reads the private key of a public-key repository from the file that a restore gives its command (--private-key-file): the 32 bytes in hexadecimal. The
+// file must be the owner's alone where the system has modes.
+func ReadPrivateKeyFile(path string) (*ecdh.PrivateKey, error) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("the private key file of the restore cannot be read")
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("the private key file of the restore is readable by others")
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // named by the restore of this server
+	if err != nil {
+		return nil, errors.New("the private key file of the restore cannot be read")
+	}
+	raw, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err == nil {
+		var k *ecdh.PrivateKey
+		if k, err = ecdh.X25519().NewPrivateKey(raw); err == nil {
+			return k, nil
 		}
+	}
+	return nil, errors.New("the private key of the repository in the file is not valid")
+}
+
+// PrivateKeyFileEnv names the environment variable that may carry the PATH of the private key file to the restore command (the path is no secret; the key is never in the environment).
+const PrivateKeyFileEnv = "KINGRES_BACKUP_PRIVATE_KEY_FILE"
+
+// OpenWith is OpenIn with the file that holds the administrator's private key of a public-key repository (a restore that has it; "" when there is none). The key is never in
+// the environment.
+func (st State) OpenWith(dataDir, privateKeyFile string) (Archive, repo.Store, error) {
+	var priv *ecdh.PrivateKey
+	if privateKeyFile == "" {
+		privateKeyFile = os.Getenv(PrivateKeyFileEnv)
+	}
+	if privateKeyFile != "" && st.Repository.Encryption == "public-key" {
+		k, err := ReadPrivateKeyFile(privateKeyFile)
 		if err != nil {
-			return Archive{}, nil, errors.New("the private key of the repository in the environment is not valid")
+			return Archive{}, nil, err
+		}
+		priv = k
+	}
+	var src repocreds.Source
+	var openErr error
+	if st.Repository.Kind == "s3" || (st.Repository.Encryption != "" && st.Repository.Encryption != "none") {
+		if dataDir == "" {
+			dataDir = DefaultDataDir
+		}
+		if s, err := secretstore.OpenWith(SecretsDir(dataDir), secretstore.Options{KeyFile: st.SecretsKeyFile}); err != nil {
+			openErr = err // no secret is in it: it names the key file and what is wrong with it
+		} else {
+			src = repocreds.StoreSource{Store: s}
 		}
 	}
 	d, err := storeopen.Open(storeopen.Params{Kind: st.Repository.Kind, Directory: st.Repository.Path, Base: st.Repository.Base, S3: st.Repository.S3, RepositoryID: st.Repository.RepositoryID,
-		Encryption: st.Repository.Encryption, PrivateKey: priv, Creds: credstore.Store{Dir: dataDir}, Parallelism: st.PushParallelism})
+		Encryption: st.Repository.Encryption, PrivateKey: priv, Creds: src, Refs: st.Repository.Refs, Parallelism: st.PushParallelism})
 	if err != nil {
+		if openErr != nil && errors.Is(err, repocreds.ErrMissing) {
+			return Archive{}, nil, fmt.Errorf("%w (the store of the secrets could not be opened: %v)", err, openErr)
+		}
 		return Archive{}, nil, err
 	}
 	return Archive{Store: d, Lineage: st.Lineage, Compression: st.Compression, Level: st.CompressionLvl}, d, nil
@@ -196,8 +298,10 @@ func (st State) OpenIn(dataDir string) (Archive, repo.Store, error) {
 // Helper is the helper kingres-backup as a library: the command line is parsed by Main and each command is a method, so that the tests drive them without a process.
 type Helper struct {
 	DataDir string
-	Stderr  io.Writer
-	Now     func() time.Time
+	// PrivateKeyFile is the file that holds the private key of a public-key repository for a fetch (--private-key-file); never an environment value.
+	PrivateKeyFile string
+	Stderr         io.Writer
+	Now            func() time.Time
 }
 
 func (h *Helper) now() time.Time {
@@ -227,8 +331,12 @@ func (h *Helper) Main(ctx context.Context, args []string) int {
 	dataDir := fs.String("data-dir", "", "the data directory of kingresd")
 	inst := fs.Int("instance", -1, "the instance id (push)")
 	rst := fs.Int("restore", -1, "the restore id (fetch)")
+	pkf := fs.String("private-key-file", "", "the file of the private key of a public-key repository (fetch)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
+	}
+	if *pkf != "" {
+		h.PrivateKeyFile = *pkf
 	}
 	if *dataDir != "" {
 		h.DataDir = *dataDir
@@ -366,7 +474,7 @@ func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
 		h.logf(id, "fetch %s: %v", name, err)
 		return ExitFatal
 	}
-	a, store, err := st.OpenIn(h.DataDir)
+	a, store, err := st.OpenWith(h.DataDir, h.PrivateKeyFile)
 	if err != nil {
 		h.logf(id, "fetch %s: %v", name, err)
 		return ExitFatal

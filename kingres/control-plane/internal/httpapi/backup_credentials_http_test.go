@@ -186,14 +186,14 @@ func TestNoKeyIsInAnAnswerAnAuditEntryOrALog(t *testing.T) {
 	}
 }
 
-// A bucket is added with its mode and the acknowledgement of a plain endpoint, and the audit entry says both (the answer holds the recovery sheet once, which is not in the audit).
-func TestTheCreationOfABucketIsAuditedWithItsModeAndTheAcknowledgementOfAPlainEndpoint(t *testing.T) {
+// A bucket is added with its mode, and the audit entry says it (the answer holds the recovery sheet once, which is not in the audit).
+func TestTheCreationOfABucketIsAuditedWithItsMode(t *testing.T) {
 	fake := &fakeBackup{}
 	e := newEnv(t, func(d *Deps) { d.Backup = fake })
 	e.initialize()
 	chk := newSchemaChecker(t)
-	body := map[string]any{"name": "lab", "kind": "s3", "encryption": "shared-key", "acknowledgeInsecureTransport": true,
-		"s3": map[string]any{"endpoint": "http://10.20.30.40:9000", "region": "r", "bucket": "lab-bucket"}}
+	body := map[string]any{"name": "lab", "kind": "s3", "encryption": "shared-key",
+		"s3": map[string]any{"endpoint": "https://s3.lab.example:9000", "region": "r", "bucket": "lab-bucket"}}
 	w := e.do(req{method: "POST", path: "/api/v1/backup/repositories", bearer: e.token(auth.RoleAdmin), body: body})
 	if w.Code != 201 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
@@ -201,12 +201,12 @@ func TestTheCreationOfABucketIsAuditedWithItsModeAndTheAcknowledgementOfAPlainEn
 	if err := chk.validateResponse("createBackupRepository", "201", w.Body.Bytes()); err != nil {
 		t.Errorf("the answer does not match the contract: %v\n%s", err, w.Body.String())
 	}
-	if fake.created.S3 == nil || fake.created.S3.Bucket != "lab-bucket" || fake.created.Encryption != "shared-key" || !fake.created.AcknowledgeInsecureTransport {
+	if fake.created.S3 == nil || fake.created.S3.Bucket != "lab-bucket" || fake.created.Encryption != "shared-key" {
 		t.Fatalf("what the handler passed on: %+v", fake.created)
 	}
 	var seen bool
 	for _, ev := range e.audit.Events() {
-		if ev.Action == "createBackupRepository" && ev.Details["acknowledgeInsecureTransport"] == true && ev.Details["encryption"] == "shared-key" {
+		if ev.Action == "createBackupRepository" && ev.Details["encryption"] == "shared-key" {
 			seen = true
 		}
 		b, _ := json.Marshal(ev)
@@ -228,5 +228,17 @@ func TestATaskRefusedByARestoreAnswersRestoreInProgress(t *testing.T) {
 		if !errors.As(err, &p) || p.Code != problem.RestoreInProgress || p.Status != 409 {
 			t.Errorf("%s: %v", kind, err)
 		}
+	}
+}
+
+// The acknowledgement of a plain endpoint is no member of the request any more: the keys of a bucket are kept only for an https endpoint (review M1 of 2026-12-08).
+func TestTheAcknowledgementOfAPlainEndpointIsNoMemberOfTheCreation(t *testing.T) {
+	fake := &fakeBackup{}
+	e := newEnv(t, func(d *Deps) { d.Backup = fake })
+	e.initialize()
+	body := map[string]any{"name": "lab", "kind": "s3", "acknowledgeInsecureTransport": true,
+		"s3": map[string]any{"endpoint": "http://10.20.30.40:9000", "region": "r", "bucket": "lab-bucket"}}
+	if w := e.do(req{method: "POST", path: "/api/v1/backup/repositories", bearer: e.token(auth.RoleAdmin), body: body}); w.Code != 400 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }

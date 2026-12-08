@@ -490,16 +490,12 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       if (b.kind === 's3') {
         const e = b.s3?.endpoint ?? ''
         if (!b.s3 || !/^https?:\/\//.test(e))
-          throw validationFailed([{ field: '/s3/endpoint', message: 'Give an http or https URL.' }])
-        if (
-          e.startsWith('http://') &&
-          !/\/\/(localhost|127\.)/.test(e) &&
-          !b.acknowledgeInsecureTransport
-        )
+          throw validationFailed([{ field: '/s3/endpoint', message: 'Give an https URL.' }])
+        if (e.startsWith('http://'))
           throw validationFailed([
             {
               field: '/s3/endpoint',
-              message: 'The endpoint is not https: acknowledge the insecure transport.',
+              message: 'The endpoint is not https: the keys of a bucket are kept only for an https endpoint.',
             },
           ])
       }
@@ -576,7 +572,6 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
           const generation = (r.credentials?.generation ?? 0) + 1
           r.credentials = {
             generation,
-            fingerprint: 'a1b2c3d4e5f60708',
             changedBy: 'admin',
             changedAt: T0,
             servers: [

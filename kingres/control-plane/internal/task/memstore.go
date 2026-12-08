@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -457,11 +458,12 @@ func (m *MemStore) excludedLocked(kind string) error {
 	return nil
 }
 
-// upgradeRefused are the kinds that migration 0048 refuses while the state of the cluster is mixed.
+// upgradeRefused are the kinds that migrations 0048 and 0052 refuse while the state of the cluster is mixed (and, besides them, every database.snapshot.* and table.snapshot.* kind).
 var upgradeRefused = map[string]bool{"rebalance": true, "bucket.split": true, "schema.distribute": true, "schema.move": true, "schema.undistribute": true, "table.distribute": true,
 	"table.undistribute": true, "table.alter": true, "table.partition": true, "table.setStorage": true, "partition.maintain": true, "database.approximateAggregates": true,
 	"table.export": true, "table.import": true, "database.export": true, "database.import": true, "database.create": true, "server.add": true, "config.restart": true, "preload.update": true,
-	"preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true, "ledger.upgrade": true}
+	"preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true, "ledger.upgrade": true,
+	"database.clone": true, "backup.restore.table": true, "backup.restore.database": true, "backup.verify": true, "backup.enable": true}
 
 // upgradeExcludedLocked is the rule of the trigger of migration 0048 for a task that is created or resumed: while the state is mixed, a task of a kind of upgradeRefused is
 // refused (KX010), and a cluster.upgrade whose input names another version than the target is refused (KX011). The detail is the target version, as in the database.
@@ -479,7 +481,7 @@ func (m *MemStore) upgradeExcludedLocked(t Task) error {
 		}
 		return nil
 	}
-	if upgradeRefused[t.Kind] {
+	if upgradeRefused[t.Kind] || strings.HasPrefix(t.Kind, "database.snapshot.") || strings.HasPrefix(t.Kind, "table.snapshot.") {
 		return &ExcludedError{Kind: t.Kind, Other: m.upgradeTarget}
 	}
 	return nil

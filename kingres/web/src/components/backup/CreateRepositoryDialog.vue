@@ -29,7 +29,6 @@ const form = reactive({
   bucket: '',
   prefix: '',
   pathStyle: false,
-  acknowledgeInsecureTransport: false,
   encryption: 'shared-key' as 'shared-key' | 'public-key' | 'none',
   publicKey: '',
   ackPrivateKey: false,
@@ -40,11 +39,6 @@ const errors = ref<Record<string, string>>({})
 const made = ref<Created | null>(null)
 const sheetChecked = ref(false)
 
-const insecure = computed(
-  () =>
-    /^http:\/\//i.test(form.endpoint.trim()) &&
-    !/^http:\/\/(localhost|127\.|\[::1\])/i.test(form.endpoint.trim()),
-)
 
 const save = useMutation({
   mutationFn: () => {
@@ -64,8 +58,6 @@ const save = useMutation({
         ...(form.prefix.trim() ? { prefix: form.prefix.trim() } : {}),
         ...(form.pathStyle ? { pathStyle: true } : {}),
       }
-      if (insecure.value && form.acknowledgeInsecureTransport)
-        body.acknowledgeInsecureTransport = true
     }
     if (form.encryption === 'public-key') body.publicKey = form.publicKey.trim()
     return endpoints.createBackupRepository(body)
@@ -99,12 +91,9 @@ function submit(): void {
     if (!form.directory.trim().startsWith('/') || form.directory.includes('..'))
       errors.value.directory = 'Give the absolute path of the directory, without "..".'
   } else {
-    if (!/^https?:\/\/[^/\s]+\/?$/i.test(form.endpoint.trim()))
+    if (!/^https:\/\/[^/\s]+\/?$/i.test(form.endpoint.trim()))
       errors.value['s3/endpoint'] =
-        'Give the URL of the S3 API, for example https://s3.example.org.'
-    else if (insecure.value && !form.acknowledgeInsecureTransport)
-      errors.value['s3/endpoint'] =
-        'The endpoint is not https. Tick the box below to use it on a network that you trust.'
+        'Give the https URL of the S3 API, for example https://s3.example.org. The keys of a bucket are kept only for an https endpoint.'
     if (form.region.trim() === '') errors.value['s3/region'] = 'Give the region of the bucket.'
     if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(form.bucket.trim()))
       errors.value['s3/bucket'] = 'Use 3 to 63 lower case letters, digits, dots or dashes.'
@@ -220,7 +209,7 @@ function finish(): void {
         <FormField
           v-slot="slot"
           label="Endpoint"
-          hint="The URL of the S3 API. It must be https unless the store is on this machine."
+          hint="The URL of the S3 API. It must be https: the keys of a bucket are kept only for an https endpoint."
           :error="errorFor('s3/endpoint')"
           required
         >
@@ -233,13 +222,6 @@ function finish(): void {
             placeholder="https://s3.example.org"
           />
         </FormField>
-        <label v-if="insecure" class="check">
-          <input v-model="form.acknowledgeInsecureTransport" type="checkbox" />
-          <span>
-            Use this plain http endpoint. What travels to it, the data and the signed requests, can
-            be read and changed by anyone on the network. The audit log records this choice.
-          </span>
-        </label>
         <FormField v-slot="slot" label="Region" :error="errorFor('s3/region')" required>
           <input v-bind="slot" v-model="form.region" class="input" autocomplete="off" />
         </FormField>

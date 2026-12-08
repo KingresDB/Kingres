@@ -21,6 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
@@ -73,6 +74,10 @@ type Service struct {
 	// OnSettings is called after a change of the settings was committed (the compression, the deadline of the helper, the push parallelism and the floor of free room reach
 	// the servers through it); nil does nothing. A failure is the caller's to log: the settings are saved whatever it does.
 	OnSettings func(ctx context.Context, st settings.Settings)
+	// Creds writes the keys of the repositories to every server through the shared credential store (the leader only: the operations that write forward there); Source reads them
+	// on this server with the binding of the place they are used for. Both are nil on a server without the store.
+	Creds  Secrets
+	Source repocreds.Source
 }
 
 // Page is a page of items and the cursor of the next one ("" when there is none).
@@ -248,7 +253,7 @@ func repositoryJSON(r catalog.Repository) map[string]any {
 	return out
 }
 
-// credentialsJSON is what the repository shows of its keys: the generation, the short salted fingerprint, who changed them and when, and what each server holds as the last
+// credentialsJSON is what the repository shows of its keys: the number of changes, who changed them and when, and what each server holds as the last
 // task that sent them found it; and whether any server lacks them (no server list yet, or one that is not ok, or no keys at all for a repository that needs them).
 func credentialsJSON(r catalog.Repository) (map[string]any, bool) {
 	servers := []map[string]any{}
@@ -262,9 +267,6 @@ func credentialsJSON(r catalog.Repository) (map[string]any, bool) {
 		}
 	}
 	out := map[string]any{"generation": r.CredGeneration, "servers": servers}
-	if r.CredFingerprint != "" {
-		out["fingerprint"] = r.CredFingerprint
-	}
 	if r.CredChangedBy != "" {
 		out["changedBy"] = r.CredChangedBy
 	}

@@ -30,8 +30,11 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/apidoc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archmon"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/certreload"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
@@ -472,8 +475,26 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.Proxy = proxy
 	}
 	var bkp *backupParts
+	var bsvc *service.Service
+	credSource := &repocreds.Lazy{}
+	kf := ""
+	if cfg.SecretsKeyFile != "" {
+		var aerr error
+		if kf, aerr = filepath.Abs(cfg.SecretsKeyFile); aerr != nil {
+			kf = cfg.SecretsKeyFile
+		}
+	}
+	// the archive helper is a process of its own and finds the key of the store of the secrets from its state file (also when there is none: a key file that was taken away
+	// must not stay in an older state file); the state files that were written before are rewritten now (review M2 of 2026-12-08)
+	archive.SetSecretsKeyFile(kf)
+	if n, rerr := archive.RefreshStateFiles(cfg.DataDir); rerr != nil {
+		log.Warn("the state files of the archive helper could not all be refreshed", "error", rerr.Error())
+	} else if n > 0 {
+		log.Info("the state files of the archive helper now name the key file of the store of the secrets", "files", n)
+	}
 	if svc.Enabled() && svc.Manager() != nil {
-		bs := newBackupService(svc, node, cfg.DataDir, binDir)
+		bs := newBackupService(svc, node, cfg.DataDir, binDir, credSource)
+		bsvc = bs
 		if opsSvc != nil {
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
 			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
@@ -597,6 +618,18 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			members.Cred = local
 		}
 		opsSvc.CredOwners = owners
+		credSource.Set(local)
+		secretstore.SetKindAvailable(secretstore.KindBackupS3, true)
+		secretstore.SetKindAvailable(secretstore.KindBackupRepoKey, true)
+		if bsvc != nil {
+			// phase 22 keeps the keys of its repositories in this store: the repository is the owner of its two secrets
+			owners.Register(repocreds.OwnerKind, bsvc.OwnerProvider())
+			bsvc.Creds = opsSvc.Creds
+		}
+		if bkp != nil {
+			bkp.tasks.SecretServers = secretServers(opsSvc.Creds)
+			bkp.credsReconcile = func(ctx context.Context) error { _, err := opsSvc.Creds.Reconcile(ctx); return err }
+		}
 		// kingres_secret_state, kingres_secret_uses_total and kingres_secret_push_seconds (the labels are kinds and states, never an id or a value)
 		prevMetrics := deps.ExtraMetrics
 		deps.ExtraMetrics = func(w io.Writer) {

@@ -209,11 +209,14 @@ mkdir -p "${repo}/kingres/extensions"
 mkdir -p "${repo}/kingres/packaging/release-keys" "${repo}/kingres/packaging/release" "${repo}/kingres/control-plane/internal/sysdb/migrations" \
     "${repo}/kingres/control-plane/internal/internalapi" "${repo}/kingres/control-plane/internal/instance"
 printf '%s\n' "${keystring}" >"${repo}/kingres/packaging/release-keys/${keyfp}.key"
-cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<'JSON'
+# The extension version of the fixture is the default_version of the real control file, read from it, so that it follows the tree and cannot go stale.
+shard_version="$(sed -n "s/^default_version *= *'\([0-9.]*\)'.*/\1/p" "${here}/../../../contrib/kingres_shard/kingres_shard.control")"
+[ -n "${shard_version}" ] || { echo "test-release.sh: no default_version in contrib/kingres_shard/kingres_shard.control" >&2; exit 2; }
+cat >"${repo}/kingres/packaging/release/upgrade-manifest.in.json" <<JSON
 {
   "min_from": "0.0.1",
   "packages": {"pg18": {"deb-amd64": {"system": ["libssl3"]}}},
-  "extensions": {"kingres_shard": {"default_version": "0.10", "updates_from": "0.1"}},
+  "extensions": {"kingres_shard": {"default_version": "${shard_version}", "updates_from": "0.1"}},
   "routing_settings": ["kingres.routing"],
   "conffile_changes": {"removed": [], "renamed": {}, "new_mandatory": []},
   "notes_url": "https://example.invalid/releases"

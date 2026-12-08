@@ -6,13 +6,11 @@ package service
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -24,12 +22,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/crypt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -37,12 +37,12 @@ import (
 //
 // Where a secret is: the access keys come in the body of setBackupRepositoryCredentials and go straight into the sealed file of this server; the key of a shared-key
 // repository is made here and goes into the same file, and into the recovery sheet that the answer of createBackupRepository carries once. None of them is written to the
-// system database (only the generation, a salt and a short salted fingerprint), to a task input (the repository and the generation), to an audit entry, to a log or to
+// system database (only the number of changes and the ids of the two secrets), to a task input (the repository and the generation), to an audit entry, to a log or to
 // the text of an error: an error that the store gives is cleaned of the secrets of the call before it is returned.
 
 var (
 	// ErrOlderGeneration is 409 older_generation.
-	ErrOlderGeneration = credstore.ErrOlderGeneration
+	ErrOlderGeneration = errors.New("the credentials on this server are of a higher generation")
 	// ErrCredentialsMissing is 409 credentials_missing: the server that takes the call holds no keys of the repository to build on.
 	ErrCredentialsMissing = errors.New("this server holds no keys of the repository")
 	// ErrKeyCheckFailed is 422 key_check_failed: the key does not open the canary or an object of the archive.
@@ -53,14 +53,13 @@ var (
 
 // CreateRepositoryRequest is the body of createBackupRepository.
 type CreateRepositoryRequest struct {
-	Name                         string              `json:"name"`
-	Kind                         string              `json:"kind"`
-	Directory                    string              `json:"directory"`
-	AcknowledgePlainDirectory    bool                `json:"acknowledgePlainDirectory"`
-	S3                           *storeopen.S3Config `json:"s3"`
-	AcknowledgeInsecureTransport bool                `json:"acknowledgeInsecureTransport"`
-	Encryption                   string              `json:"encryption"`
-	PublicKey                    string              `json:"publicKey"`
+	Name                      string              `json:"name"`
+	Kind                      string              `json:"kind"`
+	Directory                 string              `json:"directory"`
+	AcknowledgePlainDirectory bool                `json:"acknowledgePlainDirectory"`
+	S3                        *storeopen.S3Config `json:"s3"`
+	Encryption                string              `json:"encryption"`
+	PublicKey                 string              `json:"publicKey"`
 }
 
 // CredentialsRequest is the body of setBackupRepositoryCredentials. It prints as a placeholder in every format.
@@ -81,25 +80,29 @@ func (CredentialsRequest) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f,
 
 var bucketRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
-// creds is the sealed store of this server.
-func (s *Service) creds() credstore.Store { return credstore.Store{Dir: s.DataDir} }
+// The two fields of the Service that the store needs are Creds (the leader's writes) and Source (this server's reads, with the binding).
+// Secrets is what this service needs of the shared credential store (credsvc.Service implements it): the leader writes a secret to every server of its audience.
+type Secrets interface {
+	Rotate(ctx context.Context, req credsvc.StageRequest, check credsvc.CheckFunc) (credsvc.Record, error)
+	// Delete removes a secret that no owner references any more (a repository that could not be made).
+	Delete(ctx context.Context, actor, id string) (credsvc.Deleted, error)
+}
 
-// checkS3 validates what says where the bucket is and returns the configuration as it is kept. The endpoint must be https unless it is a loopback address or the
-// administrator acknowledged a plain one (design 8.6).
-func checkS3(c *storeopen.S3Config, acknowledgeInsecure bool) (storeopen.S3Config, error) {
+// checkS3 validates what says where the bucket is and returns the configuration as it is kept. The endpoint must be https: the keys of a bucket are kept only for an https
+// endpoint (the binding of backup.s3, ADR 0067), so a repository on a plain endpoint could never receive them (review of 2026-12-08, M1).
+func checkS3(c *storeopen.S3Config) (storeopen.S3Config, error) {
 	if c == nil {
 		return storeopen.S3Config{}, &ValidationError{"s3", "a repository of the kind s3 needs its endpoint, region and bucket"}
 	}
 	out := *c
 	u, err := url.Parse(strings.TrimSpace(c.Endpoint))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return out, &ValidationError{"s3/endpoint", "the endpoint is an http or https URL with a host and no path, user or query"}
+		return out, &ValidationError{"s3/endpoint", "the endpoint is a URL with a host and no path, user or query"}
 	}
 	out.Endpoint = strings.TrimSuffix(u.String(), "/")
-	if u.Scheme == "http" && !isLoopback(u.Hostname()) && !acknowledgeInsecure {
-		return out, &ValidationError{"s3/endpoint", "the endpoint is not https: use https, or acknowledge the insecure transport (acknowledgeInsecureTransport) for a store on a network that you trust"}
+	if u.Scheme != "https" {
+		return out, &ValidationError{"s3/endpoint", "the endpoint is not https: the access keys of a bucket are kept only for an https endpoint, so a bucket on a plain endpoint cannot be used"}
 	}
-	out.AcknowledgeInsecureTransport = u.Scheme == "http" && !isLoopback(u.Hostname())
 	if strings.TrimSpace(c.Region) == "" || strings.ContainsFunc(c.Region, unicode.IsSpace) {
 		return out, &ValidationError{"s3/region", "the region is a name without spaces"}
 	}
@@ -118,16 +121,8 @@ func checkS3(c *storeopen.S3Config, acknowledgeInsecure bool) (storeopen.S3Confi
 	return out, nil
 }
 
-func isLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 // encryptionMode validates the mode and the public key that goes with it and returns the key material that the servers hold: the shared key made here, or the public key.
-func encryptionMode(req CreateRepositoryRequest) (mode string, c credstore.Credentials, sheetKey []byte, err error) {
+func encryptionMode(req CreateRepositoryRequest) (mode string, c repocreds.Credentials, sheetKey []byte, err error) {
 	mode = req.Encryption
 	if mode == "" {
 		mode = engine.EncryptionNone
@@ -293,7 +288,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 		if req.Directory != "" {
 			return nil, &ValidationError{"directory", "a directory belongs to the kind directory"}
 		}
-		s3c, cerr := checkS3(req.S3, req.AcknowledgeInsecureTransport)
+		s3c, cerr := checkS3(req.S3)
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -306,8 +301,7 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 
 	var out map[string]any
 	var created catalog.Repository
-	var startSync bool
-	var sealedID int64 // the key file sealed in this call, until the row that it belongs to is committed
+	var keyed bool
 	err = s.Sys(ctx, func(c *pgx.Conn) error {
 		tx, err := c.Begin(ctx)
 		if err != nil {
@@ -321,75 +315,104 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 			}
 			return err
 		}
-		keepKeys := mode != engine.EncryptionNone
-		if keepKeys {
-			gen, err := catalog.ReserveGeneration(ctx, tx, r.ID)
+		keyed = mode != engine.EncryptionNone
+		if keyed {
+			sid, err := secretstore.NewID()
 			if err != nil {
 				return err
 			}
-			if err := s.creds().Put(r.ID, gen, keys); err != nil {
-				return fmt.Errorf("sealing the key of the repository on this server: %w", err)
-			}
-			sealedID = r.ID
-			salt := make([]byte, 16)
-			if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+			if err := catalog.SetSecretRefs(ctx, tx, r.ID, "", sid); err != nil {
 				return err
 			}
-			if err := catalog.RecordCredentials(ctx, tx, r.ID, salt, credstore.Fingerprint(keys, salt), actor); err != nil {
-				return err
-			}
-			if err := s.recordHolders(ctx, tx, r.ID, gen); err != nil {
-				return err
-			}
-			startSync = true
 		}
-		fail := func(err error) error {
-			if keepKeys {
-				_ = s.creds().Remove(r.ID)
-			}
-			return err
-		}
-		if req.Kind == "directory" {
-			// a directory takes its identity file and its canary now: nothing else is needed to write to it
+		if req.Kind == "directory" && !keyed {
+			// a directory takes its identity file now: nothing else is needed to write to it (an encrypted one needs its key first, below)
 			r2, err := catalog.GetRepository(ctx, tx, r.ID)
 			if err != nil {
-				return fail(err)
+				return err
 			}
 			eng, err := s.engineRepo(r2)
 			if err != nil {
-				return fail(err)
+				return err
 			}
 			eng.AcknowledgePlainDirectory = req.AcknowledgePlainDirectory
 			if err := s.adopt(ctx, eng); err != nil {
 				if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
-					return fail(err)
+					return err
 				}
-				return fail(&ValidationError{"directory", err.Error()})
+				return &ValidationError{"directory", err.Error()}
 			}
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return fail(err)
+			return err
 		}
-		sealedID = 0 // the row is there: the file is its key
 		created, err = catalog.GetRepository(ctx, c, r.ID)
 		return err
 	})
 	if err != nil {
-		if sealedID != 0 {
-			// the transaction did not commit (whatever the way it failed): no row names this key file, and the only copy of a key that nothing can use is not kept
-			_ = s.creds().Remove(sealedID)
-		}
 		return nil, err
+	}
+	if keyed {
+		// The key is staged on every server and activated through the store (its owner record, the repository, is committed now). A failure removes the repository that has no
+		// key: the key was in memory only, so nothing can read what would be written to it.
+		if err := s.putKey(ctx, created, keys, actor); err != nil {
+			s.dropNewRepository(ctx, created, actor)
+			return nil, err
+		}
+		if err := s.Sys(ctx, func(c *pgx.Conn) error {
+			created, err = catalog.GetRepository(ctx, c, created.ID)
+			if err != nil {
+				return err
+			}
+			if err := s.recordHolders(ctx, c, created.ID, created.CredGeneration); err != nil {
+				return err
+			}
+			if req.Kind == "directory" {
+				eng, err := s.engineRepo(created)
+				if err != nil {
+					return err
+				}
+				eng.AcknowledgePlainDirectory = req.AcknowledgePlainDirectory
+				if err := s.adopt(ctx, eng); err != nil {
+					if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
+						return err
+					}
+					return &ValidationError{"directory", err.Error()}
+				}
+			}
+			return nil
+		}); err != nil {
+			s.dropNewRepository(ctx, created, actor)
+			return nil, err
+		}
 	}
 	out = repositoryJSON(created)
 	if mode == engine.EncryptionSharedKey {
 		out["recoverySheet"] = map[string]any{"key": crypt.EncodeKey(crypt.KindShared, sheetKey), "clusterId": s.ClusterID(), "repositoryId": created.ID, "repository": created.Name, "mode": mode}
 	}
-	if startSync && s.Tasks != nil && s.Topology != nil {
-		// the other servers get the key now; a refusal (the task engine is not running yet) leaves them as missing, which the repository shows
+	if keyed && s.Tasks != nil && s.Topology != nil {
+		// the check that every server holds the key runs now; a refusal (the task engine is not running yet) leaves the servers as missing, which the repository shows
 		_, _ = s.Tasks.Start(ctx, jobs.KindCredentials, jobs.SubjectCredentials, fmt.Sprint(created.ID), jobs.CredentialsInput{RepositoryID: created.ID, Generation: created.CredGeneration}, actor)
 	}
 	return out, nil
+}
+
+// putKey stages and activates the key of an encrypted repository (kind backup.repokey) on every server, then counts the change and records who made it.
+func (s *Service) putKey(ctx context.Context, r catalog.Repository, keys repocreds.Credentials, actor string) error {
+	if err := s.needStore(); err != nil {
+		return err
+	}
+	mode := modeOf(r)
+	if _, err := s.Creds.Rotate(ctx, credsvc.StageRequest{ID: r.KeySecretID, Kind: secretstore.KindBackupRepoKey, Owner: credsvc.OwnerRef{Kind: repocreds.OwnerKind, ID: fmt.Sprint(r.ID)},
+		Binding: repocreds.KeyBinding(r.ID, mode), Fields: keys.KeyFields(), Actor: actor}, nil); err != nil {
+		return storeProblem(err)
+	}
+	return s.Sys(ctx, func(c *pgx.Conn) error {
+		if _, err := catalog.ReserveGeneration(ctx, c, r.ID); err != nil {
+			return err
+		}
+		return catalog.RecordCredentials(ctx, c, r.ID, actor)
+	})
 }
 
 func validSecret(field, v string, max int, required bool) error {
@@ -405,10 +428,14 @@ func validSecret(field, v string, max int, required bool) error {
 	return nil
 }
 
-// SetCredentials seals the access keys of a bucket on this server at the next generation and starts the task that sends them to every server. The keys are used at once to
-// make the repository ready (its identity file and its key canary are written with them), so that a key that the store refuses is told here and is not left to a probe.
+// SetCredentials puts the access keys of a bucket into the shared credential store (kind backup.s3) and starts the task that checks that every server holds them. The keys
+// are tried at once against the bucket (its identity file and its key canary are written with them), so that a key that the store refuses is told here and is not left to a
+// probe; only then are they staged on every server and activated (credsvc.Service.Rotate). They are in memory for this call and in the sealed files, nowhere else.
 func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsRequest, actor string) (task.Task, error) {
 	if err := s.needTasks(); err != nil {
+		return task.Task{}, err
+	}
+	if err := s.needStore(); err != nil {
 		return task.Task{}, err
 	}
 	if err := validSecret("accessKeyId", req.AccessKeyID, 256, true); err != nil {
@@ -421,9 +448,8 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 		return task.Task{}, err
 	}
 	secrets := []string{req.AccessKeyID, req.SecretAccessKey, req.SessionToken}
-	var gen int64
 	var row catalog.Repository
-	err := s.Sys(ctx, func(c *pgx.Conn) (retErr error) {
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
 		var err error
 		row, err = catalog.GetRepository(ctx, c, id)
 		if errors.Is(err, catalog.ErrNotFound) {
@@ -438,62 +464,73 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 		if row.State == "retired" {
 			return &ValidationError{"repositoryId", "the repository is retired"}
 		}
-		next := credstore.Credentials{AccessKeyID: req.AccessKeyID, SecretAccessKey: req.SecretAccessKey, SessionToken: req.SessionToken}
-		if mode := modeOf(row); mode != engine.EncryptionNone {
-			// the key of the repository is kept in the same file: the new file must carry it, so this server must hold the current one
-			cur, held, gerr := s.creds().Get(id)
-			if gerr != nil || held < row.CredGeneration {
-				return fmt.Errorf("%w: the key of the encrypted repository is on the servers that hold generation %d, and this one does not", ErrCredentialsMissing, row.CredGeneration)
+		if row.S3SecretID == "" {
+			sid, err := secretstore.NewID()
+			if err != nil {
+				return err
 			}
-			next.SharedKey, next.PublicKey = cur.SharedKey, cur.PublicKey
+			// the id is recorded before anything is staged: a secret that a failed write left staged is then still named by its repository
+			if err := catalog.SetSecretRefs(ctx, c, id, sid, ""); err != nil {
+				return err
+			}
+			row.S3SecretID = sid
 		}
-		// The new keys are tried before anything is sealed or counted: keys that the store refuses must not replace the keys that work (every server archives with the file).
-		eng, err := s.engineRepo(row)
-		if err != nil {
-			return err
+		return nil
+	})
+	if err != nil {
+		return task.Task{}, err
+	}
+	spec, err := jobs.SpecOf(row, s.ClusterID())
+	if err != nil {
+		return task.Task{}, err
+	}
+	place := repocreds.PlaceOf(spec.S3.Endpoint, spec.S3.Region, spec.S3.Bucket, spec.S3.PathStyle, spec.S3.CAPEM)
+	binding, err := repocreds.S3Binding(place)
+	if err != nil {
+		return task.Task{}, &ValidationError{"s3/endpoint", err.Error()}
+	}
+	next := repocreds.Credentials{AccessKeyID: req.AccessKeyID, SecretAccessKey: req.SecretAccessKey, SessionToken: req.SessionToken}
+	eng := spec.Repository(filepath.Clean(s.DataDir), []string{filepath.Join(s.DataDir, "instances")})
+	var checkErr error
+	// The new keys are tried before anything is staged or counted: keys that the store refuses must not replace the keys that work (every server archives with them).
+	check := func(ctx context.Context, _ credsvc.Record, _ secretstore.Fields) error {
+		if mode := modeOf(row); mode != engine.EncryptionNone {
+			// the key of the repository is its own secret: this server must hold it to try the bucket through the sealed store
+			k, kerr := repocreds.OpenKey(s.Source, row.KeySecretID, id, mode)
+			if kerr != nil {
+				checkErr = fmt.Errorf("%w: the key of the encrypted repository is not on this server", ErrCredentialsMissing)
+				return checkErr
+			}
+			next.SharedKey, next.PublicKey = k.SharedKey, k.PublicKey
 		}
 		if err := s.tryKeys(ctx, eng, next); err != nil {
-			if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
-				return err
-			}
-			return fmt.Errorf("%w: %w", ErrUnreachable, redact(err, secrets...))
-		}
-		prev, _, gerr := s.creds().Get(id)
-		hadPrev := gerr == nil
-		gen, err = catalog.ReserveGeneration(ctx, c, id)
-		if err != nil {
+			checkErr = err
 			return err
 		}
-		if err := s.creds().Put(id, gen, next); err != nil {
-			return redact(err, secrets...)
-		}
-		// whatever fails from here on puts the keys that worked back, under the generation that was counted
-		defer func() {
-			if retErr != nil && hadPrev {
-				_ = s.creds().Put(id, gen, prev)
+		return nil
+	}
+	_, err = s.Creds.Rotate(ctx, credsvc.StageRequest{ID: row.S3SecretID, Kind: secretstore.KindBackupS3, Owner: credsvc.OwnerRef{Kind: repocreds.OwnerKind, ID: fmt.Sprint(id)},
+		Binding: binding, Fields: next.S3Fields(), Actor: actor}, check)
+	if err != nil {
+		if checkErr != nil {
+			if errors.Is(checkErr, ErrCredentialsMissing) || errors.Is(checkErr, repo.ErrBelongsToAnotherCluster) {
+				return task.Task{}, checkErr
 			}
-		}()
-		salt := row.CredSalt
-		if len(salt) == 0 {
-			salt = make([]byte, 16)
-			if _, err := io.ReadFull(rand.Reader, salt); err != nil {
-				return err
-			}
+			return task.Task{}, fmt.Errorf("%w: %w", ErrUnreachable, redact(checkErr, secrets...))
 		}
-		// the sealed file is read back the way every server reads it, before the catalogue says anything of the new keys
-		if err := s.adopt(ctx, eng); err != nil {
-			if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
-				return err
-			}
-			return fmt.Errorf("%w: %w", ErrUnreachable, redact(err, secrets...))
-		}
-		// the fingerprint and the holders are one step: both or neither, so that the keys that are put back are the ones that the catalogue shows
+		return task.Task{}, storeProblem(err)
+	}
+	var gen int64
+	err = s.Sys(ctx, func(c *pgx.Conn) error {
 		tx, err := c.Begin(ctx)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if err := catalog.RecordCredentials(ctx, tx, id, salt, credstore.Fingerprint(next, salt), actor); err != nil {
+		if gen, err = catalog.ReserveGeneration(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := catalog.RecordCredentials(ctx, tx, id, actor); err != nil {
 			return err
 		}
 		if err := s.recordHolders(ctx, tx, id, gen); err != nil {
@@ -504,12 +541,19 @@ func (s *Service) SetCredentials(ctx context.Context, id int64, req CredentialsR
 	if err != nil {
 		return task.Task{}, err
 	}
+	// the secret is read back the way every server reads it, with its binding, before the task is started
+	if err := s.adopt(ctx, eng); err != nil {
+		if errors.Is(err, repo.ErrBelongsToAnotherCluster) {
+			return task.Task{}, err
+		}
+		return task.Task{}, fmt.Errorf("%w: %w", ErrUnreachable, redact(err, secrets...))
+	}
 	return s.Tasks.Start(ctx, jobs.KindCredentials, jobs.SubjectCredentials, fmt.Sprint(id), jobs.CredentialsInput{RepositoryID: id, Generation: gen}, actor)
 }
 
 // tryKeys opens the store of the repository from keys that are held in memory only and makes the repository ready through it (the identity file, the key canary), so that a
-// key that the store refuses is found before it is sealed anywhere.
-func (s *Service) tryKeys(ctx context.Context, eng engine.Repository, c credstore.Credentials) error {
+// key that the store refuses is found before it is staged anywhere.
+func (s *Service) tryKeys(ctx context.Context, eng engine.Repository, c repocreds.Credentials) error {
 	st, err := storeopen.Open(storeopen.Params{Kind: eng.Kind, Directory: eng.Directory, Base: eng.Base, S3: eng.S3, RepositoryID: eng.ID, Encryption: eng.Encryption, Override: &c})
 	if err != nil {
 		return err
@@ -581,9 +625,9 @@ func (s *Service) CheckKey(ctx context.Context, id int64, text string) (map[stri
 		return nil, err
 	}
 	// the plain store: the repository is read through the key that was typed and not through the key this server holds
-	st, err := storeopen.Open(storeopen.Params{Kind: row.Kind, Directory: spec.Directory, Base: filepath.Clean(s.DataDir), S3: spec.S3, RepositoryID: id, Encryption: engine.EncryptionNone, Creds: s.creds()})
+	st, err := storeopen.Open(storeopen.Params{Kind: row.Kind, Directory: spec.Directory, Base: filepath.Clean(s.DataDir), S3: spec.S3, RepositoryID: id, Encryption: engine.EncryptionNone, Creds: s.Source, Refs: spec.Refs})
 	if err != nil {
-		if errors.Is(err, credstore.ErrMissing) {
+		if errors.Is(err, repocreds.ErrMissing) {
 			return nil, fmt.Errorf("%w: the keys of the bucket are not on this server", ErrCredentialsMissing)
 		}
 		return nil, err
@@ -656,4 +700,15 @@ func firstArchiveObject(ctx context.Context, st repo.Store) (string, bool, error
 		prefix = next
 	}
 	return "", false, nil
+}
+
+// dropNewRepository removes a repository that could not be given its key, and the key secret that may be staged or active on some servers: with no owner record the store would
+// keep it and send it again at every reconcile (review LOW 5 of 2026-12-08). Both are best effort; the secret goes after the row, because the store refuses to delete a secret
+// that an owner still references.
+func (s *Service) dropNewRepository(ctx context.Context, r catalog.Repository, actor string) {
+	ctx = context.WithoutCancel(ctx)
+	_ = s.Sys(ctx, func(c *pgx.Conn) error { return catalog.DeleteNewRepository(ctx, c, r.ID) })
+	if s.Creds != nil && r.KeySecretID != "" {
+		_, _ = s.Creds.Delete(ctx, actor, r.KeySecretID)
+	}
 }

@@ -109,7 +109,7 @@ CREATE INDEX db_clone_target ON kingres_cp.db_clone (target_name);
 -- ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 -- Every exclusion of this phase reads this function and nothing else: task_one_active_per_subject relates database/<db>, transfer/<db> and table/<db>/... to nothing.
 -- The databases are the one of the subject (a database or a transfer: the id; a table or an extension: the first part of the id, "<db>/..."), and the fields database
--- and source of the task input (a clone: database is the new name, source the one that is copied). An empty name is no database.
+-- and source of the task input (a clone: database is the new name, source the one that is copied), and for a restore of a table or a database the database and the new name in the plan of the input. An empty name is no database.
 CREATE FUNCTION kingres_cp.task_databases(t kingres_cp.task) RETURNS text[]
 LANGUAGE sql STABLE AS $$
     SELECT COALESCE(array_agg(DISTINCT d ORDER BY d) FILTER (WHERE d IS NOT NULL AND d <> ''), ARRAY[]::text[])
@@ -117,7 +117,10 @@ LANGUAGE sql STABLE AS $$
           (CASE WHEN t.subject_type IN ('database', 'transfer') THEN t.subject_id END),
           (CASE WHEN t.subject_type IN ('table', 'extension') THEN split_part(t.subject_id, '/', 1) END),
           (t.input ->> 'database'),
-          (t.input ->> 'source')
+          (t.input ->> 'source'),
+          -- a restore of a table or of a database has the subject of the cluster; the database it loads into and the new database of a restore of a database are in the plan
+          (CASE WHEN t.kind IN ('backup.restore.table', 'backup.restore.database') THEN t.input #>> '{plan,request,database}' END),
+          (CASE WHEN t.kind = 'backup.restore.database' THEN t.input #>> '{plan,request,newName}' END)
       ) v(d)
 $$;
 

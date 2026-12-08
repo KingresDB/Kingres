@@ -203,8 +203,6 @@ func TestBodiesAndQueries(t *testing.T) {
 			"/api/v1/backup/repositories", `{"name":"main","kind":"directory","directory":"/var/lib/kingres/repositories/main","encryption":"public-key","publicKey":"kingres-public-key-v1:AAAAA"}`, ""},
 		{"backup repository create-s3", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.eu-west-1.amazonaws.com", "--region", "eu-west-1", "--bucket", "kingres-backups", "--prefix", "prod", "--path-style", "--encryption", "shared-key"},
 			"/api/v1/backup/repositories", `{"name":"offsite","kind":"s3","s3":{"endpoint":"https://s3.eu-west-1.amazonaws.com","region":"eu-west-1","bucket":"kingres-backups","prefix":"prod","pathStyle":true},"encryption":"shared-key"}`, ""},
-		{"backup repository create-s3 insecure", []string{"backup", "repository", "create-s3", "lab", "--endpoint", "http://10.0.0.5:9000", "--region", "us-east-1", "--bucket", "lab-bucket", "--acknowledge-insecure-transport"},
-			"/api/v1/backup/repositories", `{"name":"lab","kind":"s3","s3":{"endpoint":"http://10.0.0.5:9000","region":"us-east-1","bucket":"lab-bucket"},"acknowledgeInsecureTransport":true}`, ""},
 		{"backup repository create-s3 needs the bucket", []string{"backup", "repository", "create-s3", "offsite", "--endpoint", "https://s3.example", "--region", "r"}, "", "", ""},
 		{"backup repository credentials from stdin", []string{"backup", "repository", "credentials", "3", "--data", "@-"}, "/api/v1/backup/repositories/3/credentials", `{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`,
 			`{"accessKeyId":"AKIAEXAMPLE","secretAccessKey":"example-secret","sessionToken":"example-token"}`},

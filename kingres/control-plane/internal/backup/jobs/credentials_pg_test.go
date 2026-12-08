@@ -6,26 +6,13 @@ package jobs
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
-
-// credRig is a rig whose two servers have a data directory each, as two machines do: the keys of a repository are a sealed file on every one of them.
-func credRig(t *testing.T) *rig {
-	t.Helper()
-	f := engine.NewFake()
-	r := newRig(t, f, f, f, map[int]string{0: "a", 1: "b"})
-	r.workers["a"].DataDir = filepath.Join(r.dataDir, "server-a")
-	r.workers["b"].DataDir = filepath.Join(r.dataDir, "server-b")
-	r.tasks.DataDir = r.workers["a"].DataDir
-	return r
-}
 
 func credServers(t *testing.T, r *rig) map[string]string {
 	t.Helper()
@@ -40,104 +27,81 @@ func credServers(t *testing.T, r *rig) map[string]string {
 	return out
 }
 
-// The task sends the file of the leader to every server at the generation and records what each server holds; the secret is in the sealed files and nowhere else.
-func TestTheCredentialsTaskGivesEveryServerTheFileAtTheGeneration(t *testing.T) {
-	r := credRig(t)
-	secret, access := throwaway(t, "secret"), throwaway(t, "AK")
-	c := credstore.Credentials{AccessKeyID: access, SecretAccessKey: secret, SharedKey: []byte(throwaway(t, "shared-key-material")[:32])}
-	gen, err := catalog.ReserveGeneration(context.Background(), r.sys, r.repoID)
-	if err != nil {
+func credRig(t *testing.T, states map[string]string) *rig {
+	t.Helper()
+	f := engine.NewFake()
+	r := newRig(t, f, f, f, map[int]string{0: "a", 1: "b"})
+	if err := catalog.SetSecretRefs(context.Background(), r.sys, r.repoID, "s-s3test", "s-keytest"); err != nil {
 		t.Fatal(err)
 	}
-	if err := (credstore.Store{Dir: r.workers["a"].DataDir}).Put(r.repoID, gen, c); err != nil {
-		t.Fatal(err)
+	r.tasks.SecretServers = func(_ context.Context, id string) ([]CredentialServer, error) {
+		var out []CredentialServer
+		for _, s := range []string{"a", "b"} {
+			st := states[s]
+			if st == "" {
+				st = "ok"
+			}
+			out = append(out, CredentialServer{ServerID: s, State: st, Generation: 1})
+		}
+		return out, nil
 	}
+	return r
+}
 
-	tk := r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: gen})
+// The task asks the store which servers hold the secrets of the repository and records the answer; it carries no key in its input, its detail, its steps or the row.
+func TestTheCredentialsTaskRecordsWhatTheStoreSaysEveryServerHolds(t *testing.T) {
+	r := credRig(t, nil)
+	tk := r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: 1})
 	if tk.State != task.Done {
 		t.Fatalf("%s %+v", tk.State, tk.Error)
-	}
-	got, g, err := (credstore.Store{Dir: r.workers["b"].DataDir}).Get(r.repoID)
-	if err != nil || g != gen || got.SecretAccessKey != secret || got.AccessKeyID != access || string(got.SharedKey) != string(c.SharedKey) {
-		t.Fatalf("what the second server holds: gen %d %v", g, err)
 	}
 	if st := credServers(t, r); st["a"] != "ok" || st["b"] != "ok" || len(st) != 2 {
 		t.Fatalf("what the repository says: %v", st)
 	}
-
-	// no secret in the task, its input, its detail, its steps or the row of the repository
 	tj, _ := json.Marshal(tk)
 	rj, _ := json.Marshal(r.repository())
 	for _, text := range []string{string(tj), string(rj), string(tk.Input)} {
-		for _, s := range []string{secret, access, string(c.SharedKey)} {
-			if strings.Contains(text, s) {
-				t.Fatalf("a key is in the task or the catalogue: %.200s", text)
-			}
+		if strings.Contains(strings.ToLower(text), "secretaccesskey") || strings.Contains(text, "sharedKey") {
+			t.Fatalf("a key field is in the task or the catalogue: %.200s", text)
 		}
 	}
 }
 
-// A server that cannot be reached is shown as missing, the task fails with credentials_missing, and the same task finishes the work when the server is back; a server that
-// holds a newer file than the task's keeps it.
-func TestTheCredentialsTaskShowsAServerThatIsDownAsMissingAndLeavesANewerFile(t *testing.T) {
-	r := credRig(t)
-	a, b := credstore.Store{Dir: r.workers["a"].DataDir}, credstore.Store{Dir: r.workers["b"].DataDir}
-	first := credstore.Credentials{AccessKeyID: "AK", SecretAccessKey: throwaway(t, "first")}
-	if err := a.Put(r.repoID, 1, first); err != nil {
-		t.Fatal(err)
-	}
-	r.down["b"] = true
+// A server that does not hold the keys is shown with the state the store reports, the task fails with credentials_missing, and the same task finishes when the store has
+// brought the server level.
+func TestTheCredentialsTaskShowsAServerThatLacksTheKeysAndFinishesWhenItHasThem(t *testing.T) {
+	states := map[string]string{"b": "unreachable"}
+	r := credRig(t, states)
 	tk := r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: 1})
 	if tk.State != task.Failed || tk.Error == nil || tk.Error.Code != "credentials_missing" {
 		t.Fatalf("%s %+v", tk.State, tk.Error)
 	}
-	if st := credServers(t, r); st["a"] != "ok" || st["b"] != "missing" {
+	if st := credServers(t, r); st["a"] != "ok" || st["b"] != "unreachable" {
 		t.Fatalf("%v", st)
 	}
-	if _, err := b.Generation(r.repoID); err == nil {
-		t.Fatal("the server that was down has a file")
+	states["b"] = "behind"
+	if tk = r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: 1}); tk.State != task.Failed {
+		t.Fatalf("a server that is behind: %s", tk.State)
 	}
-	r.down["b"] = false
+	if st := credServers(t, r); st["b"] != "older" {
+		t.Fatalf("%v", st)
+	}
+	delete(states, "b")
 	if tk = r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: 1}); tk.State != task.Done {
 		t.Fatalf("%s %+v", tk.State, tk.Error)
 	}
 	if st := credServers(t, r); st["b"] != "ok" {
 		t.Fatalf("%v", st)
 	}
-
-	// b holds generation 5 (another administrator was ahead): the task of generation 2 leaves it alone
-	newer := credstore.Credentials{AccessKeyID: "AK", SecretAccessKey: throwaway(t, "newer")}
-	if err := b.Put(r.repoID, 5, newer); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Put(r.repoID, 2, credstore.Credentials{AccessKeyID: "AK", SecretAccessKey: throwaway(t, "second")}); err != nil {
-		t.Fatal(err)
-	}
-	if tk = r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: 2}); tk.State != task.Done {
-		t.Fatalf("%s %+v", tk.State, tk.Error)
-	}
-	if got, g, _ := b.Get(r.repoID); g != 5 || got.SecretAccessKey != newer.SecretAccessKey {
-		t.Fatalf("a newer file was written over: generation %d", g)
-	}
 }
 
-// The leader that runs the task must hold the file of the generation: a task that was started by an administrator on a server that lost its file, or that runs on a leader
-// that never had it, says so and sends nothing.
-func TestTheCredentialsTaskRefusesWhenTheLeaderDoesNotHoldTheGeneration(t *testing.T) {
-	r := credRig(t)
-	for name, gen := range map[string]int64{"no file at all": 1} {
-		if tk := r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: gen}); tk.State != task.Failed || tk.Error == nil || tk.Error.Code != "credentials_missing" {
-			t.Fatalf("%s: %s %+v", name, tk.State, tk.Error)
-		}
-	}
-	a := credstore.Store{Dir: r.workers["a"].DataDir}
-	if err := a.Put(r.repoID, 1, credstore.Credentials{AccessKeyID: "AK", SecretAccessKey: "s"}); err != nil {
+// A repository with no secrets, or a server that cannot read the store, ends the task with credentials_missing and records nothing.
+func TestTheCredentialsTaskRefusesWhenTheRepositoryHasNoSecrets(t *testing.T) {
+	r := credRig(t, nil)
+	if err := r.sys.QueryRow(context.Background(), `UPDATE kingres_cp.backup_repository SET s3_secret_id = '', key_secret_id = '' WHERE id = $1 RETURNING id`, r.repoID).Scan(new(int64)); err != nil {
 		t.Fatal(err)
 	}
-	if tk := r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: 2}); tk.State != task.Failed || tk.Error == nil || tk.Error.Code != "credentials_missing" {
-		t.Fatalf("a generation the leader does not hold: %s %+v", tk.State, tk.Error)
-	}
-	if _, err := (credstore.Store{Dir: r.workers["b"].DataDir}).Generation(r.repoID); err == nil {
-		t.Fatal("a refused task sent a file")
+	if tk := r.run(KindCredentials, SubjectCredentials, "1", CredentialsInput{RepositoryID: r.repoID, Generation: 1}); tk.State != task.Failed || tk.Error == nil || tk.Error.Code != "credentials_missing" {
+		t.Fatalf("%s %+v", tk.State, tk.Error)
 	}
 }

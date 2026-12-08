@@ -58,6 +58,8 @@ type Tasks struct {
 	PollEvery time.Duration
 	// Points takes the restore points of a run and of the schedules; nil on a server that cannot (the run then says so).
 	Points PointTaker
+	// SecretServers reads which servers hold the active generation of a secret of the shared credential store; nil on a server that cannot (the task then says so).
+	SecretServers SecretServers
 	// SweepAge is how long an incomplete backup must have been left alone before its objects are swept (default 2 hours): a backup that a job still writes is never swept.
 	SweepAge time.Duration
 	// CancelRunning cancels the backup tasks that are running, except the task with the id given (the switch-off itself), and returns how many it cancelled; nil

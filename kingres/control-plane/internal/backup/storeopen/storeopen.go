@@ -2,7 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 
 // Package storeopen opens the store of a repository from what is known of it: its kind, where it is, how it is encrypted, and the credentials that this server holds in its
-// sealed file (internal/backup/credstore). The engine, the helper of the archive and the tasks all open a repository through it, so that a directory, an S3 bucket and an
+// secrets of the shared credential store (internal/backup/repocreds). The engine, the helper of the archive and the tasks all open a repository through it, so that a directory, an S3 bucket and an
 // encrypted repository are one thing to every one of them (design 8 and 17).
 package storeopen
 
@@ -18,9 +18,9 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/anchor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/anchor/sigv4"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/crypt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/s3store"
 )
 
@@ -50,28 +50,43 @@ type Params struct {
 	Encryption string
 	PrivateKey *ecdh.PrivateKey
 	// Override gives the credentials directly: keys that are held in memory and not sealed anywhere yet (a check of new keys before they replace the ones that work). Creds is not read then.
-	Override *credstore.Credentials
-	// Creds is where this server keeps the credentials.
-	Creds credstore.Store
+	Override *repocreds.Credentials
+	// Creds is where this server opens the credentials.
+	Creds repocreds.Source
+	// Refs are the ids of the secrets of the repository in that store.
+	Refs repocreds.Refs
 	// CallTimeout bounds the calls of a directory repository that do not stream (design 8.7).
 	CallTimeout time.Duration
 	// Parallelism is how many parts of a multipart upload to a bucket are in flight at once (archive.pushParallelism; 0 and 1 mean one at a time).
 	Parallelism int
 }
 
-// Open opens the store. An S3 repository, and an encrypted one, need the credentials of this server: a server that does not hold them fails with credstore.ErrMissing,
-// which a caller reports as "credentialsMissing" and never as a missing object.
+// Open opens the store. An S3 repository, and an encrypted one, need the credentials of this server: a server that does not hold them fails with repocreds.ErrMissing,
+// which a caller reports as "credentialsMissing" and never as a missing object. The keys are opened with the binding of the place they are about to be used for.
 func Open(p Params) (repo.Store, error) {
-	var creds credstore.Credentials
-	needCreds := p.Kind == "s3" || (p.Encryption != "" && p.Encryption != crypt.ModeNone)
-	if needCreds && p.Override != nil {
+	var creds repocreds.Credentials
+	needS3 := p.Kind == "s3"
+	needKey := p.Encryption != "" && p.Encryption != crypt.ModeNone
+	if (needS3 || needKey) && p.Override != nil {
 		creds = *p.Override
-	} else if needCreds {
-		c, _, err := p.Creds.Get(p.RepositoryID)
-		if err != nil {
-			return nil, fmt.Errorf("repository %d: %w", p.RepositoryID, err)
+	} else {
+		if needS3 {
+			if p.S3 == nil {
+				return nil, errors.New("an S3 repository needs its endpoint, region and bucket")
+			}
+			c, err := repocreds.OpenS3(p.Creds, p.Refs.S3, repocreds.PlaceOf(p.S3.Endpoint, p.S3.Region, p.S3.Bucket, p.S3.PathStyle, p.S3.CAPEM))
+			if err != nil {
+				return nil, fmt.Errorf("repository %d: %w", p.RepositoryID, err)
+			}
+			creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken = c.AccessKeyID, c.SecretAccessKey, c.SessionToken
 		}
-		creds = c
+		if needKey {
+			c, err := repocreds.OpenKey(p.Creds, p.Refs.Key, p.RepositoryID, p.Encryption)
+			if err != nil {
+				return nil, fmt.Errorf("repository %d: %w", p.RepositoryID, err)
+			}
+			creds.SharedKey, creds.PublicKey = c.SharedKey, c.PublicKey
+		}
 	}
 	var st repo.Store
 	switch p.Kind {

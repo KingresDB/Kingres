@@ -94,7 +94,7 @@ func TestARestoreIsAlone(t *testing.T) {
 		for _, o := range backupGiveWayTo {
 			want := "KX015"
 			if o == "cluster.upgrade" {
-				want = "" // a restore of a cluster is the exit of a failed upgrade (design 6.3)
+				want = "" // a restore of a cluster is the exit of a failed upgrade of the package run (design 6.3); the image run has none (KX015, as in the migration)
 			}
 			if got := code(k, `{}`, tk(o, Paused, `{}`)); got != want {
 				t.Errorf("%s while %s is paused: %q, want %q", k, o, got, want)
@@ -109,7 +109,8 @@ func TestARestoreIsAlone(t *testing.T) {
 }
 
 func TestOperationsAreRefusedWhileARestoreIsUnfinished(t *testing.T) {
-	fenced := []string{"server.add", "server.remove", "server.leave", "config.restart", "config.apply", "preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move"}
+	fenced := []string{"server.add", "server.remove", "server.leave", "config.restart", "config.apply", "preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move",
+		"cluster.upgrade", "cluster.upgrade.image"} // an upgrade never starts beside a restore (H3b of the audit)
 	for _, k := range fenced {
 		for _, o := range []string{"backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback"} {
 			for _, st := range []State{Pending, Running, Paused} {
@@ -263,5 +264,24 @@ func TestABackupIsRefusedWhileTheClusterIsMixed(t *testing.T) {
 	st.SetUpgradeState("none", "")
 	if _, err := st.Create(context.Background(), Task{Kind: "backup.run", State: Pending, SubjectType: "cluster", SubjectID: "x", Input: json.RawMessage(`{}`)}); err != nil {
 		t.Errorf("a backup with the state none: %v", err)
+	}
+}
+
+// KX010 (migration 0052): the kinds of phases 22 and 23 that are not on the allow-list of phase 19 are refused while the cluster is mixed, with the target as the detail; the
+// cluster, instance and rollback restores (the exit) and the tasks that change no data are not (M1 of the audit).
+func TestTheNewKindsAreRefusedWhileTheClusterIsMixed(t *testing.T) {
+	refused := []string{"database.clone", "database.snapshot.create", "database.snapshot.revert", "database.snapshot.delete", "table.snapshot.create",
+		"table.snapshot.revert", "table.snapshot.delete", "backup.restore.table", "backup.restore.database", "backup.verify", "backup.enable"}
+	allowed := []string{"database.reopen", "backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback", "backup.disable", "backup.expire", "backup.repository.probe"}
+	for want, kinds := range map[bool][]string{true: refused, false: allowed} {
+		for _, kind := range kinds {
+			st := NewMemStore()
+			st.SetUpgradeState("mixed", "1.2.3")
+			_, err := st.Create(context.Background(), Task{Kind: kind, State: Pending, SubjectType: "cluster", SubjectID: kind, Input: json.RawMessage(`{}`)})
+			var x *ExcludedError
+			if got := errors.As(err, &x) && x.Other == "1.2.3"; got != want {
+				t.Errorf("%s while mixed: refused %v, want %v (%v)", kind, got, want, err)
+			}
+		}
 	}
 }

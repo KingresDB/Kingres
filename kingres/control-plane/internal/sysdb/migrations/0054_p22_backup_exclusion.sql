@@ -12,13 +12,13 @@
 --          replication.restorePreferredPrimaries, config.restart, config.apply, preload.update, preload.check, rebalance, bucket.split, schema.move, wal.move,
 --          cluster.upgrade, backup.restore.cluster, backup.restore.instance or backup.restore.rollback is pending, running or paused. A backup never refuses one of them (the
 --          other direction is KX014 and only for a restore, and for wal.move below).
---   KX014  a task of kind server.add, server.remove, server.leave, config.restart, config.apply, preload.update, preload.check, rebalance, bucket.split,
+--   KX014  a task of kind cluster.upgrade, cluster.upgrade.image, server.add, server.remove, server.leave, config.restart, config.apply, preload.update, preload.check, rebalance, bucket.split,
 --          schema.move or wal.move is refused while a backup.restore.cluster, a backup.restore.instance or a backup.restore.rollback is pending, running or paused; wal.move is also refused
 --          while a backup.run, backup.verify, backup.restore.table or backup.restore.database is pending or running (a move stops the instance that a backup
 --          reads). A stuck or paused backup never refuses a server operation, a configuration task or a rebalance.
 --   KX015  a task of kind backup.restore.cluster, backup.restore.instance, backup.restore.rollback or backup.restore.cleanup is refused while any other task of this phase except
---          backup.archive.abandon, backup.repository.probe, backup.repository.credentials and backup.catalog.rebuild, or of the kinds of KX013 except cluster.upgrade,
---          is pending, running or paused (a restore of a cluster is the exit of a failed upgrade, so an unfinished cluster.upgrade does not refuse it).
+--          backup.archive.abandon, backup.repository.probe, backup.repository.credentials and backup.catalog.rebuild, or of the kinds of KX013 except cluster.upgrade (but with cluster.upgrade.image),
+--          is pending, running or paused (a restore of a cluster is the exit of a failed upgrade of the package run, so an unfinished cluster.upgrade does not refuse it; the image run has no such exit: a restore of a cluster is not available in a container, so cluster.upgrade.image does).
 --   KX013 also, by the state of the cluster and not by a task: a backup.run or a backup.restorepoint is refused while kingres_cp.cluster_upgrade_state (migration 0048, phase 19) is
 --          mixed, whether or not a cluster.upgrade task exists (a failed run leaves the cluster mixed): a backup that straddles primaries restarted by the upgrade would end a
 --          chain in the middle of it. The detail is the target version, as in 0048, so that the problem is "the cluster is mixed after an upgrade to X". A restore of a cluster is
@@ -66,6 +66,7 @@ BEGIN
         SELECT kind INTO other FROM kingres_cp.task
             WHERE kind IN ('server.add', 'server.remove', 'server.leave', 'server.failover', 'replication.restorePreferredPrimaries', 'config.restart', 'config.apply',
                            'preload.update', 'preload.check', 'rebalance', 'bucket.split', 'schema.move', 'wal.move',
+                           'cluster.upgrade.image',
                            'backup.enable', 'backup.disable', 'backup.run', 'backup.restorepoint', 'backup.expire', 'backup.verify', 'backup.restore.table',
                            'backup.restore.database', 'backup.restore.cluster', 'backup.restore.instance', 'backup.restore.rollback', 'backup.restore.cleanup')
               AND state IN ('pending', 'running', 'paused') AND id <> NEW.id LIMIT 1;
@@ -73,7 +74,7 @@ BEGIN
             RAISE EXCEPTION 'a task of kind % cannot start while a task of kind % is unfinished', NEW.kind, other
                 USING ERRCODE = 'KX015', DETAIL = other;
         END IF;
-    ELSIF NEW.kind IN ('server.add', 'server.remove', 'server.leave', 'config.restart', 'config.apply', 'preload.update', 'preload.check', 'rebalance', 'bucket.split',
+    ELSIF NEW.kind IN ('server.add', 'server.remove', 'server.leave', 'config.restart', 'config.apply', 'preload.update', 'preload.check', 'rebalance', 'bucket.split', 'cluster.upgrade', 'cluster.upgrade.image',
                        'schema.move', 'wal.move') THEN
         PERFORM kingres_cp.lock_operations();
         SELECT kind INTO other FROM kingres_cp.task

@@ -1103,7 +1103,7 @@ export interface paths {
         put?: never;
         /**
          * Add a repository of backups
-         * @description Added in 0.49.0 (phase 22). Creates a repository of the kind `directory` (a path below the data directory that the administrator has mounted before) or `s3` (an S3-compatible bucket: endpoint, region, bucket, optional prefix; the access keys are set afterwards with `setBackupRepositoryCredentials`, and `https` is required unless the endpoint is a loopback address or `acknowledgeInsecureTransport` is true, which the audit log records). `encryption` is `none`, `shared-key` (the default of the console: the cluster makes the key, keeps it sealed on every server, and the 201 answer carries the recovery sheet **once**, which the administrator must keep and check with `checkBackupKey`) or `public-key` (the administrator gives the public key in `publicKey` and keeps the private key; no server can read its own repository). The mode cannot be changed afterwards. The repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
+         * @description Added in 0.49.0 (phase 22). Creates a repository of the kind `directory` (a path below the data directory that the administrator has mounted before) or `s3` (an S3-compatible bucket: endpoint, region, bucket, optional prefix; the access keys are set afterwards with `setBackupRepositoryCredentials`, and the endpoint must be `https`: the access keys of a bucket are kept only for an https endpoint, so a plain one is refused with 422 `validation_failed` on `/s3/endpoint`). `encryption` is `none`, `shared-key` (the default of the console: the cluster makes the key, keeps it sealed on every server, and the 201 answer carries the recovery sheet **once**, which the administrator must keep and check with `checkBackupKey`) or `public-key` (the administrator gives the public key in `publicKey` and keeps the private key; no server can read its own repository). The mode cannot be changed afterwards. The repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
          */
         post: operations["createBackupRepository"];
         delete?: never;
@@ -1171,7 +1171,7 @@ export interface paths {
         get?: never;
         /**
          * Set the access keys of a repository in a bucket
-         * @description Added in 0.49.0 (phase 22). Write-only: the body holds the access key id, the secret access key and an optional session token of an S3 repository, and no answer, task, audit entry, log or error ever shows them again. The server that takes the call seals them under its own key at the next generation and starts the task `backup.repository.credentials` (subject type `repository-credentials`), which sends the file with the generation to every server over the internal call `backup/credentials/put`; a server never writes a lower generation over a higher one (409 `older_generation`). The task is done only when every server holds the file. A server that holds none is shown as `missing` in `credentials.servers` and the repository has `credentialsMissing` true until the task has sent it. Only a repository of the kind `s3` has access keys (422 `validation_failed` for another). Works while the feature is off. 404 `not_found`; 409 `older_generation`, `operation_in_progress`.
+         * @description Added in 0.49.0 (phase 22). Write-only: the body holds the access key id, the secret access key and an optional session token of an S3 repository, and no answer, task, audit entry, log or error ever shows them again. The keys are tried against the bucket first, then kept in the shared credential store (kind `backup.s3`, sealed on every server, bound to the endpoint, region and bucket that the repository names, so that they are only ever sent there; only an `https` endpoint can hold keys, 422 `validation_failed` for another) and the task `backup.repository.credentials` (subject type `repository-credentials`) is started: it is done only when every server reports the keys. A server that holds none is shown as `missing` in `credentials.servers` and the repository has `credentialsMissing` true until the task has sent it. Only a repository of the kind `s3` has access keys (422 `validation_failed` for another). Works while the feature is off. 404 `not_found`; 409 `older_generation`, `operation_in_progress`.
          */
         put: operations["setBackupRepositoryCredentials"];
         post?: never;
@@ -15566,8 +15566,6 @@ export interface components {
             /** @description The administrator confirms that the path is a plain directory and not a mount. */
             acknowledgePlainDirectory?: boolean;
             s3?: components["schemas"]["BackupS3Config"];
-            /** @description Kind `s3`: the administrator accepts a plain http endpoint that is not a loopback address (recorded in the audit log). */
-            acknowledgeInsecureTransport?: boolean;
             /**
              * @description How the objects of the repository are sealed. It cannot change afterwards.
              * @default none
@@ -15624,12 +15622,10 @@ export interface components {
         BackupRepositoryCreated: components["schemas"]["BackupRepository"] & {
             recoverySheet?: components["schemas"]["BackupRecoverySheet"];
         };
-        /** @description Added in 0.49.0. Which servers hold the keys of the repository. No key, no secret and no fingerprint of a key beyond the short salted one. */
+        /** @description Added in 0.49.0. Which servers hold the keys of the repository. No key and no secret; the keys are in the shared credential store of each server. */
         BackupCredentialsState: {
             /** Format: int64 */
             generation: number;
-            /** @description A short salted hash that shows that two servers hold the same keys. */
-            fingerprint?: string;
             changedBy?: string;
             /** Format: date-time */
             changedAt?: string;

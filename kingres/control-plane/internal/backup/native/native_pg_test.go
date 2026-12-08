@@ -19,10 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds/repocredstest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
@@ -47,8 +48,10 @@ type pgRig struct {
 	sysid   string
 	major   int
 	// mode is the encryption of the repository (none, shared-key or public-key) and repoID its id; the keys are in the sealed file of this server.
-	mode    string
-	repoID  int64
+	mode   string
+	repoID int64
+	// store is the store of the secrets of this server, below the data directory where the helper looks for it.
+	store   repocredstest.Store
 	private *ecdh.PrivateKey
 }
 
@@ -56,7 +59,7 @@ func (r *pgRig) conn() *pgx.Conn { return r.in.Connect(r.t, "postgres") }
 
 func (r *pgRig) setState(state string, abandoned bool) {
 	r.t.Helper()
-	st := archive.State{Instance: 1, State: state, Repository: archive.RepoRef{Kind: "directory", Path: r.repoDir, RepositoryID: r.repoID, Encryption: r.mode}, ClusterID: "cluster-test",
+	st := archive.State{Instance: 1, State: state, Repository: archive.RepoRef{Kind: "directory", Path: r.repoDir, RepositoryID: r.repoID, Encryption: r.mode, Refs: r.refs()}, ClusterID: "cluster-test",
 		Lineage: r.lin.Ref(), Compression: archive.Gzip, CompressionLvl: 1, DeadlineSeconds: 30, Abandoned: abandoned}
 	if err := archive.WriteState(archive.StatePath(r.dataDir, false, 1), st); err != nil {
 		r.t.Fatal(err)
@@ -100,8 +103,9 @@ func newRigMode(t *testing.T, mode string) *pgRig {
 		t.Fatal(err)
 	}
 	r.major, r.sysid = ver/10000, sysid
-	r.eng = native.New(native.Options{Helper: exe, DataDir: r.dataDir, BinDir: pgtest.BinDir(), ScratchRoot: filepath.Join(in.Root, "sc")})
-	repository := engine.Repository{ID: r.repoID, Name: "main", Kind: "directory", Directory: r.repoDir, AcknowledgePlainDirectory: true, ClusterID: "cluster-test", Encryption: mode}
+	r.store = repocredstest.New(t, archive.SecretsDir(r.dataDir))
+	r.eng = native.New(native.Options{Helper: exe, DataDir: r.dataDir, BinDir: pgtest.BinDir(), ScratchRoot: filepath.Join(in.Root, "sc"), Creds: r.store.Source()})
+	repository := engine.Repository{ID: r.repoID, Name: "main", Kind: "directory", Directory: r.repoDir, AcknowledgePlainDirectory: true, ClusterID: "cluster-test", Encryption: mode, Refs: r.refs()}
 	r.putKeys(repository)
 	r.lin = engine.Lineage{Repository: repository, GroupID: 0, SystemIdentifier: sysid}
 	r.inst = engine.InstanceRef{ID: 1, Role: "primary", BinDir: pgtest.BinDir(), Host: "127.0.0.1", Port: in.Port, User: instance.ServiceRole, Password: engine.Secret(pgtest.Password)}
@@ -440,7 +444,7 @@ func TestBackupRefusals(t *testing.T) {
 		enc := r.lin
 		enc.Repository.Encryption = engine.EncryptionSharedKey
 		enc.Repository.ID = 77
-		if _, err := r.eng.Backup(ctx, r.inst, enc, engine.Full, r.opts()); !errors.Is(err, credstore.ErrMissing) {
+		if _, err := r.eng.Backup(ctx, r.inst, enc, engine.Full, r.opts()); !errors.Is(err, repocreds.ErrMissing) {
 			t.Fatalf("%v", err)
 		}
 		enc.Repository.Encryption = "rot13"

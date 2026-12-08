@@ -53,9 +53,9 @@ func TestMigrationsOfTheBackupFeature(t *testing.T) {
 			t.Errorf("table %s: %d %v", tbl, n, err)
 		}
 	}
-	// no table holds a secret: no column is named like one
+	// no table holds a secret: no column is named like one (the two ids of the secrets that the shared credential store keeps for a repository are names, not secrets)
 	rows, err := e.sys.Query(ctx, `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'kingres_cp' AND table_name LIKE 'backup\_%'
-		AND (column_name ~* '(secret|password|passphrase|access_key|private)')`)
+		AND (column_name ~* '(secret|password|passphrase|access_key|private)') AND column_name !~ '^(s3|key)_secret_id$'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestExclusionTriggersAgreeWithTheMirrorForEveryPair(t *testing.T) {
 		"backup.enable", "backup.disable", "backup.run", "backup.restorepoint", "backup.expire", "backup.verify", "backup.restore.table", "backup.restore.database",
 		"backup.restore.cluster", "backup.restore.instance", "backup.restore.rollback", "backup.restore.cleanup", "backup.repository.probe", "backup.repository.credentials", "backup.catalog.rebuild",
 		"backup.archive.abandon", "server.add", "server.remove", "server.leave", "server.failover", "replication.restorePreferredPrimaries", "config.restart", "config.apply",
-		"preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move", "cluster.upgrade", "database.create",
+		"preload.update", "preload.check", "rebalance", "bucket.split", "schema.move", "wal.move", "cluster.upgrade", "cluster.upgrade.image", "database.create",
 	}
 	newInputs := []string{`{}`, `{"groups":[1]}`, `{"groups":[2]}`, `{"groups":[1,3]}`, `{"groups":[]}`}
 	otherInputs := []string{`{}`, `{"groupId":2}`}

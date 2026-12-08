@@ -15,6 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
 
@@ -45,7 +46,7 @@ const (
 )
 
 // Calls lists the keys, for the table of the internal API and the registration of the handlers.
-var Calls = []string{CallProbe, CallRun, CallStatus, CallControl, CallSwitch, CallEnableCheck, CallEnable, CallDisable, CallRestoreFence, CallRestoreStep, CallStatePut, CallCredentialsPut, CallCredentialsGeneration, CallRestoreSequences, CallRestoreExit}
+var Calls = []string{CallProbe, CallRun, CallStatus, CallControl, CallSwitch, CallEnableCheck, CallEnable, CallDisable, CallRestoreFence, CallRestoreStep, CallStatePut, CallRestoreSequences, CallRestoreExit}
 
 // Paths of the calls without the method and the prefix, for the client of the internal API.
 const (
@@ -64,8 +65,10 @@ type RepoSpec struct {
 	AcknowledgePlainDirectory bool   `json:"acknowledgePlainDirectory,omitempty"`
 	ClusterID                 string `json:"clusterId"`
 	// S3 says where the bucket is (no secret: the keys are in the sealed file of each server) and Encryption is the mode of the repository: none, shared-key or public-key.
-	S3         *storeopen.S3Config `json:"s3,omitempty"`
-	Encryption string              `json:"encryption,omitempty"`
+	S3 *storeopen.S3Config `json:"s3,omitempty"`
+	// Refs name the secrets of the repository in the shared credential store (ids, no secret).
+	Refs       repocreds.Refs `json:"refs,omitempty"`
+	Encryption string         `json:"encryption,omitempty"`
 }
 
 // repoConfig is the document that the repository row keeps in config.
@@ -88,14 +91,14 @@ func SpecOf(r catalog.Repository, clusterID string) (RepoSpec, error) {
 	if len(r.Encryption) > 0 && json.Unmarshal(r.Encryption, &enc) == nil && enc.Mode != "" {
 		mode = enc.Mode
 	}
-	return RepoSpec{ID: r.ID, Name: r.Name, Kind: r.Kind, Directory: c.Directory, AcknowledgePlainDirectory: c.AcknowledgePlainDirectory, ClusterID: clusterID, S3: c.S3, Encryption: mode}, nil
+	return RepoSpec{ID: r.ID, Name: r.Name, Kind: r.Kind, Directory: c.Directory, AcknowledgePlainDirectory: c.AcknowledgePlainDirectory, ClusterID: clusterID, S3: c.S3, Encryption: mode, Refs: repocreds.Refs{S3: r.S3SecretID, Key: r.KeySecretID}}, nil
 }
 
 // Repository builds the repository of the engine for the server that calls it: the directory must lie below base (the data directory of kingresd of that server) and the
 // data directories of its instances are the file systems it must not lie on.
 func (s RepoSpec) Repository(base string, dataPaths []string) engine.Repository {
 	return engine.Repository{ID: s.ID, Name: s.Name, Kind: s.Kind, Directory: s.Directory, Base: base, AcknowledgePlainDirectory: s.AcknowledgePlainDirectory, DataPaths: dataPaths,
-		ClusterID: s.ClusterID, Encryption: s.mode(), S3: s.S3}
+		ClusterID: s.ClusterID, Encryption: s.mode(), S3: s.S3, Refs: s.Refs}
 }
 
 // mode is the encryption of the repository: none when the specification says nothing (a specification from a server of an older build).

@@ -11,9 +11,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/credstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 )
 
@@ -34,6 +34,8 @@ type Options struct {
 	BinDir, ScratchRoot string
 	// ProbeTimeout bounds every call of a directory repository that does not stream a body (design 8.7); 0 means 30 seconds.
 	CallTimeout time.Duration
+	// Creds opens the secrets of the repositories in the shared credential store (nil: none are available, a repository that needs keys fails with repocreds.ErrMissing).
+	Creds repocreds.Source
 }
 
 // Engine is the native engine.
@@ -55,7 +57,7 @@ func New(o Options) *Engine {
 }
 
 // Store opens the store of a repository: a directory or an S3 bucket, sealed when the repository is encrypted. The credentials and the keys are those that this server holds
-// in its sealed files (internal/backup/credstore); a server that has none fails with credstore.ErrMissing.
+// in the shared credential store (internal/backup/repocreds); a server that has none fails with repocreds.ErrMissing.
 func (e *Engine) Store(r engine.Repository) (repo.Store, error) {
 	switch r.Encryption {
 	case "", engine.EncryptionNone, engine.EncryptionSharedKey, engine.EncryptionPublicKey:
@@ -63,7 +65,7 @@ func (e *Engine) Store(r engine.Repository) (repo.Store, error) {
 		return nil, fmt.Errorf("%w: mode %q", engine.ErrEncryptionUnsupported, r.Encryption)
 	}
 	return storeopen.Open(storeopen.Params{Kind: r.Kind, Directory: r.Directory, Base: r.Base, S3: r.S3, RepositoryID: r.ID, Encryption: r.Encryption, PrivateKey: r.PrivateKey,
-		Creds: credstore.Store{Dir: e.opts.DataDir}, CallTimeout: e.opts.CallTimeout})
+		Creds: e.opts.Creds, Refs: r.Refs, CallTimeout: e.opts.CallTimeout})
 }
 
 // RepositoryInit implements engine.Engine.

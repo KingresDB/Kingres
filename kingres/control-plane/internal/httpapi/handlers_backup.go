@@ -341,7 +341,7 @@ func (s *Server) createBackupRepository(c *call, w http.ResponseWriter, r *http.
 		return backupProblem(err)
 	}
 	// the name, the kind, how it is sealed and the acknowledgements; never the path of the directory's contents and never a key
-	c.addDetails(map[string]any{"name": req.Name, "kind": req.Kind, "encryption": req.Encryption, "acknowledgeInsecureTransport": req.AcknowledgeInsecureTransport})
+	c.addDetails(map[string]any{"name": req.Name, "kind": req.Kind, "encryption": req.Encryption})
 	s.writeJSON(w, r, http.StatusCreated, out)
 	return nil
 }

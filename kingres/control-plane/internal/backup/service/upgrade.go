@@ -44,7 +44,7 @@ func ReadUpgrade(ctx context.Context, db catalog.DB) (*restoreplan.UpgradeInfo, 
 	}
 	var id int64
 	var st string
-	err := db.QueryRow(ctx, `SELECT id, state FROM kingres_cp.task WHERE kind = 'cluster.upgrade' ORDER BY id DESC LIMIT 1`).Scan(&id, &st)
+	err := db.QueryRow(ctx, `SELECT id, state FROM kingres_cp.task WHERE kind IN ('cluster.upgrade', 'cluster.upgrade.image') ORDER BY id DESC LIMIT 1`).Scan(&id, &st)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}

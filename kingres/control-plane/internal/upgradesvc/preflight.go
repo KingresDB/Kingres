@@ -495,13 +495,16 @@ func missingOptional(installed, files []string) []string {
 	return out
 }
 
-// upgradeRefusedKinds are the task kinds that exclude an upgrade while they are unfinished (the same kinds that the exclusion by state refuses once it is mixed).
+// upgradeRefusedKinds are the task kinds that exclude an upgrade while they are unfinished (the same kinds that the exclusion by state refuses once it is mixed, and the restores of the backup feature: KX014 of migration 0054, and the table and database restores load through the cluster that the upgrade restarts).
 var upgradeRefusedKinds = map[string]bool{"rebalance": true, "bucket.split": true, "schema.distribute": true, "schema.move": true, "schema.undistribute": true,
 	"table.distribute": true, "table.undistribute": true, "table.alter": true, "table.partition": true, "table.setStorage": true, "partition.maintain": true,
 	"database.approximateAggregates": true, "table.export": true, "table.import": true, "database.export": true, "database.import": true, "database.create": true,
 	"server.add": true, "server.remove": true, "server.leave": true, "server.failover": true, "replication.restorePreferredPrimaries": true, "config.restart": true,
 	"config.apply": true, "preload.update": true, "preload.check": true, "extension.install": true, "extension.update": true, "extension.remove": true,
-	"ledger.upgrade": true, "upgrade.fetch": true}
+	"ledger.upgrade": true, "upgrade.fetch": true,
+	"database.clone": true, "database.snapshot.create": true, "database.snapshot.revert": true, "database.snapshot.delete": true,
+	"table.snapshot.create": true, "table.snapshot.revert": true, "table.snapshot.delete": true, "backup.verify": true, "backup.enable": true,
+	"backup.restore.cluster": true, "backup.restore.instance": true, "backup.restore.rollback": true, "backup.restore.cleanup": true, "backup.restore.table": true, "backup.restore.database": true}
 
 // The variants of the run, as Facts.Variant says them, and the two drivers of a start.
 const (

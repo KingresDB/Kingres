@@ -72,6 +72,21 @@ var p23Scenarios = []struct {
 		setState(3, "failed"),
 		create("rebalance", "rebalance/all", "", ""),
 	}},
+	{"a restore of a table or of a database acts in the database of its plan, though its subject is the cluster", []op{
+		create("backup.restore.table", "cluster/backup-restore", `{"restoreId":1,"plan":{"request":{"kind":"table","database":"a","table":"public.t"}}}`, ""),
+		create("database.snapshot.revert", "database/a", `{"database":"a","snapshot":"1"}`, "KX019"),
+		create("database.clone", "database/b", `{"database":"b","source":"a"}`, "KX019"),
+		create("database.reopen", "database/a", `{"database":"a"}`, "KX019"),
+		create("table.snapshot.revert", "table/a/public.u", `{"database":"a"}`, "KX019"),
+		// a closing task of another database lives beside it
+		create("database.snapshot.revert", "database/c", `{"database":"c","snapshot":"2"}`, ""),
+		setState(1, "done"),
+		create("database.reopen", "database/a", `{"database":"a"}`, ""),
+		// and the other way round: a closing task of a database refuses a restore of a database that loads into it
+		create("backup.restore.database", "cluster/backup-restore", `{"restoreId":2,"plan":{"request":{"kind":"database","database":"a","newName":"z"}}}`, "KX019"),
+		setState(3, "done"),
+		create("backup.restore.database", "cluster/backup-restore", `{"restoreId":2,"plan":{"request":{"kind":"database","database":"q","newName":"c"}}}`, "KX019"),
+	}},
 	{"a failover, a planned switchover, a restart and a configuration restart are never refused", []op{
 		create("database.clone", "database/b", `{"database":"b","source":"a"}`, ""),
 		create("server.failover", "server/1", "", ""),
@@ -338,6 +353,9 @@ func TestP23TaskDatabasesAgreeWithTheDatabaseFunction(t *testing.T) {
 		{Kind: "rebalance", SubjectType: "rebalance", SubjectID: "all", Input: json.RawMessage(`{}`)},
 		{Kind: "database.update", SubjectType: "database", SubjectID: "x", Input: json.RawMessage(`{"database":"","source":null}`)},
 		{Kind: "database.update", SubjectType: "database", SubjectID: "shop", Input: json.RawMessage(`{"database":"shop","source":"shop"}`)},
+		{Kind: "backup.restore.table", SubjectType: "cluster", SubjectID: "backup-restore", Input: json.RawMessage(`{"plan":{"request":{"kind":"table","database":"shop","table":"public.t"}}}`)},
+		{Kind: "backup.restore.database", SubjectType: "cluster", SubjectID: "backup-restore", Input: json.RawMessage(`{"plan":{"request":{"kind":"database","database":"shop","newName":"copy"}}}`)},
+		{Kind: "backup.restore.cluster", SubjectType: "cluster", SubjectID: "backup-restore", Input: json.RawMessage(`{"plan":{"request":{"database":"shop"}}}`)},
 	}
 	for i, c := range cases {
 		var got []string

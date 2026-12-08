@@ -202,11 +202,12 @@ describe('the dialogs of the keys', () => {
     await user.click(dlg.getByLabelText(/not sealed/i))
     await user.click(dlg.getByLabelText(/i understand, and the repository is not sealed/i))
     await user.click(dlg.getByRole('button', { name: /add the repository/i }))
-    // the plain http endpoint and the bucket name are refused in the dialog before anything is sent
-    expect(await dlg.findByText(/endpoint is not https/i)).toBeInTheDocument()
+    // the plain http endpoint (a plain endpoint is not accepted at all) and the bucket name are refused in the dialog before anything is sent
+    expect(await dlg.findByText(/give the https url/i)).toBeInTheDocument()
     expect(dlg.getByText(/3 to 63 lower case letters/i)).toBeInTheDocument()
     expect(backupMockState().repositories).toHaveLength(1)
-    await user.click(dlg.getByLabelText(/use this plain http endpoint/i))
+    await user.clear(dlg.getByLabelText(/^endpoint/i))
+    await user.type(dlg.getByLabelText(/^endpoint/i), 'https://s3.lab.example:9000')
     await user.clear(dlg.getByLabelText(/^bucket/i))
     await user.type(dlg.getByLabelText(/^bucket/i), 'lab-bucket')
     await user.click(dlg.getByRole('button', { name: /add the repository/i }))

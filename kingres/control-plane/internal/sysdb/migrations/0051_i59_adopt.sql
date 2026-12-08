@@ -20,16 +20,24 @@ CREATE TABLE kingres_cp.database_adoption (
 -- The database that a task works in, for the kinds that the adoption of that database excludes and is excluded by (D(db) of the design): the kinds of a
 -- database, a table, a schema, an extension, the ledger, the maintenance of a partition policy, the restore of a database or a table, and (later) the
 -- transfers. NULL for every other task.
-CREATE FUNCTION kingres_cp.task_adopt_database(kind text, subject_type text, subject_id text) RETURNS text
+CREATE FUNCTION kingres_cp.task_adopt_database(kind text, subject_type text, subject_id text, input jsonb DEFAULT NULL) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
         WHEN kind LIKE 'database.%' OR kind LIKE 'table.%' OR kind LIKE 'schema.%' OR kind LIKE 'extension.%' OR kind LIKE 'ledger.%'
           OR kind = 'partition.maintain' OR kind IN ('backup.restore.table', 'backup.restore.database') OR kind LIKE 'transfer.%'
         THEN CASE
+            -- a restore of a table or of a database has the subject of the cluster (the restore); the database it loads into is in the plan of its input
+            WHEN kind IN ('backup.restore.table', 'backup.restore.database') THEN NULLIF(input #>> '{plan,request,database}', '')
             WHEN subject_type IN ('database', 'ledgerVerification') THEN subject_id
             WHEN subject_type IN ('table', 'extension', 'schema') THEN split_part(subject_id, '/', 1)
         END
     END
+$$;
+
+-- The new database that a restore of a database creates (plan.request.newName); NULL for every other task. An adoption of that name is refused beside the restore too.
+CREATE FUNCTION kingres_cp.task_adopt_database_new(kind text, input jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN kind = 'backup.restore.database' THEN NULLIF(input #>> '{plan,request,newName}', '') END
 $$;
 
 -- A function and a trigger of their own, so that it does not depend on the text of the other exclusion functions.
@@ -38,7 +46,7 @@ $$;
 --   while a database.adopt of the same database is unfinished. The adoption installs an extension and writes the row that those tasks read.
 --
 --   KX023 (KX-I59-B, one way: the adoption gives way): a database.adopt is refused while a failover, the restore of the preferred primaries, the addition, the
---   removal or the leaving of a server, a rebalance, a move of the WAL, the restore of a cluster or of an instance, or an upgrade of the cluster is unfinished,
+--   removal or the leaving of a server, a rebalance, a move of the WAL, the restore of a cluster or of an instance, or an upgrade of the cluster (either run) is unfinished,
 --   or the state of the cluster is mixed. NONE of these is ever refused for an adoption, and database.adopt is not one of the kinds that a failover excludes:
 --   the adoption creates and drops no database on any server, so the set of databases that a failover walks does not change under it.
 CREATE FUNCTION kingres_cp.task_exclusion_adopt() RETURNS trigger
@@ -60,7 +68,7 @@ BEGIN
         PERFORM kingres_cp.lock_operations();
         SELECT t.kind INTO other FROM kingres_cp.task t
             WHERE t.id <> NEW.id AND t.state IN ('pending', 'running', 'paused')
-              AND kingres_cp.task_adopt_database(t.kind, t.subject_type, t.subject_id) = NEW.subject_id
+              AND NEW.subject_id IN (kingres_cp.task_adopt_database(t.kind, t.subject_type, t.subject_id, t.input), kingres_cp.task_adopt_database_new(t.kind, t.input))
             LIMIT 1;
         IF FOUND THEN
             RAISE EXCEPTION 'a database.adopt of % cannot start while a task of kind % of the same database is unfinished', NEW.subject_id, other
@@ -68,7 +76,7 @@ BEGIN
         END IF;
         SELECT t.kind INTO other FROM kingres_cp.task t
             WHERE t.id <> NEW.id
-              AND ((t.kind IN ('server.failover', 'replication.restorePreferredPrimaries', 'server.add', 'server.remove', 'server.leave', 'cluster.upgrade', 'wal.move',
+              AND ((t.kind IN ('server.failover', 'replication.restorePreferredPrimaries', 'server.add', 'server.remove', 'server.leave', 'cluster.upgrade', 'cluster.upgrade.image', 'wal.move',
                                'backup.restore.cluster', 'backup.restore.instance') AND t.state IN ('pending', 'running', 'paused'))
                    OR (t.kind = 'rebalance' AND t.state IN ('pending', 'running')))
             LIMIT 1;
@@ -82,14 +90,14 @@ BEGIN
                 USING ERRCODE = 'KX023', DETAIL = tgt;
         END IF;
     ELSE
-        db := kingres_cp.task_adopt_database(NEW.kind, NEW.subject_type, NEW.subject_id);
-        IF db IS NOT NULL THEN
+        db := kingres_cp.task_adopt_database(NEW.kind, NEW.subject_type, NEW.subject_id, NEW.input);
+        IF db IS NOT NULL OR kingres_cp.task_adopt_database_new(NEW.kind, NEW.input) IS NOT NULL THEN
             PERFORM kingres_cp.lock_operations();
             SELECT t.kind INTO other FROM kingres_cp.task t
-                WHERE t.kind = 'database.adopt' AND t.subject_id = db AND t.state IN ('pending', 'running', 'paused') AND t.id <> NEW.id
+                WHERE t.kind = 'database.adopt' AND t.subject_id IN (db, kingres_cp.task_adopt_database_new(NEW.kind, NEW.input)) AND t.state IN ('pending', 'running', 'paused') AND t.id <> NEW.id
                 LIMIT 1;
             IF FOUND THEN
-                RAISE EXCEPTION 'a task of kind % of database % cannot start while its adoption is unfinished', NEW.kind, db
+                RAISE EXCEPTION 'a task of kind % of database % cannot start while its adoption is unfinished', NEW.kind, coalesce(db, kingres_cp.task_adopt_database_new(NEW.kind, NEW.input))
                     USING ERRCODE = 'KX022', DETAIL = other;
             END IF;
         END IF;

@@ -5,6 +5,7 @@ package task_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -66,6 +67,51 @@ func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, tar
 			end(o2)
 		}
 		end(a)
+
+		// a restore of a table or of a database has the subject of the cluster; its database is in the plan of its input (H2 of the audit of 2026-12-08)
+		for _, kind := range []string{"backup.restore.table", "backup.restore.database"} {
+			in := []byte(`{"restoreId":1,"plan":{"request":{"kind":"table","database":"shop","table":"public.t"}}}`)
+			other, err := st.Create(ctx, task.Task{State: task.Pending, Kind: kind, SubjectType: "cluster", SubjectID: "backup-restore", Input: in, CreatedAt: time.Now().UTC(), CreatedBy: "u"})
+			if err != nil {
+				t.Fatalf("%s: %v", kind, err)
+			}
+			_, err = create(task.KindDatabaseAdopt, "database", "shop")
+			refused("an adoption of the database of "+kind, err, kind)
+			if a, err := create(task.KindDatabaseAdopt, "database", "other"); err != nil {
+				t.Errorf("an adoption of another database beside %s: %v", kind, err)
+			} else {
+				end(a)
+			}
+			end(other)
+			a, err := create(task.KindDatabaseAdopt, "database", "shop")
+			if err != nil {
+				t.Fatalf("an adoption with nothing beside it: %v", err)
+			}
+			_, err = st.Create(ctx, task.Task{State: task.Pending, Kind: kind, SubjectType: "cluster", SubjectID: "backup-restore", Input: in, CreatedAt: time.Now().UTC(), CreatedBy: "u"})
+			refused(kind+" beside an adoption of its database", err, task.KindDatabaseAdopt)
+			end(a)
+		}
+		// the new database of a restore of a database is the database of the restore too: an adoption of that name is refused beside it, and the restore beside the adoption
+		{
+			in := []byte(`{"restoreId":2,"plan":{"request":{"kind":"database","database":"shop","newName":"copy"}}}`)
+			mk := func() (task.Task, error) {
+				return st.Create(ctx, task.Task{State: task.Pending, Kind: "backup.restore.database", SubjectType: "cluster", SubjectID: "backup-restore", Input: in, CreatedAt: time.Now().UTC(), CreatedBy: "u"})
+			}
+			r, err := mk()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = create(task.KindDatabaseAdopt, "database", "copy")
+			refused("an adoption of the new database of a restore", err, "backup.restore.database")
+			end(r)
+			a, err := create(task.KindDatabaseAdopt, "database", "copy")
+			if err != nil {
+				t.Fatalf("an adoption of copy with nothing beside it: %v", err)
+			}
+			_, err = mk()
+			refused("a restore of a database into a database that is being adopted", err, task.KindDatabaseAdopt)
+			end(a)
+		}
 	}
 	// a task that is not of D(db) is no business of the adoption
 	for _, k := range []string{"ledger.key.rotate", "config.apply", "instance.restart"} {
@@ -83,7 +129,7 @@ func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, tar
 	}
 
 	// KX-I59-B, one way: the adoption gives way, and nothing is refused for it
-	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "server.add", "server.remove", "server.leave", "cluster.upgrade", "wal.move",
+	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "server.add", "server.remove", "server.leave", "cluster.upgrade", "cluster.upgrade.image", "wal.move",
 		"backup.restore.cluster", "backup.restore.instance", "rebalance"} {
 		o, err := create(k, "cluster", "g"+k)
 		if err != nil {
@@ -98,7 +144,7 @@ func adoptExclusionCases(t *testing.T, st task.Store, setUpgrade func(state, tar
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "rebalance", "server.add", "server.remove", "server.leave", "wal.move", "cluster.upgrade"} {
+	for _, k := range []string{"server.failover", "replication.restorePreferredPrimaries", "rebalance", "server.add", "server.remove", "server.leave", "wal.move", "cluster.upgrade", "cluster.upgrade.image"} {
 		o, err := create(k, "cluster", "h"+k)
 		if err != nil {
 			t.Errorf("%s was refused beside an adoption: %v", k, err)
@@ -130,12 +176,19 @@ func TestMemStoreAdoptionExclusion(t *testing.T) {
 }
 
 func TestAdoptDatabaseOf(t *testing.T) {
-	for _, c := range []struct{ kind, stype, sid, want string }{
-		{"database.create", "database", "a", "a"}, {"table.alter", "table", "a/public.t", "a"}, {"schema.move", "schema", "a/s", "a"},
-		{"extension.remove", "extension", "a/x", "a"}, {"ledger.verify", "ledgerVerification", "a", "a"}, {"ledger.key.rotate", "cluster", "k", ""},
-		{"rebalance", "cluster", "r", ""}, {"backup.restore.database", "database", "a", "a"}, {"transfer.clone", "database", "a", "a"}, {"partition.maintain", "table", "a/s.t", "a"},
+	for _, c := range []struct {
+		kind, stype, sid, want string
+		input                  json.RawMessage
+	}{
+		{"database.create", "database", "a", "a", nil}, {"table.alter", "table", "a/public.t", "a", nil}, {"schema.move", "schema", "a/s", "a", nil},
+		{"extension.remove", "extension", "a/x", "a", nil}, {"ledger.verify", "ledgerVerification", "a", "a", nil}, {"ledger.key.rotate", "cluster", "k", "", nil},
+		{"rebalance", "cluster", "r", "", nil}, {"backup.restore.database", "database", "a", "a", nil}, {"transfer.clone", "database", "a", "a", nil}, {"partition.maintain", "table", "a/s.t", "a", nil},
+		// a restore has the subject of the cluster; the database is in the plan of its input
+		{"backup.restore.table", "cluster", "backup-restore", "shop", json.RawMessage(`{"plan":{"request":{"kind":"table","database":"shop","table":"public.t"}}}`)},
+		{"backup.restore.database", "cluster", "backup-restore", "shop", json.RawMessage(`{"plan":{"request":{"kind":"database","database":"shop","newName":"copy"}}}`)},
+		{"backup.restore.table", "cluster", "backup-restore", "", json.RawMessage(`{}`)},
 	} {
-		if got := task.AdoptDatabaseOf(c.kind, c.stype, c.sid); got != c.want {
+		if got := task.AdoptDatabaseOf(c.kind, c.stype, c.sid, c.input); got != c.want {
 			t.Errorf("%s %s %s: %q, want %q", c.kind, c.stype, c.sid, got, c.want)
 		}
 	}
