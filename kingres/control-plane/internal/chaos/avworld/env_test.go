@@ -37,14 +37,12 @@ func (f *fakeFeed) MovePhase(context.Context) (string, error) {
 	return f.phase, nil
 }
 
-// threeGroups is a healthy cluster: map group 0 on node 0, groups 1..3 on nodes 0..2, one standby each.
+// threeGroups is a healthy cluster of three servers: groups 0..2 (group 0 is the map group) with their primaries on nodes 0..2, one standby each.
 func threeGroups() Snapshot {
 	s := Snapshot{Reachable: 3, Total: 3, Durability: "sync", Leader: 0, Claims: map[int][]int{}}
-	s.Groups = append(s.Groups, GroupView{ID: 0, IsMap: true, Primary: &Member{InstanceID: 1, Node: 0, Running: true}})
-	s.Claims[0] = []int{0}
 	for i := 0; i < 3; i++ {
-		id := i + 1
-		s.Groups = append(s.Groups, GroupView{ID: id, Term: 5, SyncNames: "ANY 1 (s)",
+		id := i
+		s.Groups = append(s.Groups, GroupView{ID: id, IsMap: i == 0, Term: 5, SyncNames: "ANY 1 (s)",
 			Primary:  &Member{InstanceID: 1, Node: i, Running: true},
 			Standbys: []Member{{InstanceID: 100 + i, Node: (i + 1) % 3, Running: true, Streaming: true}}})
 		s.Claims[id] = []int{i}
@@ -75,7 +73,7 @@ func TestStableAndObservation(t *testing.T) {
 	}
 	// a standby that does not stream
 	f.snap = threeGroups()
-	f.snap.Groups[2].Standbys[0].Streaming = false
+	f.snap.Groups[1].Standbys[0].Streaming = false
 	e.Poll(context.Background())
 	if e.Observe().Stable || e.Observe().Groups[1].StreamingSync != 0 {
 		t.Fatal("a standby that does not stream: not stable")
@@ -145,12 +143,12 @@ func TestResolve(t *testing.T) {
 	if _, err := e.Resolve(chaos.SelPrimaryOfGroup, 7); err == nil {
 		t.Error("a group that does not exist")
 	}
-	f.snap.Groups[1].Primary.Running = false
+	f.snap.Groups[0].Primary.Running = false
 	e.Poll(context.Background())
 	if _, err := e.Resolve(chaos.SelPrimaryOfGroup, 0); err == nil {
 		t.Error("a primary that is down is not a target: the event is skipped")
 	}
-	f.snap.Groups[1].Standbys[0].Streaming = false
+	f.snap.Groups[0].Standbys[0].Streaming = false
 	e.Poll(context.Background())
 	if _, err := e.Resolve(chaos.SelSyncStandbyOfGroup, 0); err == nil {
 		t.Error("no streaming standby")
@@ -163,19 +161,19 @@ func TestSignals(t *testing.T) {
 	at := func(ms int64) time.Time { return e.cfg.Start.Add(time.Duration(ms) * time.Millisecond) }
 	f.audit = []AuditItem{
 		{ID: 1, Action: "autoFailover", At: at(1000)},
-		{ID: 2, Action: "leaseLost", At: at(2000), Resource: "2"},
+		{ID: 2, Action: "leaseLost", At: at(2000), Resource: "1"},
 		{ID: 3, Action: "login", At: at(1500)},
-		{ID: 4, Action: "leaseFenced", At: at(9000), Resource: "1"},
+		{ID: 4, Action: "leaseFenced", At: at(9000), Resource: "0"},
 	}
 	e.Poll(context.Background())
 	e.Poll(context.Background()) // an item is counted once
 	got := e.Signals(0, 5000, 0)
 	if len(got) != 1 || got[0] != chaos.SigAutoFailoverTask {
-		t.Fatalf("group 1 (index 0), window 0..5000: %v", got) // the lease loss names group 2
+		t.Fatalf("group 0, window 0..5000: %v", got) // the lease loss names group 1
 	}
 	got = e.Signals(0, 5000, 1)
 	if len(got) != 2 {
-		t.Fatalf("group 2: %v", got)
+		t.Fatalf("group 1: %v", got)
 	}
 	if got := e.Signals(5000, 6000, 1); len(got) != 0 {
 		t.Fatalf("outside the window: %v", got)
@@ -189,9 +187,9 @@ func TestRestartSignal(t *testing.T) {
 	f := &fakeFeed{snap: threeGroups()}
 	e := newEnv(f)
 	e.Poll(context.Background())
-	f.snap.Groups[1].Primary.Running = false
+	f.snap.Groups[0].Primary.Running = false
 	e.Poll(context.Background())
-	f.snap.Groups[1].Primary.Running = true
+	f.snap.Groups[0].Primary.Running = true
 	e.Poll(context.Background())
 	if got := e.Signals(0, 1<<40, 0); len(got) != 1 || got[0] != chaos.SigInstanceRestart {
 		t.Fatalf("an instance that went down and came back is a restart: %v", got)

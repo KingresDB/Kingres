@@ -204,14 +204,10 @@ func auditSignal(action string) (chaos.Signal, bool) {
 	return "", false
 }
 
-// groupsOrdered returns the non-map groups by id: chaos group g is the g-th.
+// groupsOrdered returns the groups by id: chaos group g is the g-th. The map group (id 0) is a group like the others: it also
+// holds data (design shard-mvp, phase 1), and a cluster of n servers has n groups.
 func groupsOrdered(s Snapshot) []GroupView {
-	var out []GroupView
-	for _, g := range s.Groups {
-		if !g.IsMap {
-			out = append(out, g)
-		}
-	}
+	out := append([]GroupView(nil), s.Groups...)
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
