@@ -50,3 +50,7 @@ TestWriteHookKeyFormatFixtures the fixture writer of the hook tests runs only wh
 TestRekeyForHook the fixture writer of the hook tests runs only when KINGRES_REKEY_DIR names a directory
 TestSealBadPlaintextForHook the fixture writer of the hook tests runs only when KINGRES_BADPT_DIR names a directory
 TestHelperNotary not a test: the process the supervisor tests start from the test binary itself (KINGRES_NOTARY_HELPER names what it does), it skips otherwise
+TestStoredLdapBindPasswordRotation the installation of the run is not a build with LDAP (KINGRES_TEST_LDAP_BUILD=1 says that it is); the packages of phase 16 (the Docker build) run it with an LDAP-enabled installation
+TestStoredLdapBindPasswordSurvivesTheLeader the installation of the run is not a build with LDAP (KINGRES_TEST_LDAP_BUILD=1 says that it is); the packages of phase 16 (the Docker build) run it with an LDAP-enabled installation
+TestStoredLdapBindPasswordInCopies the installation of the run is not a build with LDAP (KINGRES_TEST_LDAP_BUILD=1 says that it is); the packages of phase 16 (the Docker build) run it with an LDAP-enabled installation
+TestRestoreReportsTheLedgerEntriesThatWentBack a documented limitation of 0.4.0 (docs/guide/limitations.md): the cluster hooks have no LedgerHooks adapter yet, so the report of a restore has no ledger part
