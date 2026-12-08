@@ -63,8 +63,14 @@ func (w *World) Start(ctx context.Context, spec chaos.WorldSpec) (chaos.Live, er
 		// needs kingres.ledger_enable on the nodes, so the ledger is turned on
 		// the way an operator would (optIn, which cannot be turned off).
 		leader := c.Leader()
-		body := leader.Expect(202, "PATCH", "/databases/"+avharness.DB, map[string]any{"ledger": map[string]any{"mode": "optIn"}})
-		leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+		st, body := leader.Do("PATCH", "/databases/"+avharness.DB, map[string]any{"ledger": map[string]any{"mode": "optIn"}}, nil)
+		switch st {
+		case 200: // done in the request
+		case 202:
+			leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+		default:
+			t.Fatalf("turning the ledger on: status %d: %v", st, body)
+		}
 	}); err != nil {
 		t.runCleanups()
 		return nil, fmt.Errorf("forming the cluster: %w", err)
