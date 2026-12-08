@@ -195,6 +195,9 @@ func manifest(args []string) error {
 			plat = strings.TrimPrefix(pkg.Dist, ".") + "-amd64"
 		} else {
 			pkg, perr = upgrade.ParseDebName(name)
+			if perr == nil && pkg.Dist != "" {
+				plat = strings.TrimPrefix(pkg.Dist, "+") + "-amd64" // a Debian 12 or 13 package: deb12-amd64, deb13-amd64 (ADR 0076)
+			}
 		}
 		if perr != nil {
 			return fmt.Errorf("%s is not a package file of the product", name)

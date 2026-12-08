@@ -23,7 +23,13 @@ in [dev/documentation.md](dev/documentation.md).
 
 - The discovery builds per target and major and the digest sets of pgvector, pg_cron and pgaudit for `deb12` and `deb13` (until they are pinned the packages are built without the extensions, and `release.sh` refuses the targets unless `--deb-without-extensions` is given).
 - The builds and the package tests per target and both majors; `test/test-release.sh`; a lintian run (`KINGRES_DEB_LINT=1`).
-- The console upgrade of a Debian node (the platforms `deb12-amd64` and `deb13-amd64`, the version form with the suffix in `kingres/verifier`) and the upgrade test: the release after 0.4.0.
+- The upgrade test of the Debian targets (no earlier Debian package exists) and listing the Debian files in the manifest: the release after 0.4.0 (remove the filter in `release.sh`).
+
+### Follow-up of 2026-12-08: console upgrade support in the code of 0.4.0, and the minimum list
+
+- `kingres/verifier` (`internal/upgrade`: `names.go`, `manifest.go`, `standin`, `cmd/kingres-release-tool/extra.go`) and `control-plane` (`upgradestore/manifest_rules.go`, `upgradepeer/peer.go`): the names and versions with `+deb12` / `+deb13`, the platforms `deb12-amd64` / `deb13-amd64` in the manifest rules and the release tool, the platform detection from `/etc/os-release` (Debian by `VERSION_ID`; Ubuntu and the other Debian family systems keep `deb-amd64`). Tests: names, os-release fixtures, the shared manifest cases (golden fixture regenerated), the manifest of the release tool.
+- Decision: the Debian files stay out of the manifest of 0.4.0 (a 0.3.x node refuses unknown platform keys, so listing them would break the console upgrade of every 0.3.x node to 0.4.0; a Debian node of 0.4.0 has no earlier Debian release to upgrade from). The next release lists them.
+- `packaging/deb/targets-minimum.txt`, the gate in `release.sh` (`--drop-deb-target`), checks in `test/test-deb-targets.sh` and scenarios in `test/test-release.sh`.
 - The wiki page of the installation, after the release is pushed.
 
 ### Core patches

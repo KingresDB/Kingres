@@ -75,7 +75,7 @@ sudo apt install ./kingres_<version>+pg18-<revision>+deb13_amd64.deb      # Debi
 
 **Debian and 0.3.x or earlier.** The `.deb` files of 0.3.1 and earlier were built on Ubuntu 24.04 only and do not install on Debian (`Depends: libicu74 ... but it is not installable`; Debian 12 has `libicu72`, Debian 13 `libicu76`). On Debian use 0.4.0 or later, or the container image, which carries its own libraries and runs on any Docker host.
 
-The Debian packages carry the same layout, service and scripts as the Ubuntu one, and the bundled pgvector, pg_cron and pgaudit (built on that release; a target whose digests are not pinned yet ships without them, and the release notes say so). PostGIS is a separate package, as before. The console upgrade of a Debian node starts with the release after 0.4.0: until then upgrade it with `sudo apt install ./<new file>`; there is no upgrade test for these packages in 0.4.0, because no earlier Debian package exists.
+The Debian packages carry the same layout, service and scripts as the Ubuntu one, and the bundled pgvector, pg_cron and pgaudit (built on that release; a target whose digests are not pinned yet ships without them, and the release notes say so). PostGIS is a separate package, as before. The console upgrade works for a Debian node from 0.4.0 to later releases: the node knows its platform (`deb12-amd64` or `deb13-amd64`) from 0.4.0 on, and the release after 0.4.0 lists the Debian files. The manifest of 0.4.0 itself does not list them (no earlier Debian release exists to upgrade from), so until the next release upgrade with `sudo apt install ./<new file>`.
 
 What it does:
 

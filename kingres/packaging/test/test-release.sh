@@ -217,6 +217,10 @@ printf '# Debian targets of the test repository
 deb12 +deb12 bookworm debian:12@sha256:%s 20261201T000000Z
 deb13 +deb13 trixie debian:13@sha256:%s 20261201T000000Z
 ' "${h64}" "${h64}" >"${repo}/kingres/packaging/deb/targets.txt"
+printf '# minimum list of the test repository
+deb12
+deb13
+' >"${repo}/kingres/packaging/deb/targets-minimum.txt"
 # the registry of the test repository: a set of digests for every target and both majors (a line of files[] each; the hashes are made up)
 mkdir -p "${repo}/kingres/extensions"
 {
@@ -469,6 +473,32 @@ tg checkout -q kingres-19
 tg reset -q --hard "${c19}"
 tg checkout -q kingres-18
 tg reset -q --hard "${c18}"
+# the minimum list of Debian targets: a target that the list names and deb/targets.txt lacks must not be dropped silently either
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+printf 'deb14\n' >>"${repo}/kingres/packaging/deb/targets-minimum.txt"
+tg add -A
+tg commit -q -m "kingres-18: the Debian minimum list names deb14"
+c18_dmin="$(tg rev-parse HEAD)"
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+printf 'deb14\n' >>"${repo}/kingres/packaging/deb/targets-minimum.txt"
+tg add -A
+tg commit -q -m "kingres-19: the Debian minimum list names deb14"
+c19_dmin="$(tg rev-parse HEAD)"
+tg checkout -q kingres-18
+write_checks "${c18_dmin}" "${c19_dmin}"
+release --version "${version}" --commit18 "${c18_dmin}" --commit19 "${c19_dmin}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13i" --dry-run
+if [ "${rc}" -ne 0 ] && has "the Debian target deb14 is in kingres/packaging/deb/targets-minimum.txt but not in targets.txt of kingres-18" && has "--drop-deb-target deb14"; then pass "refused: a Debian target of the minimum list is missing from deb/targets.txt (no silent drop)"; else fail "deb minimum list: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_dmin}" --commit19 "${c19_dmin}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13j" --dry-run --drop-deb-target deb14
+if [ "${rc}" -eq 0 ] && has "WARNING  the Debian target deb14 is in deb/targets-minimum.txt but not in targets.txt" && has "NO deb14 package is built"; then pass "with --drop-deb-target deb14 the drop goes on with a loud warning"; else fail "deb drop flag: rc ${rc}"; fi
+release --version "${version}" --commit18 "${c18_dmin}" --commit19 "${c19_dmin}" --checks-file "${checks}" --work "${run}/work" --out "${run}/o13k" --dry-run --drop-deb-target deb14 --drop-deb-target deb12
+if [ "${rc}" -ne 0 ] && has "--drop-deb-target deb12: deb12 is still in deb/targets.txt"; then pass "refused: --drop-deb-target names a Debian target that is still built"; else fail "deb drop of a present target: rc ${rc}"; fi
+tg checkout -q kingres-19
+tg reset -q --hard "${c19}"
+tg checkout -q kingres-18
+tg reset -q --hard "${c18}"
+write_checks "${c18}" "${c19}"
 write_checks "${c18}" "${c19}"
 # the digest sets of the registry: a target without one is refused, unless it is named as shipping without the extensions on purpose
 tg checkout -q kingres-18

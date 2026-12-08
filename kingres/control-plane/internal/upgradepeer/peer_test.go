@@ -365,7 +365,13 @@ func TestPlatformFromOSRelease(t *testing.T) {
 		text, arch, want string
 		ok               bool
 	}{
-		{"ID=debian\nVERSION_ID=\"13\"\n", "amd64", "deb-amd64", true},
+		{"ID=debian\nVERSION_ID=\"13\"\n", "amd64", "deb13-amd64", true},
+		{"ID=debian\nVERSION_ID=\"12\"\n", "amd64", "deb12-amd64", true},
+		{"ID=debian\nVERSION_ID=\"11\"\n", "amd64", "deb11-amd64", true},
+		{"ID=debian\n", "amd64", "deb-amd64", true},
+		{"ID=debian\nVERSION_ID=\"x\"\n", "amd64", "deb-amd64", true},
+		{"ID=linuxmint\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"22\"\n", "amd64", "deb-amd64", true},
+		{"ID=raspbian\nID_LIKE=debian\nVERSION_ID=\"12\"\n", "amd64", "deb-amd64", true},
 		{"ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\n", "amd64", "deb-amd64", true},
 		{"ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"9.4\"\n", "amd64", "el9-amd64", true},
 		{"ID=\"rhel\"\nVERSION_ID=\"10.0\"\n", "amd64", "el10-amd64", true},

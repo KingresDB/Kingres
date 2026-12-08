@@ -53,6 +53,8 @@
 #                      set for it); without it a target without a set is refused (repeatable; a warning is printed, the notes name it)
 #   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
 #                      without it the release is refused; with it a warning is printed and the notes name the drop
+#   --drop-deb-target NAME  the same for deb/targets-minimum.txt and a Debian target (deb12, deb13): a target of the minimum list that is missing from deb/targets.txt
+#                      is refused unless it is dropped on purpose with this option (repeatable; a warning is printed, the notes name the drop)
 #   --deb-without-extensions NAME  the same for a Debian target (deb12, deb13) that has no digest set in the registry yet (repeatable)
 #   --skip-deb-targets do not build the Debian packages of the targets of deb/targets.txt (Docker is needed for them); --skip-rpm implies it, because both are
 #                      built in containers; the package-deb-<target> checks are then not required, and the notes say the packages were not built
@@ -144,6 +146,8 @@ skip_debt=0
 no_ext_deb_targets=()
 noext_deb_notes=""
 drop_rpm_targets=()
+drop_deb_targets=()
+dropped_deb_notes=""
 no_ext_targets=()
 noext_notes=""
 dropped_notes=""
@@ -169,7 +173,8 @@ while [ "$#" -gt 0 ]; do
         --skip-images) skip_images=1; shift ;;
         --skip-rpm)    skip_rpm=1; shift ;;
         --skip-deb-targets) skip_debt=1; shift ;;
-        --deb-without-extensions) need_value "$1" "$#"; no_ext_deb_targets+=("$2"); shift 2 ;;
+        --drop-deb-target) need_value "$1" "$#"; drop_deb_targets+=("$2"); shift 2 ;;
+        --deb-without-extensions)need_value "$1" "$#"; no_ext_deb_targets+=("$2"); shift 2 ;;
         --drop-rpm-target) need_value "$1" "$#"; drop_rpm_targets+=("$2"); shift 2 ;;
         --rpm-without-extensions) need_value "$1" "$#"; no_ext_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
@@ -605,6 +610,31 @@ if [ "${skip_debt}" -eq 0 ] && [ -n "${actual18}" ]; then
     else
         gate_pass "the Debian targets of kingres-18: ${debt_targets[*]}"
     fi
+    # The minimum list of Debian targets (deb/targets-minimum.txt of kingres-18), as for the RPM targets: a line deleted from targets.txt must not silently drop
+    # a target from the release and from the required checks.  --drop-deb-target NAME says the drop is meant; it is warned about loudly.
+    debmin_text="$(g show "${actual18}:kingres/packaging/deb/targets-minimum.txt" 2>/dev/null || true)"
+    if [ -z "$(printf '%s' "${debmin_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)" ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/deb/targets-minimum.txt, the list of the Debian targets a release must carry (or give --skip-deb-targets)"
+    fi
+    while read -r mt _; do
+        [ -n "${mt}" ] || continue
+        found=0
+        for known in "${debt_targets[@]}"; do [ "${known}" = "${mt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || continue
+        dropped=0
+        for dt in "${drop_deb_targets[@]}"; do [ "${dt}" = "${mt}" ] && dropped=1; done
+        if [ "${dropped}" -eq 1 ]; then
+            printf 'WARNING  the Debian target %s is in deb/targets-minimum.txt but not in targets.txt; --drop-deb-target says that is meant: NO %s package is built and no package-deb-%s check is required\n' "${mt}" "${mt}" "${mt}"
+            dropped_deb_notes="${dropped_deb_notes}${mt} "
+        else
+            gate_fail "the Debian target ${mt} is in kingres/packaging/deb/targets-minimum.txt but not in targets.txt of kingres-18: the release would silently lose it (restore the line, or give --drop-deb-target ${mt} if dropping it is meant)"
+        fi
+    done < <(printf '%s\n' "${debmin_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    for dt in "${drop_deb_targets[@]}"; do
+        found=0
+        for known in "${debt_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || gate_fail "--drop-deb-target ${dt}: ${dt} is still in deb/targets.txt; remove the line first, or do not drop it"
+    done
     # The bundled third-party extensions of each target: the registry must have a set of digests for the target and each major (files[].platform), as for the RPM
     # targets.  A target without one builds no extension, and the release is refused unless --deb-without-extensions NAME says that target ships without them.
     g show "${actual18}:kingres/extensions/extensions.yaml" >"${tmp}/registry18-deb.yaml" 2>/dev/null || : >"${tmp}/registry18-deb.yaml"
@@ -1040,6 +1070,10 @@ for m in 18 19; do
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
     fi
 done
+if [ -n "${dropped_deb_notes}" ]; then
+    printf '\nWARNING: Debian targets dropped on purpose (--drop-deb-target): %s\n' "${dropped_deb_notes}"
+    artifact_lines="${artifact_lines}- Debian targets **dropped on purpose** for this release (--drop-deb-target): ${dropped_deb_notes}"$'\n'
+fi
 if [ -n "${noext_deb_notes}" ]; then
     artifact_lines="${artifact_lines}- Debian targets that ship **without** pgvector, pg_cron and pgaudit for this release (--deb-without-extensions): ${noext_deb_notes}"$'
 '
@@ -1079,7 +1113,9 @@ manifest_name="kingres-upgrade-${version}.json"
 manifest_path="${manifest_dir}/${manifest_name}"
 pkg_paths=()
 for f in "${sums_files[@]}"; do
-    # The Debian packages of the targets (+debNN) are not part of the upgrade manifest in 0.4.0: the console upgrade of a Debian node starts with the next release (ADR 0076).
+    # The Debian packages of the targets (+debNN) are not listed in the upgrade manifest of 0.4.0 (ADR 0076): a 0.3.x node reads a manifest strictly and refuses one with a platform
+    # key it does not know (deb12-amd64), so listing them would break the console upgrade of every 0.3.x node to 0.4.0, and a Debian node of 0.4.0 has no earlier Debian
+    # release to upgrade from.  The parsers, the platform detection and this tool already know the keys; remove this filter in the first release after 0.4.0.
     case "${f}" in *+deb[0-9]*_amd64.deb) ;; *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
 done
 "${rel_tool}" manifest --in "${src_dir}/${manifest_in_rel}" --out "${manifest_path}" --version "${version}" --sysdb-version "${sysdb_version}" \

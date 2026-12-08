@@ -59,6 +59,15 @@ check "the changelog template names the release by a placeholder" bash -c 'head 
 check "the Ubuntu build is still the default: build-deb.sh names noble and the empty suffix" bash -c 'grep -q "^codename=noble$" "$1" && grep -q "^dist_suffix=\"\"$" "$1"' _ "${pkg}/deb/build-deb.sh"
 check "every script of the Debian targets passes bash -n" bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' _ "${pkg}/deb/build-deb.sh" "${pkg}/deb/build-deb-target.sh" "${here}/test-deb.sh" "${here}/test-deb-targets.sh"
 
+
+note "the minimum list of targets"
+minfile="${pkg}/deb/targets-minimum.txt"
+minrows="$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "${minfile}" || true)"
+check "targets-minimum.txt exists, carries the licence header and names deb12 and deb13" bash -c 'head -1 "$1" | grep -q "SPDX-License-Identifier: AGPL-3.0-only" && grep -qx deb12 "$1" && grep -qx deb13 "$1"' _ "${minfile}"
+check "every line of targets-minimum.txt is one target name" bash -c 'while read -r l; do [[ "$l" =~ ^deb[0-9]+$ ]] || exit 1; done <<<"$1"' _ "${minrows}"
+check "no target is listed twice in targets-minimum.txt" bash -c '[ -z "$(sort <<<"$1" | uniq -d)" ]' _ "${minrows}"
+check "every target of the minimum list is a line of targets.txt (a drop is made with release.sh --drop-deb-target and the list is changed in the same commit)" bash -c 'while read -r l; do awk "{print \$1}" <<<"$2" | grep -qx "$l" || exit 1; done <<<"$1"' _ "${minrows}" "${rows}"
+check "release.sh reads the minimum list from kingres-18 and has --drop-deb-target" bash -c 'grep -q "deb/targets-minimum.txt" "$1" && grep -q -e "--drop-deb-target)" "$1" && grep -q "drop_deb_targets" "$1"' _ "${pkg}/release/release.sh"
 note "the registry (information)"
 while read -r t _; do
     [ -n "${t}" ] || continue

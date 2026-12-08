@@ -465,7 +465,7 @@ func strictJSON(body []byte, v any) error {
 	return nil
 }
 
-// PlatformFromOSRelease returns the manifest platform key of a server from the text of its os-release and its architecture: "deb-amd64" for the Debian family,
+// PlatformFromOSRelease returns the manifest platform key of a server from the text of its os-release and its architecture: "deb12-amd64" and "deb13-amd64" for Debian itself (ADR 0076), "deb-amd64" for Ubuntu and the other Debian family systems,
 // "el9-amd64" for the Red Hat family of major 9, "fc45-amd64" for Fedora 45. ok is false for anything else (the release has no package for it, and the preflight says so).
 func PlatformFromOSRelease(text, goarch string) (string, bool) {
 	if goarch != "amd64" {
@@ -492,6 +492,9 @@ func PlatformFromOSRelease(text, goarch string) (string, bool) {
 	}
 	major, _, _ := strings.Cut(kv["VERSION_ID"], ".")
 	switch {
+	case kv["ID"] == "debian" && regexp.MustCompile(`^[1-9][0-9]{0,2}$`).MatchString(major):
+		// Debian 12 and 13 have a package of their own (ADR 0076): deb12-amd64, deb13-amd64. Ubuntu and the other Debian family systems keep deb-amd64.
+		return "deb" + major + "-amd64", true
 	case has("debian", "ubuntu"):
 		return "deb-amd64", true
 	case has("fedora") && !has("rhel") && kv["ID"] == "fedora" && regexp.MustCompile(`^[0-9]{1,3}$`).MatchString(major):

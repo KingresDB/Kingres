@@ -3,7 +3,10 @@
 
 package upgrade
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDebNames(t *testing.T) {
 	ok := map[string]Pkg{
@@ -112,5 +115,51 @@ func TestOptionalPackageNames(t *testing.T) {
 				t.Errorf("%q was accepted", n)
 			}
 		}
+	}
+}
+
+// The package of a Debian target (ADR 0076) has +deb12 or +deb13 after the revision; the Ubuntu forms stay as they are.
+func TestDebianTargetNames(t *testing.T) {
+	ok := map[string]Pkg{
+		"kingres_0.4.0+pg18-1+deb12_amd64.deb": {Name: "kingres", Major: 18, Version: Version{0, 4, 0, ""}, Revision: 1, Dist: "+deb12"},
+		"kingres_0.4.0+pg19-3+deb13_amd64.deb": {Name: "kingres", Major: 19, Version: Version{0, 4, 0, ""}, Revision: 3, Dist: "+deb13"},
+		"kingres_0.4.0+pg18-1_amd64.deb":       {Name: "kingres", Major: 18, Version: Version{0, 4, 0, ""}, Revision: 1},
+	}
+	for n, want := range ok {
+		got, err := ParseDebName(n)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v %v", n, got, err)
+		}
+	}
+	for _, n := range []string{
+		"kingres_0.4.0+pg18-1+deb_amd64.deb", "kingres_0.4.0+pg18-1+deb012_amd64.deb", "kingres_0.4.0+pg18-1+deb0_amd64.deb", "kingres_0.4.0+pg18-1~deb12_amd64.deb",
+		"kingres_0.4.0+pg18-1+deb12+deb13_amd64.deb", "kingres_0.4.0+pg18-1+deb1234_amd64.deb", "kingres_0.4.0+pg18-1+ubuntu_amd64.deb", "kingres_0.4.0+pg18-1-deb12_amd64.deb",
+	} {
+		if _, err := ParseDebName(n); err == nil {
+			t.Errorf("%q was accepted", n)
+		}
+	}
+	// the version that dpkg reports for the installed package is the file name without the package name and the architecture, and both agree
+	for n, want := range ok {
+		ver := strings.TrimSuffix(strings.TrimPrefix(n, "kingres_"), "_amd64.deb")
+		got, err := ParseDebInstalled("kingres", ver)
+		if err != nil || got != want {
+			t.Errorf("installed %s: %+v %v", ver, got, err)
+		}
+	}
+	for _, v := range []string{"0.4.0+pg18-1+deb", "0.4.0+pg18-1~deb12", "0.4.0+pg18+deb12", "0.4.0+pg18-1+deb012"} {
+		if _, err := ParseDebInstalled("kingres", v); err == nil {
+			t.Errorf("installed %q was accepted", v)
+		}
+	}
+	// an optional package of a Debian target carries the suffix too
+	if p, err := ParseDebName("kingres-plpython_0.4.0+pg18-1+deb12_amd64.deb"); err != nil || p.Part != "plpython" || p.Dist != "+deb12" {
+		t.Errorf("optional package: %+v %v", p, err)
+	}
+	// the order of versions does not depend on the target; the helper refuses a package of another target by Dist
+	a, _ := ParseDebInstalled("kingres", "0.4.0+pg18-1+deb12")
+	b, _ := ParseDebInstalled("kingres", "0.4.0+pg18-2+deb12")
+	if !Newer(a, b) || Newer(b, a) || Newer(a, a) {
+		t.Error("the revision decides within one target")
 	}
 }
