@@ -42,6 +42,9 @@ type Local struct {
 	Records RecordReader
 	// InMapGroup tells whether this server hosts an instance of the map group (the audience of the transfer kinds); nil means every server is in it.
 	InMapGroup func(ctx context.Context) bool
+	// RecordWait is how long a put waits for the record to appear on this server's copy of the system database (a standby that applies the leader's write a moment after the
+	// leader pushes): zero is 3 seconds, a negative value does not wait. Only a record that is not there yet is waited for; a record of another kind or binding is refused at once.
+	RecordWait time.Duration
 	Events     Events
 	// BackupRoots are the paths that the product's file backup names, for the key-location check.
 	BackupRoots []string
@@ -88,7 +91,7 @@ func (l *Local) Put(ctx context.Context, w PutWire) (Ack, error) {
 	if l.Records != nil {
 		// The record is the check of a pushed slot (design 7.2 (d)): when it cannot be read the push is refused, not let through. The leader writes the record
 		// before it pushes, and a leader that can write it can be read by the servers; a server whose database is down is brought level by the next pass.
-		rec, ok, rerr := l.Records.Get(ctx, w.ID)
+		rec, ok, rerr := l.getRecordWaiting(ctx, w.ID)
 		switch {
 		case errors.Is(rerr, ErrRecordsNotHosted):
 			// the other checks stand: the leader's fence, the audience, the kind, the binding, the generation
@@ -111,10 +114,40 @@ func (l *Local) Put(ctx context.Context, w PutWire) (Ack, error) {
 	return Ack{ServerID: l.ServerID, Gen: w.Gen, Token: w.Token}, nil
 }
 
+// getRecordWaiting reads the record of a pushed secret. The leader writes the record and pushes at once, and a server that reads the system database from a standby sees
+// the record a few milliseconds later, so a record that is not there is read again for a short time (RecordWait) before the push is refused as having no record; every
+// other answer (an error, a deleted record) is returned at once.
+func (l *Local) getRecordWaiting(ctx context.Context, id string) (Record, bool, error) {
+	return l.getRecordUntil(ctx, id, nil)
+}
+
+// getRecordUntil is getRecordWaiting with a second case that is waited for: when stale is not nil and says that the record that was read is not yet the one the caller
+// needs (a lagging standby that has not replayed the leader's last update, for example the staged generation), it is read again for the same bounded time. A deleted
+// record is never waited for. After the wait the last record read is returned, and the caller refuses on it.
+func (l *Local) getRecordUntil(ctx context.Context, id string, stale func(Record) bool) (Record, bool, error) {
+	wait := l.RecordWait
+	if wait == 0 {
+		wait = 3 * time.Second
+	}
+	end := time.Now().Add(wait)
+	for {
+		rec, ok, err := l.Records.Get(ctx, id)
+		if err != nil || (ok && (rec.Deleted || stale == nil || !stale(rec))) || wait < 0 || !time.Now().Before(end) {
+			return rec, ok, err
+		}
+		select {
+		case <-ctx.Done():
+			return rec, ok, err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // Promote makes the staged slot of the generation the active one (idempotent).
 func (l *Local) Promote(ctx context.Context, id string, gen int64) error {
 	if l.Records != nil {
-		rec, ok, err := l.Records.Get(ctx, id)
+		// the standby may not have replayed the stage yet: the same bounded wait as Put, for a missing record and for a generation that is not seen yet
+		rec, ok, err := l.getRecordUntil(ctx, id, func(r Record) bool { return r.StagedGen != gen && r.ActiveGen != gen })
 		switch {
 		case errors.Is(err, ErrRecordsNotHosted):
 		case err != nil:
@@ -166,7 +199,9 @@ func (l *Local) Start(_ context.Context) error {
 	if l.Store.KeyLost() {
 		return l.Store.MoveAside("")
 	}
-	return nil
+	// the key is here: files that an earlier start moved aside while it was away come back when it opens them
+	_, err := l.Store.RestoreAside()
+	return err
 }
 
 // Report is the state of this server: one entry per secret it has a file or a tombstone of, the mismatches since the last report, and the findings of the check of

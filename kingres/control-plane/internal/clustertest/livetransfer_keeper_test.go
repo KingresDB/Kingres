@@ -167,8 +167,14 @@ func TestASlotOverTheCapIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var held int64
-	if err := r.pg.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint FROM pg_replication_slots WHERE slot_name = $1`, r.slot).Scan(&held); err != nil || held < 1<<30 {
-		t.Fatalf("the slot holds %d bytes, not enough to pass the cap: %v", held, err)
+	// The emission takes a while (seconds, longer on PostgreSQL 19): when the keeper looks while the WAL is still being written, the slot already holds more than the cap and
+	// is dropped, which is what this test wants. A slot that is still there must hold more than the cap.
+	err := r.pg.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::bigint FROM pg_replication_slots WHERE slot_name = $1`, r.slot).Scan(&held)
+	if err != nil && err != pgx.ErrNoRows {
+		t.Fatal(err)
+	}
+	if err == nil && held < 1<<30 {
+		t.Fatalf("the slot holds %d bytes, not enough to pass the cap", held)
 	}
 	r.waitFor(t, "the transfer to be broken", 4*time.Minute, func() bool { st, _ := r.state(t); return st == "broken" })
 	if _, detail := r.state(t); detail != "retention_cap" {

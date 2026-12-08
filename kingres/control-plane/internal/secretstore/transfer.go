@@ -6,6 +6,8 @@ package secretstore
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -243,4 +245,66 @@ func (s *Store) KeyLost() bool {
 		return false
 	}
 	return s.hasSealed()
+}
+
+// RestoreAside brings back the files that MoveAside kept when the key that comes back opens them: a server that started while its key file was missing moved its sealed
+// files aside (see credsvc.Local.Start) and, with no holder to push them again, would otherwise lose a secret that an administrator restored the key of (design 27.7, a
+// transfer paused for its secret goes on when the key is back). A file goes back only when its own place is empty and the current key opens it (the newest copy first), so
+// a secret that was pushed again under a new key is never replaced by an old one. It returns the number of files restored.
+func (s *Store) RestoreAside() (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.keyring(false); err != nil {
+		return 0, nil // the key is still away (or there is none): nothing opens
+	}
+	ents, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil // no store directory, so no aside copies
+	}
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for i := len(ents) - 1; i >= 0; i-- { // the stamps have the same length, so the names sort by time
+		name := ents[i].Name()
+		cut := strings.Index(name, ".sealed.unreadable.")
+		if cut < 0 || !strings.HasSuffix(name, asideSuffix) {
+			continue
+		}
+		orig := name[:cut] + ".sealed"
+		base := name[:cut]
+		dot := strings.LastIndex(base, ".")
+		if dot < 0 {
+			continue
+		}
+		id, kind := base[:dot], base[dot+1:]
+		if !ValidID(id) || (kind != kindActive && kind != kindStaged) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(s.dir, orig)); err == nil {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(s.dir, name)) //nolint:gosec // inside the store directory
+		if err != nil {
+			continue
+		}
+		sl, err := s.openBytes(b, id, kind)
+		if err != nil {
+			continue
+		}
+		// A secret that was deleted while this server was down has a tombstone here only when the delete reached this server; the aside copy of such a generation is not
+		// restored. When the tombstone is not known here, the copy is restored as it is: it is a copy this server held before, not new material, and the reconcile of the leader removes the slots of a
+		// deleted record at its next pass.
+		if sl.Gen <= s.tombstoneGen(id) {
+			continue
+		}
+		if err := renameFile(filepath.Join(s.dir, name), filepath.Join(s.dir, orig)); err != nil {
+			return n, err
+		}
+		n++
+	}
+	if n > 0 {
+		return n, syncDir(s.dir)
+	}
+	return 0, nil
 }

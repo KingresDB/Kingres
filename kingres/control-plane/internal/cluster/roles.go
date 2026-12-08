@@ -414,3 +414,19 @@ func (s *Service) HasLdapReject() bool {
 	}
 	return false
 }
+
+// MapGroupCopyConn opens a connection to the copy of the map group's system database that this server keeps as a standby: a server that runs a standby of group 0 and
+// no primary of it reads the system database there, and its home instance holds no rows of the tables that only the primary of the map group writes (the records of
+// the credential store). ok is false when this server runs no such standby (or its copy is not finished); the caller then uses ServiceConn.
+func (s *Service) MapGroupCopyConn(ctx context.Context, db string) (c *pgx.Conn, ok bool, err error) {
+	if _, primary := s.PrimaryOf(0); primary {
+		return nil, false, nil
+	}
+	for _, li := range s.LocalInstances() {
+		if li.ID != NodeID && li.Role.Group == 0 && li.Role.IsStandby() && li.Port != 0 && !li.Unfinished {
+			c, err = s.ServiceConnAt(ctx, li.ID, li.Port, db)
+			return c, true, err
+		}
+	}
+	return nil, false, nil
+}

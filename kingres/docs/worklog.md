@@ -6,6 +6,16 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-08 (night): a transfer that a secret paused goes on (ADR 0077)
+
+### What was done
+
+- The paused transfer of the cluster test stayed paused after the key came back, and a resume of a ready or preparing transfer left it with no driver. Now the resume marks such a transfer and the keeper submits the prepare task again (record-driven steps skip what exists); ready is pausable; a secret that still does not open is logged once per change of the reason.
+
+### How it was verified
+
+- Unit tests of `RedrivePrepare` and `ResumeOpened`; cluster runs are recorded in the commit that follows.
+
 ## 2026-12-08 (late): Debian 12 and 13 packages, written and checked statically (branch `040-deb`, ADR 0076)
 
 ### What was done
