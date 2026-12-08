@@ -21,6 +21,10 @@ set -euo pipefail
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
 
+# mkfs.ext4, mount and umount live in the sbin directories, which the empty environment of the launcher (PATH=/usr/local/bin:/usr/bin:/bin) does not list
+PATH="${PATH}:/usr/sbin:/sbin"
+export PATH
+
 MAX_BYTES=4294967296
 C_MIN_FREE_KB=$((40 * 1024 * 1024))
 ROOT_MIN_FREE_KB=$((20 * 1024 * 1024))
