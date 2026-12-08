@@ -217,7 +217,7 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(hold, "live.hold"), []byte("prepare.roles"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := newLiveRig(t, 1, false)
+	r := newLiveRig(t, 3, false)
 	n := r.leader
 	ctx := context.Background()
 	id := r.start()
