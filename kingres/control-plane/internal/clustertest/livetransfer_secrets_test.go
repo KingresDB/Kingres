@@ -236,24 +236,48 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	if got := r.get(id); got["state"] != "ready" && got["state"] != "preparing" {
 		t.Fatalf("a held prepare step: the transfer is %v (%v), want ready or preparing", got["state"], got["stateDetail"])
 	}
-	key := filepath.Join(n.DataDir, "secrets", "store.key")
-	saved, err := os.ReadFile(key)
-	if err != nil {
-		t.Fatal(err)
+	// every server keeps a file of the key (a cluster of three servers: the step runs on the leader, and the next leader after a restart must not find a good key either), so
+	// the files of all the servers are taken away and put back
+	var sys *pgx.Conn // one connection to the system database per start of the servers: ServicePG keeps every connection it opens until the end of the test
+	keys := map[*clustertest.Node][]byte{}
+	for _, nd := range r.c.Nodes {
+		b, err := os.ReadFile(filepath.Join(nd.DataDir, "secrets", "store.key"))
+		if os.IsNotExist(err) {
+			continue // a server that is in no audience of a transfer secret has no file of the key
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[nd] = b
 	}
-	n.Stop()
-	if err := os.Remove(key); err != nil {
-		t.Fatal(err)
+	restart := func(change func(nd *clustertest.Node)) {
+		for _, nd := range r.c.Nodes {
+			nd.Stop()
+		}
+		for _, nd := range r.c.Nodes {
+			change(nd)
+		}
+		for _, nd := range r.c.Nodes {
+			nd.Start()
+		}
+		sys = nil
 	}
-	// the step is let go: the hold file is removed before the server starts, so the task runs prepare.roles, which cannot open its secret
+	restart(func(nd *clustertest.Node) {
+		if err := os.Remove(filepath.Join(nd.DataDir, "secrets", "store.key")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	})
+	// the step is let go: the hold file is removed before the servers start, so the task runs prepare.roles, which cannot open its secret
 	if err := os.Remove(filepath.Join(hold, "live.hold")); err != nil {
 		t.Fatal(err)
 	}
-	n.Start()
 	state := func() (string, string) {
 		var s string
 		var d *string
-		if err := n.ServicePG(sysdb.Database).QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&s, &d); err != nil && err != pgx.ErrNoRows {
+		if sys == nil {
+			sys = n.ServicePG(sysdb.Database)
+		}
+		if err := sys.QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&s, &d); err != nil && err != pgx.ErrNoRows {
 			t.Fatal(err)
 		}
 		if d == nil {
@@ -278,11 +302,14 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	if _, d := state(); d != "credential_missing" {
 		t.Errorf("the detail is %q", d)
 	}
-	n.Stop()
-	if err := os.WriteFile(key, saved, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n.Start()
+	restart(func(nd *clustertest.Node) {
+		if keys[nd] == nil {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(nd.DataDir, "secrets", "store.key"), keys[nd], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
 	waitState("streaming")
 }
 
