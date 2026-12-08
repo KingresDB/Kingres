@@ -72,11 +72,13 @@ func (j RecordsJournal) Plan(ctx context.Context, o Object) error {
 	})
 }
 
-// Mark implements Journal.
+// Mark implements Journal. A slot is marked dropped only while its record is still planned or created (fifth review N2), so a late sweep never overwrites
+// a record that says left or that was closed already.
 func (j RecordsJournal) Mark(ctx context.Context, o Object, state string) error {
 	return j.Records.Run(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer_object SET state = $6, updated_at = now()
-			WHERE transfer_id = $1 AND side = $2 AND kind = $3 AND name = $4 AND COALESCE(group_id, -1) = $5`, j.TransferID, o.Side, o.Kind, o.Name, o.Group, state)
+			WHERE transfer_id = $1 AND side = $2 AND kind = $3 AND name = $4 AND COALESCE(group_id, -1) = $5
+			AND (kind <> 'slot' OR $6::text <> 'dropped' OR state IN ('planned', 'created'))`, j.TransferID, o.Side, o.Kind, o.Name, o.Group, state)
 		return err
 	})
 }

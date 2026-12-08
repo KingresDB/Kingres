@@ -674,3 +674,54 @@ func TestMakingTheTablesOnTheTargetCanBeRunAgainAfterAHalfMadeTable(t *testing.T
 		}
 	}
 }
+
+// Fifth review N1: a subscription left behind (the target was gone) still names the tablesync slots of this transfer, so a later sweep drops them and
+// does not list them as untracked.
+func TestSweepRecognisesTheTablesyncSlotsOfLeftSubscriptions(t *testing.T) {
+	r, j, _, _, log := preparedRun(t)
+	for i := range j.objs {
+		if j.objs[i].Kind == KindSubscription {
+			j.objs[i].State = ObjLeft
+		}
+	}
+	rem, err := r.Teardown(context.Background(), TeardownOptions{Sweep: true, TargetGone: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(*log, "\n")
+	if !strings.Contains(all, "[pg_16400_sync_16385_111]") {
+		t.Errorf("the tablesync slot of a left subscription was not dropped:\n%s", all)
+	}
+	for _, u := range rem.Untracked {
+		if strings.Contains(u, "pg_16400_sync_") {
+			t.Errorf("a tablesync slot of a left subscription is listed as untracked: %v", rem.Untracked)
+		}
+	}
+	if strings.Contains(all, "ALTER SUBSCRIPTION") {
+		t.Errorf("a left subscription was contacted again:\n%s", all)
+	}
+}
+
+// Fifth review N2: the record of a slot that the group does not list is closed only while it is planned or created; a record that says left is kept.
+func TestAbsentSlotIsClosedOnlyWhilePlannedOrCreated(t *testing.T) {
+	for _, st := range []string{ObjPlanned, ObjCreated, ObjLeft, ObjDropped} {
+		want := st == ObjPlanned || st == ObjCreated
+		if got := slotClosable(st); got != want {
+			t.Errorf("slotClosable(%q) = %v", st, got)
+		}
+	}
+	r, j, s, _, _ := preparedRun(t)
+	s.slots = map[int][]string{0: {}, 1: {}}
+	j.objs = append(j.objs, Object{Side: SideSource, Kind: KindSlot, Name: "kingres_xfer_7_gone", Group: 0, State: ObjLeft})
+	if _, err := r.Teardown(context.Background(), TeardownOptions{Sweep: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range j.objs {
+		if o.Name == "kingres_xfer_7_gone" && o.State != ObjLeft {
+			t.Errorf("a left slot record was overwritten: %s", o.State)
+		}
+		if o.Side == SideSource && o.Kind == KindSlot && o.Name != "kingres_xfer_7_gone" && o.State != ObjDropped {
+			t.Errorf("an absent created slot was not closed: %s %s", o.Name, o.State)
+		}
+	}
+}

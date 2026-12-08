@@ -49,6 +49,10 @@ type Object struct {
 	State string
 }
 
+// slotClosable says whether the record of a slot may be closed as dropped: only while it is planned or created (fifth review N2). A slot record that
+// says left, or dropped already, is kept as it is.
+func slotClosable(state string) bool { return state == ObjPlanned || state == ObjCreated }
+
 func (o Object) key() string { return fmt.Sprintf("%s/%s/%s/%d", o.Side, o.Kind, o.Name, o.Group) }
 
 // Journal is the record of the objects and the state of the transfer.
@@ -508,10 +512,14 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 	var subs []Object
 	var oids []uint32
 	for _, o := range objs {
-		if o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjDropped && o.State != ObjLeft {
-			subs = append(subs, o)
+		if o.Side == SideTarget && o.Kind == KindSubscription && o.State != ObjDropped {
+			// A subscription left behind (the target was gone) still names this transfer's tablesync slots by its OID, so a later sweep recognises
+			// them (fifth review N1); it is not stopped, dropped or contacted again.
 			if o.OID != 0 {
 				oids = append(oids, o.OID)
+			}
+			if o.State != ObjLeft {
+				subs = append(subs, o)
 			}
 		}
 	}
@@ -591,7 +599,7 @@ func (r *OutRun) Teardown(ctx context.Context, opt TeardownOptions) (Remaining, 
 			listed[n] = true
 		}
 		for _, o := range objs {
-			if o.Side == SideSource && o.Kind == KindSlot && o.Group == g.Group && o.State != ObjDropped && !listed[o.Name] {
+			if o.Side == SideSource && o.Kind == KindSlot && o.Group == g.Group && slotClosable(o.State) && !listed[o.Name] {
 				_ = r.Journal.Mark(ctx, o, ObjDropped)
 			}
 		}
