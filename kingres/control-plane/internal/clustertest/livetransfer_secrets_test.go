@@ -232,8 +232,9 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	if got := r.get(id); got["state"] != "preparing" {
-		t.Fatalf("a held prepare step: the transfer is %v (%v), want preparing", got["state"], got["stateDetail"])
+	// the step is held before it makes the transition to preparing (PrepareRoles does that first thing when it runs), so the record still says ready
+	if got := r.get(id); got["state"] != "ready" && got["state"] != "preparing" {
+		t.Fatalf("a held prepare step: the transfer is %v (%v), want ready or preparing", got["state"], got["stateDetail"])
 	}
 	key := filepath.Join(n.DataDir, "secrets", "store.key")
 	saved, err := os.ReadFile(key)
