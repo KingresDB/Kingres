@@ -16,10 +16,9 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
-// The keeper of the live transfer (phase 24) against a real cluster of one server. No push is started: the credential store that a push needs is not in this
-// tree, so the tests write the record of a transfer and the slot that it would hold by hand, in the system database and on the group's primary, and let the
-// keeper job of the leader find them. The switch liveTransfer.enabled stays off (it cannot be turned on without the store): the keeper looks after a record
-// that is active, which is the case that matters when a switch is turned off or a leader changes. Written and not run: they need KINGRESD_BIN and a PostgreSQL
+// The keeper of the live transfer (phase 24) against a real cluster of one server (with TLS, as the switch liveTransfer.enabled is written over it). No push is
+// started: the tests write the record of a transfer and the slot that it would hold by hand, in the system database and on the group's primary, switch the
+// feature on (the write of the switch wakes the gated keeper job) and let the keeper job of the leader find them. They need KINGRESD_BIN and a PostgreSQL
 // build, and the second generates about 1.2 GiB of WAL.
 
 type liveKeeperRig struct {
@@ -34,10 +33,8 @@ type liveKeeperRig struct {
 // group 0 (the group of the system database), recorded as created.
 func newLiveKeeperRig(t *testing.T, state string, age time.Duration) *liveKeeperRig {
 	t.Helper()
-	c := clustertest.New(t, 1)
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-keeper")
 	ctx := context.Background()
 	r := &liveKeeperRig{n: n, sys: n.ServicePG(sysdb.Database), pg: n.ServicePG("postgres")}
 	if err := r.sys.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, name_hex, cluster_id, options, created_by, created_by_oid, created_at, updated_at)
@@ -52,6 +49,8 @@ func newLiveKeeperRig(t *testing.T, state string, age time.Duration) *liveKeeper
 	if _, err := r.sys.Exec(ctx, `INSERT INTO kingres_cp.live_transfer_object (transfer_id, side, kind, name, group_id, state) VALUES ($1, 'source', 'slot', $2, 0, 'created')`, r.id, r.slot); err != nil {
 		t.Fatal(err)
 	}
+	// the keeper job is dormant while the switch is off and nothing woke it: the write of the switch is what reconciles it with the record that is active now
+	liveEnable(t, n)
 	return r
 }
 
