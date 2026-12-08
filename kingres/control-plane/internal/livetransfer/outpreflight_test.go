@@ -299,7 +299,8 @@ func TestTheDigestIgnoresTheCountersThatMoveOnTheirOwn(t *testing.T) {
 }
 
 // The free space of the WAL volume moves on its own (every write, every restart of a group), so it is not in the digest; the blocker that it decides is evaluated again
-// by the recheck of the prepare on the bytes of that moment, so a volume that really is short still refuses the transfer.
+// by the recheck of the prepare on the bytes of that moment, so a volume that really is short still refuses the transfer. This tests the RULE with fed input: 0.4.0 does not measure the
+// space (the feed leaves the fields 0, ADR 0079).
 func TestTheDigestIgnoresTheWALSpaceButTheRecheckStillRefusesWhenItIsShort(t *testing.T) {
 	started := goodInput()
 	rep := PreflightOut(started, []string{ItemTrustedTarget})

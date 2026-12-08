@@ -94,6 +94,9 @@ type liveOutService struct {
 	// sequences keeps the result of a setting of the sequences in the record (nil: not kept).
 	sequences livetransfer.SequencesRecorder
 
+	// log is the logger of the service (nil: the default logger).
+	log *slog.Logger
+
 	rotMu sync.Mutex
 }
 
@@ -277,7 +280,11 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 	// stale ends the transfer. why is made of codes and of names of this cluster, never of a text of another server: the log and the message of the task say which
 	// fact made the report stale, so that the administrator knows what to look at before starting again.
 	stale := func(why string) error {
-		slog.Warn("the recheck of a live transfer found the report stale", "transfer", id, "why", why)
+		lg := s.log
+		if lg == nil {
+			lg = slog.Default()
+		}
+		lg.Warn("the recheck of a live transfer found the report stale", "transfer", id, "why", why)
 		// The state is ready (first run) or preparing (a run that is repeated): nothing exists on any server before the roles are made.
 		_, _ = s.store.Move(context.WithoutCancel(ctx), id, rc.State, livetransfer.StateFailed, "preflight_stale")
 		return problem.New(problem.PreflightStale, "The facts changed since the transfer was started ("+why+"); start it again.")
@@ -298,7 +305,10 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 		sort.Strings(ids)
 		return stale("blocked: " + strings.Join(ids, ", "))
 	}
-	if rc.Pin == nil || rc.Baseline == nil {
+	if rc.Pin == nil {
+		return stale("no_pin")
+	}
+	if rc.Baseline == nil {
 		return stale("no_baseline")
 	}
 	c, err := s.world.Pinned(ctx, rc.Database, *rc.Pin)

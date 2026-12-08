@@ -5,8 +5,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -246,5 +248,86 @@ func TestAFailedReadingOfTheBaselineIsNotTriedAgainBeforeTheBackoff(t *testing.T
 	_, _, _, _ = r.Compare(context.Background(), 1)
 	if w.pins != 2 {
 		t.Errorf("not tried again after the backoff: %d", w.pins)
+	}
+}
+
+// F5: the groups of the recheck of the prepare. A group that is in only one of the two readings counts as changed, whichever one it is.
+func TestChangedForPrepareNamesAGroupThatWasAddedOrRemovedAndAMovedPrimary(t *testing.T) {
+	b := liveBaseline{Primaries: map[string]string{"0": "a:1", "1": "b:1"}}
+	for name, c := range map[string]struct {
+		now  map[string]string
+		want string
+	}{
+		"same":            {map[string]string{"0": "a:1", "1": "b:1"}, ""},
+		"a group went":    {map[string]string{"0": "a:1"}, "1"},
+		"a group came":    {map[string]string{"0": "a:1", "1": "b:1", "2": "c:1"}, "2"},
+		"a moved primary": {map[string]string{"0": "a:1", "1": "d:1"}, "1"},
+		"all changed":     {map[string]string{"3": "c:1"}, "0,1,3"},
+	} {
+		if got := strings.Join(b.changedForPrepare(liveBaseline{Primaries: c.now}), ","); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	// a baseline without primaries compares every instance
+	old := liveBaseline{Endpoints: map[string][]string{"0": {"a:1", "b:1"}}}
+	if got := old.changedForPrepare(liveBaseline{Endpoints: map[string][]string{"0": {"a:1"}}}); len(got) != 1 {
+		t.Errorf("an older baseline: %v", got)
+	}
+}
+
+// F6: the primaries come from a real plan of the world (the first endpoint is the primary, the standbys follow), and the baseline survives its JSON, an older one without
+// primaries included.
+func TestPrimariesOfAPlanAndTheJSONOfTheBaseline(t *testing.T) {
+	groups := []livetransfer.GroupPlan{
+		{Group: 0, Endpoints: []livetransfer.Endpoint{{Host: "s2", Port: 20005}, {Host: "s1", Port: 28033}, {Host: "s3", Port: 28034}}},
+		{Group: 1, Endpoints: []livetransfer.Endpoint{{Host: "s1", Port: 20002}}},
+		{Group: 2},
+	}
+	b := liveBaseline{Structure: map[string]string{"public.t": "x"}, Endpoints: endpointsOf(groups), Primaries: primariesOf(groups)}
+	if b.Primaries["0"] != "s2:20005" || b.Primaries["1"] != "s1:20002" || len(b.Primaries) != 2 {
+		t.Fatalf("primaries %v", b.Primaries)
+	}
+	if got := strings.Join(b.Endpoints["0"], " "); got != "s1:28033 s2:20005 s3:28034" {
+		t.Errorf("endpoints %q", got)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back liveBaseline
+	if err := json.Unmarshal(raw, &back); err != nil || !reflect.DeepEqual(b, back) {
+		t.Fatalf("round trip: %v\n%+v\n%+v", err, b, back)
+	}
+	var old liveBaseline
+	if err := json.Unmarshal([]byte(`{"structure":{"public.t":"x"},"endpoints":{"0":["s1:1","s2:1"]}}`), &old); err != nil || old.Primaries != nil || len(old.Endpoints["0"]) != 2 {
+		t.Fatalf("an older baseline: %v %+v", err, old)
+	}
+	if raw, _ := json.Marshal(old); strings.Contains(string(raw), "primaries") {
+		t.Errorf("an older baseline gained primaries: %s", raw)
+	}
+}
+
+// F1: the endpoints that the prepare really made the subscriptions with are what the hint compares. Started with standbys A and B, prepared with only A; when B is back
+// the hint is raised. Without the record (the baseline of the start, A and B) the same reading raised nothing.
+func TestAStandbyThatComesBackAfterAPrepareWithoutItRaisesTheHint(t *testing.T) {
+	now := liveBaseline{Endpoints: map[string][]string{"0": {"p:1", "sa:1", "sb:1"}}}
+	atStart := liveBaseline{Endpoints: map[string][]string{"0": {"p:1", "sa:1", "sb:1"}}}
+	if atStart.endpointsStale(now) {
+		t.Fatal("the baseline of the start and the cluster of now are the same")
+	}
+	// the prepare ran while sb was down: the recorder stores the endpoints of the subscription of the group
+	recorded := atStart
+	recorded.Endpoints = map[string][]string{"0": endpointStrings(livetransfer.GroupPlan{Group: 0, Endpoints: []livetransfer.Endpoint{{Host: "p", Port: 1}, {Host: "sa", Port: 1}}})}
+	if !recorded.endpointsStale(now) {
+		t.Fatal("sb is back and the subscription does not list it: no hint")
+	}
+	// through the readers, with the baseline that the record holds
+	r := &liveReaders{baselines: &baselineReader{
+		read: func(context.Context, int64) (string, *livePin, *liveBaseline, error) {
+			return "app", &livePin{}, &recorded, nil
+		},
+		world: &countingWorld{base: now}, ttl: time.Hour}}
+	if stale, err := r.HintStale(context.Background(), 1); err != nil || !stale {
+		t.Fatalf("the hint: %v %v", stale, err)
 	}
 }

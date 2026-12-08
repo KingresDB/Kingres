@@ -232,7 +232,8 @@ func (f liveFactory) Open(ctx context.Context, id int64) (*livetransfer.OutRun, 
 		Verifier: verifier, Password: password, ValidUntil: rec.ExpiresAt, SyncWorkers: workers, RootCert: plan.RootCert, TargetMajor: major, TargetSuper: super,
 		Structure: plan.Structure, Support: plan.Support, Adopt: rec.Adopt, MaxRetained: set.MaxRetainedWalBytes,
 		Journal: livetransfer.RecordsJournal{Records: f.records, TransferID: id}, Source: plan.Source, Target: tgt,
-		RoleGen: gen, MakeVerifier: scram.Verifier,
+		OnSubscribed: recordEndpoints(f.records, id),
+		RoleGen:      gen, MakeVerifier: scram.Verifier,
 	}
 	if f.rotState != nil {
 		run.MayRotate = func(ctx context.Context) error {

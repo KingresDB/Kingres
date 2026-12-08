@@ -328,11 +328,12 @@ func TestRecheckFailsTheTransferAsStaleOnAChangeOfDigestStructureOrInstances(t *
 	blocked := livetransfer.Report{Items: []livetransfer.Item{{ID: livetransfer.ItemWALHeadroom, Severity: livetransfer.Blocker}, {ID: livetransfer.ItemSlots, Severity: livetransfer.Blocker},
 		{ID: livetransfer.ItemNoFailoverSlots, Severity: livetransfer.Note}}}
 	cases := map[string]stale{
-		"digest":    {func(e *svcEnv) { e.feed.err = livetransfer.ErrStale }, "report:"},
-		"blocker":   {func(e *svcEnv) { e.feed.rep = blocked }, "blocked: slots_insufficient, wal_headroom)"},
-		"structure": {func(e *svcEnv) { e.w.base.Structure["public.orders"] = "y" }, "structure: public.orders)"},
-		"instances": {func(e *svcEnv) { e.w.base.Endpoints["0"] = []string{"a:1", "b:1"} }, "instances of group: 0)"},
-		"no pin":    {func(e *svcEnv) { e.st.recheck.Pin = nil }, "no_baseline"},
+		"digest":      {func(e *svcEnv) { e.feed.err = livetransfer.ErrStale }, "report:"},
+		"blocker":     {func(e *svcEnv) { e.feed.rep = blocked }, "blocked: slots_insufficient, wal_headroom)"},
+		"structure":   {func(e *svcEnv) { e.w.base.Structure["public.orders"] = "y" }, "structure: public.orders)"},
+		"instances":   {func(e *svcEnv) { e.w.base.Endpoints["0"] = []string{"a:1", "b:1"} }, "instances of group: 0)"},
+		"no pin":      {func(e *svcEnv) { e.st.recheck.Pin = nil }, "no_pin"},
+		"no baseline": {func(e *svcEnv) { e.st.recheck.Baseline = nil }, "no_baseline"},
 	}
 	for name, c := range cases {
 		e := recheckEnv(t)

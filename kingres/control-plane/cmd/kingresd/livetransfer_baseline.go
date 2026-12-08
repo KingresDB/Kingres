@@ -107,14 +107,36 @@ func digestStmts(ss []livetransfer.Stmt) string {
 func endpointsOf(groups []livetransfer.GroupPlan) map[string][]string {
 	out := map[string][]string{}
 	for _, g := range groups {
-		var eps []string
-		for _, e := range g.Endpoints {
-			eps = append(eps, e.Host+":"+strconv.Itoa(e.Port))
-		}
-		sort.Strings(eps)
-		out[strconv.Itoa(g.Group)] = eps
+		out[strconv.Itoa(g.Group)] = endpointStrings(g)
 	}
 	return out
+}
+
+// endpointStrings is the sorted "host:port" of the instances of a group.
+func endpointStrings(g livetransfer.GroupPlan) []string {
+	var eps []string
+	for _, e := range g.Endpoints {
+		eps = append(eps, e.Host+":"+strconv.Itoa(e.Port))
+	}
+	sort.Strings(eps)
+	return eps
+}
+
+// recordEndpoints returns the hook of a run that stores, in the baseline of the transfer, the endpoints that the subscription of a group is made with. The prepare takes the
+// instances of its own moment (a standby that is not running then is not in the list), so the endpoints of the start are no longer what the subscription knows: the hint
+// that a standby came back, or went, is compared with these (ADR 0079). Only the group is changed; the primaries and the structure stay those of the start.
+func recordEndpoints(records livetransfer.Records, id int64) func(ctx context.Context, g livetransfer.GroupPlan) error {
+	return func(ctx context.Context, g livetransfer.GroupPlan) error {
+		raw, err := json.Marshal(endpointStrings(g))
+		if err != nil {
+			return err
+		}
+		return records.Run(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = jsonb_set(progress, ARRAY['baseline', 'endpoints', $2::text], $3::jsonb), updated_at = now()
+				WHERE transfer_id = $1 AND progress -> 'baseline' -> 'endpoints' IS NOT NULL`, id, strconv.Itoa(g.Group), string(raw))
+			return err
+		})
+	}
 }
 
 // primariesOf maps a group id to the "host:port" of its primary (the first endpoint of a group is the primary: groupsOf lists it before the standbys).
