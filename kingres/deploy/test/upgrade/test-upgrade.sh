@@ -22,7 +22,7 @@
 # to DUMP_DIR and goes on to the end of the step it is in, then stops.
 #
 # Usage:  test-upgrade.sh NEW_IMAGE
-#   NEW_IMAGE   full image reference of the new server image, for example kingres/kingres:0.3.1-pg18
+#   NEW_IMAGE   full image reference of the new server image, for example kingres/kingres:0.4.0-pg18
 #
 # Environment (all optional):
 #   KUBECONFIG, KUBECTL (default kubectl), CURL (default curl)

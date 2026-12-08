@@ -11,7 +11,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
 spec:
   podSelector:
     matchLabels:
@@ -65,7 +65,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
 spec:
   maxUnavailable: 1
   unhealthyPodEvictionPolicy: IfHealthyBudget
@@ -87,7 +87,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
 automountServiceAccountToken: false
 ---
 # Source: kingres-cluster/templates/services.yaml
@@ -102,7 +102,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -127,7 +127,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
 spec:
   type: ClusterIP
   selector:
@@ -149,7 +149,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
     kingres.db/service: console
   annotations:
     # Traefik reads the backend scheme, the sticky cookie and the servers transport from the SERVICE, not
@@ -181,7 +181,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
 spec:
   replicas: 3
   serviceName: kingres-hl
@@ -205,7 +205,7 @@ spec:
         app.kubernetes.io/component: server
         app.kubernetes.io/part-of: kingresdb
         app.kubernetes.io/managed-by: "Helm"
-        helm.sh/chart: "kingres-cluster-0.3.1"
+        helm.sh/chart: "kingres-cluster-0.4.0"
         kingres.db/postgres-major: "19"
         kingres.db/image-variant: "plain"
       annotations:
@@ -255,7 +255,7 @@ spec:
         # formation key and the server id, written only while the server is
         # uninitialized. The key is mounted here and not in the main container.
         - name: seed-setup-token
-          image: "kingres/kingres:0.3.1-pg19"
+          image: "kingres/kingres:0.4.0-pg19"
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -309,7 +309,7 @@ spec:
               readOnly: true
       containers:
         - name: kingresd
-          image: "kingres/kingres:0.3.1-pg19"
+          image: "kingres/kingres:0.4.0-pg19"
           imagePullPolicy: IfNotPresent
           ports:
             - {name: rest, containerPort: 8091, protocol: TCP}
@@ -617,7 +617,7 @@ spec:
         kubernetes.io/os: linux
       containers:
         - name: form
-          image: "kingres/operator:0.3.1"
+          image: "kingres/operator:0.4.0"
           imagePullPolicy: IfNotPresent
           args:
             - form
@@ -666,7 +666,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
   annotations:
     helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-weight: "10"
@@ -704,7 +704,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.3.1"
+    helm.sh/chart: "kingres-cluster-0.4.0"
   annotations:
     helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-weight: "9"

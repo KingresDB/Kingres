@@ -10,8 +10,8 @@
 #
 # Usage:  run-kind.sh OLD_IMAGE NEW_IMAGE OPERATOR_IMAGE
 #   OLD_IMAGE       <repository>:<version>-pg<major>, for example kingres/kingres:0.2.2-pg18
-#   NEW_IMAGE       the same major, for example kingres/kingres:0.3.1-pg18
-#   OPERATOR_IMAGE  the operator image, for example kingres/operator:0.3.1
+#   NEW_IMAGE       the same major, for example kingres/kingres:0.4.0-pg18
+#   OPERATOR_IMAGE  the operator image, for example kingres/operator:0.4.0
 #
 # Environment (optional): KIND, KUBECTL, HELM (the binaries; default from PATH, the pinned ones are
 # in deploy/test/chart/TOOLS.md), KIND_NODE (default kindest/node:v1.37.0 with the digest of

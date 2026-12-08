@@ -557,8 +557,8 @@ func TestMajorIsTheSameEverywhere(t *testing.T) {
 				t.Errorf("the output mentions -pg%s", other)
 			}
 			// The default tag is the app version with the major.
-			if !strings.Contains(raw2, "kingres/kingres:0.3.1-pg"+major) && !strings.Contains(name, "variant") {
-				t.Errorf("the default image tag is not 0.3.1-pg%s", major)
+			if !strings.Contains(raw2, "kingres/kingres:0.4.0-pg"+major) && !strings.Contains(name, "variant") {
+				t.Errorf("the default image tag is not 0.4.0-pg%s", major)
 			}
 		})
 	}

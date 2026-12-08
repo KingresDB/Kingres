@@ -550,7 +550,7 @@ While pods differ the cluster is **mixed**: distributed scans fail until the ext
 ### 7.2 The procedure
 
 ```sh
-NS=db; NAME=kdb; NEW=kingres/kingres:0.3.1-pg18        # the new image, same major
+NS=db; NAME=kdb; NEW=kingres/kingres:0.4.0-pg18        # the new image, same major
 
 # 1. Change the image of the StatefulSet. OnDelete: nothing restarts.
 kubectl -n $NS set image sts/$NAME kingresd=$NEW
@@ -569,7 +569,7 @@ Find the manager leader with the Servers page (a mark on one server) or `GET /ap
 
 3. **When every pod runs the new image**, update the extensions as in [upgrade.md](upgrade.md): `ALTER EXTENSION ... UPDATE` in every database, on every primary instance of every server (only if the release changed an extension; the CHANGELOG says; 0.3.0 changed none).
 4. **Check** that the alert `versionMismatch` is gone and every server is live.
-5. **Operator path only: bring the resource up to date**, last, once every pod runs the new image and `status.version` shows it: `kubectl -n db patch kingresclusters.db.kingresdb.com prod --type=merge -p '{"spec":{"version":"0.3.1"}}'` (and `spec.image.digest` if you pin one). The pod template already carries the new image, so nothing restarts **[not yet run]**. For a **chart cluster**, run `helm upgrade` with the chart of the new tag and the same values (and a `formation.image.tag` that you have, see 7.3): the pod template it renders then equals what you set by hand, so nothing restarts.
+5. **Operator path only: bring the resource up to date**, last, once every pod runs the new image and `status.version` shows it: `kubectl -n db patch kingresclusters.db.kingresdb.com prod --type=merge -p '{"spec":{"version":"0.4.0"}}'` (and `spec.image.digest` if you pin one). The pod template already carries the new image, so nothing restarts **[not yet run]**. For a **chart cluster**, run `helm upgrade` with the chart of the new tag and the same values (and a `formation.image.tag` that you have, see 7.3): the pod template it renders then equals what you set by hand, so nothing restarts.
 
 This is exactly what [`kingres/deploy/test/upgrade/test-upgrade.sh`](../../deploy/test/upgrade/test-upgrade.sh) does (steps 1 to 4, on a cluster of three or more servers; `run-kind.sh OLD NEW OPERATOR_IMAGE` builds a kind cluster, forms an operator cluster on the old image and runs it). You can read it as the exact commands, or run it against a test cluster first. In the test record, from 0.2.1 images every step passed on both majors; from 0.2.2 images every step passed except that the alert `versionMismatch` stayed raised, which was a setup artefact (the new image reported an older version than the old one).
 

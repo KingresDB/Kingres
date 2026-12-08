@@ -17,22 +17,23 @@ directory; the rest of this tree is the PostgreSQL source it is based on.  It
 is built for PostgreSQL 18 (this branch) and for PostgreSQL 19 (branch
 `kingres-19`), from one source of each extension.
 
-**Status.**  The current release is 0.3.1 (2026-12-07), tagged
-`kingres-0.3.1-pg18` and `kingres-0.3.1-pg19`; the GitHub releases
-[kingres-0.3.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.1-pg18)
+**Status.**  The current release is 0.4.0 (2026-12-10), tagged
+`kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`; the GitHub releases
+[kingres-0.4.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.0-pg18)
 and
-[kingres-0.3.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.3.1-pg19)
+[kingres-0.4.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.0-pg19)
 carry the Debian packages, the RPM packages, the container images and the signed
 checksums; the images are also on
 [Docker Hub](https://hub.docker.com/r/kingres/kingres) and, from 0.3.1, on GitHub Packages (`ghcr.io/kingresdb/kingres`) (how to
 check and install them: [kingres/docs/guide/install.md](kingres/docs/guide/install.md#download-a-release)).
-The releases 0.1.0, 0.1.1 (both 2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02) 0.2.3 (2026-12-04) and 0.3.0 (2026-12-05) are superseded; 0.1.0 has a wrong
-answer of the pushdown of some outer joins, which 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.3.0 and 0.3.1 fix.
-The release contains every phase of the roadmap except phase 8 (atomic visibility
-of distributed transactions and a multi-node ledger), which is in design and not
-built, and the phases 17, 18 (task 2), 22, 23 and 24, which are planned or not finished (phase 16 in its minimal
+The releases 0.1.0, 0.1.1 (both 2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02) 0.2.3 (2026-12-04), 0.3.0 (2026-12-05) and 0.3.1 (2026-12-07) are superseded; 0.1.0 has a wrong
+answer of the pushdown of some outer joins, which 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.3.0, 0.3.1 and 0.4.0 fix.
+The release contains every phase of the roadmap that was built; from 0.4.0 also phase 8 (atomic
+visibility of distributed transactions and a multi-node ledger), the phases 22 (backup and restore), 23 (clone and
+snapshot) and 24 (live transfer of a database), the shared credential store, adoption of an existing database, the upgrade
+of a Kubernetes cluster by the operator and the Debian 12 and 13 packages (phase 16 in its minimal
 scope, phase 19 (the upgrade of a cluster from the console), phase 20 (memory warm-up) and phase 21 (a Helm chart and an
-operator for Kubernetes) are part of 0.3.0 and 0.3.1; the check `anchors` of a ledger
+operator for Kubernetes) are part of 0.3.0, 0.3.1 and 0.4.0; the check `anchors` of a ledger
 verification and the scheduled audit of the publication, task 1 of phase 18, are part of
 0.2.1).  Management of third-party
 extensions (phase 15, with pgvector, pg_cron and pgaudit bundled; pg_cron was out of 0.2.0 and is back, off until switched on) and the

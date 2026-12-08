@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# Live transfer of a database (release 0.4.0, in progress)
+# Live transfer of a database (release 0.4.0)
 
 This page describes the live transfer of a database to another PostgreSQL server, the **outgoing push**, as it is built in the tree today, and says in each section what is **not built**. The design is [../design/live-transfer-phase24.md](../design/live-transfer-phase24.md) and the decision is [ADR 0055](../adr/0055-a-live-transfer-is-applied-by-kingresd-through-the-router-and-the-outgoing-direction-is-pushed-first.md). The REST operations are in the tag `LiveTransfer` of [../../api/openapi.yaml](../../api/openapi.yaml) (contract 0.52.0).
 

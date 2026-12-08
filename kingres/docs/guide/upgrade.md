@@ -8,7 +8,7 @@ Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), a
 
 ## From 0.3.1 to 0.4.0
 
-0.4.0 is a large release: the shared credential store, backup and restore, clone and snapshot, live transfer of a database, atomic visibility and the multi-node ledger, the upgrade of a Kubernetes cluster by the operator, adoption of an existing database, and Debian 12 and 13 packages. What it changes is in the `[Unreleased]` section of the [CHANGELOG](../../CHANGELOG.md), which becomes `[0.4.0]` at the release. This section is for a cluster that runs 0.3.1. It is written from the code and the ADRs of the 0.4.0 line; the steps of a cluster that really ran the upgrade are not recorded here yet.
+0.4.0 is a large release: the shared credential store, backup and restore, clone and snapshot, live transfer of a database, atomic visibility and the multi-node ledger, the upgrade of a Kubernetes cluster by the operator, adoption of an existing database, and Debian 12 and 13 packages. What it changes is in the `[0.4.0]` section of the [CHANGELOG](../../CHANGELOG.md). This section is for a cluster that runs 0.3.1. It is written from the code and the ADRs of the 0.4.0 line; the steps of a cluster that really ran the upgrade are not recorded here yet.
 
 ### What you do, in order
 

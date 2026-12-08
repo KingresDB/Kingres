@@ -8,6 +8,14 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
+Released 2026-12-10, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66.
+
+- **REST contract:** 0.42.0 to 0.53.0, additive in every revision. **System database:** migrations 0050 to 0059 (0.3.1 ends at 0049). **Extensions:** `kingres_shard` 0.10 to 0.12, `kingres_timepart` 0.4 to 0.5; `kingres_ledger` 0.3, `kingres_columnar` 0.2 and `kingres_sketch` 1.0 do not change.
+- **Issues:** #57 (trusted table owners), #58 (a table with an empty default partition can have a time-partitioning policy), #59 (adopting a database that KingresDB did not make), #61 (the server serves the OpenAPI file of its own version; each release page carries it) and #66 (the open alert counts of the cluster overview were always 0).
+- **Packages:** a `.deb` per Debian release, `kingres_0.4.0+pg<N>-1+deb12_amd64.deb` and `...+deb13_amd64.deb`, beside the Ubuntu 24.04 package ([ADR 0076](docs/adr/0076-the-debian-package-is-also-built-for-debian-12-and-13-each-in-a-container-of-its-release.md)); the RPMs for el9, el10, fc44 and fc45 and the images for both majors as before; the operator image `kingres/operator:0.4.0`.
+
 ### Added
 
 - **Debian packages for Debian 12 and Debian 13 (0.4.0; [ADR 0076](docs/adr/0076-the-debian-package-is-also-built-for-debian-12-and-13-each-in-a-container-of-its-release.md)).** The `.deb` was built and supported on Ubuntu 24.04 only, so a user on Debian got `Depends: libicu74 (>= 74.1-1~) but it is not installable`. Each release now also carries `kingres_<version>+pg<N>-<revision>+deb12_amd64.deb` and `...+deb13_amd64.deb` for both majors (two more files per major on each release page), each built in a container of its own release (`debian:12` and `debian:13`, pinned by digest, packages of a dated snapshot of the Debian archive, the pinned Go and Node.js with their checksums checked) against the libraries of that release, with the same layout under `/opt/kingres`, the same service and the same maintainer scripts as the Ubuntu package, which keeps its name. New: `packaging/deb/targets.txt`, `deb/Dockerfile`, `deb/build-deb-target.sh` and `build-deb.sh --target`; `test/test-deb.sh` runs the install, service, extensions, remove, reinstall and purge on each target (`test/test-deb-targets.sh` checks the list without Docker); `release.sh` builds the targets, lists the files in the signed `kingres-SHA256SUMS` and the notes, and requires a `package-deb-<target>` check per target and major (`--skip-deb-targets`, `--deb-without-extensions`). The suffix is `+deb12` and `+deb13` (dpkg order `1 < 1+deb12 < 1+deb13 < 2`), not `~`, which the signed sums do not allow in a file name. pgvector, pg_cron and pgaudit are built for each target with their own digest sets; a target whose set is not pinned yet ships without them and the release says so. PostGIS stays a separate pinned package. The console upgrade supports Debian nodes from 0.4.0 to later releases: the upgrade helper and the control plane read the `+deb12` / `+deb13` names and versions, a node detects `deb12-amd64` or `deb13-amd64` from `/etc/os-release` (Ubuntu keeps `deb-amd64`), and the manifest rules and the release tool accept the two platforms. The manifest of 0.4.0 does not list the Debian files (a 0.3.x node refuses a manifest with a platform key it does not know, and no earlier Debian release exists to upgrade from); the next release lists them, and until then `apt install` of the new file works. `packaging/deb/targets-minimum.txt` lists the targets a release must carry, so dropping one silently fails the release gate (`--drop-deb-target` for a deliberate drop). An upgrade test for the Debian targets starts with the next release. Docs: [install.md](docs/guide/install.md) (Debian 12 and 13 supported; for 0.3.x and earlier the `.deb` does not install on Debian and the container image is the way), `packaging/README.md`, the quickstart and `docs/dev/releases.md`.
@@ -90,6 +98,24 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 ### Documentation
 
 - **Adoption in the guides.** The 0.3.1 entries "Limitations written down" and "Moving a PostgreSQL database to KingresDB" describe the state of 0.3.x, where an existing database cannot be adopted. [docs/guide/limitations.md](docs/guide/limitations.md) and [docs/guide/migrate-from-postgresql.md](docs/guide/migrate-from-postgresql.md) now say that release 0.4.0 has the operation `adoptDatabase` (issue 59).
+
+### Upgrade
+
+How a 0.3.1 installation moves to 0.4.0 is in [docs/guide/upgrade.md](docs/guide/upgrade.md), "From 0.3.1 to 0.4.0". In short:
+
+- Back up first and test the restore; there is no rollback of the package, of a migration or of an extension update.
+- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last. The system database is migrated by `kingresd` itself (0050 to 0059). Then `ALTER EXTENSION kingres_shard UPDATE` (0.10 to 0.12) and `ALTER EXTENSION kingres_timepart UPDATE` (0.4 to 0.5) in every database that uses them, after every server runs the new package.
+- A Debian host installs the 0.4.0 package of its Debian release as a new package; the `.deb` files of 0.3.1 and earlier do not install on Debian.
+- Nothing new is switched on by the upgrade: backup, clone and snapshot, live transfer, atomic visibility, the witnesses and the notary are off until an administrator turns them on.
+- On Kubernetes the step from 0.3.x into 0.4.0 is manual (change the image, delete the pods one at a time with the manager leader's last, upgrade the operator chart first); from 0.4.0 on the operator upgrades a cluster by an image run.
+
+### Known issues
+
+- **The report of a cluster or instance restore has no ledger part.** The adapter that reads the ledger chains after a restore is not built; see [docs/guide/limitations.md](docs/guide/limitations.md).
+- **Atomic visibility is not a global snapshot** and write skew across shard groups remains (issue 54, the setting `kingres_shard.serializable_across_groups`). The tests could not run a real suspend of a virtual machine or a run over several hosts; both are named in the limitations.
+- **The step into 0.4.0 on Kubernetes is manual**, and a cluster that runs 0.3.x has no image run to start from.
+- **The console upgrade of a Debian node** is supported from 0.4.0 to later releases; the signed upgrade manifest of 0.4.0 does not list the Debian files (ADR 0076).
+- The known issues of 0.3.1 and 0.3.0 that this list does not mention stay; see their sections.
 
 ## [0.3.1] - 2026-12-07
 

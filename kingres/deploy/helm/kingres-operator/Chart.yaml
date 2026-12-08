@@ -6,8 +6,8 @@ description: The operator of KingresDB on Kubernetes (phase 21). Installs the Ki
 type: application
 # The version and appVersion are the KingresDB version of the release that
 # carries the chart (design section 18); see kingres-cluster.
-version: 0.3.1
-appVersion: "0.3.1"
+version: 0.4.0
+appVersion: "0.4.0"
 kubeVersion: ">=1.35.0-0"
 home: https://github.com/KingresDB/Kingres
 keywords:
