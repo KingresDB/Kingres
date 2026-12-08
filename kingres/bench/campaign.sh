@@ -51,6 +51,9 @@ case "${camp}" in /tmp | /tmp/* | /dev/shm | /dev/shm/* | /run | /run/*) die "th
 
 free_kb() { df -Pk "$1" | awk 'NR==2 {print $4}'; }
 mem_kb() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }
+# The budget file system (design 5.3 rule 1) is mounted on a directory of its own below the campaign directory: a mount on the campaign directory itself
+# would hide kingres-bench, the logs and the verdict file from every later step.
+broot="${KINGRES_BENCH_BUDGET_ROOT:-${camp}/budget}"
 bench="${camp}/kingres-bench"
 logs="${camp}/logs"
 verdict="${camp}/verdict.txt"
@@ -118,11 +121,11 @@ rig_step() {
   shift
   local rc=0
   if [ "${DRY_RUN}" -eq 1 ]; then
-    run bash "${here}/rig/launch.sh" --root "${camp}" --timeout 3600 -- "$@"
+    run bash "${here}/rig/launch.sh" --root "${broot}" --timeout 3600 -- "$@"
     return 0
   fi
   mkdir -p "${logs}"
-  run bash "${here}/rig/launch.sh" --root "${camp}" --timeout 3600 -- "$@" >"${logs}/${name}.log" 2>&1 || rc=$?
+  run bash "${here}/rig/launch.sh" --root "${broot}" --timeout 3600 -- "$@" >"${logs}/${name}.log" 2>&1 || rc=$?
   case "${rc}" in
     0) record PASS "${name}"; note "${name}: pass" ;;
     3) record NOTBUILT "${name}"; note "${name}: not available in this build (the cluster glue G1 to G4 is not built); see ${logs}/${name}.log"; exit 3 ;;
@@ -148,8 +151,8 @@ EOF
     ;;
 
   preflight)
-    run mkdir -p "${camp}" "${logs}" "${camp}/gocache" "${camp}/gotmp" "${camp}/tmp"
-    [ "${DRY_RUN}" -eq 1 ] || touch "${camp}/.kingres-bench-root" # the harness marker that launch.sh and clean.sh require
+    run mkdir -p "${camp}" "${logs}" "${camp}/gocache" "${camp}/gotmp" "${camp}/tmp" "${broot}"
+    [ "${DRY_RUN}" -eq 1 ] || touch "${camp}/.kingres-bench-root" "${broot}/.kingres-bench-root" # the harness marker that launch.sh and clean.sh require
     [ "${DRY_RUN}" -eq 1 ] || : >>"${verdict}"
     [ "$(free_kb /)" -ge "${root_min_free_kb}" ] || die "free space of / is below 20 GB"
     if [ -d /mnt/c ]; then
@@ -182,14 +185,14 @@ EOF
   trial)
     need_built
     snapshot_free
-    rig_step trial "${bench}" selftest -trial -root "${camp}"
+    rig_step trial "${bench}" selftest -trial -root "${broot}"
     ;;
 
   selftest)
     need_built
     snapshot_free
     major_arg "${1:-}"
-    rig_step "selftest-pg${1}" "${bench}" selftest -major "${1}" -root "${camp}" -seed "${seed_base}"
+    rig_step "selftest-pg${1}" "${bench}" selftest -major "${1}" -root "${broot}" -seed "${seed_base}"
     ;;
 
   chaos)
@@ -202,7 +205,7 @@ EOF
     base=$((seed_base + 100 * (${1} - 17)))
     for ((k = 1; k <= n; k++)); do
       seed=$((base + k - 1))
-      rig_step "chaos-pg${1}-seed${seed}" "${bench}" chaos-run -major "${1}" -root "${camp}" -seed "${seed}" -minutes 15 -history "${camp}/hist-pg${1}-${seed}.jsonl" -schedule "${camp}/sched-pg${1}-${seed}.json"
+      rig_step "chaos-pg${1}-seed${seed}" "${bench}" chaos-run -major "${1}" -root "${broot}" -seed "${seed}" -minutes 15 -history "${camp}/hist-pg${1}-${seed}.jsonl" -schedule "${camp}/sched-pg${1}-${seed}.json"
       check_run "check-pg${1}-${seed}" "${bench}" check -history "${camp}/hist-pg${1}-${seed}.jsonl" -linearizable
     done
     ;;
