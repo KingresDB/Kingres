@@ -118,3 +118,22 @@ func TestStatementsMultiAction(t *testing.T) {
 		t.Errorf("%v %v %v", got[0].Multi, got[1].Multi, got[2].Multi)
 	}
 }
+
+func TestStatementsMultiActionBrackets(t *testing.T) {
+	src := "ALTER TABLE ONLY public.t ALTER COLUMN tags SET DEFAULT ARRAY['a'::text, 'b'::text];\n" +
+		"ALTER TABLE ONLY public.t ALTER COLUMN a SET DEFAULT (b[1,2] + 1);\n" +
+		"ALTER TABLE ONLY public.t ALTER COLUMN a SET DEFAULT b[1,2];\n" +
+		"ALTER TABLE ONLY public.t ALTER COLUMN a SET DEFAULT '{1,2}'::int[];\n" +
+		"ALTER TABLE ONLY public.t ALTER COLUMN a SET DEFAULT $q$a,b$q$, OWNER TO bob;\n" +
+		"ALTER TABLE public.t OWNER TO bob, ALTER COLUMN a SET DEFAULT ARRAY[1, 2];"
+	got, err := Statements(src)
+	if err != nil || len(got) != 6 {
+		t.Fatal(err, got)
+	}
+	want := []bool{false, false, false, false, true, true}
+	for i, w := range want {
+		if got[i].Multi != w {
+			t.Errorf("statement %d: Multi=%v, want %v", i, got[i].Multi, w)
+		}
+	}
+}

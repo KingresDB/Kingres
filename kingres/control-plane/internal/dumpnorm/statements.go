@@ -118,9 +118,9 @@ func describe(s stmt) Statement {
 					continue
 				}
 				switch t.text {
-				case "(":
+				case "(", "[", "{":
 					depth++
-				case ")":
+				case ")", "]", "}":
 					depth--
 				case ",":
 					if depth == 0 {
