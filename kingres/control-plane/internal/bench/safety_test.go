@@ -371,3 +371,137 @@ func pct(f float64) int64 {
 	total := float64(BudgetBytes)
 	return int64(math.Ceil(f * total))
 }
+
+func attributed(s Sample, own, budget int64) Sample {
+	s.OwnKnown, s.OwnWritten = true, own
+	s.BudgetDevKnown, s.BudgetDevWritten = true, budget
+	return s
+}
+
+func TestOutsideWriteIsAttributedToTheRun(t *testing.T) {
+	st := baseSample()
+	cases := []struct {
+		name         string
+		fall         int64 // fall of the free space of /
+		own, budget  int64
+		measured     bool
+		wantOutside  bool
+		wantContains string
+	}{
+		{"others wrote 1 GiB, the run 10 MB", 1 * GiB, 10 * MiB, 0, true, false, ""},
+		{"others wrote 1 GiB, the run 800 MB but all into the budget", 1 * GiB, 800 * MiB, 800 * MiB, true, false, ""},
+		{"the run wrote 300 MB outside the budget", 300 * MiB, 300 * MiB, 0, true, true, "own processes wrote 300 MB"},
+		{"the run wrote 300 MB outside among 1 GiB inside", 400 * MiB, 1324 * MiB, 1 * GiB, true, true, "own processes wrote 300 MB"},
+		{"199 MB is below the limit", 199 * MiB, 199 * MiB, 0, true, false, ""},
+		{"the run wrote 150 MB outside, others the rest", 600 * MiB, 150 * MiB, 0, true, false, ""},
+		{"4 GiB and a little, nobody of the run", 4*GiB + MiB, 0, 0, true, true, "global bound"},
+		{"exactly 4 GiB is still the others' business", 4 * GiB, 0, 0, true, false, ""},
+		{"not measured: the drop alone decides", 300 * MiB, 0, 0, false, true, "fell by 300 MB"},
+	}
+	for _, c := range cases {
+		cur := st
+		cur.RootFree -= c.fall
+		if c.measured {
+			cur = attributed(cur, c.own, c.budget)
+		}
+		d := Judge(st, cur)
+		if c.wantOutside != (d.Status == "outside_write") {
+			t.Errorf("%s: got %v %q (%s)", c.name, d.Action, d.Status, d.Reason)
+		}
+		if c.wantContains != "" && !strings.Contains(d.Reason, c.wantContains) {
+			t.Errorf("%s: reason %q lacks %q", c.name, d.Reason, c.wantContains)
+		}
+	}
+}
+
+func TestOutsideWriteWithoutBudgetDeviceCountsEverythingAsOutside(t *testing.T) {
+	st := baseSample()
+	cur := st
+	cur.RootFree -= 300 * MiB
+	cur.OwnKnown, cur.OwnWritten = true, 300*MiB
+	if d := Judge(st, cur); d.Status != "outside_write" {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestWriteTrackerCountsEndedProcessesAndLateStarters(t *testing.T) {
+	var tr WriteTracker
+	if got := tr.Observe([]ProcInfo{{PID: 1, StartTime: 5, WriteBytes: 1000}}); got != 0 {
+		t.Errorf("the first reading is the baseline: %d", got)
+	}
+	if got := tr.Observe([]ProcInfo{{PID: 1, StartTime: 5, WriteBytes: 1500}, {PID: 2, StartTime: 9, WriteBytes: 200}}); got != 700 {
+		t.Errorf("growth 500 and a new process 200: %d", got)
+	}
+	// Process 2 ended: what it wrote stays in the total.
+	if got := tr.Observe([]ProcInfo{{PID: 1, StartTime: 5, WriteBytes: 1600}}); got != 800 {
+		t.Errorf("after an exit: %d", got)
+	}
+	// The pid is reused by another process (a different start time): it counts from zero.
+	if got := tr.Observe([]ProcInfo{{PID: 2, StartTime: 77, WriteBytes: 50}, {PID: 1, StartTime: 5, WriteBytes: 1600}}); got != 850 {
+		t.Errorf("a reused pid: %d", got)
+	}
+	// A counter that goes down (it cannot) adds nothing.
+	if got := tr.Observe([]ProcInfo{{PID: 1, StartTime: 5, WriteBytes: 10}}); got != 850 {
+		t.Errorf("a falling counter: %d", got)
+	}
+}
+
+// A watcher on a machine that other jobs fill must not stop the run, and one
+// whose own processes write outside the budget must.
+func TestWatcherAttributesOutsideWrites(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		ownPerTick int64
+		devPerTick int64
+		fallPerTic int64
+		want       string
+	}{
+		{"others write 50 MB per tick", 1 * MiB, 0, 50 * MiB, ""},
+		{"the run writes 50 MB per tick into the budget", 50 * MiB, 50 * MiB, 50 * MiB, ""},
+		{"the run writes 50 MB per tick outside", 50 * MiB, 0, 50 * MiB, "outside_write"},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		f := &attrSampler{cur: baseSample(), own: c.ownPerTick, dev: c.devPerTick, fall: c.fallPerTic, last: 12, cancel: cancel}
+		w := &Watcher{Sampler: f, Start: baseSample()}
+		d := w.Run(ctx, ticks(40))
+		cancel()
+		if d.Status != c.want {
+			t.Errorf("%s: %+v", c.name, d)
+		}
+	}
+}
+
+type attrSampler struct {
+	cur            Sample
+	own, dev, fall int64
+	ownTotal       int64
+	devTotal       int64
+	calls, last    int
+	cancel         func()
+}
+
+func (f *attrSampler) Sample() (Sample, error) {
+	if f.calls++; f.calls > f.last {
+		f.cancel()
+	}
+	f.cur.RootFree -= f.fall
+	f.devTotal += f.dev
+	f.cur.BudgetDevKnown, f.cur.BudgetDevIdentity, f.cur.BudgetDevWritten = true, 7, 5*GiB+f.devTotal
+	return f.cur, nil
+}
+
+func (f *attrSampler) Processes() ([]ProcInfo, error) {
+	f.ownTotal += f.own
+	return []ProcInfo{{PID: 3, StartTime: 1, Name: "kingresd", WriteBytes: 9*GiB + f.ownTotal}}, nil
+}
+
+func TestParseBlockStatWritten(t *testing.T) {
+	// 17 fields of /sys/block/loop0/stat; the seventh is the sectors written.
+	n, err := ParseBlockStatWritten("  100  0  800  5  200  0  2048  9  0  14  14  0  0  0  0  0  0\n")
+	if err != nil || n != 2048*512 {
+		t.Errorf("%d %v", n, err)
+	}
+	if _, err := ParseBlockStatWritten("1 2 3"); err == nil {
+		t.Errorf("a short line")
+	}
+}

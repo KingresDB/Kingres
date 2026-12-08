@@ -32,7 +32,7 @@ func NewSampler(p SamplerPaths) bench.Sampler {
 			p.C = "/mnt/c"
 		}
 	}
-	return &descendantSampler{inner: &bench.ProcSampler{ProcRoot: "/proc", Statfs: bench.RealStatfs, BudgetPath: p.Root, RootPath: "/", TmpPath: p.Tmp, CPath: p.C},
+	return &descendantSampler{inner: &bench.ProcSampler{ProcRoot: "/proc", Statfs: bench.RealStatfs, BlockWritten: bench.RealBlockWritten, BudgetPath: p.Root, RootPath: "/", TmpPath: p.Tmp, CPath: p.C},
 		root: os.Getpid()}
 }
 
@@ -66,7 +66,7 @@ func (d *descendantSampler) Processes() ([]bench.ProcInfo, error) {
 		}
 	}
 	owned := bench.NewOwned()
-	for _, pid := range Descendants(parent, d.root) {
+	for _, pid := range append([]int{d.root}, Descendants(parent, d.root)...) { // the driver itself writes too (the self-test mutant)
 		if p, err := bench.ReadProc(d.inner.ProcRoot, pid); err == nil {
 			owned.Register(pid, p.StartTime)
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/bench"
@@ -84,12 +85,19 @@ type RunConfig struct {
 	// acknowledges every 5th insert without sending it, MutantStaleRead makes
 	// the register serve an older version. The checker must report both.
 	Mutant string
+	// OutsidePath is where the outside_write mutant writes: a path outside the
+	// budget file system.
+	OutsidePath string
 }
 
 // The client-side mutants of the self-test.
 const (
 	MutantDropAppend = "drop_acked_append"
 	MutantStaleRead  = "stale_read"
+	// MutantOutsideWrite makes the run itself write OutsideWriteBytes to
+	// RunConfig.OutsidePath, outside the budget file system: the watcher must
+	// stop the run with outside_write (the self-test of the attribution).
+	MutantOutsideWrite = "outside_write"
 )
 
 // DefaultRunConfig is the Tier 0 shape of design 5.3: 16 clients at most and
@@ -226,12 +234,31 @@ func Execute(ctx context.Context, w World, cfg RunConfig) (out *Outcome, err err
 	scfg := cfg.Suite
 	scfg.Duration, scfg.Seed, scfg.Groups, scfg.Probes, scfg.Host = cfg.Duration, cfg.Spec.Seed, cfg.Spec.Groups, live.Probes(), "entry"
 	dial, store := live.Dialer(), live.Store()
+	var mutWG sync.WaitGroup
+	var mutErr atomic.Pointer[error]
+	defer mutWG.Wait()
 	switch cfg.Mutant {
 	case "":
 	case MutantDropAppend:
 		store = DropAckedAppends(store, 5)
 	case MutantStaleRead:
 		dial = StaleReads(dial)
+	case MutantOutsideWrite:
+		if cfg.OutsidePath == "" {
+			return nil, errors.New("execute: the outside_write mutant needs RunConfig.OutsidePath")
+		}
+		mutWG.Add(1)
+		go func() {
+			defer mutWG.Done()
+			select { // let the watcher take its first reading
+			case <-runCtx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+			if err := WriteOutside(runCtx, cfg.OutsidePath, OutsideWriteBytes); err != nil {
+				mutErr.Store(&err)
+			}
+		}()
 	default:
 		return nil, fmt.Errorf("execute: unknown mutant %q", cfg.Mutant)
 	}
@@ -251,6 +278,10 @@ func Execute(ctx context.Context, w World, cfg RunConfig) (out *Outcome, err err
 	go func() { defer wg.Done(); regErr = RunRegister(runCtx, rcfg, dial, rec) }()
 	go func() { defer wg.Done(); suiteErr = suite.Run(runCtx) }()
 	wg.Wait()
+	mutWG.Wait()
+	if e := mutErr.Load(); e != nil {
+		return nil, *e
+	}
 	stopped := runCtx.Err() != nil && ctx.Err() == nil // our own watcher, not the caller
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

@@ -218,7 +218,7 @@ EOF
     fi
     if [ -r "${camp}/root-free-at-start.kb" ]; then
       moved=$(($(cat "${camp}/root-free-at-start.kb") - $(free_kb /)))
-      note "free space of / moved by ${moved} KB since the start (the limit is 204800 KB)"
+      note "free space of / moved by ${moved} KB since the start (advisory on a shared machine: the in-run watcher attributes writes to the run, design 5.3 rule 2, decision P17-W1)"
     fi
     [ -r "${verdict}" ] && cat "${verdict}"
     note "the campaign directory ${camp} is kept for the log; remove that one directory by name when the results are copied out"

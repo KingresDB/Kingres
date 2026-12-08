@@ -39,6 +39,21 @@ type SystemsSmoker interface {
 	SmokeSystems(ctx context.Context, spec chaos.WorldSpec, out io.Writer) error
 }
 
+// OutsideWriteProber is implemented by a World whose watcher reads the real
+// machine (not a simulation): the self-test then also runs the outside_write
+// mutant, in which the run itself writes outside the budget file system and
+// the watcher must stop it (the proof that the attributed check of design 5.3
+// rule 2 still catches a write of the run's own).
+type OutsideWriteProber interface {
+	ReadsTheMachine() bool
+}
+
+// outsideWritePath is where the outside_write mutant writes: next to the budget
+// root, not in it.
+func outsideWritePath(root string) string {
+	return path.Join(path.Dir(path.Clean(root)), "outside-write-mutant.bin")
+}
+
 // exitInconclusive: a run that is neither a pass nor a finding (beyond budget,
 // stopped early, the final state not readable). The campaign lists it and does
 // not count it as a pass.
@@ -122,6 +137,7 @@ func (f *realFlags) runConfig(mutant string) chaos.RunConfig {
 	c := chaos.DefaultRunConfig(chaos.WorldSpec{Major: f.major, Root: f.root, Seed: f.seed, Groups: f.groups},
 		time.Duration(f.minutes*float64(time.Minute)/f.scale))
 	c.Scale, c.WatchEvery, c.Mutant = f.scale, f.watch, mutant
+	c.OutsidePath = outsideWritePath(f.root)
 	return c
 }
 
@@ -177,7 +193,7 @@ func cmdChaosRunReal(args []string, out, errw io.Writer, getenv func(string) str
 	fs := newFlags("chaos-run", errw)
 	var f realFlags
 	addRealFlags(fs, &f, 15)
-	mutant := fs.String("mutant", "", "client-side defect the checker must report: "+chaos.MutantDropAppend+" or "+chaos.MutantStaleRead)
+	mutant := fs.String("mutant", "", "client-side defect the checker must report: "+chaos.MutantDropAppend+", "+chaos.MutantStaleRead+" or "+chaos.MutantOutsideWrite+" (a real machine only)")
 	fs.StringVar(&f.hist, "history", "", "write the history file here (checked later with `check`)")
 	fs.StringVar(&f.sched, "schedule", "", "write the schedule file here")
 	if err := fs.Parse(args); err != nil {
@@ -278,10 +294,23 @@ func cmdSelftestReal(args []string, out, errw io.Writer, getenv func(string) str
 			failed = true
 		}
 	}
+	if p, ok := w.(OutsideWriteProber); ok && p.ReadsTheMachine() {
+		// The attributed outside-write check must still catch a write of the run's own.
+		_, s, err := execOne(ctx, w, mf, chaos.MutantOutsideWrite, "", "")
+		if err != nil {
+			fmt.Fprintln(errw, "selftest:", err)
+			return exitUsage
+		}
+		emit(s)
+		if s.Status != "outside_write" {
+			fmt.Fprintf(errw, "selftest: FAILED: the run wrote %d MB outside the budget file system and the watcher did not stop it with outside_write (status %s): the check of the watcher is broken\n", chaos.OutsideWriteBytes>>20, s.Status)
+			failed = true
+		}
+	}
 	if failed {
 		return exitFinding
 	}
-	fmt.Fprintf(out, "selftest (PostgreSQL %d): ok in %s: the correct run passed and both mutants were caught\n", f.major, time.Since(start).Round(time.Second))
+	fmt.Fprintf(out, "selftest (PostgreSQL %d): ok in %s: the correct run passed and the mutants were caught\n", f.major, time.Since(start).Round(time.Second))
 	return exitOK
 }
 

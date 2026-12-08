@@ -170,6 +170,7 @@ func TestExecuteOutsideWriteIsAFailure(t *testing.T) {
 	w := &SimWorld{Scale: 300, Hook: func(call int, s *bench.Sample) {
 		if call >= 10 {
 			s.CFree -= 300 * bench.MiB
+			s.OwnWritten = 300 * bench.MiB // the run itself wrote it
 		}
 	}}
 	o, err := Execute(context.Background(), w, simCfg(26))
@@ -289,5 +290,46 @@ func TestClassOfAnUndecidedKey(t *testing.T) {
 	o.Check.violate("C1", "lost_write", "x")
 	if cl, _ := o.Class(); cl != "fail" {
 		t.Fatalf("class %s", cl)
+	}
+}
+
+// A fall of free space that the run's own processes did not write is another
+// job's on a shared machine: it does not stop the run (the attribution of
+// design 5.3 rule 2); only the much larger global bound does.
+func TestExecuteIgnoresAFallOthersCaused(t *testing.T) {
+	w := &SimWorld{Scale: 300, Hook: func(call int, s *bench.Sample) {
+		if call >= 10 {
+			s.CFree -= 300 * bench.MiB // nothing of the run wrote it
+		}
+	}}
+	o, err := Execute(context.Background(), w, simCfg(26))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Status == "outside_write" {
+		t.Fatalf("a fall that the run did not write stopped it: %+v", o.Decisions)
+	}
+}
+
+func TestExecuteStopsOnTheGlobalBoundWhoeverWroteIt(t *testing.T) {
+	w := &SimWorld{Scale: 300, Hook: func(call int, s *bench.Sample) {
+		if call >= 10 {
+			s.RootFree -= bench.OutsideWriteGlobalLimit + bench.MiB
+		}
+	}}
+	o, err := Execute(context.Background(), w, simCfg(26))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Status != "outside_write" {
+		t.Fatalf("status %q", o.Status)
+	}
+}
+
+func TestExecuteOutsideWriteMutantNeedsAPath(t *testing.T) {
+	cfg := simCfg(28)
+	cfg.Mutant = MutantOutsideWrite
+	if _, err := Execute(context.Background(), &SimWorld{Scale: 300}, cfg); err == nil || !strings.Contains(err.Error(), "OutsidePath") {
+		t.Fatalf("error %v", err)
 	}
 }

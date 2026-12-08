@@ -150,7 +150,9 @@ func (l *simLive) Settle(context.Context) ([]Record, error) {
 
 // SimSampler is a healthy machine whose readings a test can change.
 type SimSampler struct {
-	hook  func(call int, s *bench.Sample)
+	hook func(call int, s *bench.Sample)
+	// own is what a hook set as OwnWritten: the one process of the run reports it as write_bytes.
+	own   atomic.Int64
 	calls atomic.Int64
 }
 
@@ -161,7 +163,10 @@ func (s *SimSampler) Sample() (bench.Sample, error) {
 	if s.hook != nil {
 		s.hook(n, &cur)
 	}
+	s.own.Store(cur.OwnWritten)
 	return cur, nil
 }
 
-func (s *SimSampler) Processes() ([]bench.ProcInfo, error) { return nil, nil }
+func (s *SimSampler) Processes() ([]bench.ProcInfo, error) {
+	return []bench.ProcInfo{{PID: 1, StartTime: 1, Name: "sim", WriteBytes: s.own.Load()}}, nil
+}
