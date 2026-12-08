@@ -230,8 +230,14 @@ func newLiveRig(t *testing.T, servers int, typed bool) *liveRig {
 	}
 	mood, code := "text", "text"
 	if typed {
-		q("create type public.mood as enum ('ok', 'sad')")
-		q("create domain public.code as text check (value <> '')")
+		// the router does not carry a type to the other groups: each group gets its own, made on the group alone
+		for _, g := range r.groupConns("ltx") {
+			for _, s := range []string{"SET kingres_shard.enable_routing = off", "create type public.mood as enum ('ok', 'sad')", "create domain public.code as text check (value <> '')"} {
+				if _, err := g.Exec(context.Background(), s); err != nil {
+					t.Fatalf("%s: %v", s, err)
+				}
+			}
+		}
 		mood, code = "public.mood", "public.code"
 	}
 	for _, s := range []string{
@@ -241,7 +247,7 @@ func newLiveRig(t *testing.T, servers int, typed bool) *liveRig {
 	} {
 		q(s)
 	}
-	if !typed {
+	{
 		task("PUT", "/databases/ltx/schemas/public/tables/refdata/distribution", map[string]any{"method": "reference"})
 		task("PUT", "/databases/ltx/schemas/public/tables/notes/distribution", map[string]any{"method": "hash", "distributionColumn": "id"})
 		task("PUT", "/databases/ltx/schemas/public/tables/orders/distribution", map[string]any{"method": "hash", "distributionColumn": "id"})
@@ -313,9 +319,9 @@ func (r *liveRig) waitTargetCount(tgt *pgx.Conn, table string, want int, d time.
 // removes the tables; nothing of the transfer is left on a group, and the target holds no table and no subscription of it.
 func TestLiveTransferEndToEnd(t *testing.T) { liveEndToEnd(t, 3, false) }
 
-// TestLiveTransferWithTypesEndToEnd is the same on one server (one group), where a plain table, an enum type and a domain are carried: the types and the sequences are
-// made on the target before the tables and removed with them.
-func TestLiveTransferWithTypesEndToEnd(t *testing.T) { liveEndToEnd(t, 2, true) }
+// TestLiveTransferWithTypesEndToEnd is the same with an enum type and a domain in a table (made on every group alone, as the router does not carry a type): the types and the sequences
+// are made on the target before the tables and removed with them.
+func TestLiveTransferWithTypesEndToEnd(t *testing.T) { liveEndToEnd(t, 3, true) }
 
 func liveEndToEnd(t *testing.T, servers int, typed bool) {
 	r := newLiveRig(t, servers, typed)
@@ -342,6 +348,8 @@ func liveEndToEnd(t *testing.T, servers int, typed bool) {
 		t.Errorf("notes_id_seq on the target: %d %v", last, err)
 	}
 	// the rotation (the copy phase already rotated the password once: the role of a group is a new one after this)
+	// the observer rotates the password once by itself soon after the copy: that one is waited for, so that the rotation by hand is a second one
+	r.waitRoles(func(n string) bool { return strings.HasSuffix(n, "_r2") }, 3*time.Minute)
 	before := r.roleNames()
 	r.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/secret-rotations", id), nil)
 	r.leader.Expect(200, "POST", "/query", map[string]any{"database": "ltx", "sql": "insert into public.orders select g, 2, 'after rotation' from generate_series(341, 350) g"})
@@ -413,4 +421,23 @@ func (r *liveRig) roleNames() map[int][]string {
 		rows.Close()
 	}
 	return out
+}
+
+// waitRoles waits until every group has exactly one role of a transfer and ok holds for its name.
+func (r *liveRig) waitRoles(ok func(string) bool, d time.Duration) {
+	r.t.Helper()
+	end := time.Now().Add(d)
+	var last map[int][]string
+	for time.Now().Before(end) {
+		last = r.roleNames()
+		good := len(last) == len(r.c.Nodes)
+		for _, names := range last {
+			good = good && len(names) == 1 && ok(names[0])
+		}
+		if good {
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
+	r.t.Fatalf("the roles of the groups did not settle within %s: %v", d, last)
 }
