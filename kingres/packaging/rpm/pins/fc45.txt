@@ -1,5 +1,6 @@
 # The pinned packages of the RPM builder of fc45: every package of the finished builder, name-epoch:version-release.arch.
 # Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-05 in a fresh container of the base image of rpm/targets.txt.
+# 2026-12-08: selinux-policy and selinux-policy-targeted renewed to the build that the mirror holds now (the build pinned before was dropped by Fedora); no other pin changed.
 R-srpm-macros-0:1.3.7-3.fc45.noarch
 abattis-cantarell-vf-fonts-0:0.301-18.fc45.noarch
 add-determinism-0:0.7.3-3.fc45.x86_64
@@ -533,8 +534,8 @@ rpmlint-fedora-license-data-0:1.76-1.fc45.noarch
 rust-srpm-macros-0:28.5-2.fc45.noarch
 sdbus-cpp-0:2.3.1-3.fc45.x86_64
 sed-0:4.10-2.fc45.x86_64
-selinux-policy-0:45.27-1.fc45.noarch
-selinux-policy-targeted-0:45.27-1.fc45.noarch
+selinux-policy-0:45.28-1.fc45.noarch
+selinux-policy-targeted-0:45.28-1.fc45.noarch
 setup-0:2.15.1-2.fc45.noarch
 shadow-utils-2:4.20.0-2.fc45.x86_64
 shared-mime-info-0:2.5.1-3.fc45.x86_64
