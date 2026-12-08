@@ -79,6 +79,7 @@ describe('contract 0.4.0', () => {
       '0.49.0', // the first operations of backup and restore (phase 22)
       '0.50.0', // clone and snapshot of a database and of a table (phase 23)
       '0.51.0', // atomic visibility of distributed transactions, and the ledger witnesses and notary (phase 8)
+      '0.53.0', // the open alert counts of the cluster overview span all servers (issue 66)
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
     // listFailoverReports, getFailoverReport, resetAutoFailoverCounter): 104. 0.11.0 added the 28 operations of the ledger of
@@ -129,6 +130,7 @@ describe('contract 0.4.0', () => {
       '0.49.0': 308,
       '0.50.0': 330,
       '0.51.0': 346,
+      '0.53.0': 346,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

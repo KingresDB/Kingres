@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.51.0
+  version: 0.53.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -899,6 +899,13 @@ paths:
       description: |
         Health summary, server and bucket counts, number of under-replicated and unavailable buckets,
         whether a rebalance is needed, the manager leader and open alerts. Identical from every server.
+
+        `openAlerts` counts the alerts in state `open` (not acknowledged and not resolved) per severity **over all servers of the cluster**, the
+        set that `listAlerts` with `state=open` lists (the alerts of the table and, while the system database of a server is a standby, its local
+        store). The receiving server asks every other server for its count under the same bound as `listAlerts`; a server whose count is
+        missing (no answer in time, or a version before 0.53.0 that cannot count) is named in `openAlerts.missingServers` and
+        `openAlerts.partial` is true: the numbers are then the sum over the servers that answered and may be too low. Before 0.53.0 the three
+        numbers were always 0.
       tags: [Cluster]
       x-required-role: kingres_readonly
       responses:
@@ -937,7 +944,8 @@ paths:
       summary: Get the short cluster summary
       description: |
         The part of the cluster overview that a statistics-only account may see: identity, health and counts.
-        `GET /cluster` needs `kingres_readonly`.
+        `GET /cluster` needs `kingres_readonly`. `openAlerts` is the sum of the open alert counts of `GET /cluster` (all servers, from 0.53.0);
+        `openAlertsPartial` is true when the count of at least one server is missing.
       tags: [Cluster]
       x-required-role: kingres_stats
       responses:
@@ -12411,7 +12419,7 @@ components:
     MissingServer:
       type: object
       description: |
-        Added in 0.5.0. A server that did not take part in a cluster-wide answer (`listLogs`, `listAlerts`,
+        Added in 0.5.0. A server that did not take part in a cluster-wide answer (`listLogs`, `listAlerts`, the open alert counts of `getCluster`,
         `queryMetrics`): the receiving server asks every other server for its part in parallel, each with its own
         deadline, and says here which ones it could not use.
       required: [serverId, reason]
@@ -12569,7 +12577,10 @@ components:
         openAlerts:
           type: integer
           minimum: 0
-          description: Number of open alerts; 0 when the alert system is not available.
+          description: Number of open alerts (state `open`) over all servers of the cluster, all severities; from 0.53.0 (before it the member was always 0). 0 when the alert system is not available. Too low when `openAlertsPartial` is true.
+        openAlertsPartial:
+          type: boolean
+          description: Added in 0.53.0, optional (present, and true, only when it applies). True when the count of at least one server is missing, so `openAlerts` may be too low. `GET /cluster` names the servers.
     ClusterOverview:
       type: object
       description: Cluster-wide health summary. From 0.35.0 the optional unsupported and unsupportedReasons say that the cluster uses something the project does not support (the escape hatch for unlisted extensions is on).
@@ -12699,7 +12710,7 @@ components:
               description: Added in 0.10.0, optional. When the last automatic failover was made.
         openAlerts:
           type: object
-          description: Number of open alerts per severity.
+          description: Number of open alerts (state `open`) per severity, over all servers of the cluster (before 0.53.0 the numbers were always 0; see `partial`).
           required: [critical, warning, info]
           properties:
             critical:
@@ -12714,6 +12725,13 @@ components:
               type: integer
               minimum: 0
               description: Open info alerts.
+            partial:
+              type: boolean
+              description: Added in 0.53.0, optional (present, and true, only when it applies). True when the count of at least one server is missing (see `MissingServer`); the numbers are the sum over the servers that answered and may be too low.
+            missingServers:
+              type: array
+              description: Added in 0.53.0, optional. The servers whose count is missing, sorted by id; absent when `partial` is false. A server that runs a version before 0.53.0 (during an upgrade) is listed with the reason `refused` or `invalidAnswer`; its count is unknown, not zero.
+              items: { $ref: '#/components/schemas/MissingServer' }
         features:
           $ref: '#/components/schemas/FeatureFlags'
         updatedAt:

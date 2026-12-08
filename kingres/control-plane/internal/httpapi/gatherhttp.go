@@ -60,7 +60,7 @@ func gatheredOf(r *http.Request) *gathered {
 }
 
 // The operations a server may ask another to run in the cluster-wide mode.
-var gatherable = map[string]bool{"listLogs": true, "listAlerts": true, "queryMetrics": true, "acknowledgeAlert": true, "listAuditEvents": true}
+var gatherable = map[string]bool{"listLogs": true, "listAlerts": true, "queryMetrics": true, "acknowledgeAlert": true, "listAuditEvents": true, "getClusterSummary": true}
 
 const (
 	// maxGatherAnswer bounds what one server may answer to a gather call.

@@ -397,6 +397,37 @@ func ListAfter(ctx context.Context, c *pgx.Conn, state, severity string, after *
 	return merged, nil
 }
 
+// maxOpenCounted bounds the open alerts that CountOpen reads. The open alerts are one per kind and subject, so the number is small; the bound
+// only keeps a damaged table from being read whole.
+const maxOpenCounted = 100000
+
+// TallyOpen counts alerts per severity. It counts what it is given; the caller passes the open alerts.
+func TallyOpen(alerts []api.Alert) api.OpenAlerts {
+	var out api.OpenAlerts
+	for _, a := range alerts {
+		switch a.Severity {
+		case "critical":
+			out.Critical++
+		case "warning":
+			out.Warning++
+		case "info":
+			out.Info++
+		}
+	}
+	return out
+}
+
+// CountOpen counts the open alerts of this server (not acknowledged, not resolved) per severity. It reads the same set as ListAfter with the
+// state "open": the table without the alerts that the local store replaces, plus the local store (ADR 0065). It is not a second query, so the
+// count and the list cannot disagree.
+func CountOpen(ctx context.Context, c *pgx.Conn, ordinal int) (api.OpenAlerts, error) {
+	open, err := ListAfter(ctx, c, "open", "", nil, maxOpenCounted, ordinal)
+	if err != nil {
+		return api.OpenAlerts{}, err
+	}
+	return TallyOpen(open), nil
+}
+
 // parseSubject reads the stored subject ("server:<id>|behind:<id>|group:<n>|
 // database:<name>|task:<id>|<aspect>", segments in any order) into the typed subject of
 // the contract. A segment it does not know is the aspect; "cluster" is none.

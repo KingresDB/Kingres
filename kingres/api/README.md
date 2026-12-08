@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.81.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.53.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -448,6 +448,26 @@ control plane: the other branches use their own placeholders, and the integrator
   `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
 
 ## Changelog
+
+### 0.53.0
+
+Revision for issue 66 (the open alert counts of the cluster overview; **not released**, in the 0.4.0 integration line). The number is a placeholder of the branch that fixes the issue; the other branches hold 0.49.0 to 0.52.0.
+0 operations added (346 operations, 272 paths), on top of the 346 of 0.51.0: `getCluster` and `getClusterSummary` answer real counts. **No change that is not additive.**
+
+#### Breaking
+
+None. The members that gain a value (`ClusterOverview.openAlerts` and `ClusterSummary.openAlerts`) were always present and always 0; a client that ignored them is not affected.
+
+#### Additive
+
+- `openAlerts` of `getCluster` counts the alerts in state `open` per severity over **all servers** of the cluster: the set that `listAlerts` with `state=open` lists, including the local alert store of a server whose system database is a standby. Before this revision `critical`, `warning` and `info` were always 0 (issue 66, since 0.1.0).
+- `openAlerts.partial` (boolean, optional, present and true only when it applies) and `openAlerts.missingServers` (an array of `MissingServer`, the same item type as `AlertPage.missingServers`): true and named when the count of at least one server is missing. A server that does not answer in time, refuses, or runs a version before 0.53.0 (during an upgrade; it does not know the gathered call) is missing, never counted as zero; the numbers are then the sum over the servers that answered and may be too low. `getCluster` never fails or waits longer than the bound of the other cluster-wide reads because of a server.
+- `getClusterSummary`: `openAlerts` is the sum of the three counts (it was always 0); the new optional `openAlertsPartial` (boolean, present and true only when it applies) says that the count of at least one server is missing.
+- Between servers the counts travel in the gathered form of `getClusterSummary` (`POST /internal/v1/gather`; not a public operation, no new path).
+
+#### Documentation
+
+- `getCluster`, `getClusterSummary`, `ClusterOverview.openAlerts`, `ClusterSummary` and `MissingServer` say that the counts span all servers and what `partial` means.
 
 ### 0.51.0
 

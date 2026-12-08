@@ -582,17 +582,32 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 	return nil
 }
 
-func (s *Server) getClusterSummary(_ *call, w http.ResponseWriter, r *http.Request) error {
+func (s *Server) getClusterSummary(c *call, w http.ResponseWriter, r *http.Request) error {
+	if gatheredOf(r) != nil {
+		// Asked by another server for its part of the open-alert counts (openalerts.go).
+		local, err := s.localOpenAlerts(r.Context())
+		if err != nil {
+			s.log.Warn("the open alerts of this server cannot be counted", "request_id", stateOf(r).id, "error", err)
+			return problem.New(problem.ServiceUnavailable, "The open alerts of this server cannot be counted now.").WithRetryAfter(5)
+		}
+		s.writeJSON(w, r, http.StatusOK, gatheredOpenAlerts{OpenAlerts: &local})
+		return nil
+	}
 	sum, err := s.deps.Store.ClusterSummary(r.Context())
 	if err != nil {
 		return s.storeProblem(r, err, "")
 	}
 	snap := s.deps.Setup.Snapshot()
 	servers := sum.Servers.Total
-	s.writeJSON(w, r, http.StatusOK, map[string]any{
+	alerts := s.clusterOpenAlerts(c, r)
+	out := map[string]any{
 		"clusterId": optStr(snap.ClusterID), "name": optStr(snap.ClusterName), "health": sum.Health,
-		"serverCount": servers, "databaseCount": sum.DatabaseCount, "openAlerts": 0,
-	})
+		"serverCount": servers, "databaseCount": sum.DatabaseCount, "openAlerts": alerts.Critical + alerts.Warning + alerts.Info,
+	}
+	if alerts.Partial {
+		out["openAlertsPartial"] = true
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
 
