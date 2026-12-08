@@ -164,7 +164,8 @@ if [ -n "${target}" ]; then
     # BUILD-INFO to choose the digest set of the bundled extensions is the target.
     check_eq "the system is the release of the target (${target})" "debian ${target#deb}" "$(x sh -c '. /etc/os-release; echo "$ID $VERSION_ID"')"
     check_eq "BUILD-INFO names the platform of the target" "${target}" "$(x sed -n 's/^platform: //p' /opt/kingres/share/BUILD-INFO)"
-    check "the changelog names the release of the target" bash -c 'zcat /usr/share/doc/kingres/changelog.Debian.gz | head -1 | grep -Eq "^kingres \(.*[+]$1\) (bookworm|trixie);"' _ "${target}"
+    # (the changelog is in the container, so it is read through x; check itself runs on the host)
+    check "the changelog names the release of the target" bash -c 'grep -Eq "^kingres \(.*[+]$2\) (bookworm|trixie);" <<<"$1"' _ "$(x sh -c 'zcat /usr/share/doc/kingres/changelog.Debian.gz | head -1')" "${target}"
     # the order that ADR 0076 relies on: the revision decides first, then +deb12 < +deb13; the Ubuntu package of a revision is older than the Debian ones of it
     check "dpkg orders 1 < 1+deb12 < 1+deb13 < 2 and +pg18 < +pg19" bash -c 'dpkg --compare-versions 0.4.0+pg18-1 lt 0.4.0+pg18-1+deb12 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg18-1+deb13 && dpkg --compare-versions 0.4.0+pg18-1+deb13 lt 0.4.0+pg18-2 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg19-1+deb12'
 fi
