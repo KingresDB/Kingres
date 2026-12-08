@@ -17,7 +17,7 @@
 #   B. when it returns there is no WARNING about a prepared transaction, and nothing is prepared on the participant
 #   C. both rows are visible from every node at that moment (read-after-acknowledgement)
 #
-# Mutant (owed, by hand): in node_conn.c make commit_prepared_wait_busy return false at once; A and B must fail (checked with the wait bound set to 0).
+# Mutant (done by hand): in node_conn.c commit_prepared_wait_busy given a wait bound of 0 (it returns false at once, so the old behaviour): A and B fail (the client is answered at once, with the WARNING).
 
 use strict;
 use warnings FATAL => 'all';
