@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
--- kingres_cp 53: the live transfer of a database, in and out (phase 24).
+-- kingres_cp 0059: the live transfer of a database, in and out (phase 24).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
 -- Names are prefixed live_ (and transfer_connection) because kingres_cp.data_transfer of migration 0042 is the table of the staged

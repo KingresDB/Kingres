@@ -12,7 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// The task kinds of the live transfer (design section 9; contract 0.49.0). The kinds of the incoming direction (transfer.in.*) are added with that
+// The task kinds of the live transfer (design section 9; contract 0.52.0). The kinds of the incoming direction (transfer.in.*) are added with that
 // direction. No task of this feature is in a failover exclusion (rule R5): each waits for a foreign server, and none holds anything of the cluster.
 const (
 	KindPreflight     = "transfer.preflight"

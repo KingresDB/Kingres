@@ -226,7 +226,7 @@ const (
 	RepositoryFull                    Code = "repository_full"
 	EngineMajorMismatch               Code = "engine_major_mismatch"
 
-	// Contract 0.49.0 (live transfer, phase 24).
+	// Contract 0.52.0 (live transfer, phase 24).
 	LiveTransferDisabled      Code = "live_transfer_disabled"
 	TransferInProgress        Code = "transfer_in_progress"
 	CredentialSealUnavailable Code = "credential_seal_unavailable"

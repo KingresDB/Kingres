@@ -12,7 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 )
 
-// KeeperRecords is the KeeperStore over the tables of migration 0053 in the system database. Its SQL is the part of the keeper that reads and writes
+// KeeperRecords is the KeeperStore over the tables of migration 0059 in the system database. Its SQL is the part of the keeper that reads and writes
 // records; the readers of the groups and of the servers are adapters of the cluster wiring.
 type KeeperRecords struct {
 	Records Records

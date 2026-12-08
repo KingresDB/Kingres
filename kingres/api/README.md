@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.51.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.52.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -187,8 +187,8 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `wal.move` (0.41.0) | `walmove` | the `ServerId` whose instances move their WAL to `/var/lib/kingres/wal`: one move per server (not `server`, which is the subject of a failover of the server). The instances of the server are stopped one at a time, their WAL is copied, and they are started again; after the first stop the task is committed and is brought to its end or to its rollback, never left half-done |
 | `cluster.upgrade` (0.39.0) | `cluster` | `upgrade`: one unfinished upgrade at a time (409 `upgrade_in_progress`). The step list is frozen (a change is a new kind): `Preflight`, `Receive and verify on server <id>` (one per server), `Take a restore point`, `Switch the routing settings off`, `Install on server <id>` and `Wait for server <id>` (one pair per server, the manager leader's server last), `Migrate the system database`, `Mark the point of no return`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store`. `cancelTask` refuses it (422 `use_cancel_upgrade`); `cancelUpgrade` ends it |
 | `cluster.upgrade.image` (0.48.0) | `cluster` | `upgrade`, shared with `cluster.upgrade`: the run of a cluster whose servers all run from the container image, started only by the Kubernetes operator. The step list is frozen: `Preflight`, `Take a restore point`, `Switch the routing settings off`, `Await image on server <id>` and `Wait for server <id>` for every server, `Migrate the system database`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store` |
-| `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (0.49.0) | `transfer` | the numeric id of the transfer (`kingres_cp.live_transfer`); none of them is in a failover exclusion; `transfer.abandon` cannot be canceled, `transfer.out.finish` only before its first step is done, `transfer.out.prepare` until its last step starts |
-| `transfer.failoverslots.apply` (0.49.0) | `cluster` | `failover-slots`: applies the settings that make the slots of outgoing transfers follow a failover; it gives way and is in no exclusion |
+| `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (0.52.0) | `transfer` | the numeric id of the transfer (`kingres_cp.live_transfer`); none of them is in a failover exclusion; `transfer.abandon` cannot be canceled, `transfer.out.finish` only before its first step is done, `transfer.out.prepare` until its last step starts |
+| `transfer.failoverslots.apply` (0.52.0) | `cluster` | `failover-slots`: applies the settings that make the slots of outgoing transfers follow a failover; it gives way and is in no exclusion |
 | `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
@@ -451,10 +451,10 @@ control plane: the other branches use their own placeholders, and the integrator
 
 ## Changelog
 
-### 0.49.0
+### 0.52.0
 
-Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number is a placeholder that is taken at the merge. Summary for the panel:
-12 operations added (279 operations, 223 paths): `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, seven problem codes and seven audit actions added; **no change that is not additive**.
+Revision for phase 24 (live transfer of a database, in and out), the first part: the cluster settings of the feature. The number was taken at its merge into the 0.4.0 integration branch (after 0.51.0 of phase 8). Summary for the panel:
+12 operations added (358 operations, 280 paths), on top of the 346 of 0.51.0: `listLiveTransfers`, `startLiveTransfer`, `getLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` and the six of the connections `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection` (the new tag `LiveTransfer`); eleven schemas added, one member added to two existing schemas, seven problem codes and seven audit actions added; **no change that is not additive**.
 
 #### Breaking
 

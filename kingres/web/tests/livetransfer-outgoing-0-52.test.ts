@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The outgoing transfers in the console (contract 0.49.0, phase 24): nothing is shown while the switch is off, a push is started only after
+// The outgoing transfers in the console (contract 0.52.0, phase 24): nothing is shown while the switch is off, a push is started only after
 // the administrator confirmed that the target is trusted, a refusal of the preflight is said in words, and an abandon asks first and can
 // also drop the tables that the transfer made.
 import { beforeEach, describe, expect, it } from 'vitest'

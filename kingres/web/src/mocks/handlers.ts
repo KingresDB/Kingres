@@ -2054,7 +2054,7 @@ paths: {}
         throw problem('failover_needs_decision', decision.message, decisionExtra(plan))
       return accepted(startFailoverRun(s, { serverId: rec.id, mode, req, plan, trigger: 'manual' }))
     },
-    // --- live transfer: the connections to other servers (0.49.0)
+    // --- live transfer: the connections to other servers (0.52.0)
     listTransferConnections: (c) => (
       liveOn(c),
       ok({ items: [...c.s.liveConnections].sort((a, b) => a.name.localeCompare(b.name)) })
@@ -2172,7 +2172,7 @@ paths: {}
       conn.lastTest = { at: new Date().toISOString(), code, serverVersion: out.serverVersion }
       return ok(out)
     },
-    // --- live transfer: the outgoing transfers (0.49.0)
+    // --- live transfer: the outgoing transfers (0.52.0)
     listLiveTransfers: (c) => (
       liveOn(c),
       ok({ items: [...c.s.liveTransfers].sort((a, b) => b.transferId - a.transferId) })

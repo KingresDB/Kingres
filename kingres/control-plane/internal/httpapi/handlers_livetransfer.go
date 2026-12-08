@@ -19,7 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
-// The live transfer of a database (contract 0.49.0, phase 24). This file has the connections to other servers.
+// The live transfer of a database (contract 0.52.0, phase 24). This file has the connections to other servers.
 
 // tagLiveTransfer is the tag of the operations of the live transfer.
 const tagLiveTransfer = "LiveTransfer"

@@ -34,7 +34,7 @@ describe('labels', () => {
     // 0.49.0 added archiveBehind, archiveBehindCritical, archiveFailing, archiveWalDiskLow, archiveStuck, summarizerBehind, summarizerBehindCritical, summarizerOnStandby, summarizerStopped, archiveAbandoned and backupRestartPending (11); restorePointFailing; keySheetUnchecked; backupOverdue, repositoryFull, restoreNeedsAttention, restoreRunning and noVerifiedBackup (5): 18 kinds, 95.
     // 0.50.0 (phase 23) added six: cloneOverDeadline, databaseClosedStale, snapshotIncomplete, snapshotExpiring, snapshotSpaceHigh and snapshotKeptStateOld: 101.
     // Phase 8 (0.51.0, the ledger line and atomic visibility) added 7 ledger kinds (ledgerWitnessRefused, ledgerWitnessBelowThreshold, ledgerWitnessStale, ledgerEpochStartFrozen and the three of the notary) and eight of atomic visibility: 101 + 15 = 116.
-    // Phase 24 (live transfer, the placeholder revision 0.49.0 until the renumbering) added fifteen: the eight of the outgoing push, six of the slots and the structure, and liveTransferSequencesFailed: 116 + 15 = 131.
+    // Phase 24 (live transfer, revision 0.52.0) added fifteen: the eight of the outgoing push, six of the slots and the structure, and liveTransferSequencesFailed: 116 + 15 = 131.
     expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(131)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
@@ -51,7 +51,7 @@ describe('labels', () => {
     // 0.49.0 added backup.run, backup.expire, backup.repository.probe, backup.verify, backup.restorepoint, backup.catalog.rebuild, backup.enable and backup.disable (8); backup.restore.table and backup.restore.database (2); backup.restore.instance, backup.restore.cluster, backup.restore.rollback and backup.restore.cleanup (4); backup.repository.credentials (1): 15 kinds, 78.
     // 0.50.0 (phase 23) added database.reopen, database.clone and the three database and three table snapshot kinds (8): 86.
     // 0.51.0 (phase 8) added atomicVisibility.setMode: 87.
-    // Phase 24 (the placeholder revision 0.49.0 until the renumbering) added the six kinds of the live transfer: 87 + 6 = 93.
+    // Phase 24 (revision 0.52.0) added the six kinds of the live transfer: 87 + 6 = 93.
     expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(93)
   })
   it('shows an unknown kind as sent', () => {

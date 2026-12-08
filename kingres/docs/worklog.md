@@ -6,6 +6,19 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-08 (night): phase 24 merged into the 0.4.0 integration line (`040-p24merge`), final numbers
+
+### What was done
+
+- Fifth review of phase 24 (READY): N1 and N2 fixed on `p24-impl` (design 27.19), with unit tests.
+- `p24-impl` merged into `040-int-next` in one merge commit, then a renumbering commit: contract 0.49.0 -> **0.52.0** (358 operations, 280 paths), migration 0053 -> **0059** (`0059_p24_live_transfer.sql`). KX020 and KX021 stay (free). The generated files (`openapi.yaml.gz`, `operations_gen.go`, `schema.d.ts`, `operations.generated.ts`) are rebuilt from the merged `openapi.yaml`.
+- The conflicts and what was kept are recorded in the log of the merge (scratch area, not in the tree); the one of substance is the WAL allowance: the integration line has `ops.SumWalAllowances`, the term of the live transfers needs the instances of the server, so it is added at the three places that size the WAL device (`planWalMove`, the Configuration warning, the disk alert) beside the other terms.
+
+### How it was verified
+
+- Windows only: go build, go vet, `GOOS=linux go vet` of the packages with Linux files, `go test ./...` of the control plane, check-contract, `npm run api:check`, vue-tsc, vitest and the tests of kingres-cli. No PostgreSQL run.
+
+---
 ## 2026-12-08 (evening): phase 24, sequences, enum types and domains are carried
 
 ### What was done

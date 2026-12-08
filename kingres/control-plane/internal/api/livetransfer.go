@@ -5,7 +5,7 @@ package api
 
 import "time"
 
-// LiveTransferSettings are the cluster settings of the live transfer of a database, in and out (contract 0.49.0). Every field is read
+// LiveTransferSettings are the cluster settings of the live transfer of a database, in and out (contract 0.52.0). Every field is read
 // from the system database at the moment of use and none needs a restart. The ranges and the defaults are those of the table in the
 // design of phase 24 (section 7), and the code that validates them is internal/livetransfer.
 type LiveTransferSettings struct {
@@ -62,7 +62,7 @@ type LiveTransferSettings struct {
 	BarrierWaitSeconds int `json:"barrierWaitSeconds"`
 }
 
-// LiveTransferSettingsUpdate is a partial update of LiveTransferSettings (contract 0.49.0); a member that is absent is not changed.
+// LiveTransferSettingsUpdate is a partial update of LiveTransferSettings (contract 0.52.0); a member that is absent is not changed.
 type LiveTransferSettingsUpdate struct {
 	Enabled                *bool  `json:"enabled,omitempty"`
 	Paused                 *bool  `json:"paused,omitempty"`
@@ -91,7 +91,7 @@ type LiveTransferSettingsUpdate struct {
 	BarrierWaitSeconds     *int   `json:"barrierWaitSeconds,omitempty"`
 }
 
-// TransferConnection is a connection to another server (contract 0.49.0). No secret is a member of it.
+// TransferConnection is a connection to another server (contract 0.52.0). No secret is a member of it.
 type TransferConnection struct {
 	ConnectionID          int64     `json:"connectionId"`
 	Name                  string    `json:"name"`
@@ -158,7 +158,7 @@ type ConnectionTest struct {
 	} `json:"checks"`
 }
 
-// LiveTransfer is a live transfer of a database (contract 0.49.0).
+// LiveTransfer is a live transfer of a database (contract 0.52.0).
 type LiveTransfer struct {
 	TransferID   int64      `json:"transferId"`
 	Direction    string     `json:"direction"`

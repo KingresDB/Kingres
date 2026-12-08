@@ -180,7 +180,7 @@ export const endpoints = {
     ),
   listServerGroups: () => j(api.GET('/server-groups')),
 
-  // --- live transfer (0.49.0)
+  // --- live transfer (0.52.0)
   listTransferConnections: () => j(api.GET('/transfer-connections')),
   createTransferConnection: (body: S['TransferConnectionCreate']) =>
     j(api.POST('/transfer-connections', { body })),

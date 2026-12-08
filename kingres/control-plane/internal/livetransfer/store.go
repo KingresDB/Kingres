@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Records reads and writes the tables of migration 0053 in the system database. Run opens a transaction on the system database of the
+// Records reads and writes the tables of migration 0059 in the system database. Run opens a transaction on the system database of the
 // cluster (the same shape as transfer.Records), so a caller decides how the connection is made.
 type Records struct {
 	Run func(ctx context.Context, f func(tx pgx.Tx) error) error

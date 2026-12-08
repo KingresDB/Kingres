@@ -18,7 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 )
 
-// liveOutRecords is liveOutStore over the system database (migration 0053).
+// liveOutRecords is liveOutStore over the system database (migration 0059).
 type liveOutRecords struct {
 	records livetransfer.Records
 	now     func() time.Time

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The connections to other servers of the live transfer (contract 0.49.0, phase 24): list, add, test and delete. A source is read by an
+// The connections to other servers of the live transfer (contract 0.52.0, phase 24): list, add, test and delete. A source is read by an
 // incoming transfer, a target is written to by an outgoing push. A password is typed here, goes to the server once over TLS and is never
 // shown again: the list says only whether one is held. The test answers with a code and the checks it made, never the text of the other
 // server.

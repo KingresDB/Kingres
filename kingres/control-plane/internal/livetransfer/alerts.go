@@ -12,7 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 )
 
-// The alerts of the outgoing push (design section 18; contract 0.49.0). The decisions are a pure function of a snapshot that the keeper of the leader
+// The alerts of the outgoing push (design section 18; contract 0.52.0). The decisions are a pure function of a snapshot that the keeper of the leader
 // reads each pass, so that they are tested without a server; Reconcile applies them to the alert table through a sink.
 
 // The kinds of alert of the live transfer.

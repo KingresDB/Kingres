@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// RecordsJournal is the Journal of one transfer over the tables of migration 0053 (rule R13: an object is written as planned before it is made).
+// RecordsJournal is the Journal of one transfer over the tables of migration 0059 (rule R13: an object is written as planned before it is made).
 type RecordsJournal struct {
 	Records    Records
 	TransferID int64

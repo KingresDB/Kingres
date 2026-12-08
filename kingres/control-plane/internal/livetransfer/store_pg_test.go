@@ -62,7 +62,7 @@ func failsWith(t *testing.T, conn *pgx.Conn, want string, sql string, args ...an
 	}
 }
 
-// Migration 0053: the tables exist, the closed enums and the one-active-transfer-per-database index hold, the children go with their
+// Migration 0059: the tables exist, the closed enums and the one-active-transfer-per-database index hold, the children go with their
 // transfer, and the active count follows the states.
 func TestMigrationAndActiveCount(t *testing.T) {
 	conn := sysConn(t)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The settings of the live transfer of a database in the console (contract 0.49.0, phase 24): off by default and said so, the switch
+// The settings of the live transfer of a database in the console (contract 0.52.0, phase 24): off by default and said so, the switch
 // and the limits sent as the group `liveTransfer` and nothing else, the refusals of the server shown in words, and the contract's
 // own list of problem codes explained.
 import { beforeEach, describe, expect, it } from 'vitest'

@@ -16,7 +16,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
-// The outgoing transfers over REST (contract 0.49.0). The handlers hold the shape of the requests and the mapping of the answers; the
+// The outgoing transfers over REST (contract 0.52.0). The handlers hold the shape of the requests and the mapping of the answers; the
 // service behind them (Deps.LiveOut) owns the records and the keeper. Without a service this build lists nothing and cannot start a
 // transfer, which is what 503 says.
 

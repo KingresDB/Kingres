@@ -391,9 +391,9 @@ export interface MockState {
   nextAuditId: number
   alerts: Alert[]
   settings: ClusterSettings
-  /** The connections of the live transfer (0.49.0) and the next id. */
+  /** The connections of the live transfer (0.52.0) and the next id. */
   liveConnections: S['TransferConnection'][]
-  /** The live transfers (0.49.0) and the next id. */
+  /** The live transfers (0.52.0) and the next id. */
   liveTransfers: S['LiveTransfer'][]
   nextLiveTransfer: number
   nextLiveConnection: number

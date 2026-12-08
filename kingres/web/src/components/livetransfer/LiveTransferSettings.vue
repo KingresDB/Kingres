@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The settings of the live transfer of a database (contract 0.49.0, phase 24) on the Settings page: the switch and the limits an
+// The settings of the live transfer of a database (contract 0.52.0, phase 24) on the Settings page: the switch and the limits an
 // administrator tunes first. The other settings (the timeouts, the sizes of the chunks and of the spool) are read and changed with
 // kingres-cli (`live-transfer settings`, `live-transfer set`) or the API. The block has a form and a button of its own, because it is
 // the only part of the page that refuses a change for a reason of its own (a server that cannot open the key of the credential store; an active transfer).

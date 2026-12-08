@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The outgoing transfers (contract 0.49.0, phase 24): list, start a push and abandon. A push pours a database of this cluster into
+// The outgoing transfers (contract 0.52.0, phase 24): list, start a push and abandon. A push pours a database of this cluster into
 // another PostgreSQL server that an administrator saved as a connection of purpose target. The target's administrators hold the
 // replication login of the cluster and see the text of the subscriptions, so every start asks the administrator to confirm that the
 // target is trusted, in words, before the request is made.

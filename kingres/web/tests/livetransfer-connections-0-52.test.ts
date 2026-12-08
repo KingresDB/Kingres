@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The connections to other servers in the console (contract 0.49.0, phase 24): nothing is shown while the switch is off, a connection is
+// The connections to other servers in the console (contract 0.52.0, phase 24): nothing is shown while the switch is off, a connection is
 // added with the password typed once and never shown again, the refusals of the server are said in words, a test shows its code and not a
 // text of the other server, and a connection is deleted after a confirmation.
 import { beforeEach, describe, expect, it } from 'vitest'

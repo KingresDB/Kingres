@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The live transfer of a database (phase 24, contract 0.49.0) in the mock: the settings with their ranges and defaults, and the
+// The live transfer of a database (phase 24, contract 0.52.0) in the mock: the settings with their ranges and defaults, and the
 // checks that the server makes of an update. This file imports no value from `state.ts`, so `state.ts` can create the state without a
 // cycle.
 import type { components } from '@/api/schema'
