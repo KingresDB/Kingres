@@ -57,7 +57,15 @@ func (w *World) Start(ctx context.Context, spec chaos.WorldSpec) (chaos.Live, er
 	}
 	t := newTB(fmt.Sprintf("chaos-%d-%d", spec.Major, spec.Seed), func(s string) { w.logf("cluster: %s", s) })
 	var c *avharness.Cluster
-	if err := guard(func() { c = avharness.Form(t, avharness.Spec{Nodes: spec.Groups, Standby: true, Ledger: true}) }); err != nil {
+	if err := guard(func() {
+		c = avharness.Form(t, avharness.Spec{Nodes: spec.Groups, Standby: true})
+		// The harness forms the database without the ledger; the chaos run
+		// needs kingres.ledger_enable on the nodes, so the ledger is turned on
+		// the way an operator would (optIn, which cannot be turned off).
+		leader := c.Leader()
+		body := leader.Expect(202, "PATCH", "/databases/"+avharness.DB, map[string]any{"ledger": map[string]any{"mode": "optIn"}})
+		leader.WaitTaskDone(clustertest.TaskID(body), 5*time.Minute)
+	}); err != nil {
 		t.runCleanups()
 		return nil, fmt.Errorf("forming the cluster: %w", err)
 	}
@@ -333,3 +341,7 @@ func (l *live) Close(ctx context.Context) error {
 	})
 	return nil
 }
+
+// ReadsTheMachine says that the watcher of this world reads the real machine
+// (/proc and statfs), so the self-test also runs its outside_write mutant.
+func (w *World) ReadsTheMachine() bool { return true }
