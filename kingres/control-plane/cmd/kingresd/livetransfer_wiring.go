@@ -117,6 +117,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			return vault.Remove(ctx, id)
 		},
 	}
+	installLiveStepHook()
 	o.LiveDriver = driver
 	o.LiveRecover = livetransfer.RunRecover(factory)
 

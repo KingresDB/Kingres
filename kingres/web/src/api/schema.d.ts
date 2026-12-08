@@ -2041,7 +2041,9 @@ export interface paths {
          *     rights, every subscription on the target is moved to it, the record is switched, and only then the old role is disabled and dropped, so a step that fails leaves every
          *     subscription on a role that still works. The server does the same once by itself when the first copy is over; this operation is for an administrator who wants a new
          *     password at another time. It is idempotent and goes on from the record after a crash. The new password is never returned. Answers 200 with the transfer when the rotation is done.
-         *     409 `conflict`: the transfer is not copying or streaming (before that no subscription exists, after that nothing streams), or another run rotated it first. 409 `target_unreachable`:
+         *     409 `conflict`: the transfer is not copying or streaming (before that no subscription exists, after that nothing streams), or another run rotated it first, or (also 409 `conflict`,
+         *     with another text) the rotation is done and the record is complete but an older role could not be dropped yet: the password is new, the login of the older role is shut first (NOLOGIN, no password, its sessions ended), the keeper tries to drop it again at every pass until it is
+         *     gone, a call made again drops it too, and the call can be repeated. 409 `target_unreachable`:
          *     the target does not answer; nothing was changed. Needs `liveTransfer.enabled` and a request over TLS.
          */
         post: operations["rotateLiveTransferSecret"];
@@ -18129,7 +18131,7 @@ export interface components {
             name?: string;
             /** @description The version of the main package on the server. */
             version: string;
-            /** @description Distribution family and architecture, for example `deb-amd64` or `el9-amd64` (the key of the upgrade manifest). */
+            /** @description Distribution family and architecture, for example `deb-amd64` (Ubuntu), `deb12-amd64` or `deb13-amd64` (Debian 12 and 13), `el9-amd64` (the key of the upgrade manifest). */
             platform: string;
             /** @description The installed packages of the family (name and version), the optional ones included. */
             packages: string[];

@@ -246,3 +246,20 @@ func TestRotateStopsWhenTheTransferIsNoLongerRotatable(t *testing.T) {
 		}
 	}
 }
+
+func TestARotationWhoseOldRoleCannotBeDroppedYetSaysSoAndIsDone(t *testing.T) {
+	r, j, s, _, _, log := rotatableRun(t)
+	s.failOn = `DROP ROLE "kingres_xfer_7"`
+	err := r.Rotate(context.Background())
+	if !errors.Is(err, ErrOldRoleStays) {
+		t.Fatalf("%v", err)
+	}
+	if r.RoleGen != 2 {
+		t.Errorf("the switch to the new role was not kept: %d (%s)", r.RoleGen, strings.Join(*log, "\n"))
+	}
+	for _, o := range j.objs {
+		if o.Kind == KindRole && o.Name == "kingres_xfer_7" && o.State == ObjDropped {
+			t.Error("the old role is marked dropped although the drop failed")
+		}
+	}
+}

@@ -445,7 +445,7 @@ func TestARotationThatMeetsASecretATargetOrAGroupErrorIsRefusedWithAReason(t *te
 			t.Errorf("%s: %v", name, got)
 		}
 	}
-	for _, keep := range []error{livetransfer.ErrNotRotatable, livetransfer.ErrTargetUnreachable, livetransfer.ErrOldRoleRemoved, errors.New("something else")} {
+	for _, keep := range []error{livetransfer.ErrNotRotatable, livetransfer.ErrTargetUnreachable, livetransfer.ErrOldRoleRemoved, livetransfer.ErrOldRoleStays, errors.New("something else")} {
 		if got := rotationRefusal(keep); got != keep {
 			t.Errorf("%v became %v", keep, got)
 		}

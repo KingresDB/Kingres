@@ -75,6 +75,9 @@ type Guard struct {
 	allow func(netip.Addr) bool
 }
 
+// testAllow is the exception of the cluster tests: it is nil in every build except one made with the tag kingres_testhooks (guard_testhook.go).
+var testAllow func(netip.Addr) bool
+
 // Checked is a host whose addresses have all passed the rule.
 type Checked struct {
 	// Host is the name or the literal that was checked, as written.
@@ -197,7 +200,7 @@ func (g *Guard) Check(ctx context.Context, host string) (Checked, error) {
 	out := Checked{Host: host}
 	for _, a := range addrs {
 		a = a.Unmap()
-		if g.allow != nil && g.allow(a) {
+		if (g.allow != nil && g.allow(a)) || (testAllow != nil && testAllow(a)) {
 			out.Addrs = append(out.Addrs, a)
 			continue
 		}

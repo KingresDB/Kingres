@@ -398,15 +398,15 @@ func TestTheReadsOfTheWalDirectoryGoThroughTheCallWithoutAFence(t *testing.T) {
 }
 
 // The slots of active live transfers on the instances that keep their WAL below the root are the allowance of the push (phase 24, R8): slots times
-// liveTransfer.maxRetainedWalBytes. Written for the cluster run (a PostgreSQL instance); not run on the host.
+// liveTransfer.maxRetainedWalBytes. Needs a PostgreSQL instance. The record has no mode: a push needs a connection that this record does not have.
 func TestTheWalAllowanceCountsTheSlotsOfActiveTransfers(t *testing.T) {
 	list := []PreloadInstance{{ID: 1, Port: 1, Role: "primary", Group: 1}, {ID: 101, Port: 2, Role: "primary", Group: 2}}
 	r := newWalRig(t, list, nil)
 	ctx := context.Background()
 	r.fake.markers = map[int]string{1: "ok"} // only instance 1 keeps its WAL below the root
 	var id int64
-	if err := r.sys.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, mode, name_hex, cluster_id, options, created_by, created_by_oid)
-		VALUES ('out', 'shop', 'streaming', 'push', '0123abcd', 'c-1', '{}', 'alice', 16401) RETURNING transfer_id`).Scan(&id); err != nil {
+	if err := r.sys.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, database_name, state, name_hex, cluster_id, options, created_by, created_by_oid)
+		VALUES ('out', 'shop', 'streaming', '0123abcd', 'c-1', '{}', 'alice', 16401) RETURNING transfer_id`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	for _, o := range []struct {

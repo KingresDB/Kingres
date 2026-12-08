@@ -146,14 +146,19 @@ func (r *OutRun) staleRoles(objs []Object, gen int) []Object {
 // dropRoles disables, ends the sessions of and drops each role object on its group, and marks it dropped. An object that cannot be dropped stays and the error is
 // returned: the rotation is complete in the record, and the next call (or the teardown) finishes the removal.
 func (r *OutRun) dropRoles(ctx context.Context, objs []Object) error {
-	var failed int
+	var failed, loginOpen int
 	for _, o := range objs {
 		dis, err := DisableRoleNamed(r.Identity.ID, o.Name)
 		if err != nil {
 			return err
 		}
+		// The login of the old role is shut first (NOLOGIN, no password, its sessions ended). A statement that fails is not ignored: the drop is still tried, and when it
+		// cannot be made either the role may still have a usable login, which the error says so that the next pass shuts it again and the keeper logs it.
+		var disableErr error
 		for _, st := range dis {
-			_ = r.Source.Exec(ctx, o.Group, st)
+			if err := r.Source.Exec(ctx, o.Group, st); err != nil && disableErr == nil {
+				disableErr = err
+			}
 		}
 		drop, err := DropRoleSafe(r.Identity.ID, o.Name, r.Database)
 		if err != nil {
@@ -168,14 +173,20 @@ func (r *OutRun) dropRoles(ctx context.Context, objs []Object) error {
 		}
 		if !ok {
 			failed++
+			if disableErr != nil {
+				loginOpen++
+			}
 			continue
 		}
 		if err := r.Journal.Mark(ctx, o, ObjDropped); err != nil {
 			return err
 		}
 	}
+	if loginOpen > 0 {
+		return fmt.Errorf("%w: %d old role(s), the login of %d of them could not be shut and is shut again at the next pass", ErrOldRoleStays, failed, loginOpen)
+	}
 	if failed > 0 {
-		return fmt.Errorf("livetransfer: %d old role(s) could not be dropped yet", failed)
+		return fmt.Errorf("%w: %d old role(s)", ErrOldRoleStays, failed)
 	}
 	return nil
 }
@@ -232,8 +243,9 @@ func RotateFinishedCopies(ctx context.Context, rows []TransferRow, recs Rotation
 			continue
 		}
 		// The password was rotated already (by hand, or by a pass whose mark was lost): it is never rotated a second time "after the copy", only marked.
+		// An older role that the rotation could not drop (a session had not ended) is dropped here on every pass until it is gone; only then is the transfer marked.
 		if st.RoleGen > 1 {
-			if err := recs.MarkRotated(ctx, t.ID); err != nil {
+			if err := finishOldRoles(ctx, t.ID, st.RoleGen, recs, f); err != nil {
 				first = firstErr(first, err)
 			}
 			continue
@@ -300,3 +312,30 @@ func (r *OutRun) ensureOnSource(ctx context.Context, have map[string]Object, o O
 // ErrOldRoleRemoved is the answer of a rotation that found the role of an older generation still on a group and only removed it: no new password was made (review
 // N9). Asking again rotates.
 var ErrOldRoleRemoved = errors.New("livetransfer: an older role was still there and was removed; no new password was made")
+
+// ErrOldRoleStays is the answer of a rotation that is complete in the record (the new role is in use) but could not drop an older role yet, for example because a
+// session of it has not ended: the next call or the next pass of the observer drops it. It is not a failure of the rotation.
+var ErrOldRoleStays = errors.New("livetransfer: the rotation is done but an older role could not be dropped yet")
+
+// finishOldRoles is the pass over a transfer that is at a higher generation than the first: the roles of older generations that are still on a group are dropped (the
+// drop is repeated on every pass, and what is already dropped is not touched), and the transfer is marked as rotated only when none is left. A run that cannot be
+// opened or a drop that fails leaves the transfer unmarked, so the next pass tries again.
+func finishOldRoles(ctx context.Context, id int64, gen int, recs RotationRecords, f RunFactory) error {
+	run, err := f.Open(ctx, id)
+	if err != nil {
+		return err
+	}
+	if c, ok := run.Target.(interface{ Close(context.Context) }); ok {
+		defer c.Close(ctx)
+	}
+	objs, err := run.Journal.Objects(ctx)
+	if err != nil {
+		return err
+	}
+	if stale := run.staleRoles(objs, gen); len(stale) > 0 {
+		if err := run.dropRoles(ctx, stale); err != nil {
+			return err
+		}
+	}
+	return recs.MarkRotated(ctx, id)
+}

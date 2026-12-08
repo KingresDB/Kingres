@@ -279,7 +279,7 @@ func TestFeedChecksTheSupportObjectsAgainstTheTarget(t *testing.T) {
 
 // F13: nextval of a text name has no dependency in the catalogue, so its sequence cannot be found; the query marks it not carried and the report blocks.
 func TestTheDependencyQueryDoesNotCarryANextvalOfText(t *testing.T) {
-	for _, want := range []string{"pg_catalog.pg_depend dd", "nextval of text", "pg_attrdef"} {
+	for _, want := range []string{"pg_catalog.pg_depend dd", "nextval of text", "pg_attrdef", "relkind = 'S'"} {
 		if !strings.Contains(dependsSQL, want) {
 			t.Errorf("dependsSQL lacks %q", want)
 		}

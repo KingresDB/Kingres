@@ -61,6 +61,10 @@ type RunDriver struct {
 
 var _ Driver = (*RunDriver)(nil)
 
+// StepHook is nil in a product build. The build of the cluster tests (the tag kingres_testhooks, which a release is never built with) sets it in cmd/kingresd so that a test
+// can hold a step of a run before it opens its secrets (the pause for a missing secret only happens in a step).
+var StepHook func(ctx context.Context, step StepID)
+
 func (d *RunDriver) poll() time.Duration {
 	if d.Poll > 0 {
 		return d.Poll
@@ -89,6 +93,13 @@ func (d *RunDriver) sleep(ctx context.Context, t time.Duration) error {
 
 // Do implements Driver.
 func (d *RunDriver) Do(ctx context.Context, step StepID, in TaskInput) error {
+	if h := StepHook; h != nil {
+		h(ctx, step)
+		// A hook that returned because the context ended must not let the real step run half-cancelled: the step stops here and the task stays as it was, resumable.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	switch step {
 	case StepPrepareRules, StepFinishRules, StepAbandonAccess:
 		if d.Hooks == nil {

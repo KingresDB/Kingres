@@ -48,16 +48,8 @@ func secretRecords(t *testing.T, n *clustertest.Node) []any {
 // of one of them. The new leader finishes or discards it from the reports of the servers; no secret is left that no row names, and the old address is not usable
 // with the new password.
 func TestLiveSecretsThreeServers(t *testing.T) {
-	c := clustertest.New(t, 3)
+	c := clustertest.FormTLS(t, 3, nil, nil)
 	leader := c.Leader()
-	leader.Start()
-	leader.InitCluster("live-secrets")
-	for _, n := range c.Nodes[1:] {
-		n.Start()
-		if st, _ := n.JoinFrom(leader, leader.BootstrapFingerprint()); st >= 300 {
-			t.Fatalf("join: %d", st)
-		}
-	}
 	liveEnable(t, leader)
 	made := leader.Expect(201, "POST", "/transfer-connections", liveConnection("push-1", "203.0.113.5"))
 	id := fmt.Sprint(made["connectionId"])
@@ -77,6 +69,10 @@ func TestLiveSecretsThreeServers(t *testing.T) {
 	}
 	leader.Kill()
 	c.Nodes[2].Start()
+	// the leader is the primary of the map group and the cluster has no standby for it: no other server can lead until it is back, so it is started again, and the
+	// manager that finishes or discards the staged generation is the one that reads the reports of the servers after the restart
+	leader.Start()
+	waitLogin(t, leader)
 	// whoever leads now: the connection still opens with the old password on every server, and no staged generation stays
 	var surviving *clustertest.Node
 	for _, n := range c.Nodes[1:] {
@@ -101,7 +97,17 @@ func TestLiveSecretsThreeServers(t *testing.T) {
 		}
 		time.Sleep(2 * time.Second)
 	}
-	surviving.Expect(204, "DELETE", "/transfer-connections/"+id, nil)
+	// the delete is refused (503 leader_unavailable) until the restarted leader is found by the other servers
+	var delSt int
+	var delOut map[string]any
+	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(3 * time.Second) {
+		if delSt, delOut = surviving.Do("DELETE", "/transfer-connections/"+id, nil, nil); delSt != 503 {
+			break
+		}
+	}
+	if delSt != 204 {
+		t.Fatalf("DELETE /transfer-connections/%s: %d %v", id, delSt, delOut)
+	}
 	if got := len(secretRecords(t, surviving)); got != 0 {
 		t.Errorf("%d secrets stay after the delete", got)
 	}
@@ -110,10 +116,8 @@ func TestLiveSecretsThreeServers(t *testing.T) {
 // Test 2, the canary of rule R4 for both kinds: the password is in no process list, no environment of a child, no log, no audit event, no task input and no row of the
 // system database; the sealed file does not open without the key of its server.
 func TestLiveSecretsCanary(t *testing.T) {
-	c := clustertest.New(t, 1)
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-canary")
 	liveEnable(t, n)
 	n.Expect(201, "POST", "/transfer-connections", liveConnection("push-canary", "203.0.113.5"))
 	// the connection test makes a child process and a connection with the password (the address is refused by the rule: it still runs the code path)
@@ -169,12 +173,20 @@ func TestLiveSecretsCanary(t *testing.T) {
 // Test 3, a restored system database: the records of the connections come back and no secret does. Every connection reads as missing, a use answers 503 with the
 // reason, and entering the password again at the same address makes a secret and a test that goes on.
 func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testing.T) {
-	c := clustertest.New(t, 1)
+	// a login that is entered again is tried on the other servers, so the connection is to a real server (a PostgreSQL of its own on this machine)
+	t.Setenv("KINGRES_TEST_LIVE_ALLOW_LOOPBACK", "1")
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-restore")
 	liveEnable(t, n)
-	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-restore", "203.0.113.5"))
+	ext := startExternalPG(t, c.Root, []byte("none"), "", "")
+	admin := ext.admin("postgres")
+	for _, s := range []string{"CREATE DATABASE landing", "CREATE ROLE pusher LOGIN SUPERUSER PASSWORD 'pusher-pass-1'"} {
+		if _, err := admin.Exec(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made := n.Expect(201, "POST", "/transfer-connections", map[string]any{"name": "push-restore", "purpose": "target", "host": "127.0.0.1", "port": ext.port, "databaseName": "landing",
+		"userName": "pusher", "sslmode": "verify-full", "password": "pusher-pass-1", "rootCertificate": string(ext.caPEM)})
 	id := fmt.Sprint(made["connectionId"])
 	// what a restore does to the store: the files are not in the backup, so they are gone, and the records stay
 	n.Stop()
@@ -182,31 +194,46 @@ func TestLiveSecretsAfterARestoreTheConnectionsAskForTheirPasswordAgain(t *testi
 		t.Fatal(err)
 	}
 	n.Start()
+	waitLogin(t, n)
 	st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil)
 	if st != 503 {
 		t.Fatalf("the test of a connection whose secret is gone: %d %v", st, out)
 	}
-	n.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"password": "Entered-again-pa55w0rd-1"})
+	// the pinned root certificate is part of what the restore lost: the product asks for it with the password
+	n.Expect(200, "PUT", "/transfer-connections/"+id, map[string]any{"password": "pusher-pass-1", "rootCertificate": string(ext.caPEM)})
 	if st, out := n.Do("POST", "/transfer-connections/"+id+"/test", nil, nil); st != 200 {
 		t.Errorf("after the password was entered again: %d %v", st, out)
 	}
 }
 
-// Test 4, a step of a running transfer that cannot open its secret is paused with credential_missing and goes on when the key is back. The record of the transfer is
-// written by hand (no push can be started until the mapping of the tables is built); the keeper's pass pauses and resumes it.
+// Test 4, a step of a running transfer that cannot open its secret is paused with credential_missing and goes on when the key is back. A pause happens only when a step of
+// the task (prepare or copy) runs and cannot open its secret, so this test starts a real push and holds its first prepare step (the hook of the build with the tag
+// kingres_testhooks: KINGRES_TEST_LIVE_STEP_DIR and the file live.hold) before the step opens anything; the server is stopped there, the key of the store is removed and the server
+// is started again, so the task runs the step again, cannot open the secrets and pauses the transfer; the key is put back, and the keeper resumes it to streaming. Nothing
+// depends on timing: the step waits for the test, not the test for the step.
 func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
-	c := clustertest.New(t, 1)
-	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-pause")
-	liveEnable(t, n)
-	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-pause", "203.0.113.5"))
-	ctx := context.Background()
-	sys := n.ServicePG(sysdb.Database)
-	var tid int64
-	if err := sys.QueryRow(ctx, `INSERT INTO kingres_cp.live_transfer (direction, mode, database_name, state, connection_id, name_hex, cluster_id, options, created_by, created_by_oid)
-		VALUES ('out', 'push', 'shop', 'streaming', $1, '0123abcd', 'c-1', '{}', 'alice', 16401) RETURNING transfer_id`, int64(made["connectionId"].(float64))).Scan(&tid); err != nil {
+	hold := t.TempDir()
+	t.Setenv("KINGRES_TEST_LIVE_STEP_DIR", hold)
+	if err := os.WriteFile(filepath.Join(hold, "live.hold"), []byte("prepare.roles"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	r := newLiveRig(t, 1, false)
+	n := r.leader
+	ctx := context.Background()
+	id := r.start()
+	// the step is held at its start: the transfer is preparing and no secret was opened by the step
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		if b, err := os.ReadFile(filepath.Join(hold, "live.at")); err == nil && strings.TrimSpace(string(b)) == "prepare.roles" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no step was held at prepare.roles (is the server built with the tag kingres_testhooks?)\n%s", n.LogTail(60))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if got := r.get(id); got["state"] != "preparing" {
+		t.Fatalf("a held prepare step: the transfer is %v (%v), want preparing", got["state"], got["stateDetail"])
 	}
 	key := filepath.Join(n.DataDir, "secrets", "store.key")
 	saved, err := os.ReadFile(key)
@@ -217,11 +244,15 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 	if err := os.Remove(key); err != nil {
 		t.Fatal(err)
 	}
+	// the step is let go: the hold file is removed before the server starts, so the task runs prepare.roles, which cannot open its secret
+	if err := os.Remove(filepath.Join(hold, "live.hold")); err != nil {
+		t.Fatal(err)
+	}
 	n.Start()
 	state := func() (string, string) {
 		var s string
 		var d *string
-		if err := n.ServicePG(sysdb.Database).QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, tid).Scan(&s, &d); err != nil && err != pgx.ErrNoRows {
+		if err := n.ServicePG(sysdb.Database).QueryRow(ctx, `SELECT state, state_detail FROM kingres_cp.live_transfer WHERE transfer_id = $1`, id).Scan(&s, &d); err != nil && err != pgx.ErrNoRows {
 			t.Fatal(err)
 		}
 		if d == nil {
@@ -230,7 +261,8 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 		return s, *d
 	}
 	waitState := func(want string) {
-		deadline := time.Now().Add(3 * time.Minute)
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Minute)
 		for time.Now().Before(deadline) {
 			if s, d := state(); s == want {
 				t.Logf("state %s %s", s, d)
@@ -239,10 +271,8 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 			time.Sleep(3 * time.Second)
 		}
 		s, d := state()
-		t.Fatalf("the transfer is %s (%s), want %s", s, d, want)
+		t.Fatalf("the transfer is %s (%s), want %s\n%s", s, d, want, n.LogTail(60))
 	}
-	// the factory is not mapped to the topology yet, so a pause for the secret is only reached once the plan exists; until then this test shows the state that the
-	// pass leaves for a record whose secret is gone, and needs the plan of the factory to be built
 	waitState("paused")
 	if _, d := state(); d != "credential_missing" {
 		t.Errorf("the detail is %q", d)
@@ -257,15 +287,13 @@ func TestLiveSecretsAPausedTransferGoesOnWhenTheKeyIsBack(t *testing.T) {
 
 // Test 5, a rekey of the leader's server during a transfer: the files keep their ids and generations, the secrets open after it, and no step of the transfer is paused.
 func TestLiveSecretsARekeyDuringATransfer(t *testing.T) {
-	c := clustertest.New(t, 1)
+	c := clustertest.FormTLS(t, 1, nil, nil)
 	n := c.Leader()
-	n.Start()
-	n.InitCluster("live-rekey")
 	liveEnable(t, n)
 	made := n.Expect(201, "POST", "/transfer-connections", liveConnection("push-rekey", "203.0.113.5"))
 	id := fmt.Sprint(made["connectionId"])
 	before := secretRecords(t, n)
-	st, out := n.Do("POST", "/secrets/rekey", map[string]any{"serverId": n.Host}, nil)
+	st, out := n.Do("POST", "/servers/"+n.Host+"/secret-store/rekey", nil, nil)
 	if st >= 300 {
 		t.Fatalf("rekey: %d %v", st, out)
 	}

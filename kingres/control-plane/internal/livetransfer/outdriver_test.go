@@ -369,3 +369,21 @@ func TestTheRecoveryClosesTheTarget(t *testing.T) {
 		t.Errorf("%v closed %d", err, n)
 	}
 }
+
+// A hook that returns because the context ended never lets the real step run half-cancelled.
+func TestAStepHookThatReturnsOnACancelledContextStopsTheStep(t *testing.T) {
+	r, _, s, _, log := newRun()
+	_ = s
+	d, _, _ := driverFor(r)
+	StepHook = func(ctx context.Context, _ StepID) { <-ctx.Done() }
+	t.Cleanup(func() { StepHook = nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	*log = (*log)[:0]
+	if err := d.Do(ctx, StepPrepareRoles, TaskInput{TransferID: 7}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("%v", err)
+	}
+	if len(*log) != 0 {
+		t.Errorf("the step ran: %v", *log)
+	}
+}

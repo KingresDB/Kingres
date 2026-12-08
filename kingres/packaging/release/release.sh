@@ -906,8 +906,8 @@ rel_verify="${KINGRES_REL_VERIFY:-}"
 if [ -z "${rel_tool}" ] || [ -z "${rel_verify}" ]; then
     command -v go >/dev/null || die "go is not on the PATH: it builds kingres-release-tool and kingres-verify, which sign and check the checksums (nothing was built or tagged)"
     g archive --format=tar "${actual18}" kingres/verifier | tar -x -C "${tool_dir}" || die "cannot take kingres/verifier from ${actual18:0:12}"
-    ( cd "${tool_dir}/kingres/verifier" && GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -o "${tool_dir}/kingres-release-tool" ./cmd/kingres-release-tool \
-        && GOTOOLCHAIN=local CGO_ENABLED=0 go build -trimpath -o "${tool_dir}/kingres-verify" ./cmd/kingres-verify ) \
+    ( cd "${tool_dir}/kingres/verifier" && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 go build -trimpath -o "${tool_dir}/kingres-release-tool" ./cmd/kingres-release-tool \
+        && GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 go build -trimpath -o "${tool_dir}/kingres-verify" ./cmd/kingres-verify ) \
         || die "cannot build the release tool and the verifier from kingres/verifier (nothing was built or tagged)"
     rel_tool="${rel_tool:-${tool_dir}/kingres-release-tool}"
     rel_verify="${rel_verify:-${tool_dir}/kingres-verify}"
