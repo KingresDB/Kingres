@@ -20,7 +20,7 @@ type Col struct {
 	Head string
 	// Path is a dotted path into the JSON object ("progress.percent").
 	Path string
-	// Fmt is "" (plain), "bytes" (a size), "pct" (a percentage) or "count"
+	// Fmt is "" (plain), "bytes" (a size), "pct" (a percentage) "alerts" (open alert counts per severity with a partial marker) or "count"
 	// (the number of elements of a list).
 	Fmt string
 }
@@ -45,6 +45,10 @@ func cell(v any, f string) string {
 			return strconv.Itoa(len(l))
 		}
 		return "-"
+	case "alerts":
+		if m, ok := v.(map[string]any); ok {
+			return alertCounts(m)
+		}
 	case "bytes":
 		if n, ok := v.(json.Number); ok {
 			if i, err := n.Int64(); err == nil {
@@ -251,4 +255,33 @@ func sanitize(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// alertCounts shows the open alert counts of the overview as "critical 1, warning 2, info 0". When the count of a server is missing
+// (partial) the line says so and names the servers, because the numbers may then be too low.
+func alertCounts(m map[string]any) string {
+	n := func(k string) string {
+		if x, ok := m[k].(json.Number); ok {
+			return x.String()
+		}
+		return "-"
+	}
+	s := "critical " + n("critical") + ", warning " + n("warning") + ", info " + n("info")
+	if p, _ := m["partial"].(bool); !p {
+		return s
+	}
+	var names []string
+	if l, ok := m["missingServers"].([]any); ok {
+		for _, e := range l {
+			if o, ok := e.(map[string]any); ok {
+				if id, ok := o["serverId"].(string); ok && id != "" {
+					names = append(names, cell(id, ""))
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		return s + " (partial: the count of a server is missing)"
+	}
+	return s + " (partial: no count from " + strings.Join(names, ", ") + ")"
 }

@@ -568,7 +568,7 @@ func TestGoldenOutputs(t *testing.T) {
  "subject":{"type":"database","id":"sales"},"detail":null,"cancellable":false,"createdAt":"2026-11-28T10:00:00Z","updatedAt":"2026-11-28T10:01:00Z","createdBy":"root_admin"}`,
 		"/api/v1/tasks": `{"items":[{"id":9,"kind":"database.create","state":"running","progress":{"percent":40},"subject":{"id":"sales"},"createdBy":"root_admin","updatedAt":"2026-11-28T10:01:00Z"},
  {"id":8,"kind":"rebalance","state":"done","progress":{"percent":100},"subject":null,"createdBy":"system","updatedAt":"2026-11-28T09:00:00Z"}],"nextCursor":null}`,
-		"/api/v1/cluster": `{"name":"prod","health":"degraded","version":"0.1.0","databaseCount":2,"openAlerts":1,"managerLeader":{"serverId":"10.0.0.2","address":"10.0.0.2:8091"},"mapGroupAvailable":true,
+		"/api/v1/cluster": `{"name":"prod","health":"degraded","version":"0.1.0","databaseCount":2,"openAlerts":{"critical":1,"warning":2,"info":0,"partial":true,"missingServers":[{"serverId":"10.0.0.3","reason":"timeout"}]},"managerLeader":{"serverId":"10.0.0.2","address":"10.0.0.2:8091"},"mapGroupAvailable":true,
  "servers":{"live":1,"draining":1},"rebalance":{"needed":true,"running":false,"reasons":["serverAdded"]},"updatedAt":"2026-11-28T10:00:00Z"}`,
 		"/api/v1/extensions": `{"revision":"abc","items":[{"name":"pg_trgm","summary":"Trigram similarity with GiST and GIN operator classes.","status":"supported","placement":"everywhere","bundled":true,"testedVersion":"1.6"},
  {"name":"dblink","summary":"Queries on other PostgreSQL servers from SQL.","status":"refused","placement":"everywhere","bundled":false,"testedVersion":null}]}`,

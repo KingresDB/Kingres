@@ -1849,7 +1849,15 @@ export function overview(s: MockState): ClusterOverview {
       limitReached: s.settings.autoFailover.eventsSinceReset >= s.settings.autoFailover.maxCount,
       lastEventAt: s.settings.autoFailover.lastEventAt ?? null,
     },
-    openAlerts: { critical, warning, info },
+    openAlerts: {
+      critical,
+      warning,
+      info,
+      // 0.53.0: the counts span all servers; a server that did not answer is named, as in the lists.
+      ...(mockConfig.partial
+        ? { partial: true, missingServers: structuredClone(mockConfig.partial) }
+        : {}),
+    },
     features: s.settings.features,
     updatedAt: nowIso(),
   }

@@ -74,6 +74,12 @@ document alone.
 Lists that have pages take `--limit`, `--cursor` and `--all` (follow every page; with `--json` the pages are joined
 into one document).
 
+`cluster status` counts the open alerts over all servers (the set `alert list --state open` shows) and prints them as
+`critical N, warning N, info N`. When the count of a server is missing (it did not answer in time, or it runs a
+version before 0.4.0 during an upgrade) the line ends with `(partial: no count from SERVER)` and the numbers may be too
+low; `--json` has `openAlerts.partial` and `openAlerts.missingServers`. A server before 0.4.0 shows a plain `0`, which
+it always did (issue 66).
+
 ## Exit codes
 
 | Code | Meaning |

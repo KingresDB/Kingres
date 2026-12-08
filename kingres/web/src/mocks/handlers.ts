@@ -1751,6 +1751,7 @@ paths: {}
         serverCount: o.servers.total,
         databaseCount: o.databaseCount,
         openAlerts: o.openAlerts.critical + o.openAlerts.warning + o.openAlerts.info,
+        ...(o.openAlerts.partial ? { openAlertsPartial: true } : {}),
       } satisfies S['ClusterSummary'])
     },
     listServers: (c) => {
