@@ -256,6 +256,15 @@ func MarkRotatedAfterCopy(ctx context.Context, r Records, id int64) error {
 	})
 }
 
+// ClearRotatedAfterCopy takes the mark back: a rotation by hand that left an older role on a group (ErrOldRoleStays) puts the transfer into the pass that drops the
+// older roles on every keeper pass (RotateFinishedCopies drops them while the transfer is at a higher generation and not marked, and marks it when none is left).
+func ClearRotatedAfterCopy(ctx context.Context, r Records, id int64) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || '{"rotatedAfterCopy": false}'::jsonb, updated_at = now() WHERE transfer_id = $1`, id)
+		return err
+	})
+}
+
 // RotationRecords is the record side of the automatic rotation.
 type RotationRecords interface {
 	State(ctx context.Context, transferID int64) (RotationState, error)

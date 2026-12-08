@@ -87,6 +87,8 @@ type liveOutService struct {
 	open func(ctx context.Context, id int64) (*livetransfer.OutRun, error)
 	// changed tells the scheduler that a transfer began (the keeper job is gated on active transfers).
 	changed func()
+	// unmarkRotated takes back the mark "rotated after the copy" of a transfer whose rotation by hand left an older role, so that the keeper drops it (nil: not kept).
+	unmarkRotated func(ctx context.Context, id int64) error
 	// sequences keeps the result of a setting of the sequences in the record (nil: not kept).
 	sequences livetransfer.SequencesRecorder
 
@@ -251,6 +253,10 @@ func (s *liveOutService) RotateSecret(ctx context.Context, id int64) (livetransf
 		}
 	}()
 	if err := run.Rotate(ctx); err != nil {
+		if errors.Is(err, livetransfer.ErrOldRoleStays) && s.unmarkRotated != nil {
+			// the rotation is complete in the record; the keeper finishes the removal of the older role on its next passes
+			_ = s.unmarkRotated(context.WithoutCancel(ctx), id)
+		}
 		return cur, rotationRefusal(err)
 	}
 	return s.store.Get(ctx, id)
