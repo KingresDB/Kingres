@@ -5,7 +5,7 @@
 `kingres-cli` is the command-line client of the KingresDB REST API (`kingres/api/openapi.yaml`). It calls only that
 API, the same one the console uses, so everything it does is subject to the cluster roles of the signed-in
 PostgreSQL role and is written to the audit log. One static binary, standard library only (plus `golang.org/x/term`
-for the password prompt). It is in the package as `/usr/bin/kingres-cli` and in the image; it also builds for
+for the password prompt). It is in the package as `/usr/bin/kingres-cli` (the Ubuntu 24.04 package and, from 0.4.0, the Debian 12 and 13 packages and the RPMs) and in the image; it also builds for
 Windows and macOS (`go build ./cmd/kingres-cli` in `kingres/control-plane`).
 
 The operator guide ([../../../docs/guide/operator-guide.md](../../../docs/guide/operator-guide.md), section 2a) shows it

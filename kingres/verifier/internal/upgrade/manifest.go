@@ -42,7 +42,7 @@ type Manifest struct {
 	Version string `json:"version"`
 	// MinFrom is the lowest version that may be upgraded from (P4).
 	MinFrom string `json:"min_from"`
-	// Packages are the files of the release: for each PostgreSQL major ("pg18", "pg19") and each platform ("deb-amd64", "el9-amd64", "el10-amd64", "fc44-amd64", "fc45-amd64"; the family and the architecture, so that a release that builds another architecture can say which package a server needs) the main package,
+	// Packages are the files of the release: for each PostgreSQL major ("pg18", "pg19") and each platform ("deb-amd64" for Ubuntu, "deb12-amd64" and "deb13-amd64" for Debian, "el9-amd64", "el10-amd64", "fc44-amd64", "fc45-amd64"; the family and the architecture, so that a release that builds another architecture can say which package a server needs) the main package,
 	// the optional packages and the system packages the release needs.
 	Packages map[string]map[string]ManifestPlatform `json:"packages"`
 	// SysdbVersion is the schema version of the system database that the release migrates to.
@@ -93,7 +93,7 @@ var (
 var (
 	manVersionRE  = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
 	manNameRE     = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
-	manPlatformRE = regexp.MustCompile(`^(deb|(el|fc)[0-9]{1,3})-amd64$`)
+	manPlatformRE = regexp.MustCompile(`^(deb|deb[1-9][0-9]{0,2}|(el|fc)[0-9]{1,3})-amd64$`)
 	manExtVerRE   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$`)
 	manInternalRE = regexp.MustCompile(`^[0-9]{1,4}$`)
 	manCommitRE   = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
@@ -164,7 +164,7 @@ func (m Manifest) Validate() error {
 		}
 		for plat, p := range plats {
 			if !manPlatformRE.MatchString(plat) {
-				return manErr("platform %q is not deb, el<N> or fc<N>", plat)
+				return manErr("platform %q is not deb, deb<N>, el<N> or fc<N>", plat)
 			}
 			if err := checkPlatform(m.Version, major, plat, p); err != nil {
 				return err
@@ -227,7 +227,7 @@ func checkPlatform(version, major, plat string, p ManifestPlatform) error {
 		var pkg Pkg
 		var err error
 		family := strings.TrimSuffix(plat, "-amd64")
-		if family == "deb" {
+		if strings.HasPrefix(family, "deb") {
 			pkg, err = ParseDebName(name)
 		} else {
 			pkg, err = ParseRPMName(name)
@@ -239,7 +239,9 @@ func checkPlatform(version, major, plat string, p ManifestPlatform) error {
 			return manErr("%s %s: %q is of another major", major, plat, name)
 		case pkg.Version.String() != version:
 			return manErr("%s %s: %q is not of version %s", major, plat, name, version)
-		case family != "deb" && strings.TrimPrefix(pkg.Dist, ".") != family:
+		case family != debFamily(pkg) && strings.HasPrefix(family, "deb"):
+			return manErr("%s %s: %q is of another target", major, plat, name)
+		case !strings.HasPrefix(family, "deb") && strings.TrimPrefix(pkg.Dist, ".") != family:
 			return manErr("%s %s: %q is of another target", major, plat, name)
 		case (pkg.Part == "") != wantMain:
 			return manErr("%s %s: %q is in the wrong list (main or optional)", major, plat, name)
@@ -345,4 +347,13 @@ func CheckAgainstSums(m Manifest, data []byte, sums []release.Entry) error {
 		}
 	}
 	return nil
+}
+
+// debFamily is the platform family of a Debian package file: "deb" for the Ubuntu package (no suffix) and "deb12" or "deb13" for a package of a Debian target (the
+// suffix +deb12, ADR 0076).
+func debFamily(p Pkg) string {
+	if p.Dist == "" {
+		return "deb"
+	}
+	return strings.TrimPrefix(p.Dist, "+")
 }

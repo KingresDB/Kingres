@@ -99,12 +99,12 @@ const (
 	NoteName = "kingres-SHA256SUMS.note"
 )
 
-func debName(part string, v string, major int) string {
+func debName(part string, v string, major int, suffix string) string {
 	p := "kingres"
 	if part != "" {
 		p += "-" + part
 	}
-	return fmt.Sprintf("%s_%s+pg%d-1_amd64.deb", p, v, major)
+	return fmt.Sprintf("%s_%s+pg%d-1%s_amd64.deb", p, v, major, suffix)
 }
 
 func rpmName(part, v string, major int, dist string) string {
@@ -118,10 +118,15 @@ func rpmName(part, v string, major int, dist string) string {
 	return fmt.Sprintf("%s-%s-1.%s.x86_64.rpm", p, v, dist)
 }
 
-// PackageName is the file name of a package of a platform ("deb-amd64", "el9-amd64", "fc45-amd64"); part is "" for the main package.
+// PackageName is the file name of a package of a platform ("deb-amd64" for Ubuntu, "deb12-amd64" and "deb13-amd64" for the Debian targets of ADR 0076, "el9-amd64",
+// "fc45-amd64"); part is "" for the main package.
 func PackageName(platform, part, version string, major int) string {
 	if strings.HasPrefix(platform, "deb") {
-		return debName(part, version, major)
+		suffix := ""
+		if fam := strings.TrimSuffix(platform, "-amd64"); fam != "deb" {
+			suffix = "+" + fam // +deb12, +deb13
+		}
+		return debName(part, version, major, suffix)
 	}
 	return rpmName(part, version, major, strings.TrimSuffix(platform, "-amd64"))
 }

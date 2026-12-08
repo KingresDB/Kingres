@@ -4,7 +4,7 @@
 #
 # kingres/packaging/test/test-deb.sh
 #
-# Install the .deb into a clean ubuntu:24.04 container that runs systemd as
+# Install the .deb into a clean container (ubuntu:24.04, or debian:12 / debian:13 for a package of a Debian target, ADR 0076) that runs systemd as
 # PID 1 and check the whole life cycle with a real database:
 #   install     dependencies resolve; users, owners and modes; the unit is
 #               Type=notify and active as soon as "apt install" returns; it
@@ -79,14 +79,28 @@ deb_version="$(dpkg-deb -f "${deb}" Version)"
 major="$(printf '%s' "${deb_version}" | sed -n 's/^[0-9.]*+pg\([0-9][0-9]*\)-.*/\1/p')"
 [ -n "${major}" ] || { echo "test-deb.sh: the version ${deb_version} of the package has no +pgNN" >&2; exit 2; }
 base_version="${deb_version%-*}"
+# The Debian target (ADR 0076) is the suffix of the version, 1+deb12: it says which image to start, which suffix the rebuilt revisions get and which
+# platform BUILD-INFO must name.  A package without the suffix is the Ubuntu 24.04 package.
+dist=""
+target=""
+target_image=""
+case "${deb_version}" in
+    *+deb[0-9]*) target="deb${deb_version##*+deb}"; dist="+${target}" ;;
+esac
+bt=()
+if [ -n "${target}" ]; then
+    read -r _ _ _ target_image _ <<<"$(awk -v t="${target}" '$1 == t {print; exit}' "${here}/../deb/targets.txt")"
+    [ -n "${target_image}" ] || { echo "test-deb.sh: the target ${target} of the package is not in deb/targets.txt" >&2; exit 2; }
+    bt=(--target "${target}")
+fi
 other_major=""
 if [ "${no_other}" -eq 0 ]; then
     other_major="$(dpkg-deb -f "${other_deb}" Version | sed -n 's/^[0-9.]*+pg\([0-9][0-9]*\)-.*/\1/p')"
     if [ -z "${other_major}" ] || [ "${other_major}" = "${major}" ]; then echo "test-deb.sh: --other-deb must be a package of another major than ${major}" >&2; exit 2; fi
 fi
 
-name="${KINGRES_DEB_TEST_NAME:-kingres-deb-test}"
-image="${KINGRES_TEST_IMAGE:-kingres-systemd-test}"
+name="${KINGRES_DEB_TEST_NAME:-kingres-deb-test${target:+-${target}}}"
+image="${KINGRES_TEST_IMAGE:-kingres-systemd-test${target:+-${target}}}"
 tmp="$(mktemp -d)"
 x() { docker exec "${name}" "$@"; }
 sh_() { docker exec "${name}" bash -c "$1" "${@:2}"; }
@@ -116,8 +130,8 @@ db_up() { psql_run -d postgres -Atc 'select 1' >/dev/null 2>&1; }
 instance_logs() { sh_ 'cat /var/lib/kingres/instances/1/pgdata/log/* 2>/dev/null'; }
 
 # ------------------------------------------------------------ the container
-note "starting a clean ubuntu:24.04 with systemd"
-docker build --quiet --file "${here}/Dockerfile.systemd" --tag "${image}" "${here}" >/dev/null
+note "starting a clean ${target_image:-ubuntu:24.04} with systemd"
+docker build --quiet --file "${here}/Dockerfile.systemd" ${target_image:+--build-arg "BASE_IMAGE=${target_image}"} --tag "${image}" "${here}" >/dev/null
 docker run --detach --name "${name}" --privileged --cgroupns=host \
     --volume /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
     "${image}" >/dev/null
@@ -143,8 +157,17 @@ fi
 grep -A8 'KingresDB is installed' "${tmp}/install.log" || true
 
 check_eq "package status" "install ok installed" "$(x dpkg-query -W -f '${Status}' kingres)"
-check "the package depends on the libraries of the three authentication methods (found by dpkg-shlibdeps)" bash -c 'd="$1"; grep -q libldap2 <<<"$d" && grep -q libgssapi-krb5-2 <<<"$d" && grep -q libpam0g <<<"$d"' _ "$(x dpkg-query -W -f '${Depends}' kingres)"
+check "the package depends on the libraries of the three authentication methods (found by dpkg-shlibdeps)" bash -c 'd="$1"; grep -Eq "libldap2|libldap-2" <<<"$d" && grep -q libgssapi-krb5-2 <<<"$d" && grep -q libpam0g <<<"$d"' _ "$(x dpkg-query -W -f '${Depends}' kingres)"
 check_eq "installed version carries the major" "${deb_version}" "$(x dpkg-query -W -f '${Version}' kingres)"
+if [ -n "${target}" ]; then
+    # A package of a Debian target (ADR 0076): it was built on that release, it is installed on that release, and the platform that kingresd reads from
+    # BUILD-INFO to choose the digest set of the bundled extensions is the target.
+    check_eq "the system is the release of the target (${target})" "debian ${target#deb}" "$(x sh -c '. /etc/os-release; echo "$ID $VERSION_ID"')"
+    check_eq "BUILD-INFO names the platform of the target" "${target}" "$(x sed -n 's/^platform: //p' /opt/kingres/share/BUILD-INFO)"
+    check "the changelog names the release of the target" bash -c 'zcat /usr/share/doc/kingres/changelog.Debian.gz | head -1 | grep -Eq "^kingres \(.*[+]$1\) (bookworm|trixie);"' _ "${target}"
+    # the order that ADR 0076 relies on: the revision decides first, then +deb12 < +deb13; the Ubuntu package of a revision is older than the Debian ones of it
+    check "dpkg orders 1 < 1+deb12 < 1+deb13 < 2 and +pg18 < +pg19" bash -c 'dpkg --compare-versions 0.4.0+pg18-1 lt 0.4.0+pg18-1+deb12 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg18-1+deb13 && dpkg --compare-versions 0.4.0+pg18-1+deb13 lt 0.4.0+pg18-2 && dpkg --compare-versions 0.4.0+pg18-1+deb12 lt 0.4.0+pg19-1+deb12'
+fi
 check "the file name of the package carries the major" test "$(basename "${deb}")" = "kingres_${deb_version}_amd64.deb"
 check_eq "BUILD-INFO names the major" "${major}" "$(x sed -n 's/^PostgreSQL: .* (major \([0-9]*\))$/\1/p' /opt/kingres/share/BUILD-INFO)"
 pg_version="$(x sed -n 's/^PostgreSQL: \(.*\) (major .*$/\1/p' /opt/kingres/share/BUILD-INFO)"
@@ -209,7 +232,8 @@ check "every manual page of the commands is installed, has a NAME and a text" sh
 check "no manual page went to a wrongly named path" sh_ \
     '[ -z "$(dpkg -L kingres | grep "^/usr/share/man/" | grep -vE "^/usr/share/man(/man[0-9](/[^/ ]+\.gz)?)?$")" ]'
 check "kingres-verify runs" x kingres-verify --help
-check "the backup helper and the PostgreSQL tools of backup and restore are in /opt/kingres/bin" sh_ \n    'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
+check "the backup helper and the PostgreSQL tools of backup and restore are in /opt/kingres/bin" sh_ \
+    'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
 check "kingres-verify has the release subcommand" sh_ 'kingres-verify release --help | grep -q "release verify"'
 check "kingres-verify is the file of /opt/kingres/bin, linked from /usr/bin" sh_ \
     '[ "$(readlink /usr/bin/kingres-verify)" = /opt/kingres/bin/kingres-verify ] && [ -x /opt/kingres/bin/kingres-verify ]'
@@ -348,15 +372,15 @@ fi
 # ---------------------------------------------------------------- upgrade
 if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     note "upgrade to revision 2 with data present"
-    "${here}/../deb/build-deb.sh" --work "${work}" --revision 2 --out "${tmp}/up" >/dev/null
-    docker cp "${tmp}/up/kingres_"*"-2_amd64.deb" "${name}:/tmp/kingres2.deb"
+    "${here}/../deb/build-deb.sh" "${bt[@]+"${bt[@]}"}" --work "${work}" --revision 2 --out "${tmp}/up" >/dev/null
+    docker cp "${tmp}/up/kingres_"*"-2${dist}_amd64.deb" "${name}:/tmp/kingres2.deb"
     sh_ 'echo "# local change" >>/etc/kingres/kingresd.env'
     sock_since="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     # A service that was stopped on purpose stays stopped over an upgrade (try-restart).
     x systemctl stop kingres
     check_eq "service stopped for maintenance before the upgrade" inactive "$(x systemctl is-active kingres || true)"
     check "apt-get install of revision 2" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres2.deb
-    check_eq "version after upgrade" "${base_version}-2" "$(x dpkg-query -W -f '${Version}' kingres)"
+    check_eq "version after upgrade" "${base_version}-2${dist}" "$(x dpkg-query -W -f '${Version}' kingres)"
     check "an upgrade by apt (no helper instance is active) restarts the socket of the helper, so that a changed unit applies" test "${sock_since}" != "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     check_eq "the socket is still enabled and listening after the upgrade" "enabled active" "$(x systemctl is-enabled kingres-upgrade.socket) $(x systemctl is-active kingres-upgrade.socket)"
     check_eq "a service that was stopped stays stopped over the upgrade" inactive "$(x systemctl is-active kingres || true)"
@@ -390,17 +414,17 @@ if [ -n "${work}" ] && [ "${node_down}" -eq 0 ]; then
     . "${here}/helper-flow.sh"
     hp_installed() { x dpkg-query -W -f '${Version}' kingres; }
     hp_service_pid() { x systemctl show -p MainPID --value kingres; }
-    for r in 3 4 5 6; do "${here}/../deb/build-deb.sh" --work "${work}" --revision "${r}" --out "${tmp}/r${r}" >/dev/null; done
+    for r in 3 4 5 6; do "${here}/../deb/build-deb.sh" "${bt[@]+"${bt[@]}"}" --work "${work}" --revision "${r}" --out "${tmp}/r${r}" >/dev/null; done
     # revision 4 gets a dependency that nothing provides (the same file name pattern, so that only the dependency check can refuse it)
-    rm -rf "${tmp}/r4x"; dpkg-deb -R "${tmp}"/r4/kingres_*-4_amd64.deb "${tmp}/r4x" && sed -i 's/^Depends: /Depends: kw-nonexistent-package, /' "${tmp}/r4x/DEBIAN/control" \
-        && dpkg-deb --root-owner-group -Zxz -z1 -b "${tmp}/r4x" "${tmp}/r4/kingres_${base_version}-4_amd64.deb" >/dev/null
-    hp_run_install_flow "$(ls "${tmp}"/up/kingres_*-2_amd64.deb)" "$(ls "${tmp}"/r3/kingres_*-3_amd64.deb)" "$(ls "${tmp}"/r4/kingres_*-4_amd64.deb)" "${base_version}-3"
+    rm -rf "${tmp}/r4x"; dpkg-deb -R "${tmp}"/r4/kingres_*-4${dist}_amd64.deb "${tmp}/r4x" && sed -i 's/^Depends: /Depends: kw-nonexistent-package, /' "${tmp}/r4x/DEBIAN/control" \
+        && dpkg-deb --root-owner-group -Zxz -z1 -b "${tmp}/r4x" "${tmp}/r4/kingres_${base_version}-4${dist}_amd64.deb" >/dev/null
+    hp_run_install_flow "$(ls "${tmp}"/up/kingres_*-2${dist}_amd64.deb)" "$(ls "${tmp}"/r3/kingres_*-3${dist}_amd64.deb)" "$(ls "${tmp}"/r4/kingres_*-4${dist}_amd64.deb)" "${base_version}-3${dist}"
     wait_for "database is back after the install through the helper" 120 db_up
     flow_check_api "after the install through the helper"
 
     note "the socket during maintainer scripts (H2, M1, M6)"
     since0="$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
-    docker cp "$(ls "${tmp}"/r5/kingres_*-5_amd64.deb)" "${name}:/tmp/kingres5.deb"; docker cp "$(ls "${tmp}"/r6/kingres_*-6_amd64.deb)" "${name}:/tmp/kingres6.deb"
+    docker cp "$(ls "${tmp}"/r5/kingres_*-5${dist}_amd64.deb)" "${name}:/tmp/kingres5.deb"; docker cp "$(ls "${tmp}"/r6/kingres_*-6${dist}_amd64.deb)" "${name}:/tmp/kingres6.deb"
     check "a direct upgrade (no helper instance is active)" x apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/kingres5.deb
     check "... restarted the socket, so that a changed unit reaches the running system" test "${since0}" != "$(x systemctl show -p ActiveEnterTimestampMonotonic --value kingres-upgrade.socket)"
     check "... and left no note" sh_ '! test -e /run/kingres-upgrade-socket-restart-pending'

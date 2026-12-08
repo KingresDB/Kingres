@@ -5,7 +5,7 @@
 # kingres/packaging/release/release.sh
 #
 # The product release script (docs/dev/releases.md, "What a release is"): from the
-# two product branches it makes, per PostgreSQL major, the Debian package, one RPM per target of
+# two product branches it makes, per PostgreSQL major, the Debian package (Ubuntu 24.04), one Debian package per target of deb/targets.txt (Debian 12 and 13, ADR 0076), one RPM per target of
 # rpm/targets.txt (RHEL 9 and 10 families, Fedora) and the container image, the checksums and the release notes, and it prepares
 # the two tags
 #
@@ -53,6 +53,11 @@
 #                      set for it); without it a target without a set is refused (repeatable; a warning is printed, the notes name it)
 #   --drop-rpm-target NAME  say that a target of rpm/targets-minimum.txt that is missing from targets.txt is dropped on purpose (repeatable);
 #                      without it the release is refused; with it a warning is printed and the notes name the drop
+#   --drop-deb-target NAME  the same for deb/targets-minimum.txt and a Debian target (deb12, deb13): a target of the minimum list that is missing from deb/targets.txt
+#                      is refused unless it is dropped on purpose with this option (repeatable; a warning is printed, the notes name the drop)
+#   --deb-without-extensions NAME  the same for a Debian target (deb12, deb13) that has no digest set in the registry yet (repeatable)
+#   --skip-deb-targets do not build the Debian packages of the targets of deb/targets.txt (Docker is needed for them); --skip-rpm implies it, because both are
+#                      built in containers; the package-deb-<target> checks are then not required, and the notes say the packages were not built
 #   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
 #                      build needs: it builds in a container of each target); the package-rpm-<target>
 #                      check is then not required, and the notes say the RPMs were not built
@@ -93,7 +98,8 @@
 # <major> is 18 or 19, or "all" for a check that does not depend on the major. A
 # later line for the same major and check replaces an earlier one. Lines that start
 # with # and blank lines are ignored. Required checks, per major: tree-build,
-# core-regress, extension-suites, integration, packaging-modes (test-modes.sh --rev <commit>), package-deb, package-rpm-<target> for every target of
+# core-regress, extension-suites, integration, packaging-modes (test-modes.sh --rev <commit>), package-deb, package-deb-<target> for every target of
+# kingres/packaging/deb/targets.txt of kingres-18 (deb12, deb13; not with --skip-deb-targets or --skip-rpm), package-rpm-<target> for every target of
 # kingres/packaging/rpm/targets.txt of kingres-18 (el9, el10, fc44, fc45 at the time of writing; not with
 # --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
 # "all": console. The
@@ -116,6 +122,7 @@ pkg="$(cd "${here}/.." && pwd)"
 repo="${KINGRES_REL_REPO:-$(cd "${pkg}/../.." && pwd)}"
 build_sh="${KINGRES_REL_BUILD_SH:-${pkg}/build/build.sh}"
 deb_sh="${KINGRES_REL_DEB_SH:-${pkg}/deb/build-deb.sh}"
+debt_sh="${KINGRES_REL_DEBT_SH:-${pkg}/deb/build-deb-target.sh}"
 rpm_sh="${KINGRES_REL_RPM_SH:-${pkg}/rpm/build-rpm.sh}"
 modes_sh="${KINGRES_REL_MODES_SH:-${pkg}/test/test-modes.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
@@ -135,7 +142,12 @@ work="${HOME}/kingres-release-work"
 revision=1
 skip_images=0
 skip_rpm=0
+skip_debt=0
+no_ext_deb_targets=()
+noext_deb_notes=""
 drop_rpm_targets=()
+drop_deb_targets=()
+dropped_deb_notes=""
 no_ext_targets=()
 noext_notes=""
 dropped_notes=""
@@ -160,6 +172,9 @@ while [ "$#" -gt 0 ]; do
         --revision)    need_value "$1" "$#"; revision="$2"; shift 2 ;;
         --skip-images) skip_images=1; shift ;;
         --skip-rpm)    skip_rpm=1; shift ;;
+        --skip-deb-targets) skip_debt=1; shift ;;
+        --drop-deb-target) need_value "$1" "$#"; drop_deb_targets+=("$2"); shift 2 ;;
+        --deb-without-extensions)need_value "$1" "$#"; no_ext_deb_targets+=("$2"); shift 2 ;;
         --drop-rpm-target) need_value "$1" "$#"; drop_rpm_targets+=("$2"); shift 2 ;;
         --rpm-without-extensions) need_value "$1" "$#"; no_ext_targets+=("$2"); shift 2 ;;
         --sign-tags)   sign_tags=1; shift ;;
@@ -169,6 +184,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+[ "${skip_rpm}" -eq 0 ] || skip_debt=1   # the Debian targets and the RPMs are both built in containers: without Docker neither is
 [ -n "${version}" ] || die "--version is required (the version is never guessed)"
 case "${version}" in
     *[!0-9A-Za-z.+-]*|[!0-9]*) die "the version '${version}' must start with a digit and hold only letters, digits and . + -" ;;
@@ -563,8 +579,92 @@ if [ "${skip_rpm}" -eq 0 ] && [ -n "${actual18}" ]; then
     done
 fi
 
+# ---- gate 6d: the Debian targets (ADR 0076) --------------------------------------
+# One package per line of kingres/packaging/deb/targets.txt of the commit of kingres-18 and per major, built in a container of that Debian release and named
+# with the suffix of the target (+deb12, +deb13); the Ubuntu 24.04 package is the one above and is not a line of that file.
+debt_targets=()
+debt_dists=()
+if [ "${skip_debt}" -eq 0 ] && [ -n "${actual18}" ]; then
+    debt_text="$(g show "${actual18}:kingres/packaging/deb/targets.txt" 2>/dev/null || true)"
+    while read -r t d c i s _; do
+        [ -n "${t}" ] || continue
+        case "${t}" in
+            deb[0-9]*) ;;
+            *) gate_fail "kingres/packaging/deb/targets.txt: '${t}' is not a target name (deb<N>)"; continue ;;
+        esac
+        [ "${d}" = "+${t}" ] || { gate_fail "kingres/packaging/deb/targets.txt: the suffix of ${t} is '${d}', expected +${t}"; continue; }
+        case "${i}" in
+            *@sha256:????????????????????????????????????????????????????????????????) ;;
+            *) gate_fail "kingres/packaging/deb/targets.txt: the base image of ${t} is not pinned by a sha256 digest: '${i}'"; continue ;;
+        esac
+        case "${s}" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;; *) gate_fail "kingres/packaging/deb/targets.txt: the snapshot of ${t} is '${s}', expected YYYYMMDDTHHMMSSZ"; continue ;; esac
+        [ -n "${c}" ] || { gate_fail "kingres/packaging/deb/targets.txt: ${t} has no codename"; continue; }
+        for known in "${debt_targets[@]}"; do
+            if [ "${known}" = "${t}" ]; then gate_fail "kingres/packaging/deb/targets.txt names the target ${t} twice"; continue 2; fi
+        done
+        debt_targets+=("${t}")
+        debt_dists+=("${d}")
+    done < <(printf '%s\n' "${debt_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    if [ "${#debt_targets[@]}" -eq 0 ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/deb/targets.txt: the Debian packages cannot be built from it (or give --skip-deb-targets)"
+    else
+        gate_pass "the Debian targets of kingres-18: ${debt_targets[*]}"
+    fi
+    # The minimum list of Debian targets (deb/targets-minimum.txt of kingres-18), as for the RPM targets: a line deleted from targets.txt must not silently drop
+    # a target from the release and from the required checks.  --drop-deb-target NAME says the drop is meant; it is warned about loudly.
+    debmin_text="$(g show "${actual18}:kingres/packaging/deb/targets-minimum.txt" 2>/dev/null || true)"
+    if [ -z "$(printf '%s' "${debmin_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)" ]; then
+        gate_fail "kingres-18 (${actual18:0:12}) has no usable kingres/packaging/deb/targets-minimum.txt, the list of the Debian targets a release must carry (or give --skip-deb-targets)"
+    fi
+    while read -r mt _; do
+        [ -n "${mt}" ] || continue
+        found=0
+        for known in "${debt_targets[@]}"; do [ "${known}" = "${mt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || continue
+        dropped=0
+        for dt in "${drop_deb_targets[@]}"; do [ "${dt}" = "${mt}" ] && dropped=1; done
+        if [ "${dropped}" -eq 1 ]; then
+            printf 'WARNING  the Debian target %s is in deb/targets-minimum.txt but not in targets.txt; --drop-deb-target says that is meant: NO %s package is built and no package-deb-%s check is required\n' "${mt}" "${mt}" "${mt}"
+            dropped_deb_notes="${dropped_deb_notes}${mt} "
+        else
+            gate_fail "the Debian target ${mt} is in kingres/packaging/deb/targets-minimum.txt but not in targets.txt of kingres-18: the release would silently lose it (restore the line, or give --drop-deb-target ${mt} if dropping it is meant)"
+        fi
+    done < <(printf '%s\n' "${debmin_text}" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true)
+    for dt in "${drop_deb_targets[@]}"; do
+        found=0
+        for known in "${debt_targets[@]}"; do [ "${known}" = "${dt}" ] && found=1; done
+        [ "${found}" -eq 0 ] || gate_fail "--drop-deb-target ${dt}: ${dt} is still in deb/targets.txt; remove the line first, or do not drop it"
+    done
+    # The bundled third-party extensions of each target: the registry must have a set of digests for the target and each major (files[].platform), as for the RPM
+    # targets.  A target without one builds no extension, and the release is refused unless --deb-without-extensions NAME says that target ships without them.
+    g show "${actual18}:kingres/extensions/extensions.yaml" >"${tmp}/registry18-deb.yaml" 2>/dev/null || : >"${tmp}/registry18-deb.yaml"
+    for t in "${debt_targets[@]}"; do
+        for m in 18 19; do
+            missing_entries="$(bash "${pkg}/extensions/platform-sets.sh" missing "${tmp}/registry18-deb.yaml" "${t}" "${m}" 2>&1 | tr '\n' ' ' || true)"
+            if [ -z "${missing_entries}" ]; then has_set=1; else has_set=0; fi
+            allowed=0
+            for nt in "${no_ext_deb_targets[@]}"; do [ "${nt}" = "${t}" ] && allowed=1; done
+            if [ "${has_set}" -eq 1 ] && [ "${allowed}" -eq 1 ]; then
+                gate_fail "--deb-without-extensions ${t}: the registry has a set of digests for ${t} and PostgreSQL ${m}; do not say it ships without extensions"
+            elif [ "${has_set}" -eq 0 ] && [ "${allowed}" -eq 0 ]; then
+                gate_fail "the registry (kingres/extensions/extensions.yaml of kingres-18) has no digests of the bundled extensions for the target ${t} and PostgreSQL ${m} (no set for: ${missing_entries:-nothing readable}): its package would ship without pgvector, pg_cron and pgaudit (make the discovery build and pin the set, or give --deb-without-extensions ${t})"
+            elif [ "${has_set}" -eq 0 ]; then
+                [ "${m}" -ne 18 ] || { printf 'WARNING  the Debian target %s ships WITHOUT the bundled extensions (--deb-without-extensions): no digest set in the registry\n' "${t}"; noext_deb_notes="${noext_deb_notes}${t} "; }
+            fi
+        done
+    done
+    for nt in "${no_ext_deb_targets[@]}"; do
+        found=0
+        for known in "${debt_targets[@]}"; do [ "${known}" = "${nt}" ] && found=1; done
+        [ "${found}" -eq 1 ] || gate_fail "--deb-without-extensions ${nt}: ${nt} is not a Debian target of this release"
+    done
+fi
+
 # ---- gate 7: the record of the final checks ---------------------------------
 required18="tree-build core-regress extension-suites integration packaging-modes package-deb"
+if [ "${skip_debt}" -eq 0 ]; then
+    for t in "${debt_targets[@]}"; do required18="${required18} package-deb-${t}"; done
+fi
 if [ "${skip_rpm}" -eq 0 ]; then
     # one check per target: the install, upgrade, conflict, removal and reinstall life cycle (test-rpm.sh) and the SELinux policy
     # analysis (test-rpm-selinux.sh) on that target
@@ -635,10 +735,13 @@ fi
 if [ "${skip_rpm}" -eq 1 ]; then
     printf 'SKIP  RPMs: --skip-rpm given; no RPM is built or tested, and the notes say so\n'
 fi
+if [ "${skip_debt}" -eq 1 ]; then
+    printf 'SKIP  Debian packages of the targets: --skip-deb-targets or --skip-rpm given; none is built or tested, and the notes say so\n'
+fi
 if [ "${skip_images}" -eq 1 ] && [ "${skip_rpm}" -eq 1 ]; then
     :
 elif command -v "${docker_cmd}" >/dev/null 2>&1; then
-    gate_pass "${docker_cmd} is available for the images and the RPMs"
+    gate_pass "${docker_cmd} is available for the images, the RPMs and the Debian targets"
 else
     gate_fail "${docker_cmd} is not on the PATH, so the container images and the RPMs cannot be built; run on a machine with Docker, or give --skip-images to release without images (and --skip-rpm to release without RPMs)"
 fi
@@ -646,6 +749,31 @@ for f in "${build_sh}" "${deb_sh}" "${image_sh}"; do
     [ -f "${f}" ] || gate_fail "the build script ${f} does not exist"
 done
 if [ "${skip_rpm}" -eq 0 ] && [ ! -f "${rpm_sh}" ]; then gate_fail "the build script ${rpm_sh} does not exist"; fi
+if [ "${skip_debt}" -eq 0 ] && [ ! -f "${debt_sh}" ]; then gate_fail "the build script ${debt_sh} does not exist"; fi
+# The Debian packages of the targets are built from the commit of each branch too (build-deb-target.sh reads the target from the commit it builds): the files, and the same
+# line of targets.txt (suffix and pinned image) as on kingres-18.
+if [ "${skip_debt}" -eq 0 ]; then
+    for m in 18 19; do
+        want="actual${m}"
+        [ -n "${!want}" ] || continue
+        for f in kingres/packaging/deb/Dockerfile kingres/packaging/deb/build-deb.sh kingres/packaging/deb/build-deb-target.sh kingres/packaging/deb/targets.txt; do
+            if ! g cat-file -e "${!want}:${f}" 2>/dev/null; then gate_fail "kingres-${m} (${!want:0:12}) has no ${f}: the Debian packages of the targets cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-deb-targets)"; fi
+        done
+        g show "${!want}:kingres/packaging/deb/targets.txt" 2>/dev/null | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' >"${tmp}/debt-targets-${m}" || : >"${tmp}/debt-targets-${m}"
+        for i in "${!debt_targets[@]}"; do
+            t="${debt_targets[$i]}"
+            line="$(awk -v t="${t}" '$1 == t {print $1, $2, $4, $5; exit}' "${tmp}/debt-targets-${m}")"
+            wantline="$(g show "${actual18}:kingres/packaging/deb/targets.txt" | awk -v t="${t}" '$1 == t {print $1, $2, $4, $5; exit}')"
+            if [ -z "${line}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): kingres/packaging/deb/targets.txt has no target ${t}: its package cannot be built from it (sync kingres-19 from kingres-18 first, or give --skip-deb-targets)"
+            elif [ "${line}" != "${wantline}" ]; then
+                gate_fail "kingres-${m} (${!want:0:12}): the target ${t} differs from kingres-18 in kingres/packaging/deb/targets.txt ('${line}' and '${wantline}')"
+            else
+                gate_pass "kingres-${m}: the Debian packaging files of ${t} are in the commit"
+            fi
+        done
+    done
+fi
 # The RPM is built from the commit of each branch, with the files of that commit: a commit that does not carry the RPM packaging
 # (a kingres-19 sync made before it was added: it also needs build/man-pages.sh and the KINGRES_SKIP_SHLIBDEPS change of build.sh) would
 # fail after the Debian package was built, so it is found here.
@@ -691,11 +819,14 @@ deb19="kingres_${version}+pg19-${revision}_amd64.deb"
 rpm_version="${version//-/\~}"
 # the file of major M for target index I: rpm_file M I
 rpm_file() { printf 'kingres-pg%s-%s-%s%s.x86_64.rpm' "$1" "${rpm_version}" "${revision}" "${rpm_dists[$2]}"; }
+# the file of major M for Debian target index I: debt_file M I
+debt_file() { printf 'kingres_%s+pg%s-%s%s_amd64.deb' "${version}" "$1" "${revision}" "${debt_dists[$2]}"; }
 # a short description of a target for the notes: el9 is "RHEL 9 family (AlmaLinux 9, Rocky Linux 9, RHEL 9)", fc45 "Fedora 45"
 target_label() {
     case "$1" in
         el[0-9]*) printf 'RHEL %s family: AlmaLinux %s, Rocky Linux %s, RHEL %s' "${1#el}" "${1#el}" "${1#el}" "${1#el}" ;;
         fc[0-9]*) printf 'Fedora %s' "${1#fc}" ;;
+        deb[0-9]*) printf 'Debian %s' "${1#deb}" ;;
         *) printf '%s' "$1" ;;
     esac
 }
@@ -705,6 +836,9 @@ with_image18=""
 with_image19=""
 if [ "${skip_rpm}" -eq 0 ]; then
     for i in "${!rpm_targets[@]}"; do with_image18="${with_image18}, $(rpm_file 18 "${i}")"; with_image19="${with_image19}, $(rpm_file 19 "${i}")"; done
+fi
+if [ "${skip_debt}" -eq 0 ]; then
+    for i in "${!debt_targets[@]}"; do with_image18="${with_image18}, $(debt_file 18 "${i}")"; with_image19="${with_image19}, $(debt_file 19 "${i}")"; done
 fi
 if [ "${skip_images}" -eq 0 ]; then
     with_image18="${with_image18}, image ${img18}"
@@ -896,6 +1030,21 @@ for m in 18 19; do
     check_size "${out}/pg${m}/${!deb}"
     sums_files+=("pg${m}/${!deb}")
     artifact_lines="${artifact_lines}- \`pg${m}/${!deb}\`"$'\n'
+    if [ "${skip_debt}" -eq 0 ]; then
+        for i in "${!debt_targets[@]}"; do
+            t="${debt_targets[$i]}"
+            debf="$(debt_file "${m}" "${i}")"
+            printf '\n==> PostgreSQL %s: Debian package for %s (%s), built in a container of that release\n' "${m}" "${t}" "${debt_dists[$i]}"
+            # The builder writes more than the package (the dependency list, its own checksums): into a work directory of its own, so that only the package reaches the release.
+            rm -rf "${work}/pg${m}-deb-${t}"
+            "${debt_sh}" --target "${t}" --rev "${sha}" --out "${work}/pg${m}-deb-${t}" --revision "${revision}"
+            [ -f "${work}/pg${m}-deb-${t}/${debf}" ] || die "build-deb-target.sh did not produce ${work}/pg${m}-deb-${t}/${debf}"
+            cp "${work}/pg${m}-deb-${t}/${debf}" "${out}/pg${m}/${debf}"
+            check_size "${out}/pg${m}/${debf}"
+            sums_files+=("pg${m}/${debf}")
+            artifact_lines="${artifact_lines}- \`pg${m}/${debf}\` ($(target_label "${t}"); \`apt install ./${debf}\`)"$'\n'
+        done
+    fi
     if [ "${skip_rpm}" -eq 0 ]; then
         for i in "${!rpm_targets[@]}"; do
             t="${rpm_targets[$i]}"
@@ -921,6 +1070,14 @@ for m in 18 19; do
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
     fi
 done
+if [ -n "${dropped_deb_notes}" ]; then
+    printf '\nWARNING: Debian targets dropped on purpose (--drop-deb-target): %s\n' "${dropped_deb_notes}"
+    artifact_lines="${artifact_lines}- Debian targets **dropped on purpose** for this release (--drop-deb-target): ${dropped_deb_notes}"$'\n'
+fi
+if [ -n "${noext_deb_notes}" ]; then
+    artifact_lines="${artifact_lines}- Debian targets that ship **without** pgvector, pg_cron and pgaudit for this release (--deb-without-extensions): ${noext_deb_notes}"$'
+'
+fi
 if [ -n "${noext_notes}" ]; then
     artifact_lines="${artifact_lines}- RPM targets that ship **without** pgvector, pg_cron and pgaudit for this release (--rpm-without-extensions): ${noext_notes}"$(printf "
 _")
@@ -937,6 +1094,10 @@ if [ "${skip_rpm}" -eq 1 ]; then
     printf '\nSKIPPED: RPMs (--skip-rpm). Nothing in %s is an RPM.\n' "${out}"
     artifact_lines="${artifact_lines}- RPMs: **not built** for this release (the build machine has no Docker)."$'\n'
 fi
+if [ "${skip_debt}" -eq 1 ]; then
+    printf '\nSKIPPED: Debian packages of the targets (--skip-deb-targets, or --skip-rpm). Nothing in %s is a Debian 12 or 13 package.\n' "${out}"
+    artifact_lines="${artifact_lines}- Debian packages for Debian 12 and 13: **not built** for this release (the build machine has no Docker, or --skip-deb-targets)."$'\n'
+fi
 if [ "${skip_images}" -eq 1 ]; then
     printf '\nSKIPPED: container images (--skip-images). Nothing in %s is an image.\n' "${out}"
     artifact_lines="${artifact_lines}- Container images: **not built** for this release (the build machine has no Docker)."$'\n'
@@ -952,7 +1113,10 @@ manifest_name="kingres-upgrade-${version}.json"
 manifest_path="${manifest_dir}/${manifest_name}"
 pkg_paths=()
 for f in "${sums_files[@]}"; do
-    case "${f}" in *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
+    # The Debian packages of the targets (+debNN) are not listed in the upgrade manifest of 0.4.0 (ADR 0076): a 0.3.x node reads a manifest strictly and refuses one with a platform
+    # key it does not know (deb12-amd64), so listing them would break the console upgrade of every 0.3.x node to 0.4.0, and a Debian node of 0.4.0 has no earlier Debian
+    # release to upgrade from.  The parsers, the platform detection and this tool already know the keys; remove this filter in the first release after 0.4.0.
+    case "${f}" in *+deb[0-9]*_amd64.deb) ;; *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
 done
 "${rel_tool}" manifest --in "${src_dir}/${manifest_in_rel}" --out "${manifest_path}" --version "${version}" --sysdb-version "${sysdb_version}" \
     --internal-version "${internal_version}" --preload-changes "${preload_changes}" "${pkg_paths[@]}" \

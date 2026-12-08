@@ -503,3 +503,55 @@ func TestTheInputOfTheManifestMatchesTheTree(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The packages of the Debian targets (ADR 0076) go under the platforms deb12-amd64 and deb13-amd64 next to deb-amd64 (Ubuntu), the hand written system packages of
+// each platform are filled in, and the manifest that results is read back and found by the platform key of the node.
+func TestManifestListsTheDebianTargets(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.json")
+	hand := strings.Replace(mIn, `"packages": {"pg18": {"deb-amd64": {"system": ["libssl3"]}}}`,
+		`"packages": {"pg18": {"deb-amd64": {"system": ["libssl3t64"]}, "deb12-amd64": {"system": ["libssl3"]}, "deb13-amd64": {"system": ["libssl3t64"]}}}`, 1)
+	if err := os.WriteFile(in, []byte(hand), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkgs := writePkgs(t, dir)
+	for _, n := range []string{"kingres_0.3.0+pg18-1+deb12_amd64.deb", "kingres_0.3.0+pg18-1+deb13_amd64.deb", "kingres_0.3.0+pg19-1+deb12_amd64.deb"} {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, []byte("package "+n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pkgs = append(pkgs, p)
+	}
+	out := filepath.Join(dir, upgrade.ManifestName("0.3.0"))
+	args := append([]string{"manifest", "--in", in, "--out", out, "--version", "0.3.0", "--sysdb-version", "61", "--internal-version", "1", "--preload-changes", "false"}, pkgs...)
+	if c, _, e := do(t, args...); c != 0 {
+		t.Fatal(e)
+	}
+	raw, _ := os.ReadFile(out)
+	m, err := upgrade.ParseManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"pg18/deb-amd64":   "kingres_0.3.0+pg18-1_amd64.deb",
+		"pg18/deb12-amd64": "kingres_0.3.0+pg18-1+deb12_amd64.deb",
+		"pg18/deb13-amd64": "kingres_0.3.0+pg18-1+deb13_amd64.deb",
+		"pg19/deb12-amd64": "kingres_0.3.0+pg19-1+deb12_amd64.deb",
+	}
+	for k, name := range want {
+		major, plat, _ := strings.Cut(k, "/")
+		if got := m.Packages[major][plat].Main; got != name {
+			t.Errorf("%s: %q, want %q", k, got, name)
+		}
+	}
+	if s := m.Packages["pg18"]["deb12-amd64"].System; len(s) != 1 || s[0] != "libssl3" {
+		t.Errorf("system packages of deb12: %v", s)
+	}
+	if s := m.Packages["pg18"]["deb13-amd64"].System; len(s) != 1 || s[0] != "libssl3t64" {
+		t.Errorf("system packages of deb13: %v", s)
+	}
+	// a platform with no file for the major is simply not there: pg19 has no deb13 package here
+	if _, ok := m.Packages["pg19"]["deb13-amd64"]; ok {
+		t.Error("a platform without a file was made up")
+	}
+}

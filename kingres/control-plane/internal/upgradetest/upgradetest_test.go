@@ -327,3 +327,19 @@ func helperBinary(t *testing.T, dir string) string {
 	}
 	return bin
 }
+
+// The package names of the Debian targets (ADR 0076) carry the suffix of the target; the Ubuntu name has none.
+func TestPackageNameOfTheDebianTargets(t *testing.T) {
+	for plat, want := range map[string]string{
+		"deb-amd64":   "kingres_0.4.0+pg18-1_amd64.deb",
+		"deb12-amd64": "kingres_0.4.0+pg18-1+deb12_amd64.deb",
+		"deb13-amd64": "kingres_0.4.0+pg18-1+deb13_amd64.deb",
+	} {
+		if got := PackageName(plat, "", "0.4.0", 18); got != want {
+			t.Errorf("%s: %s, want %s", plat, got, want)
+		}
+	}
+	if got := PackageName("deb12-amd64", "jit", "0.4.0", 19); got != "kingres-jit_0.4.0+pg19-1+deb12_amd64.deb" {
+		t.Errorf("%s", got)
+	}
+}

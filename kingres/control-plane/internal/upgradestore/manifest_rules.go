@@ -17,13 +17,13 @@ import (
 var (
 	manVersionRE  = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
 	manNameRE     = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,63}$`)
-	manPlatformRE = regexp.MustCompile(`^(deb|(el|fc)[0-9]{1,3})-amd64$`)
+	manPlatformRE = regexp.MustCompile(`^(deb|deb[1-9][0-9]{0,2}|(el|fc)[0-9]{1,3})-amd64$`)
 	manExtVerRE   = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$`)
 	manInternalRE = regexp.MustCompile(`^[0-9]{1,4}$`)
 	manCommitRE   = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 	manKeyRE      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.]{0,63}$`)
 	manPkgRE      = regexp.MustCompile(`^[a-z][a-z0-9+.-]{0,63}$`)
-	debNameRE     = regexp.MustCompile(`^kingres(?:-(plpython|plperl|jit|dev))?_([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\+pg([0-9]{2})-([0-9]{1,4})_amd64\.deb$`)
+	debNameRE     = regexp.MustCompile(`^kingres(?:-(plpython|plperl|jit|dev))?_([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\+pg([0-9]{2})-([0-9]{1,4})(\+deb[1-9][0-9]{0,2})?_amd64\.deb$`)
 	rpmNameRE     = regexp.MustCompile(`^kingres-pg([0-9]{2})(?:-(plpython|plperl|jit|devel))?-([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})-([0-9]{1,4})\.((?:el|fc)[0-9]{1,3})\.x86_64\.rpm$`)
 )
 
@@ -72,7 +72,11 @@ func pkgOf(name string, deb bool) (part, version, family string, major int, ok b
 			return
 		}
 		mj, _ := strconv.Atoi(m[5])
-		return m[1], m[2] + "." + m[3] + "." + m[4], "deb", mj, true
+		fam := "deb"
+		if m[7] != "" {
+			fam = strings.TrimPrefix(m[7], "+") // a Debian 12 or 13 package: deb12, deb13 (ADR 0076)
+		}
+		return m[1], m[2] + "." + m[3] + "." + m[4], fam, mj, true
 	}
 	m := rpmNameRE.FindStringSubmatch(name)
 	if m == nil || !noLeadingZero(m[3], m[4], m[5], m[6]) || m[6] == "0" {
@@ -116,7 +120,7 @@ func (m Manifest) Validate() error {
 		}
 		for plat, p := range plats {
 			if !manPlatformRE.MatchString(plat) {
-				return manErr("platform %q is not deb-amd64, el<N>-amd64 or fc<N>-amd64", plat)
+				return manErr("platform %q is not deb-amd64, deb<N>-amd64, el<N>-amd64 or fc<N>-amd64", plat)
 			}
 			if err := checkPlatform(m.Version, major, plat, p); err != nil {
 				return err
@@ -175,7 +179,7 @@ func checkPlatform(version, major, plat string, p ManifestPlatform) error {
 	family := strings.TrimSuffix(plat, "-amd64")
 	seen := map[string]bool{}
 	check := func(name string, wantMain bool) error {
-		part, ver, fam, mj, ok := pkgOf(name, family == "deb")
+		part, ver, fam, mj, ok := pkgOf(name, strings.HasPrefix(family, "deb"))
 		switch {
 		case !ok:
 			return manErr("%s %s: %q is not a package file of this platform", major, plat, name)
@@ -183,7 +187,7 @@ func checkPlatform(version, major, plat string, p ManifestPlatform) error {
 			return manErr("%s %s: %q is of another major", major, plat, name)
 		case ver != version:
 			return manErr("%s %s: %q is not of version %s", major, plat, name, version)
-		case family != "deb" && fam != family:
+		case fam != family:
 			return manErr("%s %s: %q is of another target", major, plat, name)
 		case (part == "") != wantMain:
 			return manErr("%s %s: %q is in the wrong list (main or optional)", major, plat, name)

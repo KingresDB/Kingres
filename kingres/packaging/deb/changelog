@@ -1,4 +1,4 @@
-kingres (@DEB_VERSION@-@REVISION@) noble; urgency=medium
+kingres (@DEB_VERSION@-@REVISION@) @CODENAME@; urgency=medium
 
   * First packaging of KingresDB for PostgreSQL @PG_MAJOR@ (@PG_VERSION@): the
     PostgreSQL based server with the kingres_columnar, kingres_ledger,

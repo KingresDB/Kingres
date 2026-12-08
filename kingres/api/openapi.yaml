@@ -24659,7 +24659,7 @@ components:
         serverId: { $ref: '#/components/schemas/ServerId' }
         name: { type: string }
         version: { type: string, description: The version of the main package on the server. }
-        platform: { type: string, description: 'Distribution family and architecture, for example `deb-amd64` or `el9-amd64` (the key of the upgrade manifest).' }
+        platform: { type: string, description: 'Distribution family and architecture, for example `deb-amd64` (Ubuntu), `deb12-amd64` or `deb13-amd64` (Debian 12 and 13), `el9-amd64` (the key of the upgrade manifest).' }
         packages:
           type: array
           description: The installed packages of the family (name and version), the optional ones included.
