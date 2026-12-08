@@ -42,8 +42,8 @@ func TestLiveTransferARotationThatCannotDropTheOldRole(t *testing.T) {
 	// the stream runs through the new role
 	r.leader.Expect(200, "POST", "/query", map[string]any{"database": "ltx", "sql": "insert into public.orders select g, 3, 'after a rotation that kept a role' from generate_series(301, 310) g"})
 	r.waitTargetCount(tgt, "public.orders", 310, time.Minute)
-	// the database is removed: the keeper drops the old role on a later pass
-	if _, err := g.Exec(ctx, `DROP DATABASE kr_hold`); err != nil {
+	// the database is removed (WITH FORCE: the background workers of the extensions hold a session in every database): the keeper drops the old role on a later pass
+	if _, err := g.Exec(ctx, `DROP DATABASE kr_hold WITH (FORCE)`); err != nil {
 		t.Fatal(err)
 	}
 	end := time.Now().Add(8 * time.Minute)
