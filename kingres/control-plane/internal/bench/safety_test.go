@@ -511,3 +511,24 @@ func TestParseBlockStatWritten(t *testing.T) {
 		t.Errorf("a short line")
 	}
 }
+
+// Bytes that a process counted as written and then cancelled (a file deleted
+// before its pages were written: recycled WAL, temporary files) never reach
+// the device and are not what the run wrote.
+func TestWriteTrackerSubtractsCancelledWrites(t *testing.T) {
+	var tr WriteTracker
+	tr.Observe([]ProcInfo{{PID: 1, StartTime: 5, WriteBytes: 1000, CancelledBytes: 100}})
+	got := tr.Observe([]ProcInfo{{PID: 1, StartTime: 5, WriteBytes: 5000, CancelledBytes: 3100}})
+	if got != 1000 {
+		t.Errorf("4000 written, 3000 cancelled: %d", got)
+	}
+	if tr.Gross != 4000 || tr.Cancelled != 3000 {
+		t.Errorf("gross %d cancelled %d", tr.Gross, tr.Cancelled)
+	}
+}
+
+func TestParseCancelledWriteBytes(t *testing.T) {
+	if v := ParseCancelledWriteBytes("rchar: 1\nwrite_bytes: 4096\ncancelled_write_bytes: 512\n"); v != 512 {
+		t.Errorf("%d", v)
+	}
+}

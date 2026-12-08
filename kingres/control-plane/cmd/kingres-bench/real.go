@@ -74,6 +74,8 @@ type runSummary struct {
 	Ops           map[string]int `json:"ops_by_type"`
 	Violations    int            `json:"violations"`
 	Kinds         []string       `json:"violation_kinds,omitempty"`
+	// Decisions are the stops and warnings of the budget watcher during the run, with their reasons.
+	Decisions []string `json:"watcher_decisions,omitempty"`
 }
 
 type realFlags struct {
@@ -181,6 +183,9 @@ func execOne(ctx context.Context, w chaos.World, f realFlags, mutant, hist, sche
 		Ops: map[string]int{}, Violations: len(o.Check.Violations), Kinds: o.Check.Kinds()}
 	for _, op := range o.History.Ops {
 		s.Ops[string(op.Type)]++
+	}
+	for _, d := range o.Decisions {
+		s.Decisions = append(s.Decisions, d.Action.String()+" "+d.Status+": "+d.Reason)
 	}
 	return o, s, nil
 }

@@ -336,7 +336,7 @@ func outsideWrite(name string, fall int64, cur Sample) string {
 			return fmt.Sprintf("free space of %s fell by %d MB", name, fall/MiB)
 		}
 		if own > OutsideWriteLimit {
-			return fmt.Sprintf("free space of %s fell by %d MB and the run's own processes wrote %d MB outside the budget file system", name, fall/MiB, own/MiB)
+			return fmt.Sprintf("free space of %s fell by %d MB and the run's own processes wrote %d MB outside the budget file system (%d MB written by them, %d MB of it into the budget device)", name, fall/MiB, own/MiB, cur.OwnWritten/MiB, cur.BudgetDevWritten/MiB)
 		}
 	}
 	return ""
@@ -348,9 +348,10 @@ func outsideWrite(name string, fall int64, cur Sample) string {
 // Processes seen at the first reading count from that reading on; a process
 // seen later started after it and counts from zero.
 type WriteTracker struct {
-	started bool
-	last    map[procKey]int64
-	total   int64
+	started          bool
+	last             map[procKey][2]int64 // write_bytes and cancelled_write_bytes at the last reading
+	total            int64                // the bytes that reached, or are on their way to, the storage: written less cancelled
+	Gross, Cancelled int64
 }
 
 type procKey struct {
@@ -362,21 +363,33 @@ type procKey struct {
 // written since the tracker's first reading.
 func (t *WriteTracker) Observe(procs []ProcInfo) int64 {
 	if t.last == nil {
-		t.last = map[procKey]int64{}
+		t.last = map[procKey][2]int64{}
 	}
 	for _, p := range procs {
 		k := procKey{p.PID, p.StartTime}
 		prev, seen := t.last[k]
-		switch {
-		case seen && p.WriteBytes > prev:
-			t.total += p.WriteBytes - prev
-			t.last[k] = p.WriteBytes
-		case !seen && t.started:
-			t.total += p.WriteBytes
-			t.last[k] = p.WriteBytes
-		case !seen:
-			t.last[k] = p.WriteBytes
+		cur := [2]int64{p.WriteBytes, p.CancelledBytes}
+		if !seen && !t.started {
+			t.last[k] = cur // the baseline of a process of the first reading
+			continue
 		}
+		if !seen {
+			prev = [2]int64{} // started after the first reading: counts from zero
+		}
+		dw, dc := cur[0]-prev[0], cur[1]-prev[1]
+		if dw < 0 {
+			dw = 0
+		}
+		if dc < 0 {
+			dc = 0
+		}
+		t.Gross += dw
+		t.Cancelled += dc
+		t.total += dw - dc
+		if t.total < 0 {
+			t.total = 0
+		}
+		t.last[k] = [2]int64{max(cur[0], prev[0]), max(cur[1], prev[1])}
 	}
 	t.started = true
 	return t.total
@@ -389,6 +402,8 @@ type ProcInfo struct {
 	Name       string
 	RSSBytes   int64
 	WriteBytes int64
+	// CancelledBytes is cancelled_write_bytes of /proc/<pid>/io: bytes counted in WriteBytes that never reached the storage (a file deleted or truncated before its pages were written).
+	CancelledBytes int64
 }
 
 // JudgeProcesses applies the process rules: no process over MaxProcessRSS, at

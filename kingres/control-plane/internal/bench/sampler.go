@@ -136,6 +136,7 @@ func ReadProc(procRoot string, pid int) (ProcInfo, error) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "io")); err == nil {
 		p.WriteBytes = ParseWriteBytes(string(b))
+		p.CancelledBytes = ParseCancelledWriteBytes(string(b))
 	}
 	return p, nil
 }
@@ -226,4 +227,18 @@ func ParseBlockStatWritten(stat string) (int64, error) {
 		return 0, fmt.Errorf("block stat sectors written: %w", err)
 	}
 	return n * 512, nil
+}
+
+// ParseCancelledWriteBytes returns cancelled_write_bytes of /proc/<pid>/io:
+// what the process counted in write_bytes but that was never written because
+// the file was deleted or truncated first (WAL segments that are recycled, temporary files).
+func ParseCancelledWriteBytes(io string) int64 {
+	for _, l := range strings.Split(io, "\n") {
+		if rest, ok := strings.CutPrefix(l, "cancelled_write_bytes:"); ok {
+			if v, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64); err == nil {
+				return v
+			}
+		}
+	}
+	return 0
 }
