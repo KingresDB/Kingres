@@ -29,6 +29,8 @@ type clusterHooks struct {
 	reads   int
 	holdErr error
 	raised  []seqmargin.Raise
+	// atReconcile, when set, is called at every call of Reconcile (the test reads what the promotion left on the instance).
+	atReconcile func()
 }
 
 func (h *clusterHooks) Hold(context.Context) error { h.note("hold"); return h.holdErr }
@@ -55,6 +57,9 @@ func (h *clusterHooks) RaiseSequences(_ context.Context, r []seqmargin.Raise) er
 }
 func (h *clusterHooks) Reconcile(_ context.Context, id int64, own *clusterhooks.OwnTask) error {
 	h.note("reconcile")
+	if h.atReconcile != nil {
+		h.atReconcile()
+	}
 	h.owns = append(h.owns, own)
 	return nil
 }
@@ -99,9 +104,15 @@ func TestRestoreOfAClusterToARestorePointThroughTheTask(t *testing.T) {
 	ctx := context.Background()
 	f.fill()
 	h := &clusterHooks{}
+	// the promotion is recorded in the restoring mark of the instance before the restored system database is written to: from then on the HA path may start it
+	var promotedAtReconcile []bool
+	h.atReconcile = func() { promotedAtReconcile = append(promotedAtReconcile, f.in.Manager.RestoringPromoted(1)) }
 	tk, restoreID := f.startCluster(h)
 	if tk.State != task.Done {
 		t.Fatalf("the restore: %s %+v (%s)", tk.State, tk.Error, tk.Detail)
+	}
+	if len(promotedAtReconcile) == 0 || !promotedAtReconcile[0] {
+		t.Fatalf("the instance was not marked as promoted when the system database was reconciled: %v", promotedAtReconcile)
 	}
 	if n := f.count(); n != 1500 {
 		t.Fatalf("the restored group has %d rows, want the 1500 of the restore point (not the 2200 that were archived)", n)

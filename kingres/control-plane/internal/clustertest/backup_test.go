@@ -406,10 +406,14 @@ func TestAKilledExecutorAfterTheSystemDatabaseIsBackLeavesARestoreThatEnds(t *te
 	executor.Start()
 	other := e.c.Nodes[1]
 	until(t, 5*time.Minute, "another server to answer", func() bool { return other.Login(clustertest.AdminUser, clustertest.AdminPass) })
-	state := bkWaitState(t, other, task, 10*time.Minute, "paused", "running", "done")["state"]
-	if state == "paused" {
-		if st, body := other.DoThroughRestart("POST", fmt.Sprintf("/tasks/%v/resume", task), nil, nil); st != 202 && st != 200 {
-			t.Fatalf("the resume of the paused restore task answered %d %v", st, body)
+	seen := bkWaitState(t, other, task, 10*time.Minute, "paused", "running", "done")
+	if seen["state"] == "paused" {
+		t.Logf("the restore task is paused: %v", seen["detail"])
+		// a restore is resumed by its own request (the generic task resume is only for the preload list and the WAL move, and answers 422 for a restore); the
+		// leader's resumer may have resumed a taken-over task in between, which the request answers with 409
+		rid := bkN(bkRestoreOf(t, other, task)["id"])
+		if st, body := other.DoThroughRestart("POST", fmt.Sprintf("/backup/restores/%d/resume", rid), nil, nil); st != 202 && st != 200 && st != 409 {
+			t.Fatalf("the resume of the paused restore %d answered %d %v", rid, st, body)
 		}
 	}
 	bkWaitTask(t, other, task, 60*time.Minute)

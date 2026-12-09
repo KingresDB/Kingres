@@ -38,3 +38,33 @@ func TestStartOfARunningInstanceThatARestoreHasIsNotAnError(t *testing.T) {
 	}
 	_ = m.ClearRestoring(1, 7)
 }
+
+// A lease loss stops the restored primary after the restore promoted it: the lease that is won again starts the instance, although the mark of the restore is still on it (the
+// steps of the restore that follow need the system database, which is this instance). Before the promotion the same start is refused.
+func TestAPromotedInstanceThatALeaseLossStoppedIsStartedByTheHAPath(t *testing.T) {
+	in := pgtest.Start(t, nil)
+	m := in.Manager
+	ctx := context.Background()
+	if err := m.SetRestoring(1, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, 1); !errors.Is(err, instance.ErrRestoring) {
+		t.Fatalf("the start before the promotion: %v", err)
+	}
+	if err := m.MarkRestoringPromoted(1, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, 1); err != nil {
+		t.Fatalf("the start of the promoted instance: %v", err)
+	}
+	if up, err := m.Running(ctx, 1); err != nil || !up {
+		t.Fatalf("the instance is not running: %v %v", up, err)
+	}
+	if _, ok := m.Restoring(1); !ok {
+		t.Fatal("the mark is gone before the restore ended")
+	}
+	_ = m.ClearRestoring(1, 7)
+}

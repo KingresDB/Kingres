@@ -249,6 +249,11 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 			rep.Reached, err = s.Restorer.StartPaused(ctx, params(p))
 		case StepPromote:
 			rep.Timeline, err = s.Restorer.Promote(ctx, params(p))
+			if _, marked := s.markOf(p.ID); err == nil && marked {
+				// From here the instance is the restored primary: when a lease loss stops it (the managers restart together and the first lease round of a restarted one can
+				// find no majority) only the HA path can start it again, because the steps of the restore that follow need the system database.
+				err = s.Manager.MarkRestoringPromoted(p.ID, req.RestoreID)
+			}
 		case StepSettle:
 			err = s.Restorer.Settle(ctx, params(p), lin, true)
 		case StepRollback:
@@ -290,4 +295,12 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		return rep, fmt.Errorf("the restore step %q is not known", req.Step)
 	}
 	return rep, nil
+}
+
+// markOf says whether a restore has the instance on this server (a server with no manager has no mark).
+func (s *Server) markOf(id int) (int64, bool) {
+	if s.Manager == nil {
+		return 0, false
+	}
+	return s.Manager.Restoring(id)
 }
