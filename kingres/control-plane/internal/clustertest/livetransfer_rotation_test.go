@@ -48,7 +48,7 @@ func TestLiveTransferARotationThatCannotDropTheOldRole(t *testing.T) {
 		t.Fatalf("the old role %s is gone although it owns a database: %v", old, err)
 	}
 	if login || !nullPw {
-		t.Errorf("the old role %s that could not be dropped has rolcanlogin=%v and a NULL password=%v: it must be NOLOGIN with no password", old, login, nullPw)
+		t.Errorf("the old role %s that could not be dropped is login-capable: %v, has no password: %v; it must be NOLOGIN with no password", old, login, nullPw)
 	}
 	if names := rolesOnG(); len(names) != 2 {
 		t.Errorf("roles on the group: %v, wanted the old one and the new one", names)
