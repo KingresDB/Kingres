@@ -184,6 +184,9 @@ type peerVoter struct {
 }
 
 func (v peerVoter) Grant(ctx context.Context, server string, req lease.Request) (lease.Reply, error) {
+	if v.fault.LeaseBlackout() {
+		return lease.Reply{}, errors.New("fault: the lease requests of this process are blacked out")
+	}
 	if d := v.fault.GrantDelay(); d > 0 {
 		select {
 		case <-time.After(d):

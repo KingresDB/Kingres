@@ -51,6 +51,9 @@ type Spec struct {
 	// GrantDelayMs makes every lease request this server sends wait that long before it is
 	// sent (then fail when the server is also blocked): a renewal round that takes long.
 	GrantDelayMs int64 `json:"grantDelayMs,omitempty"`
+	// LeaseBlackoutSeconds makes every lease request that this process sends to another server fail during the first that many seconds after the process was started (tests
+	// only): the first lease rounds of a kingresd that was started again find no majority, as when every kingresd of the cluster is restarted at once (the restore of a cluster).
+	LeaseBlackoutSeconds int `json:"leaseBlackoutSeconds,omitempty"`
 	// FinishDelayMs holds a joining server between preparing its system database and
 	// declaring itself a member.
 	FinishDelayMs int64 `json:"finishDelayMs,omitempty"`
@@ -125,6 +128,8 @@ type Spec struct {
 type Hook struct {
 	path string
 	now  func() time.Time
+	// started is when the hook was made (the start of the process).
+	started time.Time
 
 	mu      sync.Mutex
 	checked time.Time
@@ -161,7 +166,7 @@ func New(dir string) *Hook {
 	if dir == "" {
 		return nil
 	}
-	return &Hook{path: filepath.Join(dir, FileName), now: time.Now}
+	return &Hook{path: filepath.Join(dir, FileName), now: time.Now, started: time.Now()}
 }
 
 func (h *Hook) load() Spec {
@@ -268,6 +273,15 @@ func (h *Hook) GrantDelay() time.Duration {
 		return 0
 	}
 	return time.Duration(h.load().GrantDelayMs) * time.Millisecond
+}
+
+// LeaseBlackout tells whether the lease requests of this process to other servers must fail now: the fault file names LeaseBlackoutSeconds and the process is younger.
+func (h *Hook) LeaseBlackout() bool {
+	if h == nil {
+		return false
+	}
+	n := h.load().LeaseBlackoutSeconds
+	return n > 0 && h.now().Sub(h.started) < time.Duration(n)*time.Second
 }
 
 // TaskPoint is the crash hook of the task engine: it ends the process when the fault file asks for this point
