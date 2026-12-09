@@ -148,6 +148,10 @@ func (o *Outcome) Class() (class, why string) {
 	case o.Check != nil && o.Check.Budget.Beyond:
 		return "inconclusive", "beyond budget: " + o.Check.Budget.Reason
 	}
+	// A pass needs evidence (evidence.go): no violation in an empty run is no pass.
+	if m := o.missingEvidence(); len(m) > 0 {
+		return "inconclusive", evidenceWhy(m)
+	}
 	return "pass", ""
 }
 

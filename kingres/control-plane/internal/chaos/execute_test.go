@@ -247,7 +247,9 @@ func TestExecuteSameSeedSameSchedule(t *testing.T) {
 
 func TestClassOfAnOutcome(t *testing.T) {
 	ok := func() *Outcome {
-		return &Outcome{Record: &RunRecord{Applied: 2, Healed: 2}, Check: &Result{}, Status: StatusComplete}
+		o := richOutcome()
+		o.Record = &RunRecord{Applied: 2, Healed: 2}
+		return o
 	}
 	if cl, _ := ok().Class(); cl != "pass" {
 		t.Error("clean")
