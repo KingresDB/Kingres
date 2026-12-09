@@ -25,7 +25,7 @@ func cluster(mut func(*v1.KingresCluster)) *v1.KingresCluster {
 	kc := &v1.KingresCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "rel", Namespace: "db"},
 		Spec: v1.KingresClusterSpec{
-			Servers: 3, PostgresMajor: 18, Version: "0.3.1",
+			Servers: 3, PostgresMajor: 18, Version: "0.4.0",
 			Image:       v1.ImageSpec{Repository: "kingres/kingres", Variant: "plain", PullPolicy: "IfNotPresent"},
 			Resources:   v1.ResourcesSpec{Memory: "8Gi", CPU: "1"},
 			Storage:     v1.StorageSpec{Size: "100Gi", AccessModes: []string{"ReadWriteOnce"}},
@@ -199,7 +199,7 @@ func TestBuilderDecisions(t *testing.T) {
 	if got := Image(cluster(func(c *v1.KingresCluster) {
 		c.Spec.Image.Variant = "full"
 		c.Spec.Image.Digest = "sha256:" + strings.Repeat("0", 64)
-	})); got != "kingres/kingres:0.3.1-pg18-full@sha256:"+strings.Repeat("0", 64) {
+	})); got != "kingres/kingres:0.4.0-pg18-full@sha256:"+strings.Repeat("0", 64) {
 		t.Errorf("image %s", got)
 	}
 	if _, err := StatefulSet(cluster(func(c *v1.KingresCluster) { c.Spec.Resources.Memory = "8G" })); err == nil {
