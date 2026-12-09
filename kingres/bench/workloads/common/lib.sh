@@ -72,10 +72,24 @@ log_percentiles() {
     }' >>"${sum}"
 }
 
-# stat_counter CONNSTR TABLE COLUMN prints a counter of pg_stat_user_tables (n_tup_ins, n_tup_upd) after the statistics are flushed.
+# stat_counter CONNSTR TABLE COLUMN prints a counter of pg_stat_user_tables (n_tup_ins, n_tup_upd) after the statistics are flushed. A distributed table
+# keeps its rows in the bucket tables TABLE_bNNNN, and a system of several servers (S4) spreads them over the primaries of its groups, each with its own
+# service password: the counters of the table and of its bucket tables are summed over the connection strings in KINGRES_BENCH_STAT_CONNSTRS (one per
+# line, set by the smoke for S4) and over CONNSTR alone when it is not set.
 stat_counter() {
+  local c="${1:?connstr}" t="${2:?table}" col="${3:?column}" q v total=0
   sleep 2 # a backend flushes its statistics at most once a second
-  psql_q "${1:?connstr}" "SELECT coalesce(sum(${3:?column}), 0) FROM pg_stat_user_tables WHERE relname = '${2:?table}'"
+  q="SELECT coalesce(sum(${col}), 0) FROM pg_stat_user_tables WHERE relname = '${t}' OR relname ~ ('^' || '${t}' || '_b[0-9]{4}\$')"
+  if [ -z "${KINGRES_BENCH_STAT_CONNSTRS:-}" ]; then
+    psql_q "${c}" "${q}"
+    return
+  fi
+  while read -r s; do
+    [ -n "${s}" ] || continue
+    v="$(psql_q "${s}" "${q}")"
+    total=$((total + v))
+  done <<<"${KINGRES_BENCH_STAT_CONNSTRS}"
+  echo "${total}"
 }
 
 # check_rows NAME COUNTED ACTUAL SLACK: the rows-affected check of design 8.0 (H8 for writes). COUNTED is what pgbench reports; a client that is
@@ -90,6 +104,7 @@ check_rows() {
   echo "rows affected ${1}: ${3} for ${2} transactions" >&2
 }
 
+# shellcheck disable=SC2034 # the variables are read by the runners that source this file
 # parse_common sets CONNSTR OUT CLIENTS SECONDS RATE MODE SCALE ROWS DISTRIBUTED from the options all runners share.
 parse_common() {
   CLIENTS=4 SECONDS_RUN=10 RATE="" MODE=prepared SCALE=1 ROWS=100000 DISTRIBUTED=0 OUT="" CONNSTR="" SAMPLING=""

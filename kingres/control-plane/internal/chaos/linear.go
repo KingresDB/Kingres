@@ -67,6 +67,9 @@ func CheckLinearizable(ops []Record, workload string, budget int) []LinearResult
 			byKey[r.Key] = append(byKey[r.Key], linOp{id: r.ID, write: r.Op == "write", value: r.Value, invoke: r.InvokeNs, complete: r.CompleteNs})
 		}
 	}
+	for k, ops := range byKey {
+		byKey[k] = dropUnobserved(ops)
+	}
 	keys := make([]string, 0, len(byKey))
 	for k := range byKey {
 		keys = append(keys, k)
@@ -215,4 +218,24 @@ func splitmix(x uint64) uint64 {
 	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
 	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
 	return x ^ (x >> 31)
+}
+
+// dropUnobserved removes the writes that may be left out of the order (an "info" write) and whose value no completed read of
+// the key returned: with or without them every read is explained the same way, and a history with hundreds of such writes (a
+// client that lost its connection many times under a fault) would otherwise make the search explode.
+func dropUnobserved(ops []linOp) []linOp {
+	read := map[int64]bool{}
+	for _, o := range ops {
+		if !o.write {
+			read[o.value] = true
+		}
+	}
+	out := ops[:0:0]
+	for _, o := range ops {
+		if o.optional && !read[o.value] {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
 }

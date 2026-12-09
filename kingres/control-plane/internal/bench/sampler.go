@@ -22,6 +22,10 @@ type ProcSampler struct {
 	// Paths: the budget file system, the root file system, /tmp and C: (as
 	// seen through /mnt/c). An empty C path means C: is not watched.
 	BudgetPath, RootPath, TmpPath, CPath string
+	// BlockWritten returns the bytes written to the block device of the file
+	// system holding path and the device's identity (RealBlockWritten). Nil
+	// or failing means the writes into the budget file system are not known.
+	BlockWritten func(path string) (written int64, identity uint64, err error)
 	// HistoryFile and CollectorDir are measured for their caps.
 	HistoryFile  string
 	CollectorDir string
@@ -37,6 +41,11 @@ func (s *ProcSampler) Sample() (Sample, error) {
 		return out, fmt.Errorf("statfs of the budget file system: %w", err)
 	}
 	out.BudgetTotal, out.BudgetUsed = total, total-free
+	if s.BlockWritten != nil {
+		if w, id, berr := s.BlockWritten(s.BudgetPath); berr == nil {
+			out.BudgetDevKnown, out.BudgetDevWritten, out.BudgetDevIdentity = true, w, id
+		}
+	}
 	if out.RootFree, _, err = s.Statfs(s.RootPath); err != nil {
 		return out, fmt.Errorf("statfs of /: %w", err)
 	}
@@ -127,6 +136,7 @@ func ReadProc(procRoot string, pid int) (ProcInfo, error) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "io")); err == nil {
 		p.WriteBytes = ParseWriteBytes(string(b))
+		p.CancelledBytes = ParseCancelledWriteBytes(string(b))
 	}
 	return p, nil
 }
@@ -204,3 +214,31 @@ func ParseWriteBytes(io string) int64 {
 
 // ParseCorePattern trims /proc/sys/kernel/core_pattern.
 func ParseCorePattern(s string) string { return strings.TrimSpace(s) }
+
+// ParseBlockStatWritten returns the bytes written of /sys/dev/block/M:N/stat:
+// the seventh field is the number of sectors written, of 512 bytes each.
+func ParseBlockStatWritten(stat string) (int64, error) {
+	f := strings.Fields(stat)
+	if len(f) < 7 {
+		return 0, fmt.Errorf("block stat has %d fields, need 7", len(f))
+	}
+	n, err := strconv.ParseInt(f[6], 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("block stat sectors written: %w", err)
+	}
+	return n * 512, nil
+}
+
+// ParseCancelledWriteBytes returns cancelled_write_bytes of /proc/<pid>/io:
+// what the process counted in write_bytes but that was never written because
+// the file was deleted or truncated first (WAL segments that are recycled, temporary files).
+func ParseCancelledWriteBytes(io string) int64 {
+	for _, l := range strings.Split(io, "\n") {
+		if rest, ok := strings.CutPrefix(l, "cancelled_write_bytes:"); ok {
+			if v, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64); err == nil {
+				return v
+			}
+		}
+	}
+	return 0
+}
