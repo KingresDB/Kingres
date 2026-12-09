@@ -10,6 +10,9 @@
 #
 #   run-walmove-docker.sh --bin DIR --pg DIR --major 18|19 [--prefix NAME] [--ports BASE] TEST_REGEXP
 #
+#   TEST_REGEXP names ONE test (for example '^TestWalMoveHappyPathSync$'): the WAL directories of the volume are emptied only when the container starts, so a
+#   second test in the same container finds the files of the first and is refused with wal_directory_unusable (not_empty). Run the tests one container each.
+#
 #   --bin DIR     holds cluster.test (go test -c ./internal/clustertest for linux/amd64), kingresd (built with -tags kingres_testhooks) and,
 #                 optionally, kingres-watchdog
 #   --pg DIR      an installation of PostgreSQL with the four extensions of this tree (a private copy: it is mounted read-only)
