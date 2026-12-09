@@ -1027,7 +1027,6 @@ The restore **replaces the system database that holds the tasks, the leases, the
 - Not changed: the lease loss itself. A kingresd that is started again finds no majority in its first round when the others restart with it; to fence then is the lease's rule, and the instance is started by the next round that wins the lease. The settle step stops and starts the instance, so it is not harmed by a start that came before it.
 - The test point is the fault `leaseBlackoutSeconds` (tests only, as the other faults of the fault file): the lease requests of a process to other servers fail for that many seconds after the process was started. The cluster test `TestALeaseLostRightAfterTheManagersRestartedDoesNotLeaveTheRestoredSystemDatabaseDown` sets it on the executor and runs a cluster restore.
 
-
 ### 13.4 The system database and the map group
 
 The system database is part of the map group's instance, so it is restored by the same steps; there is no separate "system database restore". What is special is only what ADR 0025 and the operator guide already say (K24):
