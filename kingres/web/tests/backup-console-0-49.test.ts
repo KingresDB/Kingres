@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The console of backup and restore (contract 0.49.0, phase 22, placeholder revision): the page and its tabs against the mock, in the three states of each tab (off, error,
+// The console of backup and restore (contract 0.49.0, phase 22): the page and its tabs against the mock, in the three states of each tab (off, error,
 // empty) and the dialogs that start a task or change a schedule. The mock is off by default, as on a cluster that never switched the feature on; `?backup=on` turns it on.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'

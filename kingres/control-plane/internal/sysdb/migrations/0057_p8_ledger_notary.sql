@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026 RooyeKhat Media Co
--- kingres_cp 0057 (phase 8, the multi-node ledger; was the placeholder 981): the notary of the ledger (design phase8-multinode-ledger.md 5.2 and 26; increment L-8).
+-- kingres_cp 0057 (phase 8, the multi-node ledger; built first as 981): the notary of the ledger (design phase8-multinode-ledger.md 5.2 and 26; increment L-8).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
 -- The submitter on the manager leader sends the signed aggregate checkpoints to the notary (kingres-notary) and keeps the newest registration proof it

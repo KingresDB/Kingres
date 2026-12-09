@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
--- kingres_cp 0051: adoption of an existing database (GitHub issue 59, release 0.4.0; ADR 0070). NOT RELEASED. The exclusion codes below are KX022 (KX-I59-A) and KX023 (KX-I59-B),
--- the next free after the codes that phases 22 to 24 hold in the integration plan.
+-- kingres_cp 0051: adoption of an existing database (GitHub issue 59, release 0.4.0; ADR 0070). The exclusion codes below are KX022 (KX-I59-A) and KX023 (KX-I59-B),
+-- the next free after the codes of phases 22 to 24.
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
 -- One new table, no change of an existing table: how a database came under control of the control plane (the evidence; no operation reads it).

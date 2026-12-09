@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The backup settings that one server has of its own (contract 0.49.0, phase 22, placeholder revision): the two operations against the mock and the panel on the Settings tab.
+// The backup settings that one server has of its own (contract 0.49.0, phase 22): the two operations against the mock and the panel on the Settings tab.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'

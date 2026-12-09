@@ -106,7 +106,7 @@ func TestPGStoreSwitchAndProofs(t *testing.T) {
 	if _, ok, _ := SourceOf(s)(bg, 7, 5); ok {
 		t.Fatal("an old size got the newer proof")
 	}
-	// the migration is recorded under its placeholder number and a second run changes nothing
+	// the migration is recorded under its number and a second run changes nothing
 	var rec bool
 	if err := c.QueryRow(bg, `SELECT EXISTS (SELECT 1 FROM kingres_cp.schema_migration WHERE version = 57)`).Scan(&rec); err != nil || !rec {
 		t.Fatalf("migration 57: %v %v", rec, err)

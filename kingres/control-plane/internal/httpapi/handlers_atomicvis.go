@@ -13,8 +13,8 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
-// AtomicVisibilityService is what the HTTP layer needs of atomic visibility of distributed transactions (internal/atomicvis; phase 8, not released; contract 0.51.0,
-// a placeholder number). Every operation runs on the manager leader (the reads too: the state is in its system database and the keeper runs there). A refusal is a
+// AtomicVisibilityService is what the HTTP layer needs of atomic visibility of distributed transactions (internal/atomicvis; phase 8; contract 0.51.0).
+// Every operation runs on the manager leader (the reads too: the state is in its system database and the keeper runs there). A refusal is a
 // *problem.Problem with the reasons; no answer holds a password, a connection string or the text of a driver error.
 type AtomicVisibilityService interface {
 	Status(ctx context.Context, db string) (api.AtomicVisibility, error)

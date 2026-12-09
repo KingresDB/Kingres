@@ -22,7 +22,7 @@ import (
 // an old program that finds a format version it does not know refuses the manifest and says that the release needs the manual procedure, and a member that this
 // version of the format does not have is an error, not ignored.
 //
-// Placeholder status: the field names and the format version 1 are the design's; the control plane (increment C1) reads the manifest and may add members under a new
+// The field names and the format version 1 are the design's; the control plane (increment C1) reads the manifest and may add members under a new
 // format version.
 const (
 	// ManifestFormat is the format version this code reads and writes.

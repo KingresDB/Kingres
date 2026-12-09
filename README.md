@@ -22,7 +22,7 @@ is built for PostgreSQL 18 (this branch) and for PostgreSQL 19 (branch
 [kingres-0.4.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.0-pg18)
 and
 [kingres-0.4.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.0-pg19)
-carry the Debian packages, the RPM packages, the container images and the signed
+carry the `.deb` packages (Ubuntu 24.04, Debian 12 and Debian 13, each for PostgreSQL 18 or 19 on its own page), the RPM packages, the container images and the signed
 checksums; the images are also on
 [Docker Hub](https://hub.docker.com/r/kingres/kingres) and, from 0.3.1, on GitHub Packages (`ghcr.io/kingresdb/kingres`) (how to
 check and install them: [kingres/docs/guide/install.md](kingres/docs/guide/install.md#download-a-release)).
