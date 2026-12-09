@@ -140,7 +140,13 @@ RUN chown root:root /opt/kingres /opt/kingres/share \
  && chown -R root:root /opt/kingres/share/release-keys \
  && chmod 0755 /opt/kingres/share/release-keys \
  && find /opt/kingres/share/release-keys -type f -exec chmod 0644 {} + \
- && ls /opt/kingres/share/release-keys/*.key >/dev/null
+ && ls /opt/kingres/share/release-keys/*.key >/dev/null \
+ && test ! -e /opt/kingres/bin/kingres-upgrade-helper \
+ && printf 'image\n' >/opt/kingres/share/IMAGE-BUILD \
+ && chown root:root /opt/kingres/share/IMAGE-BUILD \
+ && chmod 0644 /opt/kingres/share/IMAGE-BUILD
+# IMAGE-BUILD is the build marker of the official image: kingresd reads the shipped key files itself only where this marker is and the upgrade helper is not (a package
+# server in a container has its helper, and its helper is the authority for its key set).
 # The PAM service of the pam method: denies everything until the operator replaces it (phase 16).
 COPY --from=build /src/kingres/packaging/deb/kingres.pam /etc/pam.d/kingres
 # Licences: the text of the AGPL, the lists of the third-party modules and the

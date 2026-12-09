@@ -190,7 +190,7 @@ func TestAStaleRequestToPauseDoesNotPauseTheNextRun(t *testing.T) {
 
 // The rule for a key that every server holds (ADR 0080): trusted only when every server of the cluster answers and lists it. A server that does not answer (an image server with
 // no valid key file, a helper that is down) is missing from the list, and the key stays pending; a key that is only in the database has no answer and does not become trusted.
-func TestAKeyThatOnlyTheAnsweringServersHoldIsNotTrusted(t *testing.T) {
+func TestAKeyIsPromotedOnlyWhenEveryServerAnswersAndHoldsIt(t *testing.T) {
 	ctx := context.Background()
 	s, _, _, repo, _ := jobService(t)
 	s.Topo = forcedTopo{} // three servers
@@ -221,5 +221,25 @@ func TestAKeyThatOnlyTheAnsweringServersHoldIsNotTrusted(t *testing.T) {
 	s.reconcileKeys(ctx)
 	if recs, _ := repo.Keys(ctx); recs[0].State != "pending" {
 		t.Errorf("%v", recs)
+	}
+}
+
+// A trusted key is not taken back because a server did not answer (a pod that restarts during a run): the steps of a run read the trusted keys at each step. A server that says
+// the key is absent takes it back.
+func TestATrustedKeyStaysTrustedWhileAServerIsSilent(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, repo, _ := jobService(t)
+	s.Topo = forcedTopo{}
+	fp := strings.Repeat("a", 64)
+	_ = repo.PutKey(ctx, KeyRec{Fingerprint: fp, KeyString: "k", State: "trusted", AddedBy: "t"})
+	s.Keys = statesKeys{states: map[string][]KeyServer{fp: {{ServerID: "a", State: "trusted"}, {ServerID: "b", State: "trusted"}}}}
+	s.reconcileKeys(ctx)
+	if recs, _ := repo.Keys(ctx); recs[0].State != "trusted" {
+		t.Errorf("demoted for a silent server: %v", recs)
+	}
+	s.Keys = statesKeys{states: map[string][]KeyServer{fp: {{ServerID: "a", State: "trusted"}, {ServerID: "b", State: "absent"}}}}
+	s.reconcileKeys(ctx)
+	if recs, _ := repo.Keys(ctx); recs[0].State != "pending" {
+		t.Errorf("a server that lost the key: %v", recs)
 	}
 }

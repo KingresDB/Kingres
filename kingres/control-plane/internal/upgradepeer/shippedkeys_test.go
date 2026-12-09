@@ -191,3 +191,84 @@ func TestAnImageServerWithoutAHelperReportsTheKeysOfItsFiles(t *testing.T) {
 		t.Errorf("not an image: %+v", st)
 	}
 }
+
+func TestAnUnsafeAncestorOfTheDirectoryListsNothing(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "unsafe")
+	dir := filepath.Join(root, "share", "keys")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ks, fp := throwaway(t)
+	writeKey(t, dir, fp+".key", ks+"\n")
+	if got, warns := read(t, dir); len(got) != 0 || len(warns) != 1 {
+		t.Errorf("unsafe ancestor: %+v %v", got, warns)
+	}
+}
+
+func TestARetirementWithoutItsKeyFileReportsTheKeyAsRetired(t *testing.T) {
+	dir := t.TempDir()
+	fp := strings.Repeat("a", 64)
+	writeKey(t, dir, fp+".retired", "retired: 2026-12-01T00:00:00Z\nby: test\n")
+	got, warns := read(t, dir)
+	if len(got) != 1 || got[0].Fingerprint != fp || !got[0].Retired || len(warns) != 0 {
+		t.Errorf("%+v %v", got, warns)
+	}
+	// a retirement that is not valid still retires, and says so
+	fp2 := strings.Repeat("b", 64)
+	writeKey(t, dir, fp2+".retired", "retired: yesterday\nby: test\n")
+	got, warns = read(t, dir)
+	if len(got) != 2 || !got[1].Retired || len(warns) != 1 {
+		t.Errorf("%+v %v", got, warns)
+	}
+}
+
+func TestADirectoryWithTooManyEntriesListsNothing(t *testing.T) {
+	dir := t.TempDir()
+	ks, fp := throwaway(t)
+	writeKey(t, dir, fp+".key", ks+"\n")
+	for i := 0; i < maxShippedEntries; i++ {
+		writeKey(t, dir, strings.Repeat("z", 3)+string(rune('a'+i%26))+strings.Repeat("0", i), "x")
+	}
+	if got, warns := read(t, dir); len(got) != 0 || len(warns) != 1 {
+		t.Errorf("%+v %v", got, warns)
+	}
+}
+
+func TestRetiredContent(t *testing.T) {
+	for _, ok := range []string{"retired: 2026-12-01T00:00:00Z\nby: x\n"} {
+		if err := retiredContent([]byte(ok)); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "retired: 2026-12-01T00:00:00Z\nby: x", "by: x\nretired: 2026-12-01T00:00:00Z\n", "retired: 2026-12-01T00:00:00Z\nby: \n", "retired: 2026-12-01T00:00:00Z\nby: x\nmore: y\n", "retired: x\nby: x\n"} {
+		if retiredContent([]byte(bad)) == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+// Only the official image reads the files: the marker, owned as the check says, and no helper binary. A package server in a container has the helper.
+func TestImageBuild(t *testing.T) {
+	d := t.TempDir()
+	marker, helper := filepath.Join(d, "IMAGE-BUILD"), filepath.Join(d, "kingres-upgrade-helper")
+	all := func(fs.FileInfo) error { return nil }
+	none := func(fs.FileInfo) error { return errors.New("unsafe") }
+	if ImageBuild(marker, helper, all) {
+		t.Error("no marker")
+	}
+	writeKey(t, d, "IMAGE-BUILD", "package\n")
+	if ImageBuild(marker, helper, all) {
+		t.Error("wrong content")
+	}
+	writeKey(t, d, "IMAGE-BUILD", "image\n")
+	if !ImageBuild(marker, helper, all) {
+		t.Error("an image has the marker and no helper")
+	}
+	if ImageBuild(marker, helper, none) {
+		t.Error("an unsafe marker")
+	}
+	writeKey(t, d, "kingres-upgrade-helper", "x")
+	if ImageBuild(marker, helper, all) {
+		t.Error("a server with the helper binary is never an image")
+	}
+}

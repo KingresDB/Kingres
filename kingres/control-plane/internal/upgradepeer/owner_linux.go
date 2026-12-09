@@ -6,6 +6,7 @@ package upgradepeer
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"syscall"
 )
 
@@ -19,4 +20,9 @@ func OwnerRootNotWritable(fi fs.FileInfo) error {
 		return errors.New("writable by group or others")
 	}
 	return nil
+}
+
+// openNoFollow opens a file for reading without following a link and without blocking on a pipe.
+func openNoFollow(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }

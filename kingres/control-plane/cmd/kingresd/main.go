@@ -117,6 +117,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				return err
 			}
 			return config.ErrHelp
+		case "-print-shipped-keys", "--print-shipped-keys":
+			// An internal check of the image test (ADR 0080, not documented as a setting): what this server would report as the shipped release keys, read as the user that runs it.
+			printShippedKeys(os.Stdout, os.Stderr)
+			return config.ErrHelp
 		case "-stop-instances", "--stop-instances":
 			stopOnly = true
 		default:
