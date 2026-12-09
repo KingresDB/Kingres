@@ -25,7 +25,9 @@ const ShippedKeysDir = "/opt/kingres/share/release-keys"
 
 const (
 	maxShippedKeyFile = 512
-	maxShippedEntries = 64
+	// maxShippedEntries follows the limits of the helper (verifier/internal/upgrade: 256 keys and 1024 markers): a set that the helper accepts is never refused
+	// here, or every image server would list nothing once retirements accumulate.
+	maxShippedEntries = 256 + 1024
 )
 
 var shippedNameRE = regexp.MustCompile(`^([0-9a-f]{64})\.(key|retired)$`)

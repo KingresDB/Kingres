@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -227,7 +228,7 @@ func TestADirectoryWithTooManyEntriesListsNothing(t *testing.T) {
 	ks, fp := throwaway(t)
 	writeKey(t, dir, fp+".key", ks+"\n")
 	for i := 0; i < maxShippedEntries; i++ {
-		writeKey(t, dir, strings.Repeat("z", 3)+string(rune('a'+i%26))+strings.Repeat("0", i), "x")
+		writeKey(t, dir, fmt.Sprintf("zzz%05d", i), "x")
 	}
 	if got, warns := read(t, dir); len(got) != 0 || len(warns) != 1 {
 		t.Errorf("%+v %v", got, warns)
