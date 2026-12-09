@@ -570,7 +570,7 @@ func (s *Service) trustedKeys(ctx context.Context) ([]upgradestore.Key, error) {
 	return out, nil
 }
 
-// reconcileKeys makes the state of each key what the servers say: trusted when every server lists it and none has retired it, pending until then (a key that root added on the
+// reconcileKeys makes the state of each key what the servers say: trusted when every server lists it and none has retired it, pending until then (a trusted key stays so while a server only does not answer; see below) (a key that root added on the
 // last server becomes trusted here, and one that a server lost goes back to pending). A key that was retired stays retired. With no answer from the helpers nothing changes.
 func (s *Service) reconcileKeys(ctx context.Context) {
 	if s.Keys == nil {
@@ -593,11 +593,16 @@ func (s *Service) reconcileKeys(ctx context.Context) {
 		if k.State == "retired" || len(list) == 0 {
 			continue
 		}
-		all := len(list) >= len(servers)
+		all, noneAgainst := len(list) >= len(servers), true
 		for _, ks := range list {
 			if ks.State != "trusted" {
-				all = false
+				all, noneAgainst = false, false
 			}
+		}
+		// A key that is trusted is not taken back because a server did not answer (a pod that restarts during a run): only a server that says "absent" or "retired" does that. The
+		// steps of a run read the trusted keys at every step, and a run must not fail for a restart. A key becomes trusted only when every server lists it.
+		if k.State == "trusted" && noneAgainst {
+			continue
 		}
 		want := "pending"
 		if all {

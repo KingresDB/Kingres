@@ -248,7 +248,8 @@ func TestRestoreIsCheckedAgainstTheLatestHeightOfTheRunningValidators(t *testing
 	}
 }
 
-// Review of p8-int, M3: a backup into a directory that exists with a wider mode ends with the mode of the key it holds.
+// Review of p8-int, M3: a backup into an existing EMPTY directory with a wider mode ends with the mode of the key it holds; one that holds anything is refused (the
+// refusal has its own check in TestInitShowBackupRestore).
 func TestBackupIntoAnExistingDirectoryTightensItsMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("modes are not a thing on this system")
@@ -258,8 +259,15 @@ func TestBackupIntoAnExistingDirectoryTightensItsMode(t *testing.T) {
 		t.Fatal(e)
 	}
 	bk := filepath.Join(t.TempDir(), "bk")
-	if err := os.MkdirAll(filepath.Join(bk, "config"), 0o755); err != nil {
+	if err := os.MkdirAll(bk, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	used := filepath.Join(t.TempDir(), "used")
+	if err := os.MkdirAll(filepath.Join(used, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, e := runCmd(t, "backup", "-home", home, "-out", used); code == 0 || !strings.Contains(e, "not empty") {
+		t.Fatalf("a backup into a directory that holds something: %q", e)
 	}
 	if err := os.Chmod(bk, 0o755); err != nil {
 		t.Fatal(err)

@@ -99,6 +99,25 @@ is(locks_of($s1),
 	'T58-1: without a default partition nothing else is locked strongly');
 $s1->query_safe(q{ROLLBACK;});
 
+# the two steps of the gate, called alone and without the attach: the attach takes the same locks, so only a session that has not attached yet shows
+# which lock is the gate's own (a gate that did not lock would be hidden by the attach that follows it)
+$s1->query_safe(q{BEGIN;});
+is($s1->query_safe(q{SELECT kingres.timepart__default_lock('ev'::regclass::oid);}), 't', 'T58-1: timepart__default_lock says that the table has a default partition');
+is(locks_of($s1), 'ev:ShareUpdateExclusiveLock',
+	'T58-1: timepart__default_lock takes the parent in SHARE UPDATE EXCLUSIVE and nothing else (before the new table is made)');
+$s1->query_safe(q{ROLLBACK;});
+$s1->query_safe(q{BEGIN;});
+is($s1->query_safe(q{SELECT kingres.timepart__default_lock('nodef'::regclass::oid);}), 'f', 'T58-1: ... and that a table without one has none');
+is(locks_of($s1), '', 'T58-1: a table without a default partition is not locked by timepart__default_lock');
+$s1->query_safe(q{ROLLBACK;});
+$s1->query_safe(q{BEGIN; SELECT kingres.timepart__default_gate('ev'::regclass::oid, '2026-03-04T00:00:00.000000Z', '2026-03-05T00:00:00.000000Z');});
+is(locks_of($s1), 'ev:ShareUpdateExclusiveLock,ev_default:AccessExclusiveLock',
+	'T58-1: timepart__default_gate alone (no attach) holds the parent in SHARE UPDATE EXCLUSIVE and the default partition in ACCESS EXCLUSIVE');
+$s1->query_safe(q{ROLLBACK;});
+$s1->query_safe(q{BEGIN; SELECT kingres.timepart__default_gate('nodef'::regclass::oid, '2026-03-04T00:00:00.000000Z', '2026-03-05T00:00:00.000000Z');});
+is(locks_of($s1), '', 'T58-1: timepart__default_gate does not lock a table without a default partition');
+$s1->query_safe(q{ROLLBACK;});
+
 # the creation by the extension: the same locks, taken by the gate before the attach, held to the end of the transaction
 $s1->query_safe(q{BEGIN; SELECT kingres.create_time_partitions('ev', '1 day', '2026-03-04 UTC', '2026-03-04 UTC');});
 is(locks_of($s1),
@@ -157,23 +176,34 @@ for my $round (1 .. 3)
 unlike($node->logfile ? slurp_file($node->logfile) : '', qr/deadlock detected/, 'T58-2: the server log has no deadlock');
 
 # ---- the race of the gate: a row that goes to the default while a creation is open is never left in the default inside the new range.
+# The test commits the creation only when the writer is queued for the lock of the default (pg_locks shows it waiting), so that no step depends on timing.
+# Without that wait the commit can land between the moment the writer reads the partitions of the parent and the moment it asks for the lock of the default;
+# the writer then gets the lock at once and PostgreSQL itself (a plain ALTER TABLE ... ATTACH PARTITION, no extension involved, shows the same) has stored
+# the row in the default inside the new range in a few percent of such races (31 of 500 in a loop of plain attaches).  That window is in the server and not in the gate: the gate only holds the lock.
 make_table('race');
 my $c = bg();
 my $w = bg();
+my $w_pid = $w->query_safe(q{SELECT pg_backend_pid();});
+chomp $w_pid;
 $c->query_safe(q{BEGIN; SELECT kingres.create_time_partitions('race', '1 day', '2026-03-05 UTC', '2026-03-05 UTC');});
 # the writer's row belongs to the range that is being created; it is routed to the default and has to wait for the creation
 $w->query_until(qr/started/, qq{\\echo started\nINSERT INTO race VALUES (1, '2026-03-05 10:00 UTC');\n});
+my $queued = 0;
+for (1 .. 500)
+{
+	$queued = q1(qq{SELECT count(*) FROM pg_locks WHERE pid = $w_pid AND locktype = 'relation' AND NOT granted AND relation = 'race_default'::regclass});
+	last if $queued eq '1';
+	select(undef, undef, undef, 0.02);
+}
+is($queued, '1', 'the writer that sends its row to the default is queued for the lock of the default while the creation is open');
 $c->query_safe(q{COMMIT;});
 $c->quit;
 $w->quit; my $w_err = $w->{stderr};
 is(q1(q{SELECT count(*) FROM race_default WHERE ts >= '2026-03-05 UTC' AND ts < '2026-03-06 UTC'}),
 	'0', 'a row sent to the default while its range was being created is not left in the default inside that range');
-# PostgreSQL either puts the row in the new partition or refuses the insert (the routing was decided before the attach): never in the default
-my $wrote = q1(q{SELECT count(*) FROM race});
-my $w_first = ($w_err // '');
-$w_first =~ s/\n.*//s;
-diag('the writer that waited for the creation: ' . ($wrote eq '1' ? 'its row went to ' . q1(q{SELECT tableoid::regclass::text FROM race}) : 'its insert was refused: ' . $w_first));
-cmp_ok($wrote, '<=', 1, 'the row was written to the new partition or the insert was refused');
+# the routing was decided before the attach: PostgreSQL refuses the insert of a writer that waited for the lock
+is(q1(q{SELECT count(*) FROM race}), '0', 'the row of the writer that waited for the creation was not written');
+like($w_err // '', qr/violates partition constraint/, 'the insert of the writer that waited for the creation is refused by PostgreSQL');
 
 # a row that is already in the default when the creation starts refuses it, whatever the timing
 make_table('race2');

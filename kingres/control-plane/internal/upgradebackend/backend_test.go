@@ -597,3 +597,32 @@ func TestAReleaseThatDoesNotVerifySaysHowManyKeysTheServerKnew(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A server of an image has no helper; the keys of its image files count as its key set (ADR 0080). A server that has no valid key file does not answer, and a server of an older
+// version that has no helper and no files does not either.
+func TestKeyStatesOfImageServersComeFromTheirFiles(t *testing.T) {
+	r := newRemote("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	image := func(keys ...helperclient.KeyInfo) upgradepeer.StatusResult {
+		return upgradepeer.StatusResult{Platform: "deb-amd64", FromImage: true, Orchestrator: "kubernetes", ImageRun: true, Keys: keys}
+	}
+	r.servers["10.0.0.1"].status = image(helperclient.KeyInfo{Fingerprint: "aa"})
+	r.servers["10.0.0.2"].status = image(helperclient.KeyInfo{Fingerprint: "aa"}, helperclient.KeyInfo{Fingerprint: "bb"})
+	r.servers["10.0.0.3"].status = image() // no valid key file
+	got, err := (Keys{Members: threeMembers(), Peers: r}).States(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s []string
+	for _, x := range got["aa"] {
+		s = append(s, x.ServerID+"="+x.State)
+	}
+	if strings.Join(s, ",") != "10.0.0.1=trusted,10.0.0.2=trusted" || len(got["bb"]) != 2 || got["bb"][0].State != "absent" || len(got) != 2 {
+		t.Errorf("%v", got)
+	}
+	// a package server with its helper next to image servers: the same rule for all
+	r.servers["10.0.0.3"].status = upgradepeer.StatusResult{Platform: "deb-amd64", HelperPresent: true, Keys: []helperclient.KeyInfo{{Fingerprint: "aa"}}}
+	got, _ = (Keys{Members: threeMembers(), Peers: r}).States(context.Background())
+	if len(got["aa"]) != 3 || got["aa"][2].State != "trusted" {
+		t.Errorf("mixed cluster: %v", got)
+	}
+}

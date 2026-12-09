@@ -1059,7 +1059,7 @@ export const usePreloadLibraries = () =>
     refetchInterval: every(POLL.normal),
   })
 
-// --- backup and restore of phase 22 (0.49.0, placeholder revision). While the feature is off every one of these but the overview and the settings answers 409
+// --- backup and restore of phase 22 (0.49.0). While the feature is off every one of these but the overview and the settings answers 409
 // backup_disabled, so the tabs read the overview first and ask for nothing else until it says `enabled`.
 
 /** The overview: while the feature is off it is `{enabled: false, paused: false}` and nothing else. */

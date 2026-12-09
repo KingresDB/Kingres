@@ -169,7 +169,7 @@ func (e *ExcludedError) Error() string {
 }
 
 // IsExclusionCode says whether a SQLSTATE is one that an exclusion trigger of the system database raises: the class KX and three digits (KX001 to KX009 of the
-// base, the codes that later phases take in merge order; the placeholders of phase 23 are KX017 to KX019). A closed list would turn a code that a phase forgot
+// base, the codes that later phases take in merge order; phase 23 holds KX017 to KX019). A closed list would turn a code that a phase forgot
 // to add into an HTTP 500 in the resume of a failover; the class rule means that no later phase touches this function.
 func IsExclusionCode(code string) bool {
 	if len(code) != 5 || code[:2] != "KX" {
@@ -1587,7 +1587,7 @@ func (e *ExcludedError) Problem() *problem.Problem {
 	case strings.HasPrefix(e.Other, "backup."):
 		return problem.New(problem.OperationInProgress, "A backup or a restore ("+e.Other+") is unfinished; this operation waits until it has finished.")
 	case e.Kind == KindDatabaseAdopt:
-		// KX-I59-B (the adoption gives way) and KX-I59-A (another task of the same database): migration 0051, placeholder codes
+		// KX-I59-B (the adoption gives way) and KX-I59-A (another task of the same database): migration 0051, codes KX022 and KX023
 		return problem.New(problem.OperationInProgress, "The adoption waits: a task of kind "+e.Other+" is unfinished (a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of this database); start it again when that has ended.")
 	case e.Other == KindDatabaseAdopt:
 		return problem.New(problem.OperationInProgress, "The database is being adopted into the control plane; wait until the adoption has ended.")

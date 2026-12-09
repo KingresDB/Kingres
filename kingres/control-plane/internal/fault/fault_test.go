@@ -285,3 +285,28 @@ func TestTheClosureExitPointEndsTheProcessOnlyAtItsPoint(t *testing.T) {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
+
+func TestLeaseBlackoutLastsFromTheStartOfTheProcessOnly(t *testing.T) {
+	var nilHook *Hook
+	if nilHook.LeaseBlackout() {
+		t.Fatal("a nil hook blacks nothing out")
+	}
+	dir := t.TempDir()
+	h := New(dir)
+	at := h.started
+	h.now = func() time.Time { return at }
+	if h.LeaseBlackout() {
+		t.Fatal("no file, no blackout")
+	}
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(`{"leaseBlackoutSeconds":10}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(5 * time.Second)
+	if !h.LeaseBlackout() {
+		t.Fatal("the process is younger than the blackout")
+	}
+	at = at.Add(6 * time.Second)
+	if h.LeaseBlackout() {
+		t.Fatal("the blackout is over after its seconds")
+	}
+}

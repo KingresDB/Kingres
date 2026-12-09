@@ -1695,7 +1695,7 @@ export const endpoints = {
     databaseName?: string
     groupBy?: 'server' | 'database'
   }) => j(api.GET('/metrics/query', { params: { query: q } })),
-  // --- backup and restore of phase 22 (0.49.0, placeholder revision)
+  // --- backup and restore of phase 22 (0.49.0)
   getBackupOverview: () => j(api.GET('/backup')),
   getBackupSettings: () => j(api.GET('/backup/settings')),
   updateBackupSettings: (body: S['BackupSettings'] | Record<string, unknown>) =>

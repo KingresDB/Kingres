@@ -4592,7 +4592,7 @@ checked.
 
 ## Atomic visibility of distributed transactions (phase 8, version 0.12)
 
-Design: [phase8-atomic-visibility.md](../../kingres/docs/design/phase8-atomic-visibility.md) and its seams document.  Off by default.  The version is 0.12 (the upgrade script is `kingres_shard--0.11--0.12.sql`; it was the placeholder 0.90 until the merge, after phase 23 which holds 0.11), and the
+Design: [phase8-atomic-visibility.md](../../kingres/docs/design/phase8-atomic-visibility.md) and its seams document.  Off by default.  The version is 0.12 (the upgrade script is `kingres_shard--0.11--0.12.sql`; phase 8 comes after phase 23, which holds 0.11), and the
 codes KS023 to KS025 are free in this release (KS022 is the last of the others); the contract is 0.51.0 and the system-database migrations are 0056 to 0058.
 
 What the extension has, in the order of the increments:

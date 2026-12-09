@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Portions Copyright (c) 2026, RooyeKhat Media Co
 #
-# t/381_commit_prepared_busy.pl (the number is a placeholder until the merge)
+# t/381_commit_prepared_busy.pl
 #
 # The second phase of a distributed commit (node_conn.c, postcommit) tells every participant COMMIT PREPARED and then answers the client.  When another backend
 # is finishing the same prepared transaction at that moment (the recovery worker commits a participant of a decided transaction without waiting for the

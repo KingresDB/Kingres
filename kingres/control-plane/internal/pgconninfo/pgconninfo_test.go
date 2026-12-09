@@ -148,6 +148,9 @@ func TestThePasswordKeywordIsFormattedOnlyInTheListedFiles(t *testing.T) {
 		filepath.ToSlash(filepath.Join("internal", "cluster", "instances.go")): true,
 		// The text of CREATE SUBSCRIPTION ... CONNECTION that the target parses and stores: there is no connection struct to set a field on (design 27.14).
 		filepath.ToSlash(filepath.Join("internal", "livetransfer", "outtarget.go")): true,
+		// Test tooling of the chaos campaign: the smoke run passes a connection string to the psql and pgbench of the rig scripts (--connstr), which take no connection
+		// struct; the password is the service role of a throw-away test cluster, read from the data directory of its node, never a stored secret.
+		filepath.ToSlash(filepath.Join("internal", "chaos", "avworld", "smoke.go")): true,
 	}
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()

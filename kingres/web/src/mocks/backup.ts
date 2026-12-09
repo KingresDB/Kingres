@@ -495,7 +495,8 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
           throw validationFailed([
             {
               field: '/s3/endpoint',
-              message: 'The endpoint is not https: the keys of a bucket are kept only for an https endpoint.',
+              message:
+                'The endpoint is not https: the keys of a bucket are kept only for an https endpoint.',
             },
           ])
       }

@@ -3,8 +3,8 @@
 --
 -- kingres_shard--0.11--0.12.sql
 --   Upgrade of the kingres_shard extension from version 0.11 to 0.12: atomic visibility of distributed
---   transactions, increment P8-1 part 1 (design/phase8-atomic-visibility.md, design/phase8-av-seams.md): the tables dtx_member, av_state, av_cluster and
---   (dtx_incident exists already), the clock, the settings hash and the eight functions that kingresd calls.  The recording itself is not built: the only mode is off.
+--   transactions, phase 8 (design/phase8-atomic-visibility.md, design/phase8-av-seams.md): the tables dtx_member, av_state, av_cluster and
+--   (dtx_incident exists already), the clock, the settings hash and the eight functions that kingresd calls.  The scripts of this version also carry the recording of the member rows, the reader and the enforcement; the stages of a database are off, record, observe and enforce.
 --   The result is identical to installing kingres_shard--0.12.sql (the "upgrade" regression test compares the two).  kingres_shard--0.12.sql is the 0.11
 --   install script with this script appended; regenerate it with mk-install-script.sh when this file changes.
 
@@ -79,15 +79,15 @@ $$;
 
 
 -- ---------------------------------------------------------------------------
--- Atomic visibility of distributed transactions (phase 8, increment P8-1 part 1)
+-- Atomic visibility of distributed transactions (phase 8: the interface)
 -- ---------------------------------------------------------------------------
 --
--- The objects that kingresd looks for (design phase8-av-seams.md, 1.1): four tables and eight functions, and the clock.  What is built in this version
--- is the interface: the tables, the readiness and cluster state, the settings, the clock and the status.  The recording of member rows in the prepare
--- batch is not built: kingres.av_set_mode() accepts only "off", and the setting kingres_shard.atomic_visibility refuses any other value, so no node
--- claims to record what it does not write.  av_state and av_cluster are written only through the functions below; ordinary roles have no privilege.
+-- The objects that kingresd looks for (design phase8-av-seams.md, 1.1): four tables and eight functions, and the clock.  This part is the
+-- interface: the tables, the readiness and cluster state, the settings, the clock and the status; the recording of the member rows in the prepare
+-- batch, the reader and the enforcement follow in the parts below.  kingres.av_set_mode() accepts the stages off, record, observe and enforce, and a
+-- change between off and another stage is a gap of the evidence (kingres.internal_av_gap).  av_state and av_cluster are written only through the functions below; ordinary roles have no privilege.
 
--- One row per participant of a distributed transaction at this node, written inside the transaction before PREPARE (design 4.1).  Nothing writes it yet.
+-- One row per participant of a distributed transaction at this node, written inside the transaction before PREPARE (design 4.1); the origin writes it in the batch of the PREPARE (see the part on the writer side below).
 CREATE TABLE kingres.dtx_member (
     dtx_id  text   NOT NULL,
     parts   int[]  NOT NULL,
@@ -404,7 +404,7 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- The writer side of the evidence, the counters and the garbage collection (phase 8, increment P8-1 rest)
+-- The writer side of the evidence, the counters and the garbage collection (phase 8: recording, counters and garbage collection)
 -- ---------------------------------------------------------------------------
 
 -- The member row of a participant: written by the origin in the batch of the PREPARE of the participant (node_conn.c), in the transaction of the
@@ -609,7 +609,7 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
--- The report of a group and the lookup of the reader (phase 8, increment P8-2, design 4.2 and 4.3)
+-- The report of a group and the lookup of the reader (phase 8: the reader, design 4.2 and 4.3)
 -- ---------------------------------------------------------------------------
 
 -- A transaction id as a full id (src/atomic_report.c), and what the LATEST snapshot shows (the readiness at the call and the rows that committed after the

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -359,7 +360,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version, orchestrator stri
 	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve, Free: upgradeFreeSource(dataDir)}
 	_ = os.MkdirAll(store.Root, 0o700) // the store exists from the start: the status of a server that has received nothing can say how much room it has
 	installUpgradeStepHook(serverHost)
-	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(orchestrator), Orchestrator: orchestrator, Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile)}
+	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(orchestrator), Orchestrator: orchestrator, Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile), ShippedKeys: shippedKeysOf(serverHost, log)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
 	}
@@ -497,4 +498,53 @@ func upgradeStartDetails(in clusterupgrade.Input, servers []string, id int64) ma
 		d["driver"], d["approvedBy"], d["imageDigest"] = in.Driver, in.ApprovedBy, in.ImageDigest
 	}
 	return d
+}
+
+// shippedKeysOf reads the release keys of the image (ADR 0080) for the status of a server that has no helper, and only on the official image: the build marker and no helper
+// binary (upgradepeer.ImageBuild). A package server in a container has its helper, which is the authority for its set; here it gets no keys from the files and no warning.
+// What the reader ignores is logged once for each different set of warnings, not at every status call.
+func shippedKeysOf(server string, log *slog.Logger) func() []helperclient.KeyInfo {
+	return shippedKeysWith(server, log, func() bool { return upgradepeer.ImageBuild(upgradepeer.ImageMarker, upgradepeer.HelperPath, nil) }, upgradepeer.ShippedKeys{})
+}
+
+func shippedKeysWith(server string, log *slog.Logger, image func() bool, reader upgradepeer.ShippedKeys) func() []helperclient.KeyInfo {
+	var mu sync.Mutex
+	last := ""
+	return func() []helperclient.KeyInfo {
+		if !image() {
+			return nil
+		}
+		var warns []string
+		reader.Warn = func(w string) { warns = append(warns, w) }
+		keys := reader.Read()
+		sort.Strings(warns)
+		text := strings.Join(warns, "\n")
+		mu.Lock()
+		changed := text != last
+		last = text
+		mu.Unlock()
+		if changed && log != nil {
+			for _, w := range warns {
+				log.Warn(w, "component", "upgrade", "server", server)
+			}
+		}
+		return keys
+	}
+}
+
+// printShippedKeys prints "image-build: yes|no" and, on the official image, a line "<fingerprint> trusted|retired" for each shipped key, then the warnings to errw. It is the
+// internal check of the image test: the same gate and the same reader as the status of the server, run as the user of the container.
+func printShippedKeys(w, errw io.Writer) {
+	if !upgradepeer.ImageBuild(upgradepeer.ImageMarker, upgradepeer.HelperPath, nil) {
+		fmt.Fprintln(w, "image-build: no")
+		return
+	}
+	fmt.Fprintln(w, "image-build: yes")
+	for _, k := range (upgradepeer.ShippedKeys{Warn: func(s string) { fmt.Fprintln(errw, "warning: "+s) }}).Read() {
+		state := "trusted"
+		if k.Retired {
+			state = "retired"
+		}
+		fmt.Fprintf(w, "%s %s\n", k.Fingerprint, state)
+	}
 }

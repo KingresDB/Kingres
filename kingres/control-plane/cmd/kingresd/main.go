@@ -98,7 +98,7 @@ func main() {
 // ready is not nil, the listen address is sent on it once the server accepts
 // connections (used by tests).
 func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, ready chan<- string) error {
-	// Three modes are not settings: -version and -print-openapi print and exit; -stop-instances
+	// Four modes are not settings: -version, -print-openapi and -print-shipped-keys print and exit; -stop-instances
 	// stops the managed instances (used as ExecStop by the service unit).
 	var rest []string
 	stopOnly := false
@@ -116,6 +116,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			if _, err := os.Stdout.Write(doc); err != nil {
 				return err
 			}
+			return config.ErrHelp
+		case "-print-shipped-keys", "--print-shipped-keys":
+			// An internal check of the image test (ADR 0080, not documented as a setting): what this server would report as the shipped release keys, read as the user that runs it.
+			printShippedKeys(os.Stdout, os.Stderr)
 			return config.ErrHelp
 		case "-stop-instances", "--stop-instances":
 			stopOnly = true

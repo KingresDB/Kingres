@@ -518,8 +518,7 @@ export interface paths {
          *     * `memoryQuota` and `logDirectory` are written to the managed configuration and take effect when
          *       the instances of this server are restarted; the response has `restartRequired: true`. A value
          *       equal to the current one changes nothing.
-         *     * A request that carries `memoryQuota.profile` (and `custom` with `custom`) is the memory profile change of phase 20 (0.41.0, placeholder
-         *       number): it needs the profiles switch of Warm-up (409 `warmup_disabled`), reads the bounds of the memory calculator from the system
+         *     * A request that carries `memoryQuota.profile` (and `custom` with `custom`) is the memory profile change of phase 20 (0.41.0): it needs the profiles switch of Warm-up (409 `warmup_disabled`), reads the bounds of the memory calculator from the system
          *       database (503 `service_unavailable` when they cannot be read; nothing is staged), is refused by the calculator (409
          *       `memory_ceiling_exceeded`, `memory_overcommitted`), and is STAGED whole for every instance of this server, its quota included: nothing
          *       changes in a running instance, `memoryStaged` shows the values, and the restart that an administrator starts takes them up (a start
@@ -2208,7 +2207,7 @@ export interface paths {
         };
         /**
          * Check whether a database can be adopted
-         * @description Added in 0.46.0 (issue 59; placeholder revision). The read-only preflight of an adoption: the checks of the design with a code, a severity (`refuse`: the adoption cannot go on; `warn`: it
+         * @description Added in 0.46.0 (issue 59). The read-only preflight of an adoption: the checks of the design with a code, a severity (`refuse`: the adoption cannot go on; `warn`: it
          *     can, when the request lists the code in `acknowledge`; `info`: stated) and a text that says what to do, and what was detected. The leader reads every server (the internal call
          *     `POST /internal/v1/database/inspect`); nothing is changed and nothing is created anywhere. `adoptable` is true when no check refuses. The task runs the checks again at its first step: the
          *     answer is a statement about a moment. 404 `not_found` when the database exists on no server. 409 `adoption_refused` for a database that is already managed (the check `already_managed`).
@@ -2287,7 +2286,7 @@ export interface paths {
         put?: never;
         /**
          * Adopt an existing database into the control plane
-         * @description Added in 0.46.0 (issue 59; placeholder revision). Registers a database that SQL made, so that the operations that read its row (the approximate aggregates, the table ledger, the settings of
+         * @description Added in 0.46.0 (issue 59). Registers a database that SQL made, so that the operations that read its row (the approximate aggregates, the table ledger, the settings of
          *     durability and the later phases) work on it. Starts the task `database.adopt` (subject `database`, the name). It writes the registry row (`kingres_cp.database_setting`) and a record of how the
          *     database came under control (`kingres_cp.database_adoption`, shown as `Database.adoption`); it moves, copies, rewrites and drops no data and **creates no database on any server** (a database that
          *     is missing on some server stays missing; the check `missing_on`). Only on request does it install `kingres_ledger` (the chain starts then, with a new identity; a ledger that is there keeps its
@@ -7273,7 +7272,7 @@ export interface paths {
          * @description Added in 0.39.0 (phase 19). What the Upgrade page shows: the cluster state (`none`, or `mixed` while the servers run
          *     different versions after an upgrade was started and until the versions agree again), the target version of the run that is on or stopped, the installed version, platform, package
          *     set and helper of every server, the newest release that the cluster may be upgraded to (when the check found one), and the run (a task of kind `cluster.upgrade`) when there is one.
-         *     Since 0.48.0 (placeholder revision) it also says whether every server has the image run (`imageRun`), the variant of the run (`variant`: `packages` for a task of kind `cluster.upgrade`, `image` for `cluster.upgrade.image`), and, only while an image run waits for a server to run the new image, which server and the identity of the wait (`awaiting`); every server says `fromImage` and `orchestrator`.
+         *     Since 0.48.0 it also says whether every server has the image run (`imageRun`), the variant of the run (`variant`: `packages` for a task of kind `cluster.upgrade`, `image` for `cluster.upgrade.image`), and, only while an image run waits for a server to run the new image, which server and the identity of the wait (`awaiting`); every server says `fromImage` and `orchestrator`.
          *     While the state is `mixed` the operations that the state refuses (rebalance, table operations, bucket moves, export and import, `config.restart`, `preload.*`, `extension.*`)
          *     answer 409 `cluster_upgrade_in_progress`; the allow-list is in `design/cluster-upgrade-phase19.md`, section 9.
          */
@@ -7391,7 +7390,7 @@ export interface paths {
          * @description Added in 0.39.0 (phase 19). Runs the checks P1 to P14 of the design against the cluster and the release of `version` and changes nothing. Every check is `ok`, `warning` or `blocked`
          *     with a reason; a `blocked` check refuses the start. Also lists, for every group, the expected pause of writes when its primary's server restarts (from the measured numbers, when there are
          *     any), and the databases in an atomic visibility mode above `off`.
-         *     Since 0.48.0 (placeholder revision) the optional `driver` (`console`, the default, or `operator`) says who would start the run; for a cluster whose servers all run from the container image the check P3 passes only for `operator`, and P2 and P8 do not need a helper or a store (an image run copies no file).
+         *     Since 0.48.0 the optional `driver` (`console`, the default, or `operator`) says who would start the run; for a cluster whose servers all run from the container image the check P3 passes only for `operator`, and P2 and P8 do not need a helper or a store (an image run copies no file).
          */
         post: operations["getUpgradePreflight"];
         delete?: never;
@@ -7416,7 +7415,7 @@ export interface paths {
          *     and `version` is not the target of the run). `confirm` must be the target version (the console and the CLI ask for it to be typed); `confirmBackup` must be true (the task does not
          *     check that a backup exists and is restorable); `acceptOutageGroups` names the groups whose outage is accepted (a group without a synchronous standby); `acceptVisibilityGap` must be
          *     true when a database is in an atomic visibility mode above `off`. The audit event `upgrade.start` is written before the first install.
-         *     Since 0.48.0 (placeholder revision): a cluster whose servers all run from the container image (and report `orchestrator: kubernetes`) is upgraded by the task `cluster.upgrade.image` (subject `cluster`/`upgrade`, one run at a time with `cluster.upgrade`), which has no step to receive files and waits, for each server in turn, until the Kubernetes operator has replaced its pod and its own `kingresd` reports the target (`UpgradeStatus.awaiting`). Only the operator starts it: the body then carries `driver: operator`, `approvedBy` and `imageDigest`; a start without `driver: operator` is 409 `upgrade_blocked` with the check P3, and a cluster that mixes servers from images and from packages is refused with the servers named. `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade` and `declareUpgradeConsistent` serve a run of either kind.
+         *     Since 0.48.0: a cluster whose servers all run from the container image (and report `orchestrator: kubernetes`) is upgraded by the task `cluster.upgrade.image` (subject `cluster`/`upgrade`, one run at a time with `cluster.upgrade`), which has no step to receive files and waits, for each server in turn, until the Kubernetes operator has replaced its pod and its own `kingresd` reports the target (`UpgradeStatus.awaiting`). Only the operator starts it: the body then carries `driver: operator`, `approvedBy` and `imageDigest`; a start without `driver: operator` is 409 `upgrade_blocked` with the check P3, and a cluster that mixes servers from images and from packages is refused with the servers named. `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade` and `declareUpgradeConsistent` serve a run of either kind.
          */
         post: operations["startUpgrade"];
         delete?: never;
@@ -7657,7 +7656,7 @@ export interface components {
         /**
          * @description Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
          *
-         *     Added in 0.46.0 (issue 59; placeholder revision): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
+         *     Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
          *
          *     Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
          *
@@ -7757,7 +7756,7 @@ export interface components {
             instances?: {
                 [key: string]: unknown;
             }[];
-            /** @description Added in 0.46.0 (issue 59; placeholder revision). For `adoption_refused`: the checks that refuse, with their codes, texts and servers. */
+            /** @description Added in 0.46.0 (issue 59). For `adoption_refused`: the checks that refuse, with their codes, texts and servers. */
             checks?: components["schemas"]["AdoptionCheck"][];
             /** @description Added in 0.12.0, optional. The whole plan of the request (the same body as `dryRun` answers), present only when `code` is `failover_needs_decision`: the console shows the groups, the candidates and the verdict without asking again. */
             plan?: components["schemas"]["FailoverPlan"];
@@ -9231,9 +9230,9 @@ export interface components {
             };
             /** @description Whether this database's buckets need rebalancing. */
             rebalanceRequired: boolean;
-            /** @description Added in 0.46.0 (issue 59; placeholder revision). True when the database has a row of the control plane; false for a database that SQL made and that can be adopted (`POST /databases/{databaseName}/adopt`). */
+            /** @description Added in 0.46.0 (issue 59). True when the database has a row of the control plane; false for a database that SQL made and that can be adopted (`POST /databases/{databaseName}/adopt`). */
             managed: boolean;
-            /** @description Added in 0.46.0 (issue 59; placeholder revision). How the database came under the control plane; null when it was made by the control plane or is not managed. */
+            /** @description Added in 0.46.0 (issue 59). How the database came under the control plane; null when it was made by the control plane or is not managed. */
             adoption: components["schemas"]["DatabaseAdoption"] | null;
             /** @description Role that created the database; null when not recorded (databases created outside the control plane). */
             createdBy: string | null;
@@ -9243,7 +9242,7 @@ export interface components {
              */
             createdAt: string | null;
         };
-        /** @description Added in 0.46.0 (issue 59; placeholder revision). One check of the preflight of an adoption. */
+        /** @description Added in 0.46.0 (issue 59). One check of the preflight of an adoption. */
         AdoptionCheck: {
             /** @description The check: `name_unsupported`, `private_database`, `already_managed`, `connections_not_allowed`, `server_unreachable`, `not_here_or_elsewhere`, `owner_missing`, `owner_superuser`, `locale`, `missing_on`, `shard_extension_present`, `schema_kingres_foreign`, `extension_refused`, `extension_unlisted`, `ledger_present`, `ledger_stale`, `ledger_chain_shared`, `ledger_verify_failed`, `ledger_requires_optin`, `ledger_incomplete`, `ledger_differs`, `event_trigger_unsafe`, `event_trigger_present`, `ledger_adds_event_triggers`, `ledger_blocks_clone`, `durability_custom`, `cluster_busy`, `search_path_objects`, `connections`, `size`. */
             code: string;
@@ -9256,7 +9255,7 @@ export interface components {
             /** @description The servers the check concerns; absent when it concerns the cluster. */
             servers?: components["schemas"]["ServerId"][];
         };
-        /** @description What the preflight read from the database. Added in 0.46.0 (issue 59; placeholder revision). */
+        /** @description What the preflight read from the database. Added in 0.46.0 (issue 59). */
         AdoptionDetected: {
             owner: string;
             encoding: string;
@@ -9278,7 +9277,7 @@ export interface components {
             /** @description The servers where the database does not exist. Adoption creates no database on any server. */
             missingOn: components["schemas"]["ServerId"][];
         };
-        /** @description The answer of `getDatabaseAdoption`. Added in 0.46.0 (issue 59; placeholder revision). */
+        /** @description The answer of `getDatabaseAdoption`. Added in 0.46.0 (issue 59). */
         DatabaseAdoptionPreflight: {
             /** @description True when no check refuses. */
             adoptable: boolean;
@@ -9286,7 +9285,7 @@ export interface components {
             checks: components["schemas"]["AdoptionCheck"][];
             detected: components["schemas"]["AdoptionDetected"];
         };
-        /** @description The body of `adoptDatabase`. Added in 0.46.0 (issue 59; placeholder revision). */
+        /** @description The body of `adoptDatabase`. Added in 0.46.0 (issue 59). */
         AdoptDatabaseRequest: {
             /** @description The name of the database */
             confirm: string;
@@ -9309,7 +9308,7 @@ export interface components {
             /** @description The codes of the warnings that the administrator accepts. */
             acknowledge?: string[];
         };
-        /** @description A database that exists and has no row of the control plane. Added in 0.46.0 (issue 59; placeholder revision). */
+        /** @description A database that exists and has no row of the control plane. Added in 0.46.0 (issue 59). */
         UnmanagedDatabase: {
             name: string;
             owner: string;
@@ -9322,7 +9321,7 @@ export interface components {
         UnmanagedDatabaseList: {
             items: components["schemas"]["UnmanagedDatabase"][];
         };
-        /** @description How a database came under the control plane. Added in 0.46.0 (issue 59; placeholder revision). */
+        /** @description How a database came under the control plane. Added in 0.46.0 (issue 59). */
         DatabaseAdoption: {
             /** Format: date-time */
             adoptedAt: string;
@@ -18142,7 +18141,7 @@ export interface components {
             storeVerified?: boolean;
             /** @description The fingerprints of the keys the helper of this server trusts. */
             keys?: string[];
-            /** @description Added in 0.48.0 (placeholder revision). The server runs from the container image: it has no helper and its pod is replaced, not upgraded. */
+            /** @description Added in 0.48.0. The server runs from the container image: it has no helper and its pod is replaced, not upgraded. */
             fromImage?: boolean;
             /**
              * @description Added in 0.48.0. The setting `orchestrator` of the server: `kubernetes` when a Kubernetes controller restarts and reschedules its pod.
@@ -18192,7 +18191,7 @@ export interface components {
             taskId?: number;
             /** @description The run passed the first `ALTER EXTENSION ... UPDATE`. */
             pointOfNoReturn?: boolean;
-            /** @description Added in 0.48.0 (placeholder revision). Every server has the image run (the task kind `cluster.upgrade.image`). A server of an older version does not report it, which reads as false. */
+            /** @description Added in 0.48.0. Every server has the image run (the task kind `cluster.upgrade.image`). A server of an older version does not report it, which reads as false. */
             imageRun?: boolean;
             /**
              * @description Added in 0.48.0. The variant of the run that is on or stopped: `packages` (kind `cluster.upgrade`) or `image` (kind `cluster.upgrade.image`). Absent when there is none.
@@ -18210,7 +18209,7 @@ export interface components {
         UpgradePreflightRequest: {
             version: string;
             /**
-             * @description Added in 0.48.0 (placeholder revision). Who would start the run: `console` (default; the console and the command line) or `operator` (the Kubernetes operator). The check P3 of a cluster that runs from the container image passes only for `operator`.
+             * @description Added in 0.48.0. Who would start the run: `console` (default; the console and the command line) or `operator` (the Kubernetes operator). The check P3 of a cluster that runs from the container image passes only for `operator`.
              * @enum {string}
              */
             driver?: "console" | "operator";
@@ -18251,7 +18250,7 @@ export interface components {
             acceptOutageGroups?: number[];
             acceptVisibilityGap?: boolean;
             /**
-             * @description Added in 0.48.0 (placeholder revision). `console` (default) or `operator`. A cluster whose servers all run from the container image is started only by `operator` (the Kubernetes operator, which runs the task `cluster.upgrade.image`); every other start of it is 409 `upgrade_blocked` with the check P3.
+             * @description Added in 0.48.0. `console` (default) or `operator`. A cluster whose servers all run from the container image is started only by `operator` (the Kubernetes operator, which runs the task `cluster.upgrade.image`); every other start of it is 409 `upgrade_blocked` with the check P3.
              * @enum {string}
              */
             driver?: "console" | "operator";

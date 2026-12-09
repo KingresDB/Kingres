@@ -76,8 +76,10 @@ func mapRolledBack(t *testing.T, c *clustertest.Cluster, port int, pool *x509.Ce
 		return hosts[0] == leader.Host
 	})
 	var st failover.State
-	if code, err := leader.InternalCall(nw, "GET", "/failover/state?group=0", nil, &st); err != nil || code != 200 || len(st.OutOfRecovery()) != 0 {
-		t.Errorf("the standby of the map group is a primary: %d %v %+v", code, err, st)
+	if code, err := leader.InternalCall(nw, "GET", "/failover/state?group=0", nil, &st); err != nil || code != 200 {
+		t.Errorf("the state of the map group on the standby's server could not be read: %d %v", code, err)
+	} else if len(st.OutOfRecovery()) != 0 {
+		t.Errorf("the standby of the map group is a primary: %+v", st)
 	}
 	mapAcked(t, c, port, pool, w)
 }

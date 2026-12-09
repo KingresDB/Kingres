@@ -13,10 +13,14 @@
 #   A. the control: a covered statement ends its helper sessions when it succeeds (no idle in transaction)
 #   B. a statement that fails inside a SAVEPOINT: the helper sessions are gone at once (before the savepoint is released), the transaction goes on, and the statement
 #      after ROLLBACK TO is covered and right
-#   C. the same in a PL/pgSQL exception block (a subtransaction that the user does not name)
+#   C. the same in a PL/pgSQL exception block (a subtransaction that the user does not name): nothing is left after the block.  This step cannot show the
+#      callback of the subtransaction: a statement that runs inside a DO block or a function is never covered (av_ExecutorStart: run_depth, util_depth), so it
+#      opens no helper session and the count inside the open block is the same with and without the callback (checked by hand with the callback emptied).
+#      The sessions seen idle there belong to the user's transaction.  Only B, whose statement is a top-level statement in a named savepoint, reaches the
+#      callback.
 #   D. several failures in a row do not accumulate sessions, and nothing is left at the end (prepared transactions, cursors, idle in transaction)
 #
-# Mutant (owed, by hand): empty the body of av_subxact_callback; B and C must fail on the count of idle sessions.
+# Mutant (owed, by hand): empty the body of av_subxact_callback; B must fail on the count of idle sessions inside the open block (C and D cannot).
 
 use strict;
 use warnings FATAL => 'all';

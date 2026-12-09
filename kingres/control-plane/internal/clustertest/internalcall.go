@@ -21,6 +21,11 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 )
 
+// testFenceTask is the task id under which a test's fenced internal calls run. It must differ from every task id of the engine (they count up from 1) and from the
+// reserved ids of the product's fenced calls outside a task (credsvc.ReconcileFenceTask 1<<40, credsvc.OpFenceTask 1<<41, ops.CloneSweepFenceTask 1<<42): those
+// carry the scheduler's term as the epoch, so a test call with epoch 1 under the same id is refused as superseded once the term is above 1.
+const testFenceTask int64 = 1 << 50
+
 // InternalCall calls the internal API of target presenting the certificate of n,
 // so the call is made as the server n (a test acts as one of the cluster's
 // servers: it reads the certificate from n's data directory). in is sent as JSON
@@ -61,7 +66,7 @@ func (n *Node) internalCall(target *Node, method, path string, in, out any, fenc
 	req.Header.Set(internalapi.HeaderVersion, internalapi.Version)
 	if fenced {
 		// A test acts as the leader of a run of its own: a task id that no real task has, so it never lowers a real epoch.
-		req.Header.Set(fence.Header, fence.Token{Task: 1 << 40, Epoch: 1}.String())
+		req.Header.Set(fence.Header, fence.Token{Task: testFenceTask, Epoch: 1}.String())
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")

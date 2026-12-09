@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The keys of backup and restore (contract 0.49.0, phase 22, placeholder revision): a bucket and a sealed repository against the mock, and the dialogs that make them: the
+// The keys of backup and restore (contract 0.49.0, phase 22): a bucket and a sealed repository against the mock, and the dialogs that make them: the
 // recovery sheet that is shown once and must be checked, the public key, the access keys that are write-only, and the check of the sheet.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'

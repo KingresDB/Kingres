@@ -63,7 +63,7 @@ describe('contract 0.4.0', () => {
       '0.35.0',
       '0.36.0',
       '0.37.0', // resumeTask and the instances of the preload list
-      '0.43.0', // phase 23: the settings of clone and snapshot (placeholder of the integration plan)
+      '0.43.0', // phase 23: the settings of clone and snapshot
       '0.38.0', // the descriptions of the extensions (no operation)
       '0.39.0',
       '0.40.0', // phase 16: package state, authentication methods

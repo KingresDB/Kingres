@@ -741,8 +741,11 @@ of the `ACCESS SHARE` that statement takes (an upgrade can deadlock with a `DETA
 non-empty one that the setting allows): a writer whose row is routed to the default waits; a writer routed to another partition does not (checked in
 `t/013_default_partition_locks.pl`); a reader of the parent whose condition prunes the default does not, a reader that cannot prune it waits. The scan of a
 non-empty default is bounded by the action timeout (`kingres_timepart.action_timeout_ms`) and by the size the setting allows; on the machine of the test a
-default of 42 MB with a million rows took about 0.15 seconds. A writer that was already routed to the default when the partition was attached is refused by
-PostgreSQL (`new row for relation ... violates partition constraint`), never stored in the default inside the new range.
+default of 42 MB with a million rows took about 0.15 seconds. A writer that is routed to the default and waits for the lock while the partition is attached is refused by
+PostgreSQL (`new row for relation ... violates partition constraint`), not stored in the default inside the new range (checked in `t/013_default_partition_locks.pl`). One window
+is PostgreSQL's own and no extension can close it: a writer whose statement asks for the lock of the default only after the creation has committed, having read the partitions of the
+parent just before, can still store its row in the default inside the new range (a plain `ALTER TABLE ... ATTACH PARTITION` does the same in a few percent of such races). A row
+that got there is found with `SELECT ... FROM <default> WHERE <key> >= <from> AND <key> < <to>` and is moved with the statements of the "Default partition" hint.
 
 **What the extension reads of the default.** The check reads the key column with the operators of its type (`SELECT`, `min(key)`, `EXISTS`): no code of the owner of
 the default runs (a trigger does not fire on a `SELECT`, an expression index is not evaluated by a scan of a plain column, a default or generated column is not
