@@ -299,3 +299,23 @@ func TestStandbyKillRefusedWhenNotThePostmaster(t *testing.T) {
 		t.Fatalf("err %v killed %v", err, killed)
 	}
 }
+
+func TestVerifyPostmasterFollowsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	bin := "/run/pg/bin"
+	cmd := []byte("postgres\x00-D\x00" + link + "\x00")
+	if err := verifyPostmaster("/run/pg/bin/postgres", cmd, "", real, bin); err != nil {
+		t.Errorf("the -D path is a link to the expected directory: %v", err)
+	}
+	if err := verifyPostmaster("/run/pg/bin/postgres", []byte("postgres\x00"), real, link, bin); err != nil {
+		t.Errorf("the expected path is a link to the cwd: %v", err)
+	}
+}

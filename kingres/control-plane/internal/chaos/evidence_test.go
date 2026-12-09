@@ -94,3 +94,30 @@ func TestUnappliedClasses(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestClassRequiresTheConfiguredWorkloads(t *testing.T) {
+	o := richOutcome()
+	o.Expected = []string{WAppend, WTwin, WBank}
+	if cl, why := o.Class(); cl != "pass" {
+		t.Fatalf("%s: %s", cl, why)
+	}
+	// twin was configured but not one ok twin operation is in the history
+	kept := o.History.Ops[:0]
+	for _, op := range o.History.Ops {
+		if op.Workload != WTwin {
+			kept = append(kept, op)
+		}
+	}
+	o.History.Ops = kept
+	if cl, why := o.Class(); cl != "inconclusive" || !strings.Contains(why, "ok twin ops 0") {
+		t.Errorf("a configured twin workload with no ok ops: %s: %s", cl, why)
+	}
+}
+
+func TestClassWithoutCheckIsNeverPass(t *testing.T) {
+	o := richOutcome()
+	o.Check = nil
+	if cl, _ := o.Class(); cl != "inconclusive" {
+		t.Errorf("%s", cl)
+	}
+}

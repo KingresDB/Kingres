@@ -30,7 +30,7 @@ type TrialMachine interface {
 	CorePattern() (string, error)
 	// ProbeCore aborts one process of its own under the hard core limit and
 	// reports whether nothing was written anywhere (no new file where the
-	// pattern points, / and C: within 64 KB, in every one of three attempts).
+	// pattern points, / and C: within 256 KB of a control window, in two of three attempts).
 	ProbeCore(ctx context.Context) (wroteNothing bool, err error)
 	// Refusals runs the refusal tests of rules 10 and 14 (each variable, each
 	// guard) and returns what was NOT refused.

@@ -228,3 +228,45 @@ func TestMountRefusesABenchDirThatFailsTheOwnerCheck(t *testing.T) {
 		t.Fatalf("%v %v", err, *calls)
 	}
 }
+
+func TestQuietAgainstControl(t *testing.T) {
+	const kb = int64(1 << 10)
+	if !quietAgainstControl(0, 0, 100*kb, 100*kb) {
+		t.Error("a small fall is quiet")
+	}
+	if quietAgainstControl(0, 0, 300*kb, 0) {
+		t.Error("a fall of 300 KB with a quiet control is noisy")
+	}
+	if !quietAgainstControl(5000*kb, 0, 5200*kb, 0) {
+		t.Error("a busy machine: the control fell as much")
+	}
+	if quietAgainstControl(0, 100*kb, 0, 5000*kb) {
+		t.Error("C: fell far more than its control")
+	}
+	if !quietAgainstControl(-5*kb, 0, 100*kb, 0) {
+		t.Error("a control that rose counts as zero")
+	}
+}
+
+func TestRefusalsNeverRunDryAndNeverAsRoot(t *testing.T) {
+	m, _, _ := machine(t)
+	var argv []string
+	m.cfg.Run = func(_ context.Context, name string, args ...string) (string, int, error) {
+		argv = append(argv, name+" "+strings.Join(args, " "))
+		return "error: refused", 2, nil
+	}
+	m.cfg.Euid = func() int { return 1000 }
+	if _, err := m.Refusals(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range argv {
+		if strings.Contains(a, "--dry-run") {
+			t.Errorf("a dry run skips the guard and refuses nothing: %s", a)
+		}
+	}
+	m.cfg.Euid = func() int { return 0 }
+	argv = nil
+	if _, err := m.Refusals(context.Background()); err == nil || len(argv) != 0 {
+		t.Fatalf("as root: %v, %d calls", err, len(argv))
+	}
+}

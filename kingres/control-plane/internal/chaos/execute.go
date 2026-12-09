@@ -119,10 +119,19 @@ type Outcome struct {
 	// FinalErr is what could not be read at the end (the checker then also
 	// reports the missing observation).
 	FinalErr error
+	// Expected lists the suite workloads that the RunConfig configured: the
+	// evidence gate requires these, not the ones seen in the history.
+	Expected []string
 }
 
 // Class says how the run counts in the campaign (campaign.md, pass and fail).
 func (o *Outcome) Class() (class, why string) {
+	if o.Check == nil { // a run that was not checked proves nothing
+		if o.Record != nil && o.Record.Applied != o.Record.Healed {
+			return "fail", fmt.Sprintf("a fault was left applied (%d applied, %d healed)", o.Record.Applied, o.Record.Healed)
+		}
+		return "inconclusive", "the history was not checked"
+	}
 	if o.Record != nil && o.Record.Applied != o.Record.Healed {
 		return "fail", fmt.Sprintf("a fault was left applied (%d applied, %d healed)", o.Record.Applied, o.Record.Healed)
 	}
@@ -299,7 +308,7 @@ func Execute(ctx context.Context, w World, cfg RunConfig) (out *Outcome, err err
 		rr = &RunRecord{}
 	}
 
-	out = &Outcome{Schedule: sch, Record: rr, Status: StatusComplete}
+	out = &Outcome{Schedule: sch, Record: rr, Status: StatusComplete, Expected: scfg.workloads()}
 	decMu.Lock()
 	hard := false
 	for _, d := range decisions {

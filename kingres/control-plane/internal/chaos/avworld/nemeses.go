@@ -57,7 +57,7 @@ type Config struct {
 	// of this run before it is killed (the file can be stale, and a pid is
 	// reused). The default reads /proc; a test replaces it.
 	VerifyPID func(pid int, pgdata string) error
-	// KillPID kills the process with this pid (os.Process.Kill by default).
+	// KillPID kills the process with this pid; nil means the handle taken before the check is killed (a test replaces it).
 	KillPID func(pid int) error
 	// FreeBytes returns the free bytes of a directory (statfs by default).
 	FreeBytes func(dir string) (int64, error)
@@ -104,15 +104,6 @@ func ParseTarget(t chaos.Target, nodes int) (node, instance int, err error) {
 // through a preload shim, which is not what N8 tests (the lease manager's
 // clock), so it is not used.
 func Nemeses(src Source, cfg Config) map[chaos.NemesisID]chaos.Nemesis {
-	if cfg.KillPID == nil {
-		cfg.KillPID = func(pid int) error {
-			p, err := os.FindProcess(pid)
-			if err != nil {
-				return err
-			}
-			return p.Kill()
-		}
-	}
 	if cfg.VerifyPID == nil {
 		binDir := cfg.PGBinDir
 		if r, err := filepath.EvalSymlinks(binDir); err == nil { // /proc/<pid>/exe is always resolved
@@ -302,11 +293,21 @@ func (s *standbyKill) Start(context.Context) error {
 	if err != nil || pid <= 1 {
 		return fmt.Errorf("postmaster.pid of the instance: %q", strings.SplitN(string(b), "\n", 2)[0])
 	}
+	// The handle is taken BEFORE the check and the same handle is killed after it: on Linux (Go 1.23 and later, go.mod says 1.27) FindProcess holds a pidfd,
+	// so a pid that is reused between the check and the kill is not hit (review).
+	proc, ferr := os.FindProcess(pid)
+	if ferr != nil {
+		return fmt.Errorf("the process %d: %w", pid, ferr)
+	}
+	defer proc.Release()
 	pgdata := filepath.Join(s.cfg.DataDir(s.node), "instances", strconv.Itoa(s.instance), "pgdata")
 	if err := s.cfg.VerifyPID(pid, pgdata); err != nil {
 		return fmt.Errorf("kill of pid %d refused: %w", pid, err)
 	}
-	return s.cfg.KillPID(pid)
+	if s.cfg.KillPID != nil { // a test replaces the kill
+		return s.cfg.KillPID(pid)
+	}
+	return proc.Kill()
 }
 
 func (s *standbyKill) Stop(context.Context) error { return nil }
@@ -392,18 +393,28 @@ func verifyPostmaster(exe string, cmdline []byte, cwd, pgdata, binDir string) er
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return fmt.Errorf("the executable %q is not in the install of this run", exe)
 	}
-	want := filepath.Clean(pgdata)
+	want := resolve(pgdata)
 	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
 	for i, a := range args {
-		if a == "-D" && i+1 < len(args) && filepath.Clean(args[i+1]) == want {
+		if a == "-D" && i+1 < len(args) && resolve(args[i+1]) == want {
 			return nil
 		}
-		if d, ok := strings.CutPrefix(a, "-D"); ok && d != "" && filepath.Clean(d) == want {
+		if d, ok := strings.CutPrefix(a, "-D"); ok && d != "" && resolve(d) == want {
 			return nil
 		}
 	}
-	if cwd != "" && filepath.Clean(cwd) == want {
+	if cwd != "" && resolve(cwd) == want {
 		return nil
 	}
 	return fmt.Errorf("the process does not run on the data directory %q", pgdata)
+}
+
+// resolve cleans a path and follows its symbolic links when it can, so that the
+// expected data directory and the one of the process compare equal whatever
+// links lead to them.
+func resolve(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }

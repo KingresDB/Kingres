@@ -115,12 +115,22 @@ func (o *Outcome) missingEvidence() []string {
 	if e.OKRegisterReads < MinOKRegisterReads {
 		m = append(m, fmt.Sprintf("ok register reads %d < %d", e.OKRegisterReads, MinOKRegisterReads))
 	}
-	if n := e.OKByWorkload[WAppend]; n < MinOKAppends {
-		m = append(m, fmt.Sprintf("ok appends %d < %d", n, MinOKAppends))
-	}
+	// What is required is what the RunConfig configured (Outcome.Expected, set by
+	// Execute), not what the history happens to hold: a configured twin or bank
+	// workload with no ok operation is a lack of evidence. An Outcome built
+	// without Expected (a test) falls back to the workloads seen in the history.
 	ran := map[string]bool{}
-	for _, op := range o.History.Ops {
-		ran[op.Workload] = true
+	if o.Expected != nil {
+		for _, wl := range o.Expected {
+			ran[wl] = true
+		}
+	} else {
+		for _, op := range o.History.Ops {
+			ran[op.Workload] = true
+		}
+	}
+	if n := e.OKByWorkload[WAppend]; n < MinOKAppends && (o.Expected == nil || ran[WAppend]) {
+		m = append(m, fmt.Sprintf("ok appends %d < %d", n, MinOKAppends))
 	}
 	for _, wl := range []string{WTwin, WBank} {
 		if ran[wl] && e.OKByWorkload[wl] < MinOKTwinOrBank {

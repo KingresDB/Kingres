@@ -60,6 +60,8 @@ type MachineConfig struct {
 	// script that another user can change would run as root). Nil is the real
 	// check (linux); a test replaces it.
 	CheckBench func(dir string) error
+	// Euid is the effective user id (os.Geteuid by default).
+	Euid func() int
 	// Abort sends SIGABRT to a process of its own.
 	Abort func(pid int) error
 }
@@ -87,6 +89,9 @@ func NewMachine(cfg MachineConfig) *Machine {
 		if abs, err := filepath.Abs(cfg.BenchDir); err == nil { // the script runs under sudo with its own working directory
 			cfg.BenchDir = abs
 		}
+	}
+	if cfg.Euid == nil {
+		cfg.Euid = os.Geteuid
 	}
 	if cfg.CheckBench == nil {
 		cfg.CheckBench = checkBenchOwner
@@ -182,37 +187,72 @@ func (m *Machine) CorePattern() (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// The core probe: how many times the abort is tried, and the fall of free
-// space (of / and C:) below which an attempt counts as quiet.
+// The core probe (review M3, N2): how many attempts, how many must be quiet,
+// and how much more than a control window the free space may fall.
 const (
 	coreProbeAttempts = 3
-	// coreProbeQuiet is 64 KB: a crash capture of a sleep is far larger than
-	// that, and other jobs on a shared machine rarely move the free space of
-	// two file systems by more than this within two seconds, so a noisy
-	// attempt is then more likely a dump than a coincidence (review M3).
-	coreProbeQuiet = 64 << 10
+	coreProbeNeed     = 2
+	// coreProbeSlack is what the free space of / or C: may fall during the abort
+	// window beyond what it fell in a control window of the same length without
+	// an abort. A crash capture of a sleep is larger; other jobs on a shared
+	// machine move the free space during both windows alike, which the control
+	// takes out.
+	coreProbeSlack  = 256 << 10
+	coreProbeWindow = 2300 * time.Millisecond
 )
 
 // ProbeCore aborts a sleep of its own under the hard core limit of zero, three
-// times, and reports whether every attempt left the free space of / and of C:
-// within 64 KB. One noisy attempt means no (a single quiet attempt among noisy
-// ones proves nothing). What the probe checks is the limit, not the pattern:
-// the real protection is the launcher's `ulimit -c 0` (hard limit zero for the
-// harness and every child, design 5.3 rule 13), which the probe exercises by
-// the same prlimit; a core pattern that points elsewhere is judged apart, by
-// the rule that reads core_pattern.
+// times. An attempt is quiet when the free space of / and of C: fell by no more
+// than coreProbeSlack beyond a control window of the same length with no abort.
+// The probe passes when at least two of three attempts are quiet and no attempt
+// left a new core file in the working directory or the budget root (a new core
+// file fails the probe at once). What the probe checks is the limit, not the
+// pattern: the real protection is the launcher's `ulimit -c 0` (hard limit
+// zero for the harness and every child, design 5.3 rule 13), which the probe
+// exercises by the same prlimit; a core pattern that points elsewhere is
+// judged apart, by the rule that reads core_pattern.
 func (m *Machine) ProbeCore(ctx context.Context) (bool, error) {
+	known := map[string]bool{}
+	cores, _ := m.CoreFiles()
+	for _, c := range cores {
+		known[c] = true
+	}
+	quiet := 0
 	for i := 0; i < coreProbeAttempts; i++ {
-		quiet, err := m.probeCoreOnce(ctx)
-		if err != nil || !quiet {
+		ok, err := m.probeCoreOnce(ctx)
+		if err != nil {
 			return false, err
 		}
+		if ok {
+			quiet++
+		}
+		now, _ := m.CoreFiles()
+		for _, c := range now {
+			if !known[c] {
+				return false, nil
+			}
+		}
 	}
-	return true, nil
+	return quiet >= coreProbeNeed, nil
+}
+
+// quietAgainstControl judges one attempt: each fall of free space is compared
+// with the control fall of the same volume (a control that rose counts as 0).
+func quietAgainstControl(controlRoot, controlC, rootFall, cFall int64) bool {
+	return rootFall-max(controlRoot, 0) <= coreProbeSlack && cFall-max(controlC, 0) <= coreProbeSlack
 }
 
 func (m *Machine) probeCoreOnce(ctx context.Context) (bool, error) {
 	s := m.sampler(m.cfg.Root)
+	c0, err := s.Sample()
+	if err != nil {
+		return false, err
+	}
+	time.Sleep(coreProbeWindow) // the control window: the same length, no abort
+	c1, err := s.Sample()
+	if err != nil {
+		return false, err
+	}
 	before, err := s.Sample()
 	if err != nil {
 		return false, err
@@ -228,12 +268,12 @@ func (m *Machine) probeCoreOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	_ = cmd.Wait()
-	time.Sleep(2 * time.Second) // a crash capture is written after the process is gone
+	time.Sleep(coreProbeWindow - 300*time.Millisecond) // a crash capture is written after the process is gone
 	after, err := s.Sample()
 	if err != nil {
 		return false, err
 	}
-	return before.RootFree-after.RootFree < coreProbeQuiet && before.CFree-after.CFree < coreProbeQuiet, nil
+	return quietAgainstControl(c0.RootFree-c1.RootFree, c0.CFree-c1.CFree, before.RootFree-after.RootFree, before.CFree-after.CFree), nil
 }
 
 // Refusals runs the refusal tests of rules 10 and 14 and returns what was not
@@ -241,6 +281,11 @@ func (m *Machine) probeCoreOnce(ctx context.Context) (bool, error) {
 // nemesis script of the real rig (their guard must refuse a host that is not
 // listed and marked) and the launcher on a root without the marker.
 func (m *Machine) Refusals(ctx context.Context) ([]string, error) {
+	// The scripts run for real here (a dry run skips the guard, so nothing would be refused). If a guard were broken, power.sh or a clock step would
+	// act, so the test never runs as root: the trial runs as the user and only the mount uses sudo (review N1).
+	if m.cfg.Euid() == 0 {
+		return nil, errors.New("the refusal tests run the nemesis scripts and must not run as root: run the trial as the user")
+	}
 	var notRefused []string
 	good := map[string]string{"PSQL_HISTORY": "/dev/null"}
 	for _, k := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "GOCACHE", "GOTMPDIR", "KINGRES_TEST_ROOT"} {
@@ -276,8 +321,7 @@ func (m *Machine) Refusals(ctx context.Context) ([]string, error) {
 		{"chaos/power.sh", "off", "localhost"},
 	}
 	for _, g := range guarded {
-		// --dry-run: if a guard were broken the script would only print its commands, never run power-off, a clock step or a partition (review L1)
-		out, code, err := m.runIsolated(ctx, append([]string{"bash", m.script(g[0]), "--dry-run"}, g[1:]...))
+		out, code, err := m.runIsolated(ctx, append([]string{"bash", m.script(g[0])}, g[1:]...))
 		if err != nil {
 			return nil, err
 		}
