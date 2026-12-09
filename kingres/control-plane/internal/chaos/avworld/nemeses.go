@@ -296,10 +296,12 @@ func (s *standbyKill) Start(context.Context) error {
 	// The handle is taken BEFORE the check and the same handle is killed after it: on Linux (Go 1.23 and later, go.mod says 1.27) FindProcess holds a pidfd,
 	// so a pid that is reused between the check and the kill is not hit (review).
 	proc, ferr := os.FindProcess(pid)
-	if ferr != nil {
+	if ferr != nil && s.cfg.KillPID == nil {
 		return fmt.Errorf("the process %d: %w", pid, ferr)
 	}
-	defer proc.Release()
+	if proc != nil {
+		defer proc.Release()
+	}
 	pgdata := filepath.Join(s.cfg.DataDir(s.node), "instances", strconv.Itoa(s.instance), "pgdata")
 	if err := s.cfg.VerifyPID(pid, pgdata); err != nil {
 		return fmt.Errorf("kill of pid %d refused: %w", pid, err)

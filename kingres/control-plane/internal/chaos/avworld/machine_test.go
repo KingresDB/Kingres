@@ -249,6 +249,9 @@ func TestQuietAgainstControl(t *testing.T) {
 }
 
 func TestRefusalsNeverRunDryAndNeverAsRoot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the reference environment of the refusals is a Linux one")
+	}
 	m, _, _ := machine(t)
 	var argv []string
 	m.cfg.Run = func(_ context.Context, name string, args ...string) (string, int, error) {
