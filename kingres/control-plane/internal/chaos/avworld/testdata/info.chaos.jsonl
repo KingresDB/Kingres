@@ -1,0 +1,4 @@
+{"rec":"op","id":1,"workload":"append","op":"insert","key":"1","value":1,"invoke_ns":1000000,"complete_ns":2000000,"type":"info","error":"connection reset at commit"}
+{"rec":"op","id":2,"client":1,"workload":"append","op":"insert","key":"2","value":2,"invoke_ns":2500000,"complete_ns":3000000,"type":"fail","error":"deadlock detected"}
+{"rec":"op","id":3,"client":2,"workload":"append","op":"insert","key":"3","value":3,"invoke_ns":3500000,"complete_ns":8000000,"type":"info","error":"no completion at the end of the history"}
+{"rec":"obs","kind":"append_final","at_ms":8,"data":{"values":[1]}}

@@ -33,11 +33,25 @@ const (
 	// WatchInterval is how often the watcher samples.
 	WatchInterval = 500 * time.Millisecond
 
-	// OutsideWriteLimit is the drop of free space of / or C: since the start of
-	// the run that stops it (a write outside the budget, a crash dump).
+	// OutsideWriteLimit is the drop of free space of /, /tmp or C: since the
+	// start of the run that stops it (a write outside the budget, a crash
+	// dump) when the run's own process tree wrote as much outside the budget
+	// (see Judge). On a shared machine other jobs also lower the free space,
+	// so a drop alone is not proof that the run wrote it.
 	OutsideWriteLimit = 200 * MiB
-	CFreeAtStart      = 40 * GiB
-	CFreeDuring       = 25 * GiB
+	// OutsideWriteGlobalLimit is the much larger drop that stops a run
+	// whoever caused it: it protects the disk of a shared machine and needs
+	// no attribution.
+	OutsideWriteGlobalLimit = 16 * GiB
+	CFreeAtStart            = 40 * GiB
+	CFreeDuring             = 25 * GiB
+	// RootFreeFloor is the absolute free space of / (the virtual disk of WSL)
+	// below which a run does not start and a running one is healed and stopped,
+	// whoever used the space: the attribution of the outside-write check is
+	// not an upper bound (it misses short-lived processes and processes
+	// reparented out of the tree), so this floor is the check that does not
+	// depend on it (review M2).
+	RootFreeFloor = 8 * GiB
 
 	// Memory lines on the WSL machine, as MemAvailable.
 	MemStartMin = 6 * GiB
@@ -193,6 +207,26 @@ type Sample struct {
 	MemAvailable   int64
 	HistoryBytes   int64
 	CollectorBytes int64
+
+	// BudgetDevWritten is the bytes written to the block device of the
+	// budget file system so far (read by the Sampler; BudgetDevIdentity is
+	// the device it was read from, BudgetDevKnown is false when it could not
+	// be read).
+	BudgetDevKnown    bool
+	BudgetDevWritten  int64
+	BudgetDevIdentity uint64
+
+	// Attribution of writes (filled by the Watcher from the readings above
+	// and the processes of the run): OwnWritten is what the run's own process
+	// tree wrote since the watcher started (write_bytes of /proc/<pid>/io,
+	// the processes that ended included) and BudgetDevWritten is then the
+	// bytes that reached the budget device in the same time. Their difference
+	// is an estimate of what the run wrote outside the budget file system
+	// (not an upper bound: see OwnOutsideWrite).
+	// OwnKnown is false when nothing was measured; Judge then uses the
+	// free-space drop alone, as before.
+	OwnKnown   bool
+	OwnWritten int64
 }
 
 // Action is the watcher's decision.
@@ -220,6 +254,9 @@ type Decision struct {
 func CheckStart(s Sample) error {
 	if s.CFree < CFreeAtStart {
 		return fmt.Errorf("free space of C: is %d GiB, at least %d GiB are needed to start", s.CFree/GiB, CFreeAtStart/GiB)
+	}
+	if s.RootFree < RootFreeFloor {
+		return fmt.Errorf("free space of / is %d GiB, at least %d GiB are needed to start", s.RootFree/GiB, RootFreeFloor/GiB)
 	}
 	if s.MemAvailable < MemStartMin {
 		return fmt.Errorf("MemAvailable is %d MiB, at least %d MiB are needed to start", s.MemAvailable/MiB, MemStartMin/MiB)
@@ -249,17 +286,19 @@ func Judge(start, cur Sample) Decision {
 			raise(StopNewWork, "", fmt.Sprintf("budget file system %d percent used", used))
 		}
 	}
+	if cur.RootFree < RootFreeFloor {
+		raise(HealAndStop, "root_low", fmt.Sprintf("free space of / is %d GiB, below the floor of %d GiB", cur.RootFree/GiB, RootFreeFloor/GiB))
+	}
 	if cur.CFree < CFreeDuring {
 		raise(HealAndStop, "c_low", fmt.Sprintf("free space of C: is %d GiB", cur.CFree/GiB))
 	}
-	if start.RootFree-cur.RootFree > OutsideWriteLimit {
-		raise(HealAndStop, "outside_write", fmt.Sprintf("free space of / fell by %d MB", (start.RootFree-cur.RootFree)/MiB))
-	}
-	if start.TmpFree-cur.TmpFree > OutsideWriteLimit {
-		raise(HealAndStop, "outside_write", fmt.Sprintf("free space of /tmp fell by %d MB", (start.TmpFree-cur.TmpFree)/MiB))
-	}
-	if start.CFree-cur.CFree > OutsideWriteLimit {
-		raise(HealAndStop, "outside_write", fmt.Sprintf("free space of C: fell by %d MB", (start.CFree-cur.CFree)/MiB))
+	for _, v := range []struct {
+		name       string
+		start, cur int64
+	}{{"/", start.RootFree, cur.RootFree}, {"/tmp", start.TmpFree, cur.TmpFree}, {"C:", start.CFree, cur.CFree}} {
+		if reason := outsideWrite(v.name, v.start-v.cur, cur); reason != "" {
+			raise(HealAndStop, "outside_write", reason)
+		}
 	}
 	switch {
 	case cur.MemAvailable < MemStop:
@@ -276,6 +315,105 @@ func Judge(start, cur Sample) Decision {
 	return worst
 }
 
+// OwnOutsideWrite is an estimate of what the run wrote outside the budget
+// file system: everything its processes wrote, less what reached the budget
+// file system's block device. It is NOT an upper bound (review M1): it misses
+// processes that live for less than one tick of the watcher and processes that
+// were reparented out of the tree, and journal writes of the budget device are
+// slack in the subtraction. The two counters are also not exact (one counts
+// when a page is dirtied, the other when a block is written). It is therefore
+// only ever used together with a fall of free space, and the global bound and
+// the floor of free space of / do not depend on it. A follow-up is accounting
+// by cgroup or systemd scope, which follows every process of the run; it is
+// not built. ok is false when the run's writes were not measured.
+func OwnOutsideWrite(cur Sample) (n int64, ok bool) {
+	if !cur.OwnKnown {
+		return 0, false
+	}
+	n = cur.OwnWritten
+	if cur.BudgetDevKnown {
+		n -= cur.BudgetDevWritten
+	}
+	if n < 0 {
+		n = 0
+	}
+	return n, true
+}
+
+// outsideWrite decides one volume. A fall above OutsideWriteGlobalLimit stops
+// the run whoever wrote it. A fall above OutsideWriteLimit stops it when the
+// run itself wrote more than OutsideWriteLimit outside the budget file system
+// (so the fall can be its own), or when its writes were not measured; a fall
+// of that size that the run's own writes cannot explain is another job's.
+func outsideWrite(name string, fall int64, cur Sample) string {
+	switch {
+	case fall > OutsideWriteGlobalLimit:
+		return fmt.Sprintf("free space of %s fell by %d MB (the global bound of %d MB, whoever wrote it)", name, fall/MiB, OutsideWriteGlobalLimit/MiB)
+	case fall > OutsideWriteLimit:
+		own, ok := OwnOutsideWrite(cur)
+		if !ok {
+			return fmt.Sprintf("free space of %s fell by %d MB", name, fall/MiB)
+		}
+		if own > OutsideWriteLimit {
+			return fmt.Sprintf("free space of %s fell by %d MB and the run's own processes wrote %d MB outside the budget file system (%d MB written by them, %d MB of it into the budget device)", name, fall/MiB, own/MiB, cur.OwnWritten/MiB, cur.BudgetDevWritten/MiB)
+		}
+	}
+	return ""
+}
+
+// WriteTracker adds up the write_bytes of the processes of a run over time.
+// A process that has ended keeps what it wrote (its /proc entry is gone, its
+// last reading stays), which a sum over the live processes would lose.
+// Processes seen at the first reading count from that reading on; a process
+// seen later started after it and counts from zero.
+type WriteTracker struct {
+	started          bool
+	last             map[procKey][2]int64 // write_bytes and cancelled_write_bytes at the last reading
+	total            int64                // the bytes that reached, or are on their way to, the storage: written less cancelled
+	Gross, Cancelled int64
+}
+
+type procKey struct {
+	pid   int
+	start int64
+}
+
+// Observe takes one reading of the run's processes and returns the total
+// written since the tracker's first reading.
+func (t *WriteTracker) Observe(procs []ProcInfo) int64 {
+	if t.last == nil {
+		t.last = map[procKey][2]int64{}
+	}
+	for _, p := range procs {
+		k := procKey{p.PID, p.StartTime}
+		prev, seen := t.last[k]
+		cur := [2]int64{p.WriteBytes, p.CancelledBytes}
+		if !seen && !t.started {
+			t.last[k] = cur // the baseline of a process of the first reading
+			continue
+		}
+		if !seen {
+			prev = [2]int64{} // started after the first reading: counts from zero
+		}
+		dw, dc := cur[0]-prev[0], cur[1]-prev[1]
+		if dw < 0 {
+			dw = 0
+		}
+		if dc < 0 {
+			dc = 0
+		}
+		t.Gross += dw
+		t.Cancelled += dc
+		t.total += dw - dc
+		if t.total < 0 {
+			t.total = 0
+		}
+		t.last[k] = [2]int64{max(cur[0], prev[0]), max(cur[1], prev[1])}
+	}
+	t.started = true
+	return t.total
+}
+
 // ProcInfo is one process of a run as read from /proc.
 type ProcInfo struct {
 	PID        int
@@ -283,6 +421,8 @@ type ProcInfo struct {
 	Name       string
 	RSSBytes   int64
 	WriteBytes int64
+	// CancelledBytes is cancelled_write_bytes of /proc/<pid>/io: bytes counted in WriteBytes that never reached the storage (a file deleted or truncated before its pages were written).
+	CancelledBytes int64
 }
 
 // JudgeProcesses applies the process rules: no process over MaxProcessRSS, at
@@ -318,6 +458,11 @@ type Watcher struct {
 	// OnDecision is called for every non-Continue decision. HealAndStop ends
 	// the loop after the call returns.
 	OnDecision func(Decision)
+
+	own        WriteTracker
+	budgetSeen bool
+	budgetDev  uint64
+	budgetBase int64
 }
 
 // Run samples on every tick until the context ends or a HealAndStop decision
@@ -349,11 +494,21 @@ func (w *Watcher) step() Decision {
 	if err != nil {
 		return Decision{HealAndStop, "watcher_blind", "the sampler failed: " + err.Error()}
 	}
-	d := Judge(w.Start, cur)
 	procs, err := w.Sampler.Processes()
 	if err != nil {
 		return Decision{HealAndStop, "watcher_blind", "the process reader failed: " + err.Error()}
 	}
+	// The attribution of writes: what the run's own processes wrote and what
+	// reached the budget file system's device, both counted from the first
+	// reading of this watcher.
+	cur.OwnKnown, cur.OwnWritten = true, w.own.Observe(procs)
+	if cur.BudgetDevKnown {
+		if !w.budgetSeen || w.budgetDev != cur.BudgetDevIdentity {
+			w.budgetSeen, w.budgetDev, w.budgetBase = true, cur.BudgetDevIdentity, cur.BudgetDevWritten
+		}
+		cur.BudgetDevWritten -= w.budgetBase
+	}
+	d := Judge(w.Start, cur)
 	if pd := JudgeProcesses(procs); pd.Action > d.Action {
 		d = pd
 	}
@@ -392,13 +547,16 @@ func CheckEnv(env map[string]string, root string) error {
 }
 
 // CheckCorePattern applies design 5.3 rule 13. A pattern that is a path must
-// lie inside the budget; a pipe pattern is allowed only when the probe showed
-// that nothing was written.
+// lie inside the budget; a pipe or a relative pattern is allowed only when the
+// probe showed that nothing was written.
 func CheckCorePattern(pattern, root string, probeWroteNothing bool) error {
 	pattern = strings.TrimSpace(pattern)
-	if strings.HasPrefix(pattern, "|") {
+	// A pipe, or a relative name such as "core" (written into the working
+	// directory of the crashing process, wherever that is), is allowed only when
+	// the probe showed that nothing was written under the hard core limit of zero.
+	if strings.HasPrefix(pattern, "|") || !strings.HasPrefix(pattern, "/") {
 		if !probeWroteNothing {
-			return fmt.Errorf("core_pattern %q is a pipe and the probe did not show that nothing is written: run refused", pattern)
+			return fmt.Errorf("core_pattern %q is a pipe or a relative name and the probe did not show that nothing is written: run refused", pattern)
 		}
 		return nil
 	}

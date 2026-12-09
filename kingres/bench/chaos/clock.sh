@@ -27,11 +27,11 @@ set -- ${args[@]+"${args[@]}"}
 # Usage: clock.sh [--dry-run] apply|heal HOST SECONDS
 # SECONDS is a signed whole number of seconds, at most 600 in size. Heal steps back by the same amount and re-enables synchronisation.
 action="${1:-}"; host="${2:-}"; secs="${3:-}"
-[ -n "${action}" ] && [ -n "${host}" ] && [ -n "${secs}" ] || die "usage: clock.sh [--dry-run] apply|heal HOST SECONDS"
+{ [ -n "${action}" ] && [ -n "${host}" ] && [ -n "${secs}" ]; } || die "usage: clock.sh [--dry-run] apply|heal HOST SECONDS"
 guard_destructive "${host}"
 case "${secs#-}" in '' | *[!0-9]*) die "SECONDS is a signed whole number" ;; esac
 abs="${secs#-}"
-[ "${abs}" -le 600 ] || die "a step above 600 seconds is not allowed"
+{ [ "${abs}" -le 600 ]; } || die "a step above 600 seconds is not allowed"
 back=$(( -secs ))
 fmt() { if [ "$1" -ge 0 ]; then echo "+$1 seconds"; else echo "$1 seconds"; fi; }
 case "${action}" in

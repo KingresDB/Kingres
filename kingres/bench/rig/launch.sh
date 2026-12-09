@@ -30,9 +30,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -n "${root}" ] && [ -n "${timeout_s}" ] && [ "${#cmd[@]}" -gt 0 ] || die "usage: launch.sh [--dry-run] --root DIR --timeout SECONDS -- COMMAND [ARGS...]"
+{ [ -n "${root}" ] && [ -n "${timeout_s}" ] && [ "${#cmd[@]}" -gt 0 ]; } || die "usage: launch.sh [--dry-run] --root DIR --timeout SECONDS -- COMMAND [ARGS...]"
 case "${timeout_s}" in '' | *[!0-9]*) die "--timeout must be a number of seconds" ;; esac
-[ "${timeout_s}" -gt 0 ] || die "every command runs under a timeout"
+{ [ "${timeout_s}" -gt 0 ]; } || die "every command runs under a timeout"
 if [ "${DRY_RUN}" -eq 0 ]; then
   [ -e "${root}/.kingres-bench-root" ] || die "${root} carries no harness marker: refused"
 fi
@@ -43,6 +43,12 @@ use=$((ncpu / 2))
 [ "${use}" -le "${ncpu}" ] || use="${ncpu}"
 cpus="0-$((use - 1))"
 
+# The scripts of the workloads call psql and pgbench: the bin directory of the PostgreSQL installation of the run (when given) comes first on the PATH.
+path_value="/usr/local/bin:/usr/bin:/bin"
+if [ "${DRY_RUN}" -eq 0 ] && [ -n "${KINGRES_PG_BIN:-}" ]; then
+  path_value="${KINGRES_PG_BIN}:${path_value}"
+fi
+
 env_args=(
   "HOME=${root}/home"
   "TMPDIR=${root}/tmp"
@@ -52,8 +58,16 @@ env_args=(
   "KINGRES_TEST_ROOT=${root}/test"
   "PSQL_HISTORY=/dev/null"
   "GOMAXPROCS=2"
-  "PATH=/usr/local/bin:/usr/bin:/bin"
+  "PATH=${path_value}"
 )
+
+# The binaries and the port ranges of the cluster glue (the product server, the PostgreSQL installation of the major, the harness directory) are passed
+# through when set; nothing else of the caller's environment is. A dry run prints the fixed list only, so that its output does not depend on the host.
+if [ "${DRY_RUN}" -eq 0 ]; then
+  for v in KINGRES_BENCH_STAT_CONNSTRS KINGRESD_BIN KINGRES_PG_BIN KINGRES_PG18 KINGRES_PG19 KINGRES_BENCH_DIR KINGRES_TEST_PORT_BASE KINGRES_TEST_PORT_END KINGRES_TEST_STANDBY_PORT_BASE KINGRES_TEST_STANDBY_PORT_END; do
+    [ -z "${!v:-}" ] || env_args+=("${v}=${!v}")
+  done
+fi
 
 prefix=()
 if command -v systemd-run >/dev/null 2>&1 && [ "${DRY_RUN}" -eq 0 ] && systemd-run --user --scope true >/dev/null 2>&1; then
