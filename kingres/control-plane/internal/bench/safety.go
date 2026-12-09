@@ -45,6 +45,13 @@ const (
 	OutsideWriteGlobalLimit = 16 * GiB
 	CFreeAtStart            = 40 * GiB
 	CFreeDuring             = 25 * GiB
+	// RootFreeFloor is the absolute free space of / (the virtual disk of WSL)
+	// below which a run does not start and a running one is healed and stopped,
+	// whoever used the space: the attribution of the outside-write check is
+	// not an upper bound (it misses short-lived processes and processes
+	// reparented out of the tree), so this floor is the check that does not
+	// depend on it (review M2).
+	RootFreeFloor = 8 * GiB
 
 	// Memory lines on the WSL machine, as MemAvailable.
 	MemStartMin = 6 * GiB
@@ -214,7 +221,8 @@ type Sample struct {
 	// tree wrote since the watcher started (write_bytes of /proc/<pid>/io,
 	// the processes that ended included) and BudgetDevWritten is then the
 	// bytes that reached the budget device in the same time. Their difference
-	// is an upper bound of what the run wrote outside the budget file system.
+	// is an estimate of what the run wrote outside the budget file system
+	// (not an upper bound: see OwnOutsideWrite).
 	// OwnKnown is false when nothing was measured; Judge then uses the
 	// free-space drop alone, as before.
 	OwnKnown   bool
@@ -247,6 +255,9 @@ func CheckStart(s Sample) error {
 	if s.CFree < CFreeAtStart {
 		return fmt.Errorf("free space of C: is %d GiB, at least %d GiB are needed to start", s.CFree/GiB, CFreeAtStart/GiB)
 	}
+	if s.RootFree < RootFreeFloor {
+		return fmt.Errorf("free space of / is %d GiB, at least %d GiB are needed to start", s.RootFree/GiB, RootFreeFloor/GiB)
+	}
 	if s.MemAvailable < MemStartMin {
 		return fmt.Errorf("MemAvailable is %d MiB, at least %d MiB are needed to start", s.MemAvailable/MiB, MemStartMin/MiB)
 	}
@@ -275,6 +286,9 @@ func Judge(start, cur Sample) Decision {
 			raise(StopNewWork, "", fmt.Sprintf("budget file system %d percent used", used))
 		}
 	}
+	if cur.RootFree < RootFreeFloor {
+		raise(HealAndStop, "root_low", fmt.Sprintf("free space of / is %d GiB, below the floor of %d GiB", cur.RootFree/GiB, RootFreeFloor/GiB))
+	}
 	if cur.CFree < CFreeDuring {
 		raise(HealAndStop, "c_low", fmt.Sprintf("free space of C: is %d GiB", cur.CFree/GiB))
 	}
@@ -301,12 +315,17 @@ func Judge(start, cur Sample) Decision {
 	return worst
 }
 
-// OwnOutsideWrite is an upper bound of what the run wrote outside the budget
+// OwnOutsideWrite is an estimate of what the run wrote outside the budget
 // file system: everything its processes wrote, less what reached the budget
-// file system's block device. The two counters are not exact (one counts when
-// a page is dirtied, the other when a block is written), so the bound is only
-// ever used together with a fall of free space. ok is false when the run's
-// writes were not measured.
+// file system's block device. It is NOT an upper bound (review M1): it misses
+// processes that live for less than one tick of the watcher and processes that
+// were reparented out of the tree, and journal writes of the budget device are
+// slack in the subtraction. The two counters are also not exact (one counts
+// when a page is dirtied, the other when a block is written). It is therefore
+// only ever used together with a fall of free space, and the global bound and
+// the floor of free space of / do not depend on it. A follow-up is accounting
+// by cgroup or systemd scope, which follows every process of the run; it is
+// not built. ok is false when the run's writes were not measured.
 func OwnOutsideWrite(cur Sample) (n int64, ok bool) {
 	if !cur.OwnKnown {
 		return 0, false

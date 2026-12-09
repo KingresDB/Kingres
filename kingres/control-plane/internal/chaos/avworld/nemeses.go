@@ -49,6 +49,14 @@ type Config struct {
 	// that holds the data of one instance; empty when it could not be mounted
 	// (N7 is then not available).
 	TinyDir string
+	// PGBinDir is the bin directory of this run's PostgreSQL install: the
+	// postmaster of a standby is killed only when /proc/<pid>/exe is a
+	// postgres below it (review M4). Empty refuses every standby kill.
+	PGBinDir string
+	// VerifyPID checks that a pid read from postmaster.pid is the postmaster
+	// of this run before it is killed (the file can be stale, and a pid is
+	// reused). The default reads /proc; a test replaces it.
+	VerifyPID func(pid int, pgdata string) error
 	// KillPID kills the process with this pid (os.Process.Kill by default).
 	KillPID func(pid int) error
 	// FreeBytes returns the free bytes of a directory (statfs by default).
@@ -104,6 +112,13 @@ func Nemeses(src Source, cfg Config) map[chaos.NemesisID]chaos.Nemesis {
 			}
 			return p.Kill()
 		}
+	}
+	if cfg.VerifyPID == nil {
+		binDir := cfg.PGBinDir
+		if r, err := filepath.EvalSymlinks(binDir); err == nil { // /proc/<pid>/exe is always resolved
+			binDir = r
+		}
+		cfg.VerifyPID = func(pid int, pgdata string) error { return verifyPostmasterProc(pid, pgdata, binDir) }
 	}
 	if cfg.FreeBytes == nil {
 		cfg.FreeBytes = func(dir string) (int64, error) { free, _, err := bench.RealStatfs(dir); return free, err }
@@ -287,6 +302,10 @@ func (s *standbyKill) Start(context.Context) error {
 	if err != nil || pid <= 1 {
 		return fmt.Errorf("postmaster.pid of the instance: %q", strings.SplitN(string(b), "\n", 2)[0])
 	}
+	pgdata := filepath.Join(s.cfg.DataDir(s.node), "instances", strconv.Itoa(s.instance), "pgdata")
+	if err := s.cfg.VerifyPID(pid, pgdata); err != nil {
+		return fmt.Errorf("kill of pid %d refused: %w", pid, err)
+	}
 	return s.cfg.KillPID(pid)
 }
 
@@ -339,4 +358,52 @@ func (zeros) Read(p []byte) (int, error) {
 		p[i] = 0
 	}
 	return len(p), nil
+}
+
+// verifyPostmasterProc reads /proc/<pid> and judges it with verifyPostmaster.
+// On a system without /proc every pid is refused.
+func verifyPostmasterProc(pid int, pgdata, binDir string) error {
+	root := "/proc/" + strconv.Itoa(pid)
+	exe, err := os.Readlink(root + "/exe")
+	if err != nil {
+		return fmt.Errorf("cannot read the executable of the process: %w", err)
+	}
+	cmd, err := os.ReadFile(root + "/cmdline")
+	if err != nil {
+		return fmt.Errorf("cannot read the command line of the process: %w", err)
+	}
+	cwd, _ := os.Readlink(root + "/cwd") // may be unreadable; the -D argument can still prove the data directory
+	return verifyPostmaster(exe, cmd, cwd, pgdata, binDir)
+}
+
+// verifyPostmaster is the judgement: the executable is a postgres below the
+// bin directory of this run's install, and the process runs on the expected
+// data directory (its -D argument or its working directory, which a
+// postmaster sets to the data directory).
+func verifyPostmaster(exe string, cmdline []byte, cwd, pgdata, binDir string) error {
+	if binDir == "" {
+		return errors.New("the install of this run is not known")
+	}
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	if filepath.Base(exe) != "postgres" {
+		return fmt.Errorf("the executable %q is not a postgres", exe)
+	}
+	rel, err := filepath.Rel(filepath.Clean(binDir), filepath.Clean(exe))
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("the executable %q is not in the install of this run", exe)
+	}
+	want := filepath.Clean(pgdata)
+	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	for i, a := range args {
+		if a == "-D" && i+1 < len(args) && filepath.Clean(args[i+1]) == want {
+			return nil
+		}
+		if d, ok := strings.CutPrefix(a, "-D"); ok && d != "" && filepath.Clean(d) == want {
+			return nil
+		}
+	}
+	if cwd != "" && filepath.Clean(cwd) == want {
+		return nil
+	}
+	return fmt.Errorf("the process does not run on the data directory %q", pgdata)
 }

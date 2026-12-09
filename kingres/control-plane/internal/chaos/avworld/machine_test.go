@@ -5,6 +5,7 @@ package avworld
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,7 +26,7 @@ func machine(t *testing.T) (*Machine, *[]string, string) {
 	root := t.TempDir()
 	proc := t.TempDir()
 	var calls []string
-	m := NewMachine(MachineConfig{Root: root, File: filepath.Join(t.TempDir(), "budget.img"), BenchDir: "/bench", Elevate: []string{"sudo", "-n"}, ProcRoot: proc,
+	m := NewMachine(MachineConfig{Root: root, File: filepath.Join(t.TempDir(), "budget.img"), BenchDir: "/bench", Elevate: []string{"sudo", "-n"}, ProcRoot: proc, CheckBench: func(string) error { return nil },
 		Run: func(_ context.Context, name string, args ...string) (string, int, error) {
 			calls = append(calls, name+" "+strings.Join(args, " "))
 			return "", 0, nil
@@ -183,5 +184,47 @@ func TestRefusalsAgainstTheRealScripts(t *testing.T) {
 	not, err := m.Refusals(context.Background())
 	if err != nil || len(not) != 0 {
 		t.Fatalf("not refused: %v (%v)", not, err)
+	}
+}
+
+func TestMountRefusesANonEmptyRoot(t *testing.T) {
+	m, calls, _ := machine(t)
+	if err := os.WriteFile(filepath.Join(m.cfg.Root, "precious.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := m.MountBudget(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not empty") {
+		t.Fatalf("a root with files was not refused: %v", err)
+	}
+	for _, c := range *calls {
+		if strings.Contains(c, " mount ") {
+			t.Fatalf("mount was called: %v", *calls)
+		}
+	}
+	// the marker alone, and an empty directory, are allowed
+	if err := os.Remove(filepath.Join(m.cfg.Root, "precious.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMountRoot(m.cfg.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.cfg.Root, ".kingres-bench-root"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMountRoot(m.cfg.Root); err != nil {
+		t.Fatalf("the marker alone is allowed: %v", err)
+	}
+	if err := checkMountRoot(filepath.Join(m.cfg.Root, "new")); err != nil {
+		t.Fatalf("a missing directory is allowed: %v", err)
+	}
+}
+
+func TestMountRefusesABenchDirThatFailsTheOwnerCheck(t *testing.T) {
+	m, calls, _ := machine(t)
+	m.cfg.CheckBench = func(string) error { return errors.New("owned by root") }
+	_ = os.WriteFile(m.cfg.File, nil, 0o600)
+	_, _, err := m.MountBudget(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "owned by root") || len(*calls) != 0 {
+		t.Fatalf("%v %v", err, *calls)
 	}
 }

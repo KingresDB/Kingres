@@ -41,6 +41,8 @@ case "${system}" in s1b | s3 | s4) ;; *) die "--system is s1b, s3 or s4 (one sys
 case "${seconds}" in '' | *[!0-9]*) die "--seconds must be a number" ;; esac
 { [ "${seconds}" -ge 1 ] && [ "${seconds}" -le 60 ]; } || die "--seconds is 1 to 60 (per-transaction logs are allowed only for runs of at most 60 seconds, rule 5)"
 case "${out}" in "${root}"/*) ;; *) die "--out must be below --root: nothing is written outside the budget" ;; esac
+# a ".." component would leave the root although the prefix matches (review L4)
+case "/${out}/${root}/" in */../* | */./*) die "--out and --root may not hold . or .. components" ;; esac
 # The connection string always asks for TLS where the system has it (design F5); the smoke on a plain local instance of S1b uses a socket, so it is not forced.
 
 dist=()

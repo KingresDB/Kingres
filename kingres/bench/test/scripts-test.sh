@@ -60,7 +60,7 @@ elif ! diff -u "${golden}" "${actual}"; then
 fi
 
 # Refusals.
-for c in "rig/systems.sh --system s2 --connstr x --root /mnt/kb --out /mnt/kb/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /elsewhere/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /mnt/kb/o --seconds 61" "rig/systems.sh --system s3 --root /mnt/kb --out /mnt/kb/o"; do
+for c in "rig/systems.sh --system s2 --connstr x --root /mnt/kb --out /mnt/kb/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /elsewhere/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /mnt/kb/../o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /mnt/kb/o --seconds 61" "rig/systems.sh --system s3 --root /mnt/kb --out /mnt/kb/o"; do
   # shellcheck disable=SC2086
   if (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) >/dev/null 2>&1; then bad "accepted: ${c}"; fi
 done
@@ -68,6 +68,17 @@ for c in "chaos/clock.sh apply rig1 601" "chaos/netem.sh apply rig1 lo" "rig/bud
   # shellcheck disable=SC2086
   if (cd "${bench}" && bash ${c%% *} --dry-run ${c#* }) >/dev/null 2>&1; then bad "accepted: ${c}"; fi
 done
+# The mount refuses a root that holds something (a mount hides it and the chown changes it), and allows an empty one and one with only the marker (M5).
+mkdir -p "${scratch}/root-full" "${scratch}/root-empty" "${scratch}/root-marker"
+: > "${scratch}/root-full/precious.txt"
+: > "${scratch}/root-marker/.kingres-bench-root"
+if (cd "${bench}" && bash rig/budget-fs.sh --dry-run mount "${scratch}/root-full" "${scratch}/kb.img") >/dev/null 2>&1; then bad "budget-fs.sh mount accepted a root that is not empty"; fi
+for r in root-empty root-marker; do
+  (cd "${bench}" && bash rig/budget-fs.sh --dry-run mount "${scratch}/${r}" "${scratch}/kb.img") >/dev/null 2>&1 || bad "budget-fs.sh mount refused ${r}"
+done
+# The create works under a temporary name and refuses a leftover one (L5).
+: > "${scratch}/kb2.img.partial"
+if (cd "${bench}" && bash rig/budget-fs.sh --dry-run create "${scratch}/root-empty" "${scratch}/kb2.img") >/dev/null 2>&1; then bad "budget-fs.sh create ignored an interrupted create"; fi
 # Without --dry-run the guard refuses a host that is not listed (and this must not change anything).
 if (cd "${bench}" && KINGRES_BENCH_RIG_ENV="${scratch}/none.env" bash chaos/power.sh off nowhere) >/dev/null 2>&1; then bad "power.sh ran on an unlisted host"; fi
 if (cd "${bench}" && KINGRES_BENCH_RIG_ENV="${scratch}/none.env" bash chaos/partition.sh apply nowhere 10.0.0.2) >/dev/null 2>&1; then bad "partition.sh ran on an unlisted host"; fi

@@ -195,7 +195,8 @@ func TestStandbyKill(t *testing.T) {
 	}
 	var killed []int
 	src := &fakeSrc{}
-	nems := Nemeses(src, Config{Nodes: 3, DataDir: func(int) string { return dir }, KillPID: func(p int) error { killed = append(killed, p); return nil }})
+	nems := Nemeses(src, Config{Nodes: 3, DataDir: func(int) string { return dir }, KillPID: func(p int) error { killed = append(killed, p); return nil },
+		VerifyPID: func(int, string) error { return nil }})
 	tg := chaos.Target{Name: TargetName(1), Info: TargetInfo(102)}
 	if err := nems[chaos.N1].Apply(context.Background(), tg, nil); err != nil {
 		t.Fatal(err)
@@ -252,5 +253,49 @@ func TestEveryTier0FaultHasANemesis(t *testing.T) {
 		if nems[sp.ID] == nil {
 			t.Errorf("no nemesis for %s", sp.ID)
 		}
+	}
+}
+
+func TestVerifyPostmaster(t *testing.T) {
+	bin, pgdata := "/run/pg/bin", "/run/root/n0/instances/102/pgdata"
+	cmd := []byte("/run/pg/bin/postgres\x00-D\x00" + pgdata + "\x00")
+	if err := verifyPostmaster("/run/pg/bin/postgres", cmd, "", pgdata, bin); err != nil {
+		t.Errorf("the right postmaster: %v", err)
+	}
+	if err := verifyPostmaster("/run/pg/bin/postgres", []byte("postgres\x00"), pgdata, pgdata, bin); err != nil {
+		t.Errorf("the working directory proves the data directory: %v", err)
+	}
+	for name, c := range map[string]struct {
+		exe, cwd, bin string
+		cmd           []byte
+	}{
+		"not a postgres":       {"/run/pg/bin/sleep", "", bin, cmd},
+		"another install":      {"/usr/lib/postgresql/18/bin/postgres", "", bin, cmd},
+		"sibling prefix":       {"/run/pg/bin2/postgres", "", bin, cmd},
+		"another data dir":     {"/run/pg/bin/postgres", "/home/x", bin, []byte("postgres\x00-D\x00/other\x00")},
+		"unknown install":      {"/run/pg/bin/postgres", "", "", cmd},
+		"no data dir evidence": {"/run/pg/bin/postgres", "", bin, []byte("postgres\x00")},
+	} {
+		if err := verifyPostmaster(c.exe, c.cmd, c.cwd, pgdata, c.bin); err == nil {
+			t.Errorf("%s: the kill was not refused", name)
+		}
+	}
+}
+
+func TestStandbyKillRefusedWhenNotThePostmaster(t *testing.T) {
+	dir := t.TempDir()
+	pgdata := filepath.Join(dir, "instances", "102", "pgdata")
+	if err := os.MkdirAll(pgdata, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pgdata, "postmaster.pid"), []byte("4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var killed []int
+	nems := Nemeses(&fakeSrc{}, Config{Nodes: 3, DataDir: func(int) string { return dir }, KillPID: func(p int) error { killed = append(killed, p); return nil },
+		VerifyPID: func(int, string) error { return errors.New("not ours") }})
+	err := nems[chaos.N1].Apply(context.Background(), chaos.Target{Name: TargetName(1), Info: TargetInfo(102)}, nil)
+	if err == nil || len(killed) != 0 || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("err %v killed %v", err, killed)
 	}
 }

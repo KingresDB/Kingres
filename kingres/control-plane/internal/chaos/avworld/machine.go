@@ -55,6 +55,11 @@ type MachineConfig struct {
 	Sampler func(root string) bench.Sampler
 	// Fallocate reserves n bytes of real blocks in the file (linux: fallocate(2)).
 	Fallocate func(f *os.File, n int64) error
+	// CheckBench judges, before anything runs under sudo, that BenchDir and the
+	// script it holds are owned by this user and writable by no one else (a
+	// script that another user can change would run as root). Nil is the real
+	// check (linux); a test replaces it.
+	CheckBench func(dir string) error
 	// Abort sends SIGABRT to a process of its own.
 	Abort func(pid int) error
 }
@@ -77,6 +82,14 @@ func NewMachine(cfg MachineConfig) *Machine {
 	}
 	if cfg.Fallocate == nil {
 		cfg.Fallocate = fallocate
+	}
+	if p := filepath.ToSlash(cfg.BenchDir); p != "" && !strings.HasPrefix(p, "/") {
+		if abs, err := filepath.Abs(cfg.BenchDir); err == nil { // the script runs under sudo with its own working directory
+			cfg.BenchDir = abs
+		}
+	}
+	if cfg.CheckBench == nil {
+		cfg.CheckBench = checkBenchOwner
 	}
 	if cfg.Abort == nil {
 		cfg.Abort = abortProcess
@@ -147,6 +160,14 @@ func (m *Machine) MountBudget(ctx context.Context) (string, bench.Sampler, error
 		}
 	}
 	if !m.mounted() {
+		if err := checkMountRoot(m.cfg.Root); err != nil {
+			return "", nil, err
+		}
+		if len(m.cfg.Elevate) > 0 {
+			if err := m.cfg.CheckBench(m.cfg.BenchDir); err != nil {
+				return "", nil, fmt.Errorf("refusing to run the bench scripts as root: %w", err)
+			}
+		}
 		name, args := m.elevated("bash", m.script("rig/budget-fs.sh"), "mount", m.cfg.Root, m.cfg.File)
 		if out, code, err := m.cfg.Run(ctx, name, args...); err != nil || code != 0 {
 			return "", nil, fmt.Errorf("mounting the budget file system (%v, exit %d): %s\nrun this step as root: wsl.exe -u root -- bash %s mount %s %s",
@@ -161,19 +182,33 @@ func (m *Machine) CorePattern() (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// ProbeCore aborts a sleep of its own under the hard core limit of zero and
-// reports whether the free space of / and of C: did not drop by 1 MB.
-// A crash dump of the probe would be written every time, so one quiet attempt
-// proves that none is; the free space of a shared machine also moves for other
-// reasons, so up to six attempts are made before the answer is no.
+// The core probe: how many times the abort is tried, and the fall of free
+// space (of / and C:) below which an attempt counts as quiet.
+const (
+	coreProbeAttempts = 3
+	// coreProbeQuiet is 64 KB: a crash capture of a sleep is far larger than
+	// that, and other jobs on a shared machine rarely move the free space of
+	// two file systems by more than this within two seconds, so a noisy
+	// attempt is then more likely a dump than a coincidence (review M3).
+	coreProbeQuiet = 64 << 10
+)
+
+// ProbeCore aborts a sleep of its own under the hard core limit of zero, three
+// times, and reports whether every attempt left the free space of / and of C:
+// within 64 KB. One noisy attempt means no (a single quiet attempt among noisy
+// ones proves nothing). What the probe checks is the limit, not the pattern:
+// the real protection is the launcher's `ulimit -c 0` (hard limit zero for the
+// harness and every child, design 5.3 rule 13), which the probe exercises by
+// the same prlimit; a core pattern that points elsewhere is judged apart, by
+// the rule that reads core_pattern.
 func (m *Machine) ProbeCore(ctx context.Context) (bool, error) {
-	for i := 0; i < 6; i++ {
+	for i := 0; i < coreProbeAttempts; i++ {
 		quiet, err := m.probeCoreOnce(ctx)
-		if err != nil || quiet {
-			return quiet, err
+		if err != nil || !quiet {
+			return false, err
 		}
 	}
-	return false, nil
+	return true, nil
 }
 
 func (m *Machine) probeCoreOnce(ctx context.Context) (bool, error) {
@@ -198,8 +233,7 @@ func (m *Machine) probeCoreOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	const mb = 1 << 20
-	return before.RootFree-after.RootFree < mb && before.CFree-after.CFree < mb, nil
+	return before.RootFree-after.RootFree < coreProbeQuiet && before.CFree-after.CFree < coreProbeQuiet, nil
 }
 
 // Refusals runs the refusal tests of rules 10 and 14 and returns what was not
@@ -242,7 +276,8 @@ func (m *Machine) Refusals(ctx context.Context) ([]string, error) {
 		{"chaos/power.sh", "off", "localhost"},
 	}
 	for _, g := range guarded {
-		out, code, err := m.runIsolated(ctx, append([]string{"bash", m.script(g[0])}, g[1:]...))
+		// --dry-run: if a guard were broken the script would only print its commands, never run power-off, a clock step or a partition (review L1)
+		out, code, err := m.runIsolated(ctx, append([]string{"bash", m.script(g[0]), "--dry-run"}, g[1:]...))
 		if err != nil {
 			return nil, err
 		}
@@ -391,6 +426,27 @@ func (m *Machine) Unmount(ctx context.Context) error {
 	name, args := m.elevated("bash", m.script("rig/budget-fs.sh"), "umount", m.cfg.Root, m.cfg.File)
 	if out, code, err := m.cfg.Run(ctx, name, args...); err != nil || code != 0 {
 		return fmt.Errorf("unmounting (%v, exit %d): %s", err, code, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// checkMountRoot refuses a mount point that exists and is not empty: a loop
+// mount over a directory hides what is in it, and a root that was chosen by a
+// mistake (a home directory) must never be mounted over, chowned or used as
+// the harness root (review M5). A missing directory, an empty one and one that
+// holds only the launcher marker are allowed.
+func checkMountRoot(root string) error {
+	ents, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the budget root %s cannot be read: %w", root, err)
+	}
+	for _, e := range ents {
+		if e.Name() != ".kingres-bench-root" {
+			return fmt.Errorf("the budget root %s is not empty (%s): refused, it must be a new or empty directory", root, e.Name())
+		}
 	}
 	return nil
 }

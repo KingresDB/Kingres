@@ -18,6 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/chaos"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fault"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 )
 
 // World forms the cluster of the phase 8 harness for a chaos run: one server
@@ -275,7 +276,7 @@ func (l *live) setup(ctx context.Context) error {
 			if err := guard(func() { c.Nodes[i].SetFaults(fault.Spec{ClockOffsetMs: ms}) }); err != nil {
 				l.w.logf("clock offset of node %d: %v", i, err)
 			}
-		}, TinyDir: l.w.TinyDir})
+		}, TinyDir: l.w.TinyDir, PGBinDir: pgtest.BinDir()})
 	return nil
 }
 

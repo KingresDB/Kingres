@@ -60,14 +60,28 @@ case "${action}" in
         [ "$(free_kb /mnt/c)" -ge "${C_MIN_FREE_KB}" ] || die "free space of C: is below 40 GB"
       fi
     fi
-    run truncate -s "${size}" "${file}"
-    run mkfs.ext4 -F -q "${file}"
+    # the file is made under a temporary name and renamed at the end, so that an interrupted create never leaves a half-made file that the next run would
+    # take for the budget file system (review L5); the temporary file is removed again when the create fails
+    part="${file}.partial"
+    [ ! -e "${part}" ] || die "${part} exists: a create was interrupted; remove it by hand after looking at it"
+    trap 'rm -f -- "${part}"' EXIT
+    run truncate -s "${size}" "${part}"
+    run mkfs.ext4 -F -q "${part}"
     # every block of the file is allocated now: a run that writes into untouched parts of the file system then does not grow the file, and so does
     # not move the free space of / that the watcher of design 5.3 rule 2 reads as a write outside the budget
-    run fallocate -l "${size}" "${file}"
+    run fallocate -l "${size}" "${part}"
+    run mv -- "${part}" "${file}"
+    trap - EXIT
     ;;
   mount)
     [ -e "${file}" ] || [ "${DRY_RUN}" -eq 1 ] || die "${file} does not exist: run create first"
+    # a mount hides what is below it, and the chown below changes the owner of the root: the root must be new, empty, or hold only the marker (review M5)
+    if [ -e "${root}" ]; then
+      [ -d "${root}" ] || die "${root} exists and is not a directory"
+      if [ -n "$(find "${root}" -mindepth 1 -maxdepth 1 ! -name .kingres-bench-root -print -quit)" ]; then
+        die "${root} is not empty: refused (the budget root must be a new or empty directory)"
+      fi
+    fi
     run mkdir -p "${root}"
     run mount -o loop,nodev,nosuid "${file}" "${root}"
     run touch "${root}/.kingres-bench-root"

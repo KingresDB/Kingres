@@ -36,9 +36,10 @@
 # guard: skipped (dry run, nothing is executed)
 + bash -c echo o > /proc/sysrq-trigger
 ## rig/budget-fs.sh create /mnt/kb /scratch/kb.img 4294967296
-+ truncate -s 4294967296 /scratch/kb.img
-+ mkfs.ext4 -F -q /scratch/kb.img
-+ fallocate -l 4294967296 /scratch/kb.img
++ truncate -s 4294967296 /scratch/kb.img.partial
++ mkfs.ext4 -F -q /scratch/kb.img.partial
++ fallocate -l 4294967296 /scratch/kb.img.partial
++ mv -- /scratch/kb.img.partial /scratch/kb.img
 ## rig/budget-fs.sh mount /mnt/kb /scratch/kb.img
 + mkdir -p /mnt/kb
 + mount -o loop,nodev,nosuid /scratch/kb.img /mnt/kb

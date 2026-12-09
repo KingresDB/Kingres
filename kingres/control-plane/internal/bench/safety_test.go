@@ -116,6 +116,7 @@ func TestJudgeLines(t *testing.T) {
 		{"tmp fell", func(s *Sample) { s.TmpFree -= 300 * MiB }, HealAndStop, "outside_write"},
 		{"C: fell", func(s *Sample) { s.CFree -= 250 * MiB }, HealAndStop, "outside_write"},
 		{"C: low", func(s *Sample) { s.CFree = 24 * GiB }, HealAndStop, "c_low"},
+		{"root low", func(s *Sample) { s.RootFree = 8*GiB - 1 }, HealAndStop, "root_low"},
 		{"memory 2.5 GiB", func(s *Sample) { s.MemAvailable = 5 * GiB / 2 }, StopNewWork, ""},
 		{"memory 1.9 GiB", func(s *Sample) { s.MemAvailable = 1900 * MiB }, HealAndStop, "memory_stop"},
 		{"history cap", func(s *Sample) { s.HistoryBytes = HistoryCap }, HealAndStop, "history_cap"},
@@ -530,5 +531,28 @@ func TestWriteTrackerSubtractsCancelledWrites(t *testing.T) {
 func TestParseCancelledWriteBytes(t *testing.T) {
 	if v := ParseCancelledWriteBytes("rchar: 1\nwrite_bytes: 4096\ncancelled_write_bytes: 512\n"); v != 512 {
 		t.Errorf("%d", v)
+	}
+}
+
+func TestRootFreeFloor(t *testing.T) {
+	s := baseSample()
+	s.RootFree = RootFreeFloor - 1
+	if CheckStart(s) == nil {
+		t.Error("a start with / below 8 GiB")
+	}
+	s.RootFree = RootFreeFloor
+	if err := CheckStart(s); err != nil {
+		t.Errorf("at the floor: %v", err)
+	}
+	// a run that started near the floor and lost 1 MB is stopped by the floor, not by the attribution
+	st := baseSample()
+	st.RootFree = RootFreeFloor + MiB/2
+	cur := st
+	cur.RootFree = RootFreeFloor - MiB/2
+	if d := Judge(st, cur); d.Action != HealAndStop || d.Status != "root_low" {
+		t.Errorf("%+v", d)
+	}
+	if d := Judge(st, st); d.Action != Continue {
+		t.Errorf("at rest above the floor: %+v", d)
 	}
 }
