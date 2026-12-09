@@ -15,14 +15,15 @@
 #   trial                the WSL2 trial of the safety contract (design step 3): budget file system, core probe, fill-on-purpose test
 #   selftest 18|19       the in-process self-test of one major (S1b, S3, S4 at the Tier 0 size, a chaos run, then the mutant)
 #   chaos 18|19 [N]      N chaos runs (default 6) of 15 minutes with distinct seeds on one major, each checked
-#   finish               remove the campaign's scratch, compare the free space with the start, print the verdict file
+#   finish               compare the free space of / and C: with the start and print the verdict file; it removes nothing (the campaign directory is kept)
 #
 # Environment: KINGRES_BENCH_CAMPAIGN_DIR (default $HOME/kw-p17camp) is the campaign directory; everything the campaign writes is below it.
-# KINGRES_BENCH_SEED_BASE (default 4001) is the first seed; the run k of a major uses SEED_BASE + k, so no two runs share a seed.
+# KINGRES_BENCH_SEED_BASE (default 4001) is the base of the seeds: the run k (1, 2, ...) of major M uses base + 100 * (M - 17) + k - 1, so the runs of one major are base+0, base+1, ... on 18 and base+100, base+101, ... on 19, and no two runs share a seed.
 #
-# The steps trial, selftest and chaos need the cluster glue (design section 22: items G1 to G4), which is not in this build: they call the commands of
-# kingres-bench that need a rig, which exit with code 3, and this script then says so and exits with 3. They never pretend. Exit codes: 0 ok, 1 a
-# finding or a failed check, 2 usage or refusal, 3 a step that is not available in this build.
+# The steps trial, selftest and chaos run the real forms of the kingres-bench commands (the cluster glue, design section 22: items G1 to G4, is built). They
+# need KINGRESD_BIN (the product's server binary) and KINGRES_PG18 or KINGRES_PG19 in the environment; a command that exits with code 3 means that one of
+# these is missing, and this script then says so and exits with 3. They never pretend. Exit codes: 0 ok, 1 a finding or a failed check, 2 usage or refusal,
+# 3 a step that cannot run here (KINGRESD_BIN or the PostgreSQL installation is not set).
 
 set -euo pipefail
 # shellcheck source=rig/common.sh
@@ -128,7 +129,7 @@ rig_step() {
   run bash "${here}/rig/launch.sh" --root "${broot}" --timeout 3600 -- "$@" >"${logs}/${name}.log" 2>&1 || rc=$?
   case "${rc}" in
     0) record PASS "${name}"; note "${name}: pass" ;;
-    3) record NOTBUILT "${name}"; note "${name}: not available in this build (the cluster glue G1 to G4 is not built); see ${logs}/${name}.log"; exit 3 ;;
+    3) record NOTAVAILABLE "${name}"; note "${name}: cannot run here (KINGRESD_BIN or the PostgreSQL installation of the major is not set); see ${logs}/${name}.log"; exit 3 ;;
     4) record INCONCLUSIVE "${name}"; note "${name}: inconclusive (not counted as a pass); see ${logs}/${name}.log" ;;
     *) record FAIL "${name} (exit ${rc})"; note "${name}: FAILED (exit ${rc}); see ${logs}/${name}.log"; exit 1 ;;
   esac

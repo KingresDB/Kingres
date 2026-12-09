@@ -71,7 +71,12 @@ func (t *tb) Skipped() bool            { return false }
 func (t *tb) Setenv(k, v string)       { _ = os.Setenv(k, v) }
 func (t *tb) Cleanup(f func())         { t.mu.Lock(); t.cleanups = append(t.cleanups, f); t.mu.Unlock() }
 func (t *tb) TempDir() string {
-	d, err := os.MkdirTemp(os.Getenv("KINGRES_TEST_ROOT"), "avworld-")
+	// an empty KINGRES_TEST_ROOT would make MkdirTemp use /tmp, which a Tier 0 run never does (design 5.3 rule 14): refuse (review L3)
+	root := os.Getenv("KINGRES_TEST_ROOT")
+	if root == "" {
+		t.Fatalf("KINGRES_TEST_ROOT is empty: the temporary directories of a run belong in the budget file system")
+	}
+	d, err := os.MkdirTemp(root, "avworld-")
 	if err != nil {
 		t.Fatalf("temporary directory: %v", err)
 	}

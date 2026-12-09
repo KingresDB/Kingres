@@ -14,7 +14,7 @@ What is built so far, and what is not:
 | History reader and the checker for C1 to C5 and H-mono | `control-plane/internal/chaos` | built, tested with model-generated controls |
 | `kingres-bench` (the commands below that read and print) | `control-plane/cmd/kingres-bench` | built |
 | Scripts of the rig, the Tier 0 budget file system and the nemeses | `rig/`, `chaos/`, `test/` | written; clean under `shellcheck` (checked by `test/scripts-test.sh`, which also compares the dry runs with a golden file); never run for real |
-| The entry script of the correctness campaign of 0.4.0 (design section 22) | `campaign.sh` | built: `plan`, `preflight` and `offline` run; `trial`, `selftest` and `chaos` exit 3 until the cluster glue exists |
+| The entry script of the correctness campaign of 0.4.0 (design section 22) | `campaign.sh` | built: `plan`, `preflight`, `offline`, `trial`, `selftest`, `chaos` and `finish`; the rig steps need `KINGRESD_BIN` and `KINGRES_PG18` or `KINGRES_PG19`, and exit 3 without them |
 | The simulated chain, `chaos-run -dry-run` and `selftest -dry-run` | `control-plane/internal/chaos/dryrun.go`, `cmd/kingres-bench` | built and tested on any platform; starts nothing |
 | The Go client driver (register workload), H-mono | `control-plane/internal/chaos/driver.go` | built |
 | The other chaos workloads, their final reads, the simulated store with one mutant each | `control-plane/internal/chaos/workloads.go`, `simstore.go` | built and tested without a cluster (G2) |
@@ -35,7 +35,7 @@ go build -o kingres-bench ./cmd/kingres-bench
 
 ## Commands
 
-Exit codes: 0 success, 1 a finding (a violation, a refusal), 2 a usage error or an unreadable input, 3 a command that needs a rig and is not in this build.
+Exit codes: 0 success, 1 a finding (a violation, a refusal), 2 a usage error or an unreadable input, 3 a command that cannot run here: the real chaos and self-test commands need `KINGRESD_BIN` and the PostgreSQL installation of the major (`KINGRES_PG18` or `KINGRES_PG19`), and `describe`, `run`, `campaign`, `aa`, `clean` and `chaos-replay` need a rig that this build does not have.
 
 | Command | What it does |
 |---|---|
@@ -51,8 +51,8 @@ Exit codes: 0 success, 1 a finding (a violation, a refusal), 2 a usage error or 
 | `gate -common pg-common.conf -instances FILE.json [-allow FILE.json] [-clients N]` | The settings gate (H4), judged offline from what the collector read. Exit 1 when a difference is not allowed with a reason. Without arguments it needs a rig. |
 | `chaos-run -dry-run -seed N [-minutes M] [-scale S] [-mutant] [-history F] [-schedule F]` | Runs the whole chain (schedule generator, scheduler, open-loop clients, history, checker) against a simulated store with a fast clock; starts nothing. Prints one JSON line; exit 1 when the checker reports a violation. `-mutant` makes the store serve old values, which the checker must report. |
 | `selftest -dry-run [-seed N]` | One clean and one mutant dry run; exit 0 only if the clean one has no violation and the mutant is reported. |
-| `chaos-run -major 18|19 -root DIR -seed N [-minutes M] [-mutant drop_acked_append|stale_read] [-history F] [-schedule F]`, `selftest -major 18|19 -root DIR [-seed N] [-minutes M] [-mutant-minutes M]`, `selftest -trial -root DIR` | The real forms; they are started through `rig/launch.sh` (the environment is checked) and need a cluster. Exit 0 pass, 1 a finding, 2 refused or a bad call, 3 not available in this build (no cluster wired), 4 inconclusive (listed, not a pass). |
-| `describe`, `run`, `campaign`, `aa`, `clean`, `chaos-replay` | Need a rig. They exit with code 3. |
+| `chaos-run -major 18|19 -root DIR -seed N [-minutes M] [-mutant drop_acked_append|stale_read] [-history F] [-schedule F]`, `selftest -major 18|19 -root DIR [-seed N] [-minutes M] [-mutant-minutes M]`, `selftest -trial -root DIR` | The real forms; they are started through `rig/launch.sh` (the environment is checked) and need a cluster. Exit 0 pass, 1 a finding, 2 refused or a bad call, 3 not available here (`KINGRESD_BIN` or the installation of the major is not set), 4 inconclusive (listed, not a pass). |
+| `describe`, `run`, `campaign`, `aa`, `clean`, `chaos-replay` | Need a rig of Tier 1 and are not built yet. They exit with code 3. (The real forms of `chaos-run` and `selftest` above are built; without `KINGRESD_BIN` or the installation of the major they also exit with 3.) |
 
 ### The campaign file
 

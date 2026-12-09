@@ -56,7 +56,7 @@ Commands that run without a rig, against a simulated store:
   chaos-run -dry-run -seed N [-minutes M] [-mutant] [-history F] [-schedule F]
   selftest -dry-run [-seed N]
 
-Commands that need a cluster (exit 3 while no cluster is wired into this build):
+Commands that need a cluster (built; exit 3 when KINGRESD_BIN or the PostgreSQL installation of the major is not set):
   chaos-run -major 18|19 -root DIR -seed N [-minutes M] [-mutant NAME] [-history F] [-schedule F]
   selftest -major 18|19 -root DIR [-seed N] [-minutes M] [-mutant-minutes M]
   selftest -trial -root DIR         the trial of the safety contract of design 5.3

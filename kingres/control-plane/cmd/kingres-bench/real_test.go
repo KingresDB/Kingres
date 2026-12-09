@@ -47,7 +47,7 @@ func TestRealChaosRunWritesFilesAndPasses(t *testing.T) {
 	withWorld(t, &chaos.SimWorld{Scale: 300})
 	dir := t.TempDir()
 	hist, sched := filepath.Join(dir, "h.jsonl"), filepath.Join(dir, "s.json")
-	c, o, e := do(t, launchEnv(simRoot), "chaos-run", "-major", "18", "-root", simRoot, "-seed", "31", "-minutes", "5", "-scale", "300", "-watch", "20ms", "-history", hist, "-schedule", sched)
+	c, o, e := do(t, launchEnv(simRoot), "chaos-run", "-major", "18", "-root", simRoot, "-seed", "31", "-minutes", "5", "-scale", "100", "-watch", "20ms", "-history", hist, "-schedule", sched)
 	if c != exitOK {
 		t.Fatalf("exit %d\n%s\n%s", c, o, e)
 	}
@@ -157,7 +157,7 @@ func TestRealSelftestRunsTheSystemsSmokeFirstAndFailsOnIt(t *testing.T) {
 		w := &smokeWorld{SimWorld: &chaos.SimWorld{Scale: 300}, err: serr}
 		old := worldFor
 		worldFor = func(int, string, func(string) string) (chaos.World, error) { return w, nil }
-		c, o, e := do(t, launchEnv(simRoot), "selftest", "-major", "18", "-root", simRoot, "-seed", "44", "-minutes", "2", "-mutant-minutes", "2", "-scale", "300", "-watch", "20ms")
+		c, o, e := do(t, launchEnv(simRoot), "selftest", "-major", "18", "-root", simRoot, "-seed", "44", "-minutes", "5", "-mutant-minutes", "2", "-scale", "100", "-watch", "20ms")
 		worldFor = old
 		if !w.called {
 			t.Fatal("the smoke was not run")
@@ -173,7 +173,7 @@ func TestRealSelftestRunsTheSystemsSmokeFirstAndFailsOnIt(t *testing.T) {
 
 func TestRealSelftestPassesAndCatchesBothMutants(t *testing.T) {
 	withWorld(t, &chaos.SimWorld{Scale: 300})
-	c, o, e := do(t, launchEnv(simRoot), "selftest", "-major", "18", "-root", simRoot, "-seed", "41", "-minutes", "5", "-mutant-minutes", "5", "-scale", "300", "-watch", "20ms")
+	c, o, e := do(t, launchEnv(simRoot), "selftest", "-major", "18", "-root", simRoot, "-seed", "41", "-minutes", "5", "-mutant-minutes", "5", "-scale", "100", "-watch", "20ms")
 	if c != exitOK || !strings.Contains(o, "selftest (PostgreSQL 18): ok") {
 		t.Fatalf("exit %d\n%s\n%s", c, o, e)
 	}

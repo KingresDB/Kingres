@@ -34,3 +34,18 @@ func TestTBCleanupsRunLastFirstOnce(t *testing.T) {
 
 // *tb is a testing.TB, so the cluster code accepts it.
 var _ testing.TB = (*tb)(nil)
+
+func TestTBTempDirRefusesAnEmptyTestRoot(t *testing.T) {
+	t.Setenv("KINGRES_TEST_ROOT", "")
+	x := newTB("t", nil)
+	err := guard(func() { _ = x.TempDir() })
+	if err == nil || !strings.Contains(err.Error(), "KINGRES_TEST_ROOT") {
+		t.Fatalf("an empty root fell back to the system temporary directory: %v", err)
+	}
+	t.Setenv("KINGRES_TEST_ROOT", t.TempDir())
+	var d string
+	if err := guard(func() { d = x.TempDir() }); err != nil || d == "" {
+		t.Fatalf("%q %v", d, err)
+	}
+	x.runCleanups()
+}
