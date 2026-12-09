@@ -166,7 +166,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `database.reopen` (0.50.0) | `database` | the database name: one unfinished database task per database. Step: `Reopen the database` (on every group the recorded connection limit and comment go back and are read back; idempotent; the row of a group is removed when its database is open, the closure row with the last one) |
 | `database.clone` (0.50.0) | `database` | the name of the NEW database (the work is done in `kingres_clone_<task id>_<nonce>`): one unfinished database task per database; the source is protected by the exclusion rules, not by the subject. Steps: `Check the request`, `Plan the copy`, `Copy the snapshot` (only a clone from a snapshot, input field `snapshot`: the copy is made while nothing is closed, and the five steps of the closure then do nothing), `Record the closure`, `Close the door`, `Wait for quiet`, `Copy the database`, `Open the source`, `Check the copies`, `Make the copy new`, `Take the final name and check again`, `Open the database`, `Finish`. The commit mark `clone-committed:<private name>` is written at `Open the database`; from then on the task only goes forward and a failure pauses it. Failing codes of its own: `closure_deadline`, `layout_changed`, `in_doubt_transactions`, `ledger_in_use` |
 | `database.import` (0.30.0) | `database` | The name of the new database (the final name; the work is done in `kingres_import_<task id>`): one unfinished database task per database. Steps: `Check the archive`, `Create the private database` (and `Create the private database on server <id>` for each other server), `Install the extensions`, `Check the functions`, `Create the tables`, `Distribute the tables`, `Create the views`, `Load the data`, `Create the indexes and constraints`, `Set the sequences`, `Enable the ledger and the policies`, `Verify`, `Take the final name`; its `detail` when done lists the disabled time-partition policies and the ledger chains that started again. Failing codes of its own: `archive_statement_refused`, `foreign_key_violation` |
-| `atomicVisibility.setMode` (0.51.0, phase 8, not released) | `database` | The database name: one unfinished task per database, and not while another `database.*` task runs on it. Steps depend on the stage: `Check every node and the stage`, `Mark the cluster not ready and wait for every node to acknowledge` (to and from `off`), `Set the mode <mode> at every shard group`, `Set dtx_window_action to <action> on every node`, `Push the expected settings to every node and wait for the acknowledgements`, `Wait until recording is continuous, then mark the groups and the cluster ready` (`off` to `record`), `Wait for a window without a prepare overrun` and `Check again and set the mode enforce` (`observe` to `enforce`), `Record the change`. Failures carry the `av_*` problem codes |
+| `atomicVisibility.setMode` (0.51.0, phase 8) | `database` | The database name: one unfinished task per database, and not while another `database.*` task runs on it. Steps depend on the stage: `Check every node and the stage`, `Mark the cluster not ready and wait for every node to acknowledge` (to and from `off`), `Set the mode <mode> at every shard group`, `Set dtx_window_action to <action> on every node`, `Push the expected settings to every node and wait for the acknowledgements`, `Wait until recording is continuous, then mark the groups and the cluster ready` (`off` to `record`), `Wait for a window without a prepare overrun` and `Check again and set the mode enforce` (`observe` to `enforce`), `Record the change`. Failures carry the `av_*` problem codes |
 | `archive.validate` (0.29.0) | `upload` | `<upload id>`. Steps: `Check the upload`, `Read the archive`, `Check the plan`, `Store the report`; the report is stored with the upload and read with `getDataUpload` |
 | `table.export`, `table.import` (0.19.0) | `table` | `database/schema.table`: one unfinished task per table. `table.export` steps: `Check the request`, `Read the table class`, `Write the file`, `Seal`; its `detail` is `transfer <id>` when done. `table.import` steps: `Check the upload`, `Check the table`, `Load rows` (load and commit), `Confirm the commit`, `Clean up`; `Task.cancellable` is false once the commit was sent |
 | `rebalance` | `cluster` | `cluster` (0.9.0; one rebalance at a time, cluster-wide; the task id is the report id): steps `Check that the cluster can rebalance`, `Compute the plan`, `Move buckets`, `Write the report`; a stopped run is `paused` |
@@ -433,10 +433,9 @@ Tag `Extensions`: fourteen operations for phase 15 (`kingres/docs/design/extensi
 - **Problem codes** are snake_case like the others (`feature_locked`, `extension_not_listed`, `extension_refused`, `server_requirement_missing`, `extension_has_dependents`, `preload_rolled_back`); the design wrote them in camelCase. The
   `KE` SQLSTATE of the sharding extension is in the `detail`.
 
-## Atomic visibility of distributed transactions (0.81.0, phase 8, not released)
+## Atomic visibility of distributed transactions (0.51.0, phase 8)
 
-Tag `Atomic visibility`: four operations for phase 8, part 1 (`kingres/docs/design/phase8-atomic-visibility.md`, the seams in `kingres/docs/design/phase8-av-seams.md`). **Phase 8 is not released and the number 0.81.0 is a placeholder** of the work on the
-control plane: the other branches use their own placeholders, and the integrator renumbers this revision when it is merged. The extension side does not exist yet, and when it does it is **not recognised by a version number** (owner decision R-INT-1 of 2026-11-30: phase 8 takes the next free version of `kingres_shard` at its own merge): a server checks, on every primary, that the functions and tables that atomic visibility calls exist with the shape of the seams document, and answers `getAtomicVisibility` for a cluster whose primaries lack any of them with
+Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase8-atomic-visibility.md`, the seams in `kingres/docs/design/phase8-av-seams.md`), released in 0.4.0 with the revision 0.51.0. The extension side is `kingres_shard` 0.12, and atomic visibility is **not recognised by a version number** (owner decision R-INT-1 of 2026-11-30): a server checks, on every primary, that the functions and tables that atomic visibility calls exist with the shape of the seams document, and answers `getAtomicVisibility` for a cluster whose primaries lack any of them with
 `supported: false` (the node's `detail` says what is missing) and refuses every stage above `off` with 422 `av_objects_missing`.
 
 - **`getAtomicVisibility`** (`GET /databases/{databaseName}/atomic-visibility`, `kingres_readonly`) reads what the manager keeps and what every node says: mode, scope, cluster readiness and its reason, the first group and node that block, one entry per node,
@@ -453,7 +452,7 @@ control plane: the other branches use their own placeholders, and the integrator
 
 ### 0.53.0
 
-Revision for issue 66 (the open alert counts of the cluster overview; **not released**, in the 0.4.0 integration line). The number was taken at its merge into the 0.4.0 integration branch, on top of 0.52.0 of phase 24.
+Revision for issue 66 (the open alert counts of the cluster overview; released in 0.4.0). The number was taken at its merge into the 0.4.0 line, on top of 0.52.0 of phase 24.
 0 operations added (358 operations, 280 paths), on top of the 358 of 0.52.0: `getCluster` and `getClusterSummary` answer real counts. **No change that is not additive.**
 
 #### Breaking
@@ -499,7 +498,7 @@ The descriptions of `updateClusterSettings`, `ProblemCode` and the two schemas s
 
 ### 0.51.0
 
-Revision for phase 8 (the multi-node ledger and atomic visibility of distributed transactions; **not released**, in the 0.4.0 integration line after phase 23). It is the one revision that two phase 8 lines held under the placeholders 0.80.0 (witnesses and notary of the ledger) and 0.81.0 (atomic visibility); the control plane and the console were built against them first. Summary for the panel and for `kingres-cli`:
+Revision for phase 8 (the multi-node ledger and atomic visibility of distributed transactions; released in 0.4.0, after phase 23). It is the one revision that two phase 8 lines built under the working numbers 0.80.0 (witnesses and notary of the ledger) and 0.81.0 (atomic visibility). Summary for the panel and for `kingres-cli`:
 16 operations added (346 operations, 272 paths), on top of the 330 of 0.50.0: 12 of the ledger line and 4 of atomic visibility; one task kind, eleven problem codes, fifteen alert kinds, eleven audit actions and five audit events added; two optional members added to `LedgerAggregate`; two optional query parameters on `getLedgerTrustFile`; **no change that is not additive**.
 
 #### Breaking
@@ -508,7 +507,7 @@ None.
 
 #### Additive
 
-Atomic visibility (formerly the placeholder revision 0.81.0):
+Atomic visibility (built first as 0.81.0):
 
 - Tag `Atomic visibility` with `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`.
 - `TaskKind` has `atomicVisibility.setMode` (subject type `database`, id the database name: one unfinished task per database, and not while another `database.*` task runs on it).
@@ -518,7 +517,7 @@ Atomic visibility (formerly the placeholder revision 0.81.0):
 - `AuditAction` has the operation ids `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility` and the events `atomicVisibilityNotReady`, `atomicVisibilityReady`, `atomicVisibilityModeChanged`, `atomicVisibilityKillApplied` and `atomicVisibilityPromotion`.
 - Schemas: `AtomicVisibility`, `AtomicVisibilityNode`, `AtomicVisibilityBlocking`, `AtomicVisibilitySettings`, `AtomicVisibilityMetric`, `AtomicVisibilityKill`, `AtomicVisibilitySwitch`, `AtomicVisibilityReason` and `SetAtomicVisibilityRequest` (closed).
 
-Witnesses and notary of the ledger (formerly the placeholder revision 0.80.0):
+Witnesses and notary of the ledger (built first as 0.80.0):
 
 - `listLedgerWitnesses` (`GET /ledger/witnesses`), `addLedgerWitness` (`POST`), `updateLedgerWitness` (`PATCH /ledger/witnesses/{witnessId}`), `removeLedgerWitness` (`DELETE`), `updateLedgerWitnessSettings` (`PUT /ledger/witness-settings`) and `getLedgerWitnessPolicy` (`GET /ledger/witness-policy`). Tag `Ledger`; the reads are `kingres_readonly`, the changes `kingres_admin`; all run on the manager leader.
 - `LedgerAggregate` gains the optional `witnessCosignatures` and `witnessSummary`; they are absent when the cluster lists no witness. The checkpoint file of the publication carries the cosignature lines of the witnesses as extra signature lines after those of the log.
@@ -536,7 +535,7 @@ Witnesses and notary of the ledger (formerly the placeholder revision 0.80.0):
 
 ### 0.50.0
 
-Revision for phase 23 (clone and snapshot of a database and of a table), written first so that the control plane, the console and the CLI are built against it; the number is a placeholder of the integration plan until the merge. Summary for the panel:
+Revision for phase 23 (clone and snapshot of a database and of a table), written first so that the control plane, the console and the CLI are built against it. Summary for the panel:
 22 operations added (330 operations, 261 paths), on top of the 41 of 0.49.0 below: `getCloneSnapshotSettings`, `updateCloneSnapshotSettings`, `getDatabaseClonePlan`, `reopenDatabase`, `cloneDatabase`, `listDatabaseSnapshots`, `createDatabaseSnapshot`, `getDatabaseSnapshot`, `updateDatabaseSnapshot` and `deleteDatabaseSnapshot`, `getDatabaseSnapshotGoBackPlan` and `revertDatabaseToSnapshot`, `listOrphanDatabaseSnapshots`, `cloneDatabaseFromSnapshot`, `listTableSnapshots`, `getTableSnapshotPlan`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot`, `getTableSnapshotGoBackPlan` and `revertTableToSnapshot`; thirty-one schemas, twelve audit actions, eight task kinds and 31 problem codes added; **no change that is not additive**. The other operations of the phase are added to this revision as they are built.
 
 #### Breaking
@@ -749,7 +748,7 @@ The design is `kingres/docs/design/memory-warmup-phase20.md`. This revision carr
 
 ### 0.40.0
 
-Revision for phase 16 (build options and package split): three more authentication methods in the network rules, roles that log in without a password, the package state of every server, the language entries of the registry (the mechanics: the package, the confirmation and the reason) and eight alert kinds. This is a placeholder number of the integration plan of releases 0.3 and 0.4; it is renumbered when the branch lands. Summary for the panel:
+Revision for phase 16 (build options and package split): three more authentication methods in the network rules, roles that log in without a password, the package state of every server, the language entries of the registry (the mechanics: the package, the confirmation and the reason) and eight alert kinds. Summary for the panel:
 7 operations added (226 operations, 180 paths): `getServerPackages`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `activateLdapBindSecret`, `deleteLdapBindSecret` and `confirmLdapBindPasswordChanged`; four schemas of the package state, one of the rule options and several members added to existing schemas; **no change that is not additive**.
 
 #### Breaking
@@ -811,7 +810,7 @@ None.
 
 #### Documentation
 
-The number 0.38.0 is the placeholder that the integration plan ([releases-0.3-0.4-integration.md](../docs/design/releases-0.3-0.4-integration.md), section 2.3) gives to this change; the merge takes the next free number.
+None.
 
 ### 0.37.0
 
@@ -1180,7 +1179,7 @@ None.
 
 #### Additive
 
-- `ConfigChangePreview` has the optional `warnings` (`ConfigWarning`: `index`, `pointer`, `code`, `message`), the codes `config_value_unusual`, `config_reserved_connections` and, from 0.41.0 (a placeholder number), `config_wal_device_too_small`.
+- `ConfigChangePreview` has the optional `warnings` (`ConfigWarning`: `index`, `pointer`, `code`, `message`), the codes `config_value_unusual`, `config_reserved_connections` and, from 0.41.0, `config_wal_device_too_small`.
   A warning never makes a request invalid; `valid` is still a function of `problems` only.
 - `ConfigChangeRequest` has the optional `expectedRevision`: `applyConfigChange` answers 409 `config_change_superseded` when a value the request changes was changed by a later revision (the repeat of a recorded change passes).
 
@@ -1744,7 +1743,7 @@ Revision written with the fourth increment of `kingresd` (design: `docs/design/c
 the security review of 2026-11-14. Summary for the panel: 0 operations added (86 operations, 69 paths), 7 breaking
 changes (1 required role, 4 response schemas with new required properties or a new shape, 2 changes of behaviour that were
 only described), 12 additive changes, 8 new problem codes. The revision number stays
-0.4.0 (not released yet). Not in this revision: the operations to revoke and renew a certificate.
+0.4.0. Not in this revision: the operations to revoke and renew a certificate.
 
 #### Breaking
 

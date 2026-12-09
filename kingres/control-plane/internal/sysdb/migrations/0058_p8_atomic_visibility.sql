@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
--- kingres_cp 0058: atomic visibility of distributed transactions (phase 8, part 1, not released; was the placeholder 982).
+-- kingres_cp 0058: atomic visibility of distributed transactions (phase 8, part 1; built first as 982).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 
 -- One row per database that has ever had a mode: the stage the last finished task reached and the cluster readiness of the database (design 4.1, N1).

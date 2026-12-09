@@ -6,7 +6,7 @@
 --
 -- The switches and the limits of the phase are not columns: they are one JSON document in kingres_cp.cluster_setting under the key cloneSnapshot (section 6).
 --
--- The exclusion codes: KX017 (KX-P23-A), KX018 (KX-P23-B) and KX019 (KX-P23-C) of the integration plan
+-- The exclusion codes: KX017 (KX-P23-A), KX018 (KX-P23-B) and KX019 (KX-P23-C)
 -- (design/releases-0.3-0.4-integration.md, section 2.3).
 
 -- ---------------------------------------------------------------------------------------------------------------------------------------------------------------

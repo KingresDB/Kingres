@@ -25,7 +25,7 @@ const (
 	KindTableSnapshotRevert    = "table.snapshot.revert"
 )
 
-// Exclusion codes of phase 23: the placeholders KX-P23-A, KX-P23-B and KX-P23-C of the integration plan, numbered as that plan assigns them.
+// Exclusion codes of phase 23: KX-P23-A, KX-P23-B and KX-P23-C of the design, numbered KX017 to KX019 by the integration plan.
 const (
 	// CodeClosureAgainstLayout is KX017: a closing task refused by a task of the layout set.
 	CodeClosureAgainstLayout = "KX017"

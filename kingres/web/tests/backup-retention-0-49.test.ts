@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The retention policy of one repository (contract 0.49.0, phase 22, placeholder revision): the two operations against the mock, the dialog that edits it, and the words of the
+// The retention policy of one repository (contract 0.49.0, phase 22): the two operations against the mock, the dialog that edits it, and the words of the
 // two problems and five alerts that came with it.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'

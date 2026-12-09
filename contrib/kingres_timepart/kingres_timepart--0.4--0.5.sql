@@ -3,8 +3,8 @@
 --
 -- kingres_timepart--0.4--0.5.sql
 --
--- Upgrade of kingres_timepart from 0.4 to 0.5.  PLACEHOLDER VERSION: the number 0.5 and the file names are taken at the merge from
--- design/releases-0.3-0.4-integration.md (section 2.3); until then this is the next version after the released 0.4.
+-- Upgrade of kingres_timepart from 0.4 to 0.5.  Version 0.5 is new in release 0.4.0; the numbers are those of
+-- design/releases-0.3-0.4-integration.md (section 2.3), and it is the next version after 0.4, which release 0.3.1 ships.
 --
 -- Release 0.4.0 (GitHub issues 58 and 55):
 --   * A table that has a DEFAULT partition can have a policy and can be run (issue 58, ADR 0069).  The decision is made when a partition is created: the
