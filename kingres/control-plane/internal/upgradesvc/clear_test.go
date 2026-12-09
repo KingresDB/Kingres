@@ -187,3 +187,39 @@ func TestAStaleRequestToPauseDoesNotPauseTheNextRun(t *testing.T) {
 		t.Error("the run started with a pause that an earlier run left")
 	}
 }
+
+// The rule for a key that every server holds (ADR 0080): trusted only when every server of the cluster answers and lists it. A server that does not answer (an image server with
+// no valid key file, a helper that is down) is missing from the list, and the key stays pending; a key that is only in the database has no answer and does not become trusted.
+func TestAKeyThatOnlyTheAnsweringServersHoldIsNotTrusted(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, repo, _ := jobService(t)
+	s.Topo = forcedTopo{} // three servers
+	fp1, fp2, fp3 := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for _, fp := range []string{fp1, fp2, fp3} {
+		_ = repo.PutKey(ctx, KeyRec{Fingerprint: fp, KeyString: "k", State: "pending", AddedBy: "t"})
+	}
+	tr := func(ids ...string) []KeyServer {
+		var out []KeyServer
+		for _, id := range ids {
+			out = append(out, KeyServer{ServerID: id, State: "trusted"})
+		}
+		return out
+	}
+	// fp1: all three hold it; fp2: two answered and hold it, the third did not answer; fp3: nobody lists it
+	s.Keys = statesKeys{states: map[string][]KeyServer{fp1: tr("a", "b", "c"), fp2: tr("a", "b")}}
+	s.reconcileKeys(ctx)
+	got := map[string]string{}
+	recs, _ := repo.Keys(ctx)
+	for _, k := range recs {
+		got[k.Fingerprint] = k.State
+	}
+	if got[fp1] != "trusted" || got[fp2] != "pending" || got[fp3] != "pending" {
+		t.Errorf("%v", got)
+	}
+	// a server that loses the key (the image of an older tag) takes the cluster back to pending
+	s.Keys = statesKeys{states: map[string][]KeyServer{fp1: append(tr("a", "b"), KeyServer{ServerID: "c", State: "absent"})}}
+	s.reconcileKeys(ctx)
+	if recs, _ := repo.Keys(ctx); recs[0].State != "pending" {
+		t.Errorf("%v", recs)
+	}
+}

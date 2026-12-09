@@ -107,7 +107,8 @@ func (k Keys) States(ctx context.Context) (map[string][]upgradesvc.KeyServer, er
 			sctx, cancel := context.WithTimeout(ctx, StatusTimeout)
 			defer cancel()
 			st, err := k.Peers.Status(sctx, m.ID, nil, "")
-			if err != nil || !st.HelperPresent {
+			// a server of an image has no helper and answers the keys of the files of its image (ADR 0080); one with no valid key file does not answer
+			if err != nil || (!st.HelperPresent && !(st.FromImage && len(st.Keys) > 0)) {
 				return
 			}
 			reads[i].ok, reads[i].known = true, map[string]string{}

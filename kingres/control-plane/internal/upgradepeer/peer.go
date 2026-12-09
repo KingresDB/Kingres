@@ -155,6 +155,9 @@ type Agent struct {
 	ConfigKeys func() []string
 	// Space reads the free space; nil leaves the numbers zero.
 	Space func() Space
+	// ShippedKeys reads the release keys that the image ships (ADR 0080). A server that runs from an image has no helper; when none answers, status gives these keys as the
+	// shipped part of the key set, so that the cluster can find a key that every server holds. nil leaves them out.
+	ShippedKeys func() []helperclient.KeyInfo
 }
 
 func refuse(status int, code, msg string) error {
@@ -399,6 +402,17 @@ func (a *Agent) Handle(ctx context.Context, key string, body []byte) (any, error
 }
 
 func (a *Agent) status(ctx context.Context, rawQuery string) (any, error) {
+	res, err := a.statusOf(ctx, rawQuery)
+	if err == nil && a.FromImage && a.ShippedKeys != nil {
+		if out, ok := res.(StatusResult); ok && !out.HelperPresent {
+			out.Keys = a.ShippedKeys()
+			res = out
+		}
+	}
+	return res, err
+}
+
+func (a *Agent) statusOf(ctx context.Context, rawQuery string) (any, error) {
 	q, err := url.ParseQuery(rawQuery)
 	if err != nil {
 		return nil, refuse(http.StatusBadRequest, "bad_request", "The query is not valid.")

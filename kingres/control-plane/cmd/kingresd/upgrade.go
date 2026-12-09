@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -359,7 +360,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version, orchestrator stri
 	store := &upgradestore.Store{Root: filepath.Join(storeDir, "releases"), Reserve: upgradeReserve, Free: upgradeFreeSource(dataDir)}
 	_ = os.MkdirAll(store.Root, 0o700) // the store exists from the start: the status of a server that has received nothing can say how much room it has
 	installUpgradeStepHook(serverHost)
-	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(orchestrator), Orchestrator: orchestrator, Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile)}
+	agent := &upgradepeer.Agent{Helper: &helperclient.Client{Server: serverHost, Socket: upgradeHelperSocket(serverHost)}, Store: store, Platform: platform, FromImage: fromImage(orchestrator), Orchestrator: orchestrator, Space: upgradeSpace(storeDir, dataDir, upgradeFreeSource(dataDir)), ConfigKeys: configKeysOf(configFile), ShippedKeys: shippedKeysOf(serverHost, log)}
 	for _, key := range upgradepeer.Calls {
 		calls.Register(key, func(ctx context.Context, _ string, body []byte) (any, error) { return agent.Handle(ctx, key, body) })
 	}
@@ -497,4 +498,27 @@ func upgradeStartDetails(in clusterupgrade.Input, servers []string, id int64) ma
 		d["driver"], d["approvedBy"], d["imageDigest"] = in.Driver, in.ApprovedBy, in.ImageDigest
 	}
 	return d
+}
+
+// shippedKeysOf reads the release keys of the image (ADR 0080) for the status of a server that has no helper. What it ignores is logged once for each different set of
+// warnings, not at every status call.
+func shippedKeysOf(server string, log *slog.Logger) func() []helperclient.KeyInfo {
+	var mu sync.Mutex
+	last := ""
+	return func() []helperclient.KeyInfo {
+		var warns []string
+		keys := upgradepeer.ShippedKeys{Warn: func(w string) { warns = append(warns, w) }}.Read()
+		sort.Strings(warns)
+		text := strings.Join(warns, "\n")
+		mu.Lock()
+		changed := text != last
+		last = text
+		mu.Unlock()
+		if changed && log != nil {
+			for _, w := range warns {
+				log.Warn(w, "component", "upgrade", "server", server)
+			}
+		}
+		return keys
+	}
 }
