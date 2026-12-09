@@ -125,6 +125,7 @@ e1() {
     stop; dropcache; start "$POOL"
     local r
     r=$(point_reads "$t" "$rows" 10)
+    # shellcheck disable=SC2086 # the reader splits the four figures on purpose
     set -- $r
     out e1 "$t" point_cold_tps "$1" tps; out e1 "$t" point_cold_p50 "$2" ms; out e1 "$t" point_cold_p95 "$3" ms; out e1 "$t" point_cold_p99 "$4" ms
     # warm: the table is read into the buffers first
@@ -132,6 +133,7 @@ e1() {
     q "SELECT pg_prewarm('$t'::regclass, 'buffer')" >/dev/null
     out e1 "$t" resident_after_prewarm_pct "$(resident_pct "$t")" percent
     r=$(point_reads "$t" "$rows" 10)
+    # shellcheck disable=SC2086 # the reader splits the four figures on purpose
     set -- $r
     out e1 "$t" point_warm_tps "$1" tps; out e1 "$t" point_warm_p50 "$2" ms; out e1 "$t" point_warm_p95 "$3" ms; out e1 "$t" point_warm_p99 "$4" ms
     ms0=$(now_ms); q "SELECT count(*) FROM $t" >/dev/null; ms1=$(now_ms)
@@ -176,10 +178,10 @@ e4() {
     local rows
     rows=$(table e4 "$pool")
     q "SELECT pg_prewarm('e4'::regclass, 'buffer')" >/dev/null
-    local used i ms0 ms1
+    local used ms0 ms1
     used=$(q "SELECT count(*) FROM pg_buffercache WHERE relfilenode IS NOT NULL")
     out e4 "pool$pool" buffers_used "$used" buffers
-    for i in 1 2 3; do
+    for _ in 1 2 3; do
       ms0=$(now_ms)
       q "SELECT relfilenode, count(*), sum(usagecount) FROM pg_buffercache WHERE relfilenode IS NOT NULL GROUP BY 1" >/dev/null
       ms1=$(now_ms)

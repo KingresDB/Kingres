@@ -13,3 +13,8 @@ import "errors"
 func RealStatfs(path string) (free, total int64, err error) {
 	return 0, 0, errors.New("statfs is available only on linux")
 }
+
+// RealBlockWritten exists only on Linux.
+func RealBlockWritten(path string) (written int64, identity uint64, err error) {
+	return 0, 0, errors.New("block device statistics are available only on linux")
+}

@@ -183,7 +183,7 @@ func TestProcSamplerErrorsStopTheRun(t *testing.T) {
 func TestCPathEmptyIsNotWatched(t *testing.T) {
 	root := fixtureProc(t)
 	s := &ProcSampler{ProcRoot: root, BudgetPath: "/b", RootPath: "/", TmpPath: "/tmp",
-		Statfs: fakeStatfs(map[string][2]int64{"/b": {3 * GiB, 4 * GiB}, "/": {GiB, 2 * GiB}, "/tmp": {GiB, 2 * GiB}})}
+		Statfs: fakeStatfs(map[string][2]int64{"/b": {3 * GiB, 4 * GiB}, "/": {100 * GiB, 200 * GiB}, "/tmp": {GiB, 2 * GiB}})}
 	got, err := s.Sample()
 	if err != nil {
 		t.Fatal(err)

@@ -152,3 +152,17 @@ func TestLinearizableAlsoSeesAStaleRead(t *testing.T) {
 		t.Fatalf("flagged %v", got)
 	}
 }
+
+// an indeterminate write that no read returned does not take part in the search: many of them do not make a key undecided
+func TestLinearizableUnobservedInfoWritesAreFree(t *testing.T) {
+	h := linHist(func(b *hb) {
+		b.op(WMono, "write", "k", 1, 0, 10*ms, OK, "a", 0)
+		for i := int64(100); i < 160; i++ { // sixty writes whose outcome is unknown, all concurrent
+			b.op(WMono, "write", "k", i, 20*ms, 0, Info, "a", 0)
+		}
+		b.op(WMono, "read", "k", 1, 2000*ms, 2010*ms, OK, "b", 0)
+	})
+	if got := linKinds(t, h, 1000); len(got) != 0 {
+		t.Fatalf("flagged %v", got)
+	}
+}

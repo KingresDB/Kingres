@@ -13,9 +13,16 @@ What is built so far, and what is not:
 | Fault catalogue, schedule generator, live budget class, scheduler | `control-plane/internal/chaos` | built, unit-tested with fakes |
 | History reader and the checker for C1 to C5 and H-mono | `control-plane/internal/chaos` | built, tested with model-generated controls |
 | `kingres-bench` (the commands below that read and print) | `control-plane/cmd/kingres-bench` | built |
-| Scripts of the rig, the Tier 0 budget file system and the nemeses | `rig/`, `chaos/`, `test/` | written; checked with `bash -n` and by `test/scripts-test.sh` (dry runs only); `shellcheck` was not available; never run for real |
-| The driver that runs loads, the monitors and the real nemeses | | not built |
-| The scripts of the workloads and of the systems S1 to S5 | | not built |
+| Scripts of the rig, the Tier 0 budget file system and the nemeses | `rig/`, `chaos/`, `test/` | written; clean under `shellcheck` (checked by `test/scripts-test.sh`, which also compares the dry runs with a golden file); never run for real |
+| The entry script of the correctness campaign of 0.4.0 (design section 22) | `campaign.sh` | built: `plan`, `preflight`, `offline`, `trial`, `selftest`, `chaos` and `finish`; the rig steps need `KINGRESD_BIN` and `KINGRES_PG18` or `KINGRES_PG19`, and exit 3 without them |
+| The simulated chain, `chaos-run -dry-run` and `selftest -dry-run` | `control-plane/internal/chaos/dryrun.go`, `cmd/kingres-bench` | built and tested on any platform; starts nothing |
+| The Go client driver (register workload), H-mono | `control-plane/internal/chaos/driver.go` | built |
+| The other chaos workloads, their final reads, the simulated store with one mutant each | `control-plane/internal/chaos/workloads.go`, `simstore.go` | built and tested without a cluster (G2) |
+| One chaos run on a `World`: the three workloads at once, the schedule, the budget watcher, the class pass / fail / inconclusive; a simulated world | `control-plane/internal/chaos/execute.go`, `simworld.go` | built and tested without a cluster (G3, G4) |
+| The real forms of `chaos-run`, `selftest` and `selftest -trial`, the order of the trial, `rig/systems.sh` | `cmd/kingres-bench/real.go`, `internal/bench/trial.go`, `rig/systems.sh` | built; `worldFor` and `trialFor` are set by `wire.go` from `main` (the tests of the commands keep them unset) |
+| The real `World` and `Live` on the cluster of the phase 8 harness: the monitor and selectors, the mechanism signals, `Settle`, the real store, the register dialer, the nemesis adapter (N1, N2, N4, N9 over the faults of the harness; N7 and N8 on the chaos side), `FromAvEvents`, the real trial machine, `SmokeSystems` | `control-plane/internal/chaos/avworld` | built; unit-tested on a fake feed, a fake connection and fake faults, and on golden histories; the cluster test `TestChaosOnAvWorld` has not been run yet (G1) |
+| W4 (the joins in each path) | | not built: no workload script; `rig/systems.sh` says so and writes `not-built.txt` |
+| The scripts of the systems S1 to S5 and of the workloads other than W1, W2a and W6 | | not built |
 
 ## Building the tool
 
@@ -28,7 +35,7 @@ go build -o kingres-bench ./cmd/kingres-bench
 
 ## Commands
 
-Exit codes: 0 success, 1 a finding (a violation, a refusal), 2 a usage error or an unreadable input, 3 a command that needs a rig and is not in this build.
+Exit codes: 0 success, 1 a finding (a violation, a refusal), 2 a usage error or an unreadable input, 3 a command that cannot run here: the real chaos and self-test commands need `KINGRESD_BIN` and the PostgreSQL installation of the major (`KINGRES_PG18` or `KINGRES_PG19`), and `describe`, `run`, `campaign`, `aa`, `clean` and `chaos-replay` need a rig that this build does not have.
 
 | Command | What it does |
 |---|---|
@@ -42,7 +49,10 @@ Exit codes: 0 success, 1 a finding (a violation, a refusal), 2 a usage error or 
 | `compare A.json B.json [-vary build\|pg_major\|setting\|system] [-noise F]` | Compares two run descriptors. It prints `not comparable: <component>` and no figure when the setups differ. Without `-noise` the verdict is "not qualified". |
 | `report -campaign FILE -runs DIR [-publish] [-out DIR]` | Writes `summary.json` and `summary.md` from the `run.json` files below `DIR`. With `-publish` it refuses a descriptor with a missing field, a Tier 0 run and a client-bound run. |
 | `gate -common pg-common.conf -instances FILE.json [-allow FILE.json] [-clients N]` | The settings gate (H4), judged offline from what the collector read. Exit 1 when a difference is not allowed with a reason. Without arguments it needs a rig. |
-| `describe`, `run`, `campaign`, `aa`, `selftest`, `clean`, `chaos-run`, `chaos-replay` | Need a rig. They exit with code 3. |
+| `chaos-run -dry-run -seed N [-minutes M] [-scale S] [-mutant] [-history F] [-schedule F]` | Runs the whole chain (schedule generator, scheduler, open-loop clients, history, checker) against a simulated store with a fast clock; starts nothing. Prints one JSON line; exit 1 when the checker reports a violation. `-mutant` makes the store serve old values, which the checker must report. |
+| `selftest -dry-run [-seed N]` | One clean and one mutant dry run; exit 0 only if the clean one has no violation and the mutant is reported. |
+| `chaos-run -major 18|19 -root DIR -seed N [-minutes M] [-mutant drop_acked_append|stale_read] [-history F] [-schedule F]`, `selftest -major 18|19 -root DIR [-seed N] [-minutes M] [-mutant-minutes M]`, `selftest -trial -root DIR` | The real forms; they are started through `rig/launch.sh` (the environment is checked) and need a cluster. Exit 0 pass, 1 a finding, 2 refused or a bad call, 3 not available here (`KINGRESD_BIN` or the installation of the major is not set), 4 inconclusive (listed, not a pass). |
+| `describe`, `run`, `campaign`, `aa`, `clean`, `chaos-replay` | Need a rig of Tier 1 and are not built yet. They exit with code 3. (The real forms of `chaos-run` and `selftest` above are built; without `KINGRESD_BIN` or the installation of the major they also exit with 3.) |
 
 ### The campaign file
 
@@ -71,7 +81,7 @@ JSON lines. A line is an operation (`rec: "op"`, with `workload`, `op`, `key`, `
 
 ## Safety on the developer machine
 
-Everything a Tier 0 run writes lives in one size-limited file system of at most 4 GiB (`rig/budget-fs.sh`), the watcher stops a run at 65 and 75 percent of it, no process of a run may pass 2 GiB resident, every command runs under a timeout, and the harness never signals a process it did not start and never touches `wsl.exe`. The rules and their reasons are in section 5.3 of the design. Nothing in this directory runs a benchmark or a fault by itself.
+Everything a Tier 0 run writes lives in one size-limited file system of at most 4 GiB (`rig/budget-fs.sh`), the watcher stops a run at 65 and 75 percent of it, no process of a run may pass 2 GiB resident, every command runs under a timeout, and the harness never signals a process it did not start and never touches `wsl.exe`. The rules and their reasons are in section 5.3 of the design. Nothing in this directory runs a benchmark or a fault by itself. A fall of the free space outside the budget stops a run only when the run's own processes wrote it (write_bytes of the driver and its descendants, less what reached the budget device), or at once when it passes 16 GiB, whoever wrote it (design 5.3 rule 2, decision P17-W1); the self-test proves it with the outside_write mutant, in which the driver writes 512 MB beside the budget root.
 
 ## The scripts
 

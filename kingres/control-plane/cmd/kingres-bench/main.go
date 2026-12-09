@@ -5,7 +5,8 @@
 // chaos harness. It is not packaged (it is built on the machine that uses it).
 // This file holds the commands that need no run: they read and write files and
 // print. The commands that start systems and loads (run, campaign, describe,
-// gate, aa, selftest, clean, chaos run) need a rig and are listed as such.
+// gate, aa, clean, chaos replay, and selftest and chaos-run without -dry-run)
+// need a rig and are listed as such.
 package main
 
 import (
@@ -33,6 +34,7 @@ const (
 )
 
 func main() {
+	wireCluster()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 }
 
@@ -50,8 +52,18 @@ Commands that read files and print (no run needed):
   compare A.json B.json -noise F    compare two run descriptors
   report -campaign FILE -runs DIR   write summary.json and summary.md
 
+Commands that run without a rig, against a simulated store:
+  chaos-run -dry-run -seed N [-minutes M] [-mutant] [-history F] [-schedule F]
+  selftest -dry-run [-seed N]
+
+Commands that need a cluster (built; exit 3 when KINGRESD_BIN or the PostgreSQL installation of the major is not set):
+  chaos-run -major 18|19 -root DIR -seed N [-minutes M] [-mutant NAME] [-history F] [-schedule F]
+  selftest -major 18|19 -root DIR [-seed N] [-minutes M] [-mutant-minutes M]
+  selftest -trial -root DIR         the trial of the safety contract of design 5.3
+  exit codes of the two runs: 0 pass, 1 a finding, 2 refused or a bad call, 3 not available, 4 inconclusive
+
 Commands that need a rig (not available in this build):
-  describe run campaign aa selftest clean chaos-run chaos-replay
+  describe run campaign aa clean chaos-replay
 `
 
 func run(args []string, out, errw io.Writer, getenv func(string) string) int {
@@ -88,7 +100,11 @@ func run(args []string, out, errw io.Writer, getenv func(string) string) int {
 			return exitNeedsRig
 		}
 		return cmdGate(rest, out, errw)
-	case "describe", "run", "campaign", "aa", "selftest", "clean", "chaos-run", "chaos-replay":
+	case "chaos-run":
+		return cmdChaosRun(rest, out, errw, getenv)
+	case "selftest":
+		return cmdSelftest(rest, out, errw, getenv)
+	case "describe", "run", "campaign", "aa", "clean", "chaos-replay":
 		fmt.Fprintf(errw, "kingres-bench %s needs a rig and is not available in this build\n", cmd)
 		return exitNeedsRig
 	}
@@ -294,8 +310,18 @@ func cmdCheck(args []string, out, errw io.Writer) int {
 	}
 	b, _ := json.MarshalIndent(r, "", "  ")
 	fmt.Fprintln(out, string(b))
-	if len(r.Violations) > 0 {
+	undecided := 0
+	for _, v := range r.Violations {
+		if v.Kind == "linearizability_undecided" {
+			undecided++
+		}
+	}
+	switch {
+	case undecided < len(r.Violations):
 		return exitFinding
+	case undecided > 0: // the search of a key ran out of states: no violation found, none ruled out; listed, not a pass
+		fmt.Fprintln(errw, "check: inconclusive (the linearizability search ran out of states)")
+		return exitInconclusive
 	}
 	return exitOK
 }
