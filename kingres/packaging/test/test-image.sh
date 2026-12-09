@@ -163,6 +163,29 @@ check "kingres-cli runs" docker run --rm --entrypoint kingres-cli "${tag}" versi
 check "the backup helper and the PostgreSQL tools of backup and restore are in the image" docker run --rm --entrypoint sh "${tag}" -c \
     'for p in kingres-backup pg_basebackup pg_combinebackup pg_verifybackup pg_waldump; do [ -x /opt/kingres/bin/$p ] || { echo "missing $p"; exit 1; }; done; /opt/kingres/bin/kingres-backup 2>&1 | grep -q usage'
 check "the image does not carry the upgrade helper or its units (a server that runs from the image is not upgraded by the console; phase 19 design, section 12)" docker run --rm --entrypoint sh "${tag}" -c '! test -e /opt/kingres/bin/kingres-upgrade-helper && ! test -e /usr/lib/systemd/system/kingres-upgrade.socket && ! test -e /usr/lib/systemd/system/kingres-upgrade@.service'
+# the release keys of the project (ADR 0080): the same files as the packages ship, byte for byte, owned by root and not writable by others, with every parent of them
+# also owned by root and not writable by others; kingresd of a server without a helper reads them for its key state and refuses a path that is not like this
+for kf in "${here}"/../release-keys/*.key; do
+    kn="$(basename "${kf}")"
+    check_eq "the image holds the release key ${kn:0:12} as it is in the tree" "$(cat "${kf}")" \
+        "$(docker run --rm --entrypoint cat "${tag}" "/opt/kingres/share/release-keys/${kn}")"
+    check_eq "the release key ${kn:0:12} belongs to root with mode 644" "root:644" \
+        "$(docker run --rm --entrypoint stat "${tag}" -c '%U:%a' "/opt/kingres/share/release-keys/${kn}")"
+done
+check_eq "the key directory and its parents belong to root and are not writable by others" "root:755 root:755 root:755 root:755" \
+    "$(docker run --rm --entrypoint stat "${tag}" -c '%U:%a' /opt/kingres/share/release-keys /opt/kingres/share /opt/kingres /opt | tr '\n' ' ' | sed 's/ $//')"
+check "nothing but release key files is in the key directory of the image" docker run --rm --entrypoint sh "${tag}" -c \
+    '! ls /opt/kingres/share/release-keys | grep -qvE "^[0-9a-f]{64}\.(key|retired)$" && [ -z "$(find /opt/kingres/share/release-keys ! -user root -o -perm /022)" ]'
+# the build marker of the official image (ADR 0080): kingresd reads the shipped key files itself only where this marker is and the helper binary is not
+check_eq "the image has the build marker, owned by root, mode 644" "image root:644" \
+    "$(docker run --rm --entrypoint sh "${tag}" -c 'printf "%s %s\n" "$(cat /opt/kingres/share/IMAGE-BUILD)" "$(stat -c %U:%a /opt/kingres/share/IMAGE-BUILD)"')"
+# the real read, as the user of the container (uid 10001): the shipped key is listed as trusted, with no warning
+for kf in "${here}"/../release-keys/*.key; do
+    kn="$(basename "${kf}" .key)"
+    check_eq "kingresd, run as the container user, reads the release key ${kn:0:12} from the image" "image-build: yes ${kn} trusted" \
+        "$(docker run --rm --user 10001:10001 --entrypoint /opt/kingres/bin/kingresd "${tag}" -print-shipped-keys 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+done
+check_eq "that read gives no warning" "" "$(docker run --rm --user 10001:10001 --entrypoint /opt/kingres/bin/kingresd "${tag}" -print-shipped-keys 2>&1 >/dev/null)"
 if [ "${node_down}" -eq 0 ]; then
     check_eq "kingresd reports its version" "${kversion}" \
         "$(curl -fsS "${base}/api/v1/setup/state" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
