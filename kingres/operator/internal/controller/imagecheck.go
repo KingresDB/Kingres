@@ -122,11 +122,14 @@ func (r *Reconciler) imageCheck(ctx context.Context, kc *v1.KingresCluster) (boo
 			return false, 0, err
 		}
 		if err := r.Create(ctx, pod); err != nil && !apierrors.IsAlreadyExists(err) {
+			// a refusal of the admission policy comes as 422 Invalid (a validation without a reason) or as 403 Forbidden (one with the reason Forbidden); a 403 without the
+			// policy's name is a missing right of the Role
+			if (apierrors.IsForbidden(err) || apierrors.IsInvalid(err)) && isPolicyDenial(err) {
+				u.ImageCheck = nil
+				return false, r.updateBlocked(kc, v1.ReasonImageCheckRefusedByPolicy, "the admission policy of the operator chart refused the check pod: "+err.Error()+". Check imageCheck.imageRepository, imageRepositories and pullSecrets of the operator chart against spec.image of the cluster. Nothing was started"), nil
+			}
 			if apierrors.IsForbidden(err) {
 				u.ImageCheck = nil
-				if isPolicyDenial(err) {
-					return false, r.updateBlocked(kc, v1.ReasonImageCheckRefusedByPolicy, "the admission policy of the operator chart refused the check pod: "+err.Error()+". Check imageCheck.imageRepository, imageRepositories and pullSecrets of the operator chart against spec.image of the cluster. Nothing was started"), nil
-				}
 				return false, r.updateBlocked(kc, v1.ReasonImageCheckNotAllowed, "update.imageCheck is Pod but the operator may not create pods ("+err.Error()+"): install the operator chart with imageCheck.enabled=true (or set update.imageCheck to Manual and check the image by hand, as the guide says). Nothing was started"), nil
 			}
 			return false, 0, err
@@ -277,7 +280,8 @@ func (r *Reconciler) deleteCheckPods(ctx context.Context, kc *v1.KingresCluster)
 	return nil
 }
 
-// isPolicyDenial says that a Forbidden answer is the refusal of a ValidatingAdmissionPolicy (the message names the policy), not a missing right of the Role.
+// isPolicyDenial says that a refused create is the refusal of a ValidatingAdmissionPolicy (the message names the policy), not a missing right of the Role or a pod that the API
+// server finds invalid on its own.
 func isPolicyDenial(err error) bool {
 	return strings.Contains(err.Error(), "ValidatingAdmissionPolicy")
 }

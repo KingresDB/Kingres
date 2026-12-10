@@ -327,16 +327,25 @@ func TestImageCheckPassCountsForAnHourThenIsRepeated(t *testing.T) {
 }
 
 func TestImageCheckDistinguishesAPolicyDenialFromAMissingRight(t *testing.T) {
-	for _, c := range []struct{ name, msg, reason, want string }{
-		{"policy", `pods "kdb-imgchk-1-x" is forbidden: ValidatingAdmissionPolicy 'kingres-operator-image-check' with binding 'kingres-operator-image-check' denied request: the check pod runs an image of a repository of imageCheck by digest`, v1.ReasonImageCheckRefusedByPolicy, "denied request: the check pod runs an image"},
-		{"rbac", `pods is forbidden: User "system:serviceaccount:kingres-system:kingres-operator" cannot create resource "pods" in API group "" in the namespace "db"`, v1.ReasonImageCheckNotAllowed, "cannot create resource"},
+	// the API server answers the denial of a validation without a reason with 422 Invalid but keeps the text "is forbidden: ValidatingAdmissionPolicy ..." (seen on kind,
+	// Kubernetes 1.37)
+	for _, c := range []struct {
+		name, msg, reason, want string
+		invalid                 bool
+	}{
+		{"policy", `pods "kdb-imgchk-1-x" is forbidden: ValidatingAdmissionPolicy 'kingres-operator-image-check' with binding 'kingres-operator-image-check' denied request: the check pod runs an image of a repository of imageCheck by digest`, v1.ReasonImageCheckRefusedByPolicy, "denied request: the check pod runs an image", false},
+		{"policy-422", `pods "kdb-imgchk-1-x" is forbidden: ValidatingAdmissionPolicy 'kingres-operator-image-check' with binding 'kingres-operator-image-check' denied request: the check pod has no priority class or one of imageCheck.allowedPriorityClasses`, v1.ReasonImageCheckRefusedByPolicy, "denied request: the check pod has no priority class", true},
+		{"rbac", `pods is forbidden: User "system:serviceaccount:kingres-system:kingres-operator" cannot create resource "pods" in API group "" in the namespace "db"`, v1.ReasonImageCheckNotAllowed, "cannot create resource", false},
 	} {
 		u := newUpl(t).imageCheckOn()
 		u.onNodes("node-a")
 		u.clock(waitAt)
-		msg := c.msg
+		msg, invalid := c.msg, c.invalid
 		u.wrap(interceptor.Funcs{Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if _, ok := obj.(*corev1.Pod); ok {
+				if invalid {
+					return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: 422, Reason: metav1.StatusReasonInvalid, Message: msg}}
+				}
 				return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(), errors.New(msg))
 			}
 			return cl.Create(ctx, obj, opts...)
