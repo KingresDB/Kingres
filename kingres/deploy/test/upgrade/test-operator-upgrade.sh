@@ -20,6 +20,7 @@
 #   NEW_IMAGE_DIGEST    sha256:<64 hex> of the new image (what the person approves)
 #
 # Environment (all optional): KUBECONFIG, KUBECTL, NS (default db), CLUSTER (default kdb), OPERATOR_NS (default kingres-system), KILL_OPERATOR (default 1), STEP_WAIT (default 1800),
+# ACCEPTED_OUTAGES (a JSON list such as ["0","1","2"]: the groups without a synchronous standby, which the preflight lists in UpdateBlocked; default none),
 # DUMP_DIR. It starts no cluster and builds no image.
 
 set -u
@@ -85,7 +86,7 @@ sleep 40
 { untouched && [ -z "$(spec '{.status.update.runId}')" ]; } && res approval-of-another-revision PASS "" || res approval-of-another-revision FAIL "a run started"
 
 # 2. the approval
-kc patch kingrescluster "${CLUSTER}" --type merge -p "{\"spec\":{\"update\":{\"approve\":{\"revision\":${REV},\"backupConfirmed\":true,\"imageDigest\":\"${DIGEST}\",\"typedVersion\":\"${TARGET}\"}}}}" >/dev/null
+kc patch kingrescluster "${CLUSTER}" --type merge -p "{\"spec\":{\"update\":{\"approve\":{\"revision\":${REV},\"backupConfirmed\":true,\"imageDigest\":\"${DIGEST}\",\"typedVersion\":\"${TARGET}\"${ACCEPTED_OUTAGES:+,\"acceptedOutages\":${ACCEPTED_OUTAGES}}}}}}" >/dev/null
 wait_for 300 "the run is started" eval '[ -n "$(spec "{.status.update.runId}")" ]' && res run-started PASS "run $(spec '{.status.update.runId}')" || res run-started FAIL "$(cond UpdateBlocked message)"
 untouched && res template-held-until-the-first-await PASS "" || ts "(pods were already replaced: the run awaited a server at once)"
 
