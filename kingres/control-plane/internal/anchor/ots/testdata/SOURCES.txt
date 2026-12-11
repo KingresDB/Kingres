@@ -7,7 +7,7 @@ OUR OWN FILES (this directory, not third-party)
     Lines "<height> <block id> <80-byte header, hex>" of real Bitcoin main chain
     blocks: height 0 (genesis) and the heights named by the Bitcoin attestations
     of the examples (129405, 358391, 465751, 466906, 912095). Fetched on
-    2026-11-17 (and the row 978834 on 2026-12-06, see below) from
+    2026-11-17 (and the rows 978834 on 2026-12-06 and 979550 on 2026-12-11, see below) from
     https://blockstream.info/api/block-height/<height> and
     https://blockstream.info/api/block/<id>/header. A header is self-checking:
     the tests recompute its double SHA-256 against the block id and the target
@@ -48,3 +48,9 @@ REFRESH OF headers.txt (2026-12-06)
   again and are unchanged. What every source answered for every row is in
   docs/evidence/ots-headers-2026-12-06.json. The row of the table of
   checkpoints in claims.go is written by the same command from the same header.
+
+REFRESH OF headers.txt (2026-12-11, release 0.4.0)
+  The row at height 979550 (block time 2026-12-10) was added by the same
+  command and the same rule; all three explorers answered, every older row was
+  asked again and is unchanged. The record is
+  docs/evidence/ots-headers-2026-12-11.json.
