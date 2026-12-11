@@ -2,9 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Running KingresDB on Kubernetes: the how-to guide
 
-This is the step-by-step guide for people who run Kubernetes and have not used KingresDB before. It covers release **0.3.x** (0.3.0 is released; the text is checked against the source of the tag `kingres-0.3.0-pg18` and `-pg19`). The reference that goes with it, the decisions and what was tested, is [kubernetes.md](kubernetes.md); the design is [design/kubernetes-phase21.md](../design/kubernetes-phase21.md).
+This is the step-by-step guide for people who run Kubernetes and have not used KingresDB before. It covers release **0.4.x** (0.4.0 is released; the parts about older releases say which release they describe). The reference that goes with it, the decisions and what was tested, is [kubernetes.md](kubernetes.md); the design is [design/kubernetes-phase21.md](../design/kubernetes-phase21.md).
 
-**How far this guide has been run.** The chart and the operator were run on kind 1.35 and 1.37 and on k3d with images built from the branch (the record is [../../deploy/test/chart/CLUSTER-TEST-RECORD.md](../../deploy/test/chart/CLUSTER-TEST-RECORD.md)). The values, the object names, the refusals and the field tables below were read from the files of the tag and checked with `helm lint` and `helm template` (Helm 3.22.1). The quick start of section 3 (a 0.3.0 operator and cluster), the 0.3.1 changes (the client names in the REST certificate, the kept bootstrap Secret, `initial.networkRules`), the chart-path install of 4.2 and the node drain of 6.5 were run on kind 1.37.0 on 2026-12-06, with images built from the branch of the 0.3.1 fixes; where a statement says **checked**, it was seen in that run. A step marked **[not yet run]** is written from the code and the test scripts and has not been run by itself (the pulls from Docker Hub and GitHub in particular); read it as a plan and check the first result.
+**How far this guide has been run.** The chart and the operator were run on kind 1.35 and 1.37 and on k3d with images built from the branch (the record is [../../deploy/test/chart/CLUSTER-TEST-RECORD.md](../../deploy/test/chart/CLUSTER-TEST-RECORD.md)). The values, the object names, the refusals and the field tables below were read from the files of the tag and checked with `helm lint` and `helm template` (Helm 3.22.1). The quick start of section 3 (a 0.3.0 operator and cluster), the 0.3.1 changes (the client names in the REST certificate, the kept bootstrap Secret, `initial.networkRules`), the chart-path install of 4.2 and the node drain of 6.5 were run on kind 1.37.0 on 2026-12-06, with images built from the branch of the 0.3.1 fixes; where a statement says **checked**, it was seen in that run. The quick start of section 3 was run with 0.3.0 and is shown with the 0.4.0 tags without being repeated; no pull of the published 0.4.0 images and no clone of the 0.4.0 tag was run. The manual step from 0.3.1 into 0.4.0 (section 7) was run on kind on PostgreSQL 18 and 19 on 2026-12-10; the operator upgrade is in [kubernetes.md](kubernetes.md). A step marked **[not run]** is written from the code and the test scripts and was not run by itself; read it as a plan and check the first result.
 
 | Part | What it answers |
 |---|---|
@@ -88,7 +88,7 @@ flowchart LR
 
 ### 2.2 Choose PostgreSQL 18 or 19
 
-`postgresMajor` is 18 or 19. It has no default (a cluster that was meant to be 19 must not start as 18 because a value was forgotten) and it **cannot change**: there is no move between majors. Both are released (0.3.0 is built for PostgreSQL 18.7 and 19.0). Be aware that the packaging of the PostgreSQL 19 image was **not proved on Kubernetes**: the cluster runs on 19 used the 0.2.0 image of 19 with the `kingresd` of the branch copied over it. Everything else about 19 was exercised.
+`postgresMajor` is 18 or 19. It has no default (a cluster that was meant to be 19 must not start as 18 because a value was forgotten) and it **cannot change**: there is no move between majors. Both are released (0.3.0 is built for PostgreSQL 18.7 and 19.0). The 0.4.0 images of PostgreSQL 19 ran on kind on 2026-12-10 (the manual step from 0.3.1, the operator upgrade, the client-Service certificate with `verify-full`); earlier runs on 19 used the 0.2.0 image of 19 with the `kingresd` of the branch copied over it.
 
 ### 2.3 The images
 
@@ -100,36 +100,36 @@ flowchart LR
 The operator image is needed by the operator Deployment (operator path) and by the formation Job (chart path), so you need it either way. **Pull it** (the nodes do that by themselves from the default `image.repository` / `formation.image.repository`, which is `kingres/operator`; on kind or an air-gapped cluster pull it on your machine first and load it, below):
 
 ```sh
-docker pull kingres/operator:0.3.0          # [not yet run]
+docker pull kingres/operator:0.4.0          # [not run]
 ```
 
 Make it available to your nodes when they cannot pull from Docker Hub:
 
-- on **kind**: `kind load docker-image kingres/operator:0.3.0 --name kingres` (section 3);
-- on a **real cluster**: push it to your own registry (`docker tag kingres/operator:0.3.0 registry.example.com/kingres/operator:0.3.0 && docker push ...`) and point the charts at it: `--set image.repository=registry.example.com/kingres/operator` (operator chart) or `--set formation.image.repository=registry.example.com/kingres/operator` (cluster chart), plus `imagePullSecrets` if the registry needs them.
+- on **kind**: `kind load docker-image kingres/operator:0.4.0 --name kingres` (section 3);
+- on a **real cluster**: push it to your own registry (`docker tag kingres/operator:0.4.0 registry.example.com/kingres/operator:0.4.0 && docker push ...`) and point the charts at it: `--set image.repository=registry.example.com/kingres/operator` (operator chart) or `--set formation.image.repository=registry.example.com/kingres/operator` (cluster chart), plus `imagePullSecrets` if the registry needs them.
 
 **Or build it yourself** from the source tree of the tag (a static binary in an empty image, about the size of the binary), for example to be sure of what is in it, or to run a tree that is not released. It needs the Go version that the release pins (`GO_VERSION` in `kingres/packaging/build/versions.env`, 1.27.4 for 0.3.0; `kingres/packaging/build/toolchain.sh` installs it), `git` and `docker`:
 
 ```sh
-git clone --branch kingres-0.3.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git   # [not yet run]
+git clone --branch kingres-0.4.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git   # [not run]
 cd Kingres
 bash kingres/operator/scripts/build-image.sh --print-tags      # shows the tags it will make
-bash kingres/operator/scripts/build-image.sh --arch amd64      # builds kingres/operator:0.3.0-amd64 (checked)
-docker tag kingres/operator:0.3.0-amd64 kingres/operator:0.3.0
+bash kingres/operator/scripts/build-image.sh --arch amd64      # builds kingres/operator:0.4.0-amd64 (checked)
+docker tag kingres/operator:0.4.0-amd64 kingres/operator:0.4.0
 ```
 
-`--print-tags` prints `kingres/operator:0.3.0-amd64`, `-arm64` and the multi-architecture name (checked). The script is `bash`, not `sh`, and refuses a Go that is not the pinned one. Before 0.3.0 was published to Docker Hub, building it was the only way; a cluster that still does so works the same.
+`--print-tags` prints `kingres/operator:0.4.0-amd64`, `-arm64` and the multi-architecture name (checked). The script is `bash`, not `sh`, and refuses a Go that is not the pinned one. Before 0.3.0 was published to Docker Hub, building it was the only way; a cluster that still does so works the same.
 
 ### 2.4 The charts are in the source tree, not in a repository
 
-The charts are **not** published to a chart repository or an OCI registry in 0.3.0. Install them from the source tree of the tag you run (the same clone as above):
+The charts are **not** published to a chart repository in 0.3.0; from 0.3.1 they are also OCI artifacts on GitHub Packages (see the reference). Install them from the source tree of the tag you run (the same clone as above):
 
 ```
 kingres/deploy/helm/kingres-operator     # the operator and the CRD
 kingres/deploy/helm/kingres-cluster      # a cluster without the operator
 ```
 
-Use the tag of the version you want: the chart's `appVersion` (0.3.0) decides the default image tag `0.3.0-pg<major>`.
+Use the tag of the version you want: the chart's `appVersion` (0.4.0) decides the default image tag `0.4.0-pg<major>`.
 
 ### 2.5 Two ways to install a cluster
 
@@ -153,8 +153,8 @@ A three-server cluster of PostgreSQL 18 with the operator, on kind. It needs abo
 
 ```sh
 # 0. The source tree (the charts are in it) and the operator image (section 2.3)
-git clone --branch kingres-0.3.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git && cd Kingres      # [not yet run]
-docker pull kingres/operator:0.3.0                                  # [not yet run]; or build it: section 2.3
+git clone --branch kingres-0.4.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git && cd Kingres   # [not run]
+docker pull kingres/operator:0.4.0                                  # [not run]; or build it: section 2.3
 
 # 1. A kind cluster: one control plane and three workers (Kubernetes 1.37.0)
 cat > kind.yaml <<'EOF'
@@ -168,7 +168,7 @@ nodes:
 EOF
 kind create cluster --name kingres --config kind.yaml \
   --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5 --wait 240s
-kind load docker-image kingres/operator:0.3.0 --name kingres        # the server image is pulled from Docker Hub by the nodes
+kind load docker-image kingres/operator:0.4.0 --name kingres        # the server image is pulled from Docker Hub by the nodes
 
 # 2. The operator (it watches the namespace db)
 kubectl create namespace kingres-system
@@ -189,7 +189,7 @@ metadata: {name: kdb, namespace: db}
 spec:
   servers: 3
   postgresMajor: 18
-  version: "0.3.0"
+  version: "0.4.0"
   resources: {memory: 2Gi, cpu: "1"}
   storage: {size: 5Gi}
   replication: {standbysPerGroup: 1}
@@ -259,7 +259,7 @@ metadata: {name: prod, namespace: db}
 spec:
   servers: 3
   postgresMajor: 18
-  version: "0.3.0"
+  version: "0.4.0"
   resources: {memory: 8Gi, cpu: "2"}
   storage: {size: 200Gi, className: fast-ssd}
   replication: {standbysPerGroup: 1}
@@ -413,7 +413,7 @@ The account **`k8s_operator`** (password in `<prefix>-operator`) is a `kingres_a
 `kingres-cli` is the command-line client of the same REST API. It is in the image and the Debian package, and builds for Linux, macOS and Windows (`go build ./cmd/kingres-cli` in `kingres/control-plane`). To get it out of the image (checked; it is in `/opt/kingres/bin`, not in `/usr/bin`):
 
 ```sh
-docker create --name kc kingres/kingres:0.3.0-pg18 && docker cp kc:/opt/kingres/bin/kingres-cli ./kingres-cli && docker rm kc
+docker create --name kc kingres/kingres:0.4.0-pg18 && docker cp kc:/opt/kingres/bin/kingres-cli ./kingres-cli && docker rm kc
 ```
 
 Sign in through the port-forward of 5.1:
@@ -438,7 +438,7 @@ For a script: `KINGRES_URL`, `KINGRES_CA_FILE` and `KINGRES_TOKEN` (or `--token-
 - **Test from inside a pod of your own** (needs the policy and the rule above):
 
   ```sh
-  kubectl -n apps run psql --rm -it --restart=Never --image=kingres/kingres:0.3.0-pg18 \
+  kubectl -n apps run psql --rm -it --restart=Never --image=kingres/kingres:0.4.0-pg18 \
     --labels=app=psql --command -- psql "host=kdb-client.db.svc user=app dbname=shop sslmode=require"     # checked: with the NetworkPolicy and the rule it connects, without them it times out or says no pg_hba.conf entry
   ```
 
@@ -494,7 +494,7 @@ Which tool changes which setting:
 | Image, memory, CPU, storage class, scheduling, `extraEnv` | The chart values or the resource. These change the **pod template**, which restarts nothing (`OnDelete`) |
 | `initial.*`, `replication.*`, `postgresMajor`, `image.variant` | Applied once at the formation; a change afterwards is refused (`Blocked` in operator mode) or ignored (chart) |
 
-A change of the template is applied by restarting the pods **by hand, one at a time, the manager leader's server last, waiting for the cluster to be healthy after each** (the loop in [7.2](#72-the-procedure)). The operator shows `RestartRequired` when the template differs from the running pods. A change of the memory limit is restarted the same way. The memory quota that was given to the cluster at the formation is not changed by the new limit; after the restart check the quota on the This server page and set it in the console if it should follow **[not yet run]**.
+A change of the template is applied by restarting the pods **by hand, one at a time, the manager leader's server last, waiting for the cluster to be healthy after each** (the loop in [7.2](#72-the-procedure)). The operator shows `RestartRequired` when the template differs from the running pods. A change of the memory limit is restarted the same way. The memory quota that was given to the cluster at the formation is not changed by the new limit; after the restart check the quota on the This server page and set it in the console if it should follow **[not run]**.
 
 The chart `extraEnv` accepts `KINGRES_*` names that the chart does not own (the settings of `kingresd`); the resource has no such field in 0.3.x.
 
@@ -517,7 +517,7 @@ For planned maintenance of a node: first switch over the groups the server leads
 KingresDB makes no backups for you in 0.3.x: there is no schedule, no archive configuration and no point-in-time recovery set up by the product, and **managed backup is planned for 0.4.0**. What exists is in [operator-guide.md](operator-guide.md) section 7 and works on Kubernetes with the same tools:
 
 - **A snapshot of the volumes is not a backup of a cluster of several groups**, and a namespace is not a backup: deleting it deletes the claims.
-- **Physical:** `pg_basebackup -h SERVER-ADDRESS -U ROLE-WITH-REPLICATION -D DIR -X stream`, one per server's primary, with a replication rule on the network access page, and a coordinated restore point (`SELECT * FROM kingres.create_restore_point('name')` on the map group primary) so that a restore of every server gives a state with no half-committed transaction. Run it from a Job or pod of your own with the same image (`kingres/kingres:0.3.0-pg18`), reaching a server by its pod name `kdb-0.kingres-hl.db.svc`, 5432, with the network policy and the rule allowing it, writing to a volume that is **not** the server's data volume **[not yet run]**. The pod has a read-only root file system, so do not `kubectl exec` a basebackup onto `/tmp` (1 GiB, in memory limits) or the data volume.
+- **Physical:** `pg_basebackup -h SERVER-ADDRESS -U ROLE-WITH-REPLICATION -D DIR -X stream`, one per server's primary, with a replication rule on the network access page, and a coordinated restore point (`SELECT * FROM kingres.create_restore_point('name')` on the map group primary) so that a restore of every server gives a state with no half-committed transaction. Run it from a Job or pod of your own with the same image (`kingres/kingres:0.4.0-pg18`), reaching a server by its pod name `kdb-0.kingres-hl.db.svc`, 5432, with the network policy and the rule allowing it, writing to a volume that is **not** the server's data volume **[not run]**. The pod has a read-only root file system, so do not `kubectl exec` a basebackup onto `/tmp` (1 GiB, in memory limits) or the data volume.
 - **Logical:** `kingres-pg_dump` of a database from a pod of your own, as in the operator guide.
 - Back up **outside the cluster** and separately from the data: `pki/ca.key` and `pki/revoked.json` of the manager leader, the ledger signing keys, the Secrets of the namespace (`<prefix>-operator`, `<prefix>-formation`, `<name>-rest-ca`), and the ConfigMap `<name>-formation-record` (it is how a new resource adopts an old cluster).
 
@@ -535,7 +535,7 @@ Raise the counter: `kubectl -n db patch kingresclusters.db.kingresdb.com prod --
 
 ## 7. Upgrade in 0.3.x: it is manual
 
-**There is no console upgrade and no operator upgrade of a cluster of pods in 0.3.0.** The Upgrade page of the console (phase 19) does not offer a cluster of pods, and the operator reports the condition `UpgradeUnsupported` and changes nothing. Operator-driven upgrades are planned for 0.4.0. Until then you upgrade by replacing the image and restarting the pods yourself, one at a time. There is **no rollback**; the backup is the way back.
+**There is no console upgrade and no operator upgrade of a cluster of pods in 0.3.0.** The Upgrade page of the console (phase 19) does not offer a cluster of pods, and the operator reports the condition `UpgradeUnsupported` and changes nothing. The step from 0.3.x into 0.4.0 is this manual procedure (run on kind on PostgreSQL 18 and 19 on 2026-12-10), because the image run is a task of the running `kingresd` and a 0.3.x cluster has none. From 0.4.0 the operator upgrades a cluster by an image run: see "Upgrade by the operator" in [kubernetes.md](kubernetes.md). You replace the image and restart the pods yourself, one at a time, for the manual step. There is **no rollback**; the backup is the way back.
 
 ### 7.1 Before you start
 
@@ -565,7 +565,7 @@ kubectl -n $NS get pod $NAME-2 -o jsonpath='{.spec.containers[?(@.name=="kingres
 # ... repeat for the other pods, the leader's last
 ```
 
-Find the manager leader with the Servers page (a mark on one server) or `GET /api/v1/servers` (`isManagerLeader`): `kingres-cli --json server list` (checked). After each pod, the test script waits up to ten minutes for health. A pod comes back in 8 to 15 seconds when nothing is wrong. While a pod is down, the groups that its server leads are unavailable for writes unless automatic failover moves them; to avoid that, switch the server's groups over first with `kingres-cli server failover SERVER --mode graceful` **[not yet run]**.
+Find the manager leader with the Servers page (a mark on one server) or `GET /api/v1/servers` (`isManagerLeader`): `kingres-cli --json server list` (checked). After each pod, the test script waits up to ten minutes for health. A pod comes back in 8 to 15 seconds when nothing is wrong. While a pod is down, the groups that its server leads are unavailable for writes unless automatic failover moves them; to avoid that, switch the server's groups over first with `kingres-cli server failover SERVER --mode graceful` **[not run]**.
 
 3. **When every pod runs the new image**, update the extensions as in [upgrade.md](upgrade.md): `ALTER EXTENSION ... UPDATE` in every database, on every primary instance of every server (only if the release changed an extension; the CHANGELOG says; 0.3.0 changed none).
 4. **Check** that the alert `versionMismatch` is gone and every server is live.
@@ -577,12 +577,12 @@ This is exactly what [`kingres/deploy/test/upgrade/test-upgrade.sh`](../../deplo
 
 0.3.1 was published on 2026-12-07. This section was written from the branch of the release and run on kind before it; the first run of it on your cluster is yours to check. Read the `[0.3.1]` section of the CHANGELOG and "From 0.3.0 to 0.3.1" in [upgrade.md](upgrade.md) first.
 
-- **Every instance restarts, on every server.** 0.3.1 adds a library, `kingres_ldap_password`, to the fixed preload list of every instance (it makes the stored LDAP bind password of search and bind available; it was held out of 0.3.0). A library on the preload list is loaded when an instance starts. On a machine that means restarting the instances yourself, standbys before primaries. **On Kubernetes the restart of a pod restarts all of its instances**, so the procedure of 7.2 is enough: each pod comes back with the new image, `kingresd` renders the new preload list into its instances and starts them with it. You do not control the order of primaries and standbys inside a pod; the order is the order of the pods. (This is read from the design note of the release, not yet run on a cluster.)
+- **Every instance restarts, on every server.** 0.3.1 adds a library, `kingres_ldap_password`, to the fixed preload list of every instance (it makes the stored LDAP bind password of search and bind available; it was held out of 0.3.0). A library on the preload list is loaded when an instance starts. On a machine that means restarting the instances yourself, standbys before primaries. **On Kubernetes the restart of a pod restarts all of its instances**, so the procedure of 7.2 is enough: each pod comes back with the new image, `kingresd` renders the new preload list into its instances and starts them with it. You do not control the order of primaries and standbys inside a pod; the order is the order of the pods. (This is read from the design note of the release, not run on a cluster.)
 - **The console upgrade would refuse it anyway** (the preflight refuses a release that changes the preload list), and it is not available on Kubernetes.
 - **No data migration.** The secret store of 0.3.0 was never written, the format is unchanged and the REST contract is unchanged.
 - **Storing an LDAP bind password needs every server on 0.3.1** (the stage reaches every server and refuses if one is behind). Nothing is turned on by the upgrade.
 - **Images.** The server image is `kingres/kingres:0.3.1-pgNN`. The chart of the 0.3.1 tree defaults to the operator image `kingres/operator:0.3.1`, which is published with the release like the server image; to keep the 0.3.0 operator image while you upgrade the servers, set `formation.image.tag=0.3.0` (chart path) or keep the operator you have (operator path; the operator is a separate Deployment, upgrade it by `helm upgrade` of its chart whenever you like: it is not on the data path, and a stopped operator does not stop the cluster).
-- **What 0.3.1 changes on Kubernetes** (the operator chart carries these, so they arrive with `helm upgrade` of the operator chart, or of the cluster chart for a chart cluster): the **REST** certificate gets the names of the `-client` Service (the operator reissues it at its next pass; checked on kind: after `helm upgrade` of the operator chart to the 0.3.1 operator the Secret `<name>-rest-tls` of a cluster that 0.3.0 had made got a new serial with `kdb-client`, `kdb-client.db` and `kdb-client.db.svc` within 20 seconds, it verified against `<name>-ca`, no pod restarted, and the pods served the new certificate after about 100 seconds (the kubelet's volume update; no restart); for a cert-manager certificate the Certificate object changes and cert-manager reissues it (**[not yet run]**); the PostgreSQL certificate is the cluster CA's and does not change, see [5.3](#53-applications)); the operator no longer deletes the first-administrator Secret it made (and its Role no longer has `delete` on Secrets); and `initial.networkRules` is accepted, for a cluster that is made after the upgrade (a formed cluster keeps its rules, [5.3](#53-applications)). The CRD is a template of the operator chart, so `helm upgrade` replaces it; the new CRD accepts `initial.networkRules` and has no other change of shape.
+- **What 0.3.1 changes on Kubernetes** (the operator chart carries these, so they arrive with `helm upgrade` of the operator chart, or of the cluster chart for a chart cluster): the **REST** certificate gets the names of the `-client` Service (the operator reissues it at its next pass; checked on kind: after `helm upgrade` of the operator chart to the 0.3.1 operator the Secret `<name>-rest-tls` of a cluster that 0.3.0 had made got a new serial with `kdb-client`, `kdb-client.db` and `kdb-client.db.svc` within 20 seconds, it verified against `<name>-ca`, no pod restarted, and the pods served the new certificate after about 100 seconds (the kubelet's volume update; no restart); for a cert-manager certificate the Certificate object changes and cert-manager reissues it (**[not run]**); the PostgreSQL certificate is the cluster CA's and does not change, see [5.3](#53-applications)); the operator no longer deletes the first-administrator Secret it made (and its Role no longer has `delete` on Secrets); and `initial.networkRules` is accepted, for a cluster that is made after the upgrade (a formed cluster keeps its rules, [5.3](#53-applications)). The CRD is a template of the operator chart, so `helm upgrade` replaces it; the new CRD accepts `initial.networkRules` and has no other change of shape.
 - **Order for a chart cluster:** do 7.2 with `kubectl set image`, then `helm upgrade kdb <chart of the 0.3.1 tree> -n db -f values.yaml --set formation.image.tag=0.3.0`. The post-upgrade formation Job finds the record `Complete` and the cluster formed and changes nothing.
 
 ---
@@ -650,7 +650,7 @@ First look: `kubectl -n db get pods,pvc,job`, then `kubectl -n db describe kingr
 
 ### A pod's volume was lost
 
-A pod whose claim was deleted or replaced starts **empty**: the init container writes its setup token, and `kingresd` comes up uninitialised while the catalog still lists the server. The cluster shows that server `dead` and `ServerLost`. **[not yet run]**
+A pod whose claim was deleted or replaced starts **empty**: the init container writes its setup token, and `kingresd` comes up uninitialised while the catalog still lists the server. The cluster shows that server `dead` and `ServerLost`. **[not run]**
 
 1. Check the cluster is otherwise healthy and the server's groups are served by their standbys (fail them over if automatic failover is off: `kingres-cli server failover kdb-2.kingres-hl.db.svc --mode hard`).
 2. Remove the dead server from the cluster: `kingres-cli server remove kdb-2.kingres-hl.db.svc` (refused with 422 `node_state_invalid` until the server has been failed over).
@@ -670,7 +670,7 @@ Generated from `values.yaml` and the CRD of the tag. "Default" `-` means no defa
 
 ### 10.1 The cluster chart `kingres-cluster`
 
-Chart `version` and `appVersion` equal the KingresDB version (0.3.0). `kubeVersion: ">=1.35.0-0"`. The values file is checked by `values.schema.json`.
+Chart `version` and `appVersion` equal the KingresDB version (0.4.0). `kubeVersion: ">=1.35.0-0"`. The values file is checked by `values.schema.json`.
 
 | Value | Type | Default | Meaning |
 |---|---|---|---|
@@ -825,7 +825,7 @@ The Deployment runs `manager --leader-elect=true --leader-election-namespace=<re
 - **Upgrades are manual.** The operator reports `UpgradeUnsupported`; the console upgrade does not offer a cluster of pods. There is no rollback.
 - **No managed backup** (0.4.0). A snapshot of the volumes is not a backup of a cluster of several groups.
 - **The chart alone does not drain on scale-down, and does not restart pods** after a template change; you do both by hand (the operator drains, and restarts nothing either).
-- **Not proved on a cluster:** the PostgreSQL 19 image packaging (the runs used the 0.2.0 image of 19 with the new `kingresd` over it), storage classes other than the local provisioner, managed Kubernetes services, an ARM image (there is none), Pod Security with the chart on PostgreSQL 19, and the node-drain procedure above.
+- **Not proved on a cluster:** storage classes other than the local provisioner, managed Kubernetes services, an ARM image (there is none), Pod Security with the chart on PostgreSQL 19. The node drain (6.5) ran on kind on 2026-12-06.
 - **One cluster per namespace**; a cluster cannot be renamed; the PostgreSQL major cannot change; `initial.*` and `replication` are applied once.
 - **`initial.networkRules` needs 0.3.1.** On 0.3.0 it is refused: set the network access in the console after the formation, and until you do only loopback can log in with a password. Every cluster that 0.3.0 formed keeps its rules even after the upgrade (the list is applied only when a cluster is made).
 - **One REST certificate for the whole cluster**; one volume per server (no separate WAL volume; the Warm-up WAL move is not wired to Kubernetes volumes); no volume expansion by the operator; no OpenShift restricted user numbers (the image runs as 10001); IPv6-only clusters; no Gateway API route for the console; no service-mesh sidecar (the pods say `sidecar.istio.io/inject: "false"`); no autoscaler on the StatefulSet.
