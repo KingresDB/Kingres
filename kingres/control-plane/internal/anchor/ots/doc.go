@@ -317,7 +317,7 @@
 // # What it does not do
 //
 // The floor is frozen at the newest checkpoint of the table (NewestCheckpoint
-// returns its height and block time: block 978834 of December 2026 in this
+// returns its height and block time: block 979550 of December 2026 in this
 // release): it is the difficulty of that block divided by the slack whatever the
 // difficulty is when the claim is checked, so it weakens every year as difficulty
 // rises.
@@ -332,7 +332,8 @@
 //	    -go internal/anchor/ots/claims.go -record ../docs/evidence/ots-headers-<date>.json
 //
 // (design: docs/design/ots-recorded-run-phase18.md, section 4). It was done on
-// 2026-12-06 (row 978834); the daemon warns again from 2027-12-05. The daemon
+// 2026-12-06 (row 978834) and again for 0.4.0 on 2026-12-11 (row 979550); the
+// daemon warns again from 2027-12-10. The daemon
 // warns when NewestCheckpointAge(now) is above CheckpointWarnAge (a year); no
 // test of this package fails because time passes.
 //
