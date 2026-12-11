@@ -4,9 +4,9 @@
 #
 # kingres/deploy/test/upgrade/test-operator-upgrade.sh
 #
-# The upgrade of a cluster of the operator by the image run of kingresd (docs/design/kubernetes-upgrade-image-run.md): the test T7 and T35 of the Kubernetes design. WRITTEN, NOT RUN:
+# The upgrade of a cluster of the operator by the image run of kingresd (docs/design/kubernetes-upgrade-image-run.md): the test T7 and T35 of the Kubernetes design. It was run on kind for 0.4.0 (kind v0.33.0, kindest/node Kubernetes v1.37.0, PostgreSQL 18 and 19, 2026-12-10) and passed. What it needs:
 # it needs a kind cluster with a cluster of three servers on an OLD image that already has the image run (so not 0.3.0: the step into the first version that has it is the manual
-# procedure), the operator, and the NEW image loaded into the nodes. It is owed to a slot that may build images and run kind.
+# procedure), the operator, and the NEW image loaded into the nodes.
 #
 #   1. refusals first: a missing confirmation, a downgrade, an approval of another revision and a digest that is not the one of the image start nothing, and no pod restarts;
 #   2. the approval: the operator starts the run, the template takes the new image only after the run awaits a server;
