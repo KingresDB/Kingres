@@ -215,7 +215,11 @@ for p in $(pods); do
 done
 [ -z "${bad}" ] && res "every pod on the new image, no extension below its default version" PASS "" || res "every pod on the new image, no extension below its default version" FAIL "${bad}"
 ap="$(anypod)"
-if api "${ap}" GET /alerts | grep -q '"versionMismatch"'; then res "no alert versionMismatch" FAIL "still raised"; else res "no alert versionMismatch" PASS ""; fi
+# The list of alerts keeps resolved alerts, so only an OPEN versionMismatch counts; the alert is cleared by the next version check of the manager leader, which can come a little
+# after the last extension update: wait up to 180 seconds for it.
+vm_open() { api "${ap}" GET /alerts | grep -q '"kind":"versionMismatch","severity":"[a-z]*","state":"open"'; }
+vm_t=0; while vm_open && [ "${vm_t}" -lt 180 ]; do sleep 10; vm_t=$((vm_t + 10)); done
+if vm_open; then res "no alert versionMismatch" FAIL "still open after ${vm_t}s"; else res "no alert versionMismatch" PASS "cleared after ${vm_t}s"; fi
 healthy 120 && res "end: every server live, standbys in sync" PASS "" || res "end: every server live, standbys in sync" FAIL ""
 echo "FAILS ${fails}"
 [ "${fails}" = 0 ]
