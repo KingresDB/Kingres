@@ -119,6 +119,7 @@ How a 0.3.1 installation moves to 0.4.0 is in [docs/guide/upgrade.md](docs/guide
 - Back up first and test the restore; there is no rollback of the package, of a migration or of an extension update.
 - Replace the package (or the image) of the same major on every server, one at a time, the manager leader last. The system database is migrated by `kingresd` itself (0050 to 0059). Then `ALTER EXTENSION kingres_shard UPDATE` (0.10 to 0.12) and `ALTER EXTENSION kingres_timepart UPDATE` (0.4 to 0.5) in every database that uses them, after every server runs the new package.
 - A Debian host installs the 0.4.0 package of its Debian release as a new package; the `.deb` files of 0.3.1 and earlier do not install on Debian.
+- Restart every instance of a server (standbys first, then primaries) after the package is replaced and before you run `kingres-cli secret rekey` or set `secrets-key-file`: the library `kingres_ldap_password` is loaded once, when an instance starts (the section "restart every instance" of [docs/guide/upgrade.md](docs/guide/upgrade.md)).
 - Nothing new is switched on by the upgrade: backup, clone and snapshot, live transfer, atomic visibility, the witnesses and the notary are off until an administrator turns them on.
 - On Kubernetes the step from 0.3.x into 0.4.0 is manual (change the image, delete the pods one at a time with the manager leader's last, upgrade the operator chart first); from 0.4.0 on the operator upgrades a cluster by an image run.
 
