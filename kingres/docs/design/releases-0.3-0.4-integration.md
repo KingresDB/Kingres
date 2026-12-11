@@ -10,7 +10,7 @@ Sources: the designs [build-options-phase16.md](build-options-phase16.md), [benc
 
 - **Release 0.2.1** carries phase 18 task 1 only (ADR 0057 decision 1).
 - **Release 0.3.0** carries phases 16, 19, 20 and 21 (ADR 0057 decision 2); released 2026-12-05. **Release 0.3.1** (2026-12-07) is the patch release of the 0.3 line, made from the maintenance branches (issues 54 to 56, 60, 62 to 65 and the stored LDAP bind password; REST contract 0.42.0).
-- **Release 0.4.0** carries phases 22, then 23 and 24, then 17 last (ADR 0058); phase 8 came in after phase 23 (ADR 0074); released 2026-12-10.
+- **Release 0.4.0** carries phases 22, then 23 and 24, then 17 last (ADR 0058); phase 8 came in after phase 23 (ADR 0074); released 2026-12-12.
 - **Phase 8** ships in 0.4.0, after phase 23 (owner, 2026-12-06, ADR 0074, which changes ADR 0058 point 6): its extension part P8-1 to P8-3 builds on phase 23's `kingres_shard` and takes the next extension version at its merge (R-INT-1); its migration, contract and ADR numbers are taken at its merge, in merge order. Order of 0.4.0: 22, 23, 8, with 24 as ADR 0058 sets it, and 17 last.
 - Phases 19, 18 task 1 and 8 are built by another line of work. This plan reads their branches and never changes them; where a mismatch needs a change there, it is listed in section 5 with the design that must make it, and the integrator asks that line of work.
 - Every statement of the form "taken at the merge" in a phase design means: taken from the tables of section 2 when the phase merges, and the tables are edited in the same commit.
