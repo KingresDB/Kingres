@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # kingres-operator
 
-**Released in 0.3.0 (2026-12-05); 0.3.1 (2026-12-07) has the fixes listed in the CHANGELOG; 0.4.0 (2026-12-10) adds the upgrade of a cluster by an image run of `kingresd`.** The operator of phase 21 ([design](../docs/design/kubernetes-phase21.md), [ADR 0053](../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md)). It is a Go module of its own so that the Kubernetes libraries do not become dependencies of `kingresd` (decision K-k); see [DEPENDENCIES.md](DEPENDENCIES.md).
+**Released in 0.3.0 (2026-12-05); 0.3.1 (2026-12-07) has the fixes listed in the CHANGELOG; 0.4.0 (2026-12-12) adds the upgrade of a cluster by an image run of `kingresd`.** The operator of phase 21 ([design](../docs/design/kubernetes-phase21.md), [ADR 0053](../docs/adr/0053-kingresdb-on-kubernetes-is-a-helm-chart-and-an-operator-that-leave-failover-to-kingresd.md)). It is a Go module of its own so that the Kubernetes libraries do not become dependencies of `kingresd` (decision K-k); see [DEPENDENCIES.md](DEPENDENCIES.md).
 
 The step-by-step guide for users is [../docs/guide/kubernetes-howto.md](../docs/guide/kubernetes-howto.md). The image `kingres/operator:<version>` is on Docker Hub (0.3.0, published after the release, and every release from 0.3.1, also on GitHub Packages as `ghcr.io/kingresdb/operator`); `scripts/build-image.sh` builds it from the source tree of a tag.
 

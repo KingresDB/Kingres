@@ -8,9 +8,9 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-10
+## [0.4.0] - 2026-12-12
 
-Released 2026-12-10, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.
+Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.
 
 - **REST contract:** 0.42.0 to 0.53.0, additive in every revision. **System database:** migrations 0050 to 0059 (0.3.1 ends at 0049). **Extensions:** `kingres_shard` 0.10 to 0.12, `kingres_timepart` 0.4 to 0.5; `kingres_ledger` 0.3, `kingres_columnar` 0.2 and `kingres_sketch` 1.0 do not change.
 - **Issues:** #57 (trusted table owners), #58 (a table with an empty default partition can have a time-partitioning policy), #59 (adopting a database that KingresDB did not make), #61 (the server serves the OpenAPI file of its own version; each release page carries it) #66 (the open alert counts of the cluster overview were always 0) and #67 (what a logical dump does to the ledger, and why a base backup with an archive command of one's own is not the backup of a cluster: documented in the guides, and the label of a table or database restore corrected).
