@@ -23,7 +23,7 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 	if !clustertest.Available() {
 		t.Skip("KINGRESD_BIN and KINGRES_PG_BIN are not set")
 	}
-	c := clustertest.New(t, 3)
+	c := clustertest.New(t, 4)
 	for _, nd := range c.Nodes {
 		nd.Start()
 	}
