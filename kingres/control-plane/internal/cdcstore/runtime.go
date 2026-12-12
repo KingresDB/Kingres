@@ -5,6 +5,7 @@ package cdcstore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,7 @@ import (
 // systemEdges are the changes of state that the system makes (the tasks and the keeper), as opposed to the requests of an administrator (cdcmirror.Apply). Each is from a
 // state to the states it may go to; the cutover's own states are moved by the cutover tasks.
 var systemEdges = map[cdcmirror.State][]cdcmirror.State{
+	cdcmirror.Preflight:    {cdcmirror.Ready, cdcmirror.Draft, cdcmirror.Failed},
 	cdcmirror.Preparing:    {cdcmirror.Snapshotting, cdcmirror.Failed},
 	cdcmirror.Snapshotting: {cdcmirror.Streaming, cdcmirror.Degraded, cdcmirror.Paused, cdcmirror.Broken},
 	cdcmirror.Streaming:    {cdcmirror.Snapshotting, cdcmirror.Degraded, cdcmirror.Paused, cdcmirror.Broken},
@@ -150,5 +152,18 @@ func (r Records) PutObject(ctx context.Context, id int64, side, kind, name, stat
 		_, err := tx.Exec(ctx, `WITH u AS (UPDATE kingres_cp.cdc_mirror_object SET state = $5, updated_at = now() WHERE mirror_id = $1 AND side = $2 AND kind = $3 AND name = $4 RETURNING 1)
 			INSERT INTO kingres_cp.cdc_mirror_object (mirror_id, side, kind, name, state) SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (SELECT 1 FROM u)`, id, side, kind, name, state)
 		return err
+	})
+}
+
+// PutPreflight stores the report of a preflight in the mirror record and journals it (the report is the detail of the event).
+func (r Records) PutPreflight(ctx context.Context, id int64, report json.RawMessage) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		if _, err := lock(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET preflight = $2::jsonb, updated_at = now() WHERE mirror_id = $1`, id, string(report)); err != nil {
+			return err
+		}
+		return journal(ctx, tx, id, "preflight_done", "", json.RawMessage(report))
 	})
 }

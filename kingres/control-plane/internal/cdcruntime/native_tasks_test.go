@@ -5,6 +5,7 @@ package cdcruntime
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -89,6 +90,7 @@ func TestStopDropDropsTablesAndKeepNeedsAnOwner(t *testing.T) {
 
 func TestPrepareBeginAndSnapshotBegin(t *testing.T) {
 	d, rr, _ := nativeDriver("ready")
+	d.startCheck = func(context.Context, cdcstore.Mirror, TaskInput) error { return nil }
 	if err := d.prepareBegin(context.Background(), TaskInput{MirrorID: 4}); err != nil || rr.changes[0] != "startCdcMirror" {
 		t.Fatalf("%v %v", err, rr.changes)
 	}
@@ -108,6 +110,7 @@ func TestPrepareBeginAndSnapshotBegin(t *testing.T) {
 
 func TestOtherKindsAnswerRunnerUnavailable(t *testing.T) {
 	d, rr, _ := nativeDriver("ready")
+	d.startCheck = func(context.Context, cdcstore.Mirror, TaskInput) error { return nil }
 	rr.src.Kind = "mysql"
 	err := d.prepareBegin(context.Background(), TaskInput{MirrorID: 4})
 	if p, ok := err.(*problem.Problem); !ok || p.Code != problem.RunnerUnavailable {
@@ -131,3 +134,5 @@ func TestSnapshotTablesEmptiesAsTheApplierAndForgetsTheCursor(t *testing.T) {
 		t.Fatal(rr.changes)
 	}
 }
+
+func (r *runRecs) PutPreflight(context.Context, int64, json.RawMessage) error { return nil }

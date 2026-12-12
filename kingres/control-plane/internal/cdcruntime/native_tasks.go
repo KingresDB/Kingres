@@ -35,6 +35,7 @@ type RunRecords interface {
 	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
 	BeginTableSnapshot(ctx context.Context, id int64, schema, table, method string) error
 	PutObject(ctx context.Context, id int64, side, kind, name, state string) error
+	PutPreflight(ctx context.Context, id int64, report json.RawMessage) error
 }
 
 // StopWait is how long cdc.stop waits for the walsender of the slot to end before it gives up (the runner is stopped by the keeper when the state is stopping).
@@ -95,6 +96,13 @@ func (d *Driver) prepareBegin(ctx context.Context, in TaskInput) error {
 	case "preparing":
 		return nil // the task runs again
 	case "ready":
+		chk := d.checkStart
+		if d.startCheck != nil {
+			chk = d.startCheck
+		}
+		if err := chk(ctx, m, in); err != nil {
+			return err
+		}
 		_, err = d.Run.Transition(ctx, m.ID, cdcmirror.ReqStart, "")
 		return err
 	}

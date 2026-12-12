@@ -341,7 +341,7 @@ func cdcMirrorOf(m cdcstore.Mirror, sum cdcstore.TableSummary) api.CdcMirror {
 	}
 	out := api.CdcMirror{MirrorID: m.ID, Name: m.Name, SourceID: m.SourceID, DatabaseName: m.Database, State: m.State, StateDetail: strOrNil(m.StateDetail), NameCase: m.NameCase,
 		OnTruncate: m.OnTruncate, OnBlockedTable: m.OnBlockedTable, SnapshotMode: m.SnapshotMode, Options: opts, Tables: api.CdcTables{Total: sum.Total, ByState: by},
-		CreatedBy: m.CreatedBy, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, StartedAt: m.StartedAt, StoppedAt: m.StoppedAt}
+		Preflight: m.Preflight, CreatedBy: m.CreatedBy, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, StartedAt: m.StartedAt, StoppedAt: m.StoppedAt}
 	// the lag and the position come from the summary that the keeper writes at each pass (the progress member); a mirror without one shows null, never zero
 	var prog struct {
 		LagSeconds *float64 `json:"lagSeconds"`

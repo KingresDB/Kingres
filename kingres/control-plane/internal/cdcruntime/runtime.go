@@ -76,6 +76,8 @@ type Records interface {
 
 // Driver does the steps.
 type Driver struct {
+	// startCheck replaces the check of the start (tests only).
+	startCheck  func(ctx context.Context, m cdcstore.Mirror, in TaskInput) error
 	Records     Records
 	Nodes       Nodes
 	ServiceRole string
@@ -101,6 +103,7 @@ var steps = map[string][]stepSpec{
 	KindGuardRepair:   {{"compare", (*Driver).compare}, {"remake", (*Driver).remake}, {"record", (*Driver).recordRepair}},
 	KindAbandon:       {{"remove", (*Driver).abandon}},
 	KindRelease:       {{"find", (*Driver).findOrphans}, {"release", (*Driver).release}},
+	KindPreflight:     {{"begin", (*Driver).preflightBegin}, {"run", (*Driver).preflightRun}},
 	KindPrepare:       {{"begin", (*Driver).prepareBegin}, {"source", (*Driver).prepareSource}, {"tables", (*Driver).prepareTables}, {"guard", (*Driver).prepareGuard}},
 	KindSnapshotTable: {{"begin", (*Driver).snapshotBegin}, {"tables", (*Driver).snapshotTables}},
 	KindStop:          {{"begin", (*Driver).stopBegin}, {"source", (*Driver).stopSource}, {"tables", (*Driver).stopTables}, {"finish", (*Driver).stopFinish}},
@@ -303,7 +306,7 @@ type Runtime struct {
 	PGTestFn func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
 }
 
-var supported = map[string]bool{KindGuardRepair: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true}
+var supported = map[string]bool{KindGuardRepair: true, KindPreflight: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true}
 
 // Start creates the task of a kind for a mirror. A kind that needs the runner answers 503 runner_unavailable and creates nothing.
 func (r *Runtime) Start(ctx context.Context, kind string, mirrorID int64, by cdcstore.Actor, input map[string]any) (task.Task, error) {

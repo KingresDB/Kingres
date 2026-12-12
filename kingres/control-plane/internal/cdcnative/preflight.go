@@ -93,7 +93,7 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 	add := func(id, sev, subject, text string) {
 		it := Item{ID: id, Severity: sev, Subject: subject, Text: text}
 		if sev == SevAcknowledge {
-			it.Given = req.Acknowledged[ackCode(id, subject)]
+			it.Given = req.Acknowledged[AckCode(id, subject)]
 		}
 		r.Items = append(r.Items, it)
 	}
@@ -186,8 +186,8 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 	return r
 }
 
-// ackCode is the code of the closed list that names an acknowledgement item.
-func ackCode(id, subject string) string {
+// AckCode is the code of the closed list that names an acknowledgement item.
+func AckCode(id, subject string) string {
 	switch id {
 	case ItemInsertOnly:
 		return "insert_only:" + subject

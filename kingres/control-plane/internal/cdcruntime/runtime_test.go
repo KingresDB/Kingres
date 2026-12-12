@@ -178,7 +178,7 @@ func TestRuntimeStart(t *testing.T) {
 			t.Errorf("%s: %+v %v", k, got, err)
 		}
 	}
-	for _, k := range []string{KindCutover, KindFinish, KindPreflight} {
+	for _, k := range []string{KindCutover, KindFinish} {
 		_, err := rt.Start(context.Background(), k, 4, by, nil)
 		var p *problem.Problem
 		if !errors.As(err, &p) || p.Code != problem.RunnerUnavailable {
