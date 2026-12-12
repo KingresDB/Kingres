@@ -117,14 +117,25 @@ final class Props {
         // the root certificate of the source: a trust store made from the PEM text of the start frame (never a path)
         TrustStore.Made trust = null;
         if (spec.has("sslRootCert") && !testPlain) {
-            if (!Set.of("mysql", "mariadb", "sqlserver").contains(kind)) {
-                // not proven for Oracle (tcps and a wallet or trust store) or Db2 (sslConnection and a certificate location)
-                throw new Rejected("sslRootCert is not supported for " + kind + " in this version");
-            }
             trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), mirrorId);
         }
-        if (trust == null && !testPlain && "mariadb".equals(kind)) {
+        if (trust == null && !testPlain && Set.of("mariadb", "oracle", "db2").contains(kind)) {
             trust = TrustStore.jvmDefault();
+        }
+        if ("oracle".equals(kind) && !testPlain) {
+            // tcps with the trust store of the start frame (a PKCS12 file, no wallet): the connector's own JDBC URL is replaced by the tcps form
+            p.put("database.url", "jdbc:oracle:thin:@tcps://" + p.getProperty("database.hostname") + ":" + p.getProperty("database.port") + "/" + p.getProperty("database.dbname"));
+            p.put("driver.oracle.net.ssl_server_dn_match", "verify-full".equals(ssl) ? "true" : "false");
+            p.put("driver.javax.net.ssl.trustStore", trust.path.toString());
+            p.put("driver.javax.net.ssl.trustStoreType", "PKCS12");
+            p.put("driver.javax.net.ssl.trustStorePassword", trust.password);
+        }
+        if ("db2".equals(kind) && !testPlain) {
+            p.put("driver.sslConnection", "true");
+            p.put("driver.sslTrustStoreLocation", trust.path.toString());
+            p.put("driver.sslTrustStoreType", "PKCS12");
+            p.put("driver.sslTrustStorePassword", trust.password);
+            p.put("driver.sslClientHostnameValidation", "verify-full".equals(ssl) ? "BASIC" : "OFF");
         }
         if ("sqlserver".equals(kind)) {
             p.put("driver.encrypt", testPlain ? "false" : "true");

@@ -338,7 +338,7 @@ public final class Runner {
     /** Debezium reports a failed connection or TLS validation without the driver's reason (the cause chain is empty). The runner repeats the connection once with the same properties and the same driver and adds what the driver says (a refused password, an untrusted certificate, a closed port). */
     private String probe(String message) {
         JsonNode spec = streamSpec;
-        if (spec == null || message == null || !(message.contains("connection") || message.contains("Connection") || message.contains("validation"))) {
+        if (spec == null || message == null || !(message.contains("connection") || message.contains("Connection") || message.contains("validation") || message.contains("Unable to connect") || message.contains("not valid"))) {
             return "";
         }
         try (java.sql.Connection c = new Observer(fr, kind, spec).connect()) {

@@ -139,13 +139,10 @@ final class Observer {
         }
         TrustStore.Made trust = null;
         if (spec.has("sslRootCert") && !plain) {
-            if (!Set.of("mysql", "mariadb", "sqlserver").contains(kind)) {
-                throw new IllegalArgumentException("sslRootCert is not supported for " + kind + " in this version");
-            }
             String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
             trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), "observer");
         }
-        if (trust == null && !plain && "mariadb".equals(kind)) {
+        if (trust == null && !plain && Set.of("mariadb", "oracle", "db2").contains(kind)) {
             trust = TrustStore.jvmDefault();
         }
         String url;
@@ -186,18 +183,25 @@ final class Observer {
                 }
                 break;
             case "oracle":
-                if (!plain) {
-                    throw new IllegalArgumentException("the observer's TLS for Oracle is not implemented in this version");
-                }
                 // the tables live in the PDB: a CDB with a PDB is reached through the PDB's service, so that the catalog the observer reads and the container name of the identity are the PDB's
                 String service = spec.has("pdb") && !spec.get("pdb").asText().isEmpty() ? text("pdb", "[A-Za-z0-9_$#]{1,128}") : text("database", "[A-Za-z0-9_$#]{1,128}");
-                url = "jdbc:oracle:thin:@//" + host + ":" + port + "/" + service;
+                url = "jdbc:oracle:thin:@" + (plain ? "//" : "tcps://") + host + ":" + port + "/" + service;
+                if (!plain) {
+                    p.setProperty("oracle.net.ssl_server_dn_match", "verify-full".equals(ssl) ? "true" : "false");
+                    p.setProperty("javax.net.ssl.trustStore", trust.path.toString());
+                    p.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
+                    p.setProperty("javax.net.ssl.trustStorePassword", trust.password);
+                }
                 break;
             case "db2":
-                if (!plain) {
-                    throw new IllegalArgumentException("the observer's TLS for Db2 is not implemented in this version");
-                }
                 url = "jdbc:db2://" + host + ":" + port + "/" + text("database", "[A-Za-z0-9_$#]{1,128}");
+                if (!plain) {
+                    p.setProperty("sslConnection", "true");
+                    p.setProperty("sslTrustStoreLocation", trust.path.toString());
+                    p.setProperty("sslTrustStoreType", "PKCS12");
+                    p.setProperty("sslTrustStorePassword", trust.password);
+                    p.setProperty("sslClientHostnameValidation", "verify-full".equals(ssl) ? "BASIC" : "OFF");
+                }
                 break;
             default:
                 throw new IllegalArgumentException("kind");
