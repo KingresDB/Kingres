@@ -155,6 +155,10 @@ func cancellable(kind string) func(t task.Task) bool {
 	switch kind {
 	case KindPreflight, KindOutCutover:
 		return nil // every unfinished task is cancellable
+	case KindInPrepare:
+		return func(t task.Task) bool { return t.DoneSteps() < 7 } // before the copy is started
+	case KindInPostcopy, KindInCutover:
+		return nil
 	case KindOutPrepare:
 		return func(t task.Task) bool { return t.DoneSteps() < 4 }
 	case KindOutFinish:
