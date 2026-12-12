@@ -25,7 +25,13 @@ type CopySpec struct {
 	// Target is the table on the cluster.
 	TargetSchema, TargetName string
 	Columns                  []string
+	// FenceTerm is the term of the progress row that this copy was made under (0: no fence). The copy refuses to start, and rolls back before it commits, when the row
+	// holds another term: a newer run has taken the transfer, and a copy of an old run must not write beside it (review, the fence of the copy).
+	FenceTerm int64
 }
+
+// ErrCopyFenced is returned when the term of the progress row is not the one the copy was made under.
+var ErrCopyFenced = errors.New("intransfer: the copy is fenced by a newer run")
 
 // CopyResult is what a copy of a table gives to the stream: its consistent point, below which the stream's changes of the table are skipped (livetransfer.Decide).
 type CopyResult struct {
@@ -90,6 +96,18 @@ func CopyTable(ctx context.Context, src *pgconn.PgConn, dst Target, transferID i
 		return res, err
 	}
 	rollback := func() { _, _ = dst.Exec(context.WithoutCancel(ctx), "ROLLBACK") }
+	if spec.FenceTerm > 0 {
+		// before anything is read from the source: a copy of an old run does not even start
+		rs, err := dst.PgConn().Exec(ctx, fmt.Sprintf("SELECT 1 FROM kingres_transfer.progress WHERE transfer_id = %d AND term = %d", transferID, spec.FenceTerm)).ReadAll()
+		if err != nil {
+			rollback()
+			return res, err
+		}
+		if len(rs) == 0 || len(rs[0].Rows) != 1 {
+			rollback()
+			return res, ErrCopyFenced
+		}
+	}
 	for _, s := range []string{"SET LOCAL session_replication_role = origin", "SET LOCAL statement_timeout = 0", "SET LOCAL ROLE " + r.String()} {
 		if _, err := dst.Exec(ctx, s); err != nil {
 			rollback()
@@ -111,6 +129,22 @@ func CopyTable(ctx context.Context, src *pgconn.PgConn, dst Target, transferID i
 		return res, fmt.Errorf("intransfer: copy of %s: %w", sq, errors.Join(cerr, rerr))
 	}
 	res.Rows = tag.RowsAffected()
+	if spec.FenceTerm > 0 {
+		// the last statement before the commit, as the service role (the row lock is held until the commit, so a newer run cannot take the transfer in between)
+		if _, err := dst.Exec(ctx, "RESET ROLE"); err != nil {
+			rollback()
+			return res, err
+		}
+		rs, err := dst.PgConn().Exec(ctx, fmt.Sprintf("UPDATE kingres_transfer.progress SET term = term WHERE transfer_id = %d AND term = %d", transferID, spec.FenceTerm)).ReadAll()
+		if err != nil {
+			rollback()
+			return res, err
+		}
+		if len(rs) == 0 || rs[0].CommandTag.RowsAffected() != 1 {
+			rollback()
+			return res, ErrCopyFenced
+		}
+	}
 	if _, err := dst.Exec(ctx, "COMMIT"); err != nil {
 		rollback()
 		return res, err

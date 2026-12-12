@@ -4,8 +4,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 )
 
 func TestForeignKeyStatementsAreUnderstood(t *testing.T) {
@@ -48,5 +52,16 @@ func TestQuietVerdict(t *testing.T) {
 	refuse, back, reason = quietVerdict(0, 2)
 	if !refuse || back || !strings.HasPrefix(reason, "writers_active:") {
 		t.Fatalf("an open writer is waited for, not sent back: %v %v %q", refuse, back, reason)
+	}
+}
+
+func TestSetCutoverDetailIsOneGuardedStatement(t *testing.T) {
+	ctx := context.Background()
+	rec := &fakeKeepRecords{sums: map[int64]livetransfer.Summary{1: {State: livetransfer.StateCutover}, 2: {State: livetransfer.StateAbandoning}}}
+	if err := setCutoverDetail(ctx, rec, 1, detailLevel); err != nil || *rec.sums[1].Detail != detailLevel {
+		t.Fatalf("a transfer in the cutover gets the detail: %v %+v", err, rec.sums[1])
+	}
+	if err := setCutoverDetail(ctx, rec, 2, detailLevel); !errors.Is(err, livetransfer.ErrNotStreaming) || rec.sums[2].Detail != nil || rec.sums[2].State != livetransfer.StateAbandoning {
+		t.Fatalf("a transfer that left the cutover is not touched: %v %+v", err, rec.sums[2])
 	}
 }

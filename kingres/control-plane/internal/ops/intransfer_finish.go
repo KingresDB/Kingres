@@ -26,8 +26,39 @@ import (
 type IncomingSeq struct {
 	Schema, Name  string
 	Table, Column string
-	// Source is the last value of the sequence on the source (0: the sequence was never used there).
+	// Source is the last value of the sequence on the source (0 when it was never used there).
 	Source int64
+	// NeverCalled: nextval was never called on the source (its last_value is NULL there): a descending or cycling sequence then has no position to carry; an ascending one is still
+	// raised to the largest value of its column (the source's own rows may have been given explicit values). Descending: the sequence counts down (increment below zero); Cycle: it
+	// wraps round at its end, so its position is not the largest or smallest value of its column (review, the sequences of the finish).
+	NeverCalled, Descending, Cycle bool
+}
+
+// incomingSeqItem is the value to set for a sequence, from the source's position and the extreme value of the owning column (max for an ascending sequence, min for a
+// descending one; nil when the column is empty or none owns the sequence). ok is false when nothing is to be set.
+func incomingSeqItem(s IncomingSeq, extreme *int64) (it importSeqItem, ok bool) {
+	if s.NeverCalled && (s.Cycle || s.Descending) {
+		return it, false
+	}
+	it = importSeqItem{Schema: s.Schema, Name: s.Name, Value: s.Source, Table: s.Table, Column: s.Column}
+	switch {
+	case s.Cycle:
+		// the position on the source is the truth: after a wrap the largest value of the column is far from it
+		it.Mode = seqModeExact
+	case s.Descending:
+		it.Mode = seqModeDescending
+		if extreme != nil && *extreme < it.Value {
+			it.Value = *extreme
+		}
+	default:
+		if extreme != nil && *extreme > it.Value {
+			it.Value = *extreme
+		}
+		if it.Value <= 0 {
+			return it, false
+		}
+	}
+	return it, true
 }
 
 // incomingRetries is how many times a call to another server is tried (with a pause) before the step fails and is run again by the task engine.
@@ -52,9 +83,9 @@ func (o *Ops) IncomingSequences(ctx context.Context, priv, role string, items []
 	}
 	var owned, free []importSeqItem
 	for _, s := range items {
-		it := importSeqItem{Schema: s.Schema, Name: s.Name, Value: s.Source}
 		if s.Table == "" || s.Column == "" {
-			if it.Value > 0 {
+			if it, ok := incomingSeqItem(s, nil); ok {
+				it.Table, it.Column = "", ""
 				free = append(free, it)
 			}
 			continue
@@ -67,16 +98,18 @@ func (o *Ops) IncomingSequences(ctx context.Context, priv, role string, items []
 			_ = conn.Close(context.WithoutCancel(ctx))
 			return errors.New("a sequence has an owning column that is not valid")
 		}
-		var max *int64
-		if err := conn.QueryRow(ctx, "SELECT pg_catalog.max("+col+")::pg_catalog.int8 FROM "+tbl).Scan(&max); err != nil {
-			_ = conn.Close(context.WithoutCancel(ctx))
-			return transfer.SafeError(err)
+		var extreme *int64
+		if !s.NeverCalled && !s.Cycle {
+			fn := "max"
+			if s.Descending {
+				fn = "min"
+			}
+			if err := conn.QueryRow(ctx, "SELECT pg_catalog."+fn+"("+col+")::pg_catalog.int8 FROM "+tbl).Scan(&extreme); err != nil {
+				_ = conn.Close(context.WithoutCancel(ctx))
+				return transfer.SafeError(err)
+			}
 		}
-		if max != nil && *max > it.Value {
-			it.Value = *max
-		}
-		it.Table, it.Column = s.Table, s.Column
-		if it.Value > 0 {
+		if it, ok := incomingSeqItem(s, extreme); ok {
 			owned = append(owned, it)
 		}
 	}

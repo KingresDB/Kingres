@@ -47,3 +47,32 @@ func TestAnEmptyListOfStatementsRunsNothing(t *testing.T) {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
 }
+
+func TestIncomingSeqItemSetsADescendingAndACyclingSequenceFromItsOwnEnd(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	cases := []struct {
+		name    string
+		s       IncomingSeq
+		extreme *int64
+		mode    string
+		value   int64
+		ok      bool
+	}{
+		{"ascending takes the larger", IncomingSeq{Source: 10}, n(25), "", 25, true},
+		{"ascending keeps the source", IncomingSeq{Source: 40}, n(25), "", 40, true},
+		{"ascending, never used, empty column", IncomingSeq{NeverCalled: true}, nil, "", 0, false},
+		{"ascending, never used, rows with explicit values", IncomingSeq{NeverCalled: true}, n(7), "", 7, true},
+		{"descending takes the smaller", IncomingSeq{Source: -10, Descending: true}, n(-25), seqModeDescending, -25, true},
+		{"descending keeps the source", IncomingSeq{Source: -40, Descending: true}, n(-25), seqModeDescending, -40, true},
+		{"descending below zero is set", IncomingSeq{Source: -3, Descending: true}, nil, seqModeDescending, -3, true},
+		{"descending, never used", IncomingSeq{NeverCalled: true, Descending: true}, nil, "", 0, false},
+		{"cycling is exact, whatever the column holds", IncomingSeq{Source: 3, Cycle: true}, n(1000), seqModeExact, 3, true},
+		{"cycling, never used", IncomingSeq{NeverCalled: true, Cycle: true}, nil, "", 0, false},
+	}
+	for _, c := range cases {
+		it, ok := incomingSeqItem(c.s, c.extreme)
+		if ok != c.ok || (ok && (it.Mode != c.mode || it.Value != c.value)) {
+			t.Errorf("%s: got mode %q value %d ok %v, wanted %q %d %v", c.name, it.Mode, it.Value, ok, c.mode, c.value, c.ok)
+		}
+	}
+}

@@ -358,8 +358,29 @@ func (s liveInSteps) SourceExists(ctx context.Context, id int64) (bool, error) {
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	slot, _ := livetransfer.SourceMainSlot(id)
-	ok, _, err := s.slotExists(ctx, conn, slot)
-	return ok, err
+	ok, confirmed, err := s.slotExists(ctx, conn, slot)
+	if err != nil || !ok {
+		return ok, err
+	}
+	// the step made the slot and was interrupted before it recorded the consistent point: nothing has read the slot yet (the stream starts after the copy), so its confirmed
+	// position is the point at which it was made (review, the low item on Recover)
+	if c0, ok2 := recoveredC0(r.Progress.C0, confirmed); ok2 {
+		if err := s.rec.SetC0(ctx, id, c0); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// recoveredC0 is the consistent point to record for a slot that the source already has: the confirmed position of the slot, when none was recorded and it is a position.
+func recoveredC0(recorded, confirmed string) (string, bool) {
+	if recorded != "" || confirmed == "" {
+		return "", false
+	}
+	if _, err := pgoutput.ParseLSN(confirmed); err != nil {
+		return "", false
+	}
+	return confirmed, true
 }
 
 // Progress implements InSteps: the schema and the table of the progress row in the private database, and the row at C0.
@@ -408,7 +429,26 @@ func (s liveInSteps) Indexes(ctx context.Context, id int64) error {
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	_, err = s.o.IncomingRunStatements(ctx, conn, priv, "indexes", strings.Join(r.Progress.Structure.Indexes, ";\n")+";\n", nil, true)
+	if err != nil && ctx.Err() == nil {
+		// the code of the failure stays on the transfer, so that a postcopy that gives up can say why (never the text)
+		_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, indexesFailedPrefix+errorCodeOf(err))
+	}
 	return err
+}
+
+// The details of a postcopy that fails: the step of the indexes records indexes_failed:<code>; the transfer that gave up is paused with postcopy_failed:<code>.
+const (
+	indexesFailedPrefix  = "indexes_failed:"
+	postcopyFailedPrefix = "postcopy_failed:"
+)
+
+// errorCodeOf is the SQLSTATE of an error of the cluster, or "other".
+func errorCodeOf(err error) string {
+	var pe interface{ SQLState() string }
+	if errors.As(err, &pe) && pe.SQLState() != "" {
+		return pe.SQLState()
+	}
+	return "other"
 }
 
 // Streaming implements InSteps.

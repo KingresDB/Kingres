@@ -247,8 +247,22 @@ func (s *liveInService) Resume(ctx context.Context, id int64) (livetransfer.Summ
 	if cur.Direction != "in" {
 		return cur, problem.New(problem.UnsupportedOp, "Only an incoming transfer can be resumed.")
 	}
+	if cur.State == livetransfer.StatePaused && cur.Detail != nil && strings.HasPrefix(*cur.Detail, postcopyFailedPrefix) {
+		// the postcopy gave up (the indexes could not be made): once the cause is mended the postcopy is asked for again
+		moved, err := s.rec.Move(ctx, id, livetransfer.StatePaused, livetransfer.StateCopying, "")
+		if err != nil {
+			return cur, err
+		}
+		if !moved {
+			return cur, problem.New(problem.TransferNotReady, "The transfer changed state; read it and ask again.")
+		}
+		if s.changed != nil {
+			s.changed()
+		}
+		return s.rec.Get(ctx, id)
+	}
 	if cur.State != livetransfer.StatePaused || cur.Detail == nil || !strings.HasPrefix(*cur.Detail, pausedByAdminPrefix) {
-		return cur, problem.New(problem.TransferNotReady, "Only a transfer that an administrator paused can be resumed; this one is "+cur.State+".")
+		return cur, problem.New(problem.TransferNotReady, "Only a transfer that an administrator paused, or one that gave up its postcopy, can be resumed; this one is "+cur.State+".")
 	}
 	back := strings.TrimPrefix(*cur.Detail, pausedByAdminPrefix)
 	if back != livetransfer.StateCopying && back != livetransfer.StateStreaming {

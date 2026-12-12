@@ -114,7 +114,36 @@ var (
 	ErrNoKey = fmt.Errorf("%w: the table has no key", ErrPlan)
 )
 
-var typeRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_ .,()\[\]]{0,127}$`)
+var typeRe = regexp.MustCompile(`^[A-Za-z_"][A-Za-z0-9_ .,()\[\]"]{0,127}$`)
+
+// typeOK says that a type name, as the catalog prints it, can be written into a cast: words, dots, brackets and the arguments of the type, and a part in double quotes (a user type with a
+// capital letter, public."MyEnum", or the type "char"); a quoted part holds letters, digits, underscore, space, dollar and dot only, so no quote can end early and nothing else is hidden in it.
+func typeOK(t string) bool {
+	if !typeRe.MatchString(t) || strings.Contains(t, "--") {
+		return false
+	}
+	in := false
+	depth := 0
+	for i := 0; i < len(t); i++ {
+		c := t[i]
+		switch {
+		case c == '"':
+			if i > 0 && t[i-1] == '"' {
+				return false // an empty or doubled quote
+			}
+			in = !in
+		case !in && c == '(':
+			depth++
+		case !in && c == ')':
+			if depth--; depth < 0 {
+				return false
+			}
+		case in && !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == ' ' || c == '$' || c == '.'):
+			return false
+		}
+	}
+	return !in && depth == 0
+}
 
 // Planner holds the tables of one stream and the limit of a statement.
 type Planner struct {
@@ -604,7 +633,7 @@ func carried(t *Table) []int {
 }
 
 func colType(t *Table, i int) (string, error) {
-	if i >= len(t.Types) || !typeRe.MatchString(t.Types[i]) || strings.Contains(t.Types[i], "--") {
+	if i >= len(t.Types) || !typeOK(t.Types[i]) {
 		return "", fmt.Errorf("%w: column %d has a type that cannot be written", ErrPlan, i+1)
 	}
 	return t.Types[i], nil

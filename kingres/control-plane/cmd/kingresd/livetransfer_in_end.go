@@ -76,8 +76,8 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 			return livetransfer.ErrNotStreaming
 		}
 	case livetransfer.StateCutover:
-		// asked again (after a failed verification, or a cancel): the stream is started again
-		if err := s.rec.SetDetail(ctx, id, ""); err != nil {
+		// asked again (after a failed verification, or a cancel): the stream is started again; the detail is cleared in the same statement that checks the state (review, CutLevel)
+		if err := setCutoverDetail(ctx, s.rec, id, ""); err != nil {
 			return err
 		}
 	default:
@@ -124,11 +124,26 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 		}
 	}
 	// the level: the applier stops
-	if err := s.rec.SetDetail(ctx, id, detailLevel); err != nil {
+	if err := setCutoverDetail(ctx, s.rec, id, detailLevel); err != nil {
 		return err
 	}
 	if s.rt != nil {
 		return s.rt.waitStopped(ctx, id, 90*time.Second)
+	}
+	return nil
+}
+
+// setCutoverDetail changes the detail of a transfer in the state cutover in ONE statement that holds the state (a Move from cutover to cutover): an abandon or a pause that came in
+// meanwhile is not overwritten, and there is no moment between a clearing of the detail and a move in which a stopped run could find the transfer half changed.
+func setCutoverDetail(ctx context.Context, rec interface {
+	Move(ctx context.Context, id int64, from, to, detail string) (bool, error)
+}, id int64, detail string) error {
+	moved, err := rec.Move(ctx, id, livetransfer.StateCutover, livetransfer.StateCutover, detail)
+	if err != nil {
+		return err
+	}
+	if !moved {
+		return livetransfer.ErrNotStreaming
 	}
 	return nil
 }
@@ -398,21 +413,25 @@ func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	rows, err := sc.Query(ctx, `SELECT schemaname::text, sequencename::text, coalesce(last_value, 0)::int8 FROM pg_sequences`)
+	rows, err := sc.Query(ctx, `SELECT schemaname::text, sequencename::text, last_value::int8, increment_by < 0, cycle FROM pg_sequences`)
 	if err != nil {
 		_ = sc.Close(context.WithoutCancel(ctx))
 		return err
 	}
-	src := map[string]int64{}
+	type srcSeq struct {
+		last        *int64
+		desc, cycle bool
+	}
+	src := map[string]srcSeq{}
 	for rows.Next() {
 		var sch, nm string
-		var v int64
-		if err := rows.Scan(&sch, &nm, &v); err != nil {
+		var q srcSeq
+		if err := rows.Scan(&sch, &nm, &q.last, &q.desc, &q.cycle); err != nil {
 			rows.Close()
 			_ = sc.Close(context.WithoutCancel(ctx))
 			return err
 		}
-		src[sch+"."+nm] = v
+		src[sch+"."+nm] = q
 	}
 	rows.Close()
 	_ = sc.Close(context.WithoutCancel(ctx))
@@ -438,7 +457,14 @@ func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 			trs.Close()
 			return err
 		}
-		it.Source = src[it.Schema+"."+it.Name]
+		q, known := src[it.Schema+"."+it.Name]
+		switch {
+		case known && q.last == nil:
+			it.NeverCalled = true
+		case known:
+			it.Source = *q.last
+		}
+		it.Descending, it.Cycle = q.desc, q.cycle
 		items = append(items, it)
 	}
 	trs.Close()

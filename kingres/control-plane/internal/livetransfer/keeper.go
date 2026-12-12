@@ -26,6 +26,8 @@ const (
 	CodeTargetNeverCame = "target_never_connected"
 	CodeSlotLost        = "slot_lost"
 	CodeRestoreEpoch    = "restore_epoch_changed"
+	// CodeChangeNotCarried is the detail of a transfer that paused because a change of the source cannot be carried (the same on every try).
+	CodeChangeNotCarried = "change_not_carried"
 )
 
 // TransferRow is an outgoing transfer as the records hold it.
