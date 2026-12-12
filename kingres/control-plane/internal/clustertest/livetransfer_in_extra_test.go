@@ -6,6 +6,7 @@ package clustertest_test
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -218,5 +219,53 @@ func TestLiveTransferIncomingSequenceOfADistributedTable(t *testing.T) {
 	var n int
 	if err := rc.QueryRow(ctx, "SELECT count(*) FROM public.dq").Scan(&n); err != nil || n != 550 {
 		t.Errorf("rows: %d %v", n, err)
+	}
+}
+
+// TestLiveTransferIncomingThroughTheCLI: the operator's commands against a running server, as the requesting role: preview, start with the digest, report, pause, resume,
+// cutover and the finish. The test only watches through the CLI; the cluster is checked with SQL at the end.
+func TestLiveTransferIncomingThroughTheCLI(t *testing.T) {
+	ctx := context.Background()
+	f := newIncomingFixture(t)
+	home := t.TempDir()
+	r := &cliRun{t: t, home: home, vars: map[string]string{
+		"KINGRES_CONFIG":  filepath.Join(home, "cli.json"),
+		"KINGRES_URL":     "https://" + f.leader.RestAddr(),
+		"KINGRES_CA_FILE": filepath.Join(f.leader.Dir, "public.crt"),
+	}}
+	r.vars["KINGRES_PASSWORD"] = "IN-Passw0rd-user-1"
+	r.ok("login", "--user", "inuser")
+	delete(r.vars, "KINGRES_PASSWORD")
+	conn := fmt.Sprint(f.conn)
+
+	prev := r.json("live-transfer", "preview-incoming", "landed", "--connection", conn)
+	digest := fmt.Sprint(prev["report"].(map[string]any)["digest"])
+	if digest == "" || digest == "<nil>" {
+		t.Fatalf("the preview has no digest: %v", prev)
+	}
+	started := r.json("live-transfer", "start-incoming", "landed", "--connection", conn, "--preflight-digest", digest)
+	id := fmt.Sprint(int64(started["transferId"].(float64)))
+
+	state := func() string {
+		return fmt.Sprint(r.json("live-transfer", "show", id)["state"])
+	}
+	until(t, 8*time.Minute, "the transfer to stream", func() bool { return state() == "streaming" })
+	rep := r.json("live-transfer", "report", id)
+	if tabs, ok := rep["tables"].([]any); !ok || len(tabs) != 3 {
+		t.Errorf("the report names %v tables", rep["tables"])
+	}
+	r.ok("live-transfer", "pause", id)
+	until(t, time.Minute, "the transfer to pause", func() bool { return state() == "paused" })
+	r.ok("live-transfer", "resume", id)
+	until(t, time.Minute, "the transfer to stream again", func() bool { return state() == "streaming" })
+	f.sx("INSERT INTO public.ia VALUES (5001, 1, 'by_cli')")
+	if code, _, _ := r.do("live-transfer", "cutover", id); code == 0 {
+		t.Error("a cutover without the confirmation must be refused")
+	}
+	r.ok("live-transfer", "cutover", id, "--confirm", "the writers of the source are stopped")
+	until(t, 10*time.Minute, "the transfer to finish", func() bool { return state() == "finished" })
+	var v string
+	if err := f.c.Nodes[0].ServicePG("landed").QueryRow(ctx, "SELECT v FROM public.ia WHERE id = 5001").Scan(&v); err != nil || v != "by_cli" {
+		t.Errorf("the last change did not arrive: %q %v", v, err)
 	}
 }
