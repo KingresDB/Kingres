@@ -352,4 +352,35 @@ func TestLiveTransferV4SetRoleThroughRouter(t *testing.T) {
 		t.Logf("e. an interactive login of v4user to the database with CONNECT: ACCEPTED (the same exposure as the private database of phase 14c; a reject rule for the private database is needed)")
 		_ = uc2.Close(ctx)
 	}
+	// the rule that the incoming direction will write for its private database: a reject rule for every client address, after the rules of the nodes and of the service
+	// role (which come first in the file). The router's sessions arrive with the certificate of a node and must still be accepted.
+	curNet := leader.Expect(200, "GET", "/settings/network-access", nil)
+	rules := []any{
+		map[string]any{"type": "hostssl", "databases": []string{"v4db"}, "users": []string{"v4user"}, "address": "all", "method": "reject", "comment": "V4: private database"},
+		map[string]any{"type": "hostnossl", "databases": []string{"v4db"}, "users": []string{"v4user"}, "address": "all", "method": "reject", "comment": "V4: private database"},
+	}
+	rules = append(rules, curNet["rules"].([]any)...)
+	out := leader.Expect(202, "PUT", "/settings/network-access", map[string]any{"revision": curNet["revision"], "tlsRequired": curNet["tlsRequired"], "rules": rules})
+	if res := leader.WaitTaskDone(clustertest.TaskID(out), 2*time.Minute); res["state"] != "done" {
+		t.Fatalf("the reject rules: %v", res["error"])
+	}
+	time.Sleep(3 * time.Second)
+	if uc3, err := c.Nodes[0].PG(ctx, "v4user", userPass, "v4db"); err == nil {
+		_ = uc3.Close(ctx)
+		t.Errorf("e. with the reject rules the interactive login of v4user is still accepted")
+	} else {
+		t.Logf("e. with the reject rules the interactive login of v4user is refused: %v", err)
+	}
+	c1 := c.Nodes[1].ServicePG("v4db") // a new backend: new node sessions as v4user
+	if _, err := c1.Exec(ctx, "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = c1.Exec(ctx, "SET LOCAL ROLE v4user")
+	fa, fb, fc := ids(3001, 3030)
+	if tag, err := c1.Exec(ctx, ins, fa, fb, fc); err != nil || tag.RowsAffected() != 30 {
+		t.Errorf("e. with the reject rules the routed insert of v4user (new node sessions): %v %v", tag, err)
+	} else {
+		t.Logf("e. with the reject rules the routed insert of v4user over new node sessions is accepted (%d rows)", tag.RowsAffected())
+	}
+	_, _ = c1.Exec(ctx, "ROLLBACK")
 }
