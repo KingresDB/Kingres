@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgoutput"
@@ -27,6 +28,9 @@ type liveInSteps struct {
 	src     liveInSource
 	o       *ops.Ops
 	log     *slog.Logger
+	// rt is the runtime that the cutover waits on (it stops the applier at the level); settings reads the live transfer settings.
+	rt       *liveInRuntime
+	settings func(ctx context.Context) (api.LiveTransferSettings, error)
 }
 
 var _ livetransfer.InSteps = liveInSteps{}
@@ -378,6 +382,18 @@ func (s liveInSteps) Streaming(ctx context.Context, id int64) error {
 // Teardown implements InSteps (the abandon, and what the prepare leaves when it fails): the slot goes first, because it holds WAL on a server that is not ours, then
 // the publication that the transfer made, the rule, and the private database.
 func (s liveInSteps) Teardown(ctx context.Context, id int64) error {
+	// A transfer whose database was renamed is finished, not undone: the abandon finishes the removal of what the source holds.
+	if cur, err := s.rec.Get(ctx, id); err == nil && cur.Detail != nil && *cur.Detail == "renamed" {
+		if r, _, err := s.load(ctx, id); err == nil {
+			if err := s.teardownSource(ctx, r, id); err != nil {
+				return err
+			}
+		}
+		if err := livetransfer.RemoveInRules(ctx, s.journal(id), livetransfer.RecordsInRules{Records: s.records}, livetransfer.RuleApplierFunc(s.o.ApplyTransferRulesEverywhere), id); err != nil {
+			return err
+		}
+		return s.journal(id).Transition(ctx, livetransfer.StateFinished, "renamed_before_abandon")
+	}
 	if err := s.teardown(ctx, id); err != nil {
 		return err
 	}
@@ -389,6 +405,33 @@ func (s liveInSteps) teardown(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	if err := s.teardownSource(ctx, r, id); err != nil {
+		return err
+	}
+	j := s.journal(id)
+	objs, err := j.Objects(ctx)
+	if err != nil {
+		return err
+	}
+	if err := livetransfer.RemoveInRules(ctx, j, livetransfer.RecordsInRules{Records: s.records}, livetransfer.RuleApplierFunc(s.o.ApplyTransferRulesEverywhere), id); err != nil {
+		return err
+	}
+	for _, o := range objs {
+		if o.Kind == "database" && o.Name == priv && (o.State == livetransfer.ObjPlanned || o.State == livetransfer.ObjCreated || o.State == "left") {
+			if err := s.o.IncomingDropPrivate(ctx, priv); err != nil {
+				return err
+			}
+			if err := j.Mark(ctx, o, livetransfer.ObjDropped); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// teardownSource removes what the transfer made on the source: the slot first (it holds WAL on a server that is not ours; only the walsender that the slot names is
+// ended), then the publication, when the transfer made it.
+func (s liveInSteps) teardownSource(ctx context.Context, r liveInRecord, id int64) error {
 	j := s.journal(id)
 	slot, _ := livetransfer.SourceMainSlot(id)
 	pub, _ := livetransfer.SourcePublicationName(id)
@@ -439,17 +482,6 @@ func (s liveInSteps) teardown(ctx context.Context, id int64) error {
 			if err := j.Mark(ctx, po, livetransfer.ObjDropped); err != nil {
 				return err
 			}
-		}
-	}
-	if err := livetransfer.RemoveInRules(ctx, j, livetransfer.RecordsInRules{Records: s.records}, livetransfer.RuleApplierFunc(s.o.ApplyTransferRulesEverywhere), id); err != nil {
-		return err
-	}
-	if o, ok := has("database", priv); ok {
-		if err := s.o.IncomingDropPrivate(ctx, priv); err != nil {
-			return err
-		}
-		if err := j.Mark(ctx, o, livetransfer.ObjDropped); err != nil {
-			return err
 		}
 	}
 	return nil

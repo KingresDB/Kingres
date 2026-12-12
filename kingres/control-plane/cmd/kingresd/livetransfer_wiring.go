@@ -122,8 +122,9 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	installLiveStepHook()
 	inRec := liveInRecords{liveOutRecords: liveOutRecords{records: records, now: time.Now}}
 	inSrc := liveInSource{conns: conns, guard: guard, settings: factory.settings, ops: o}
-	inSteps := liveInSteps{rec: inRec, records: records, src: inSrc, o: o, log: log}
-	inRT := &liveInRuntime{rec: inRec, steps: inSteps, src: inSrc, o: o, settings: factory.settings, submit: svc.submit, log: log, base: context.Background()}
+	inRT := &liveInRuntime{rec: inRec, src: inSrc, o: o, settings: factory.settings, submit: svc.submit, log: log, base: context.Background()}
+	inSteps := liveInSteps{rec: inRec, records: records, src: inSrc, o: o, log: log, rt: inRT, settings: factory.settings}
+	inRT.steps = inSteps
 	inDrv := livetransfer.InDriver{Steps: inSteps}
 	router := livetransfer.Router{Out: driver, In: inDrv, Direction: inRec.Direction, InRecover: inDrv.Recover, OutRecover: livetransfer.RunRecover(factory)}
 	o.LiveDriver = router

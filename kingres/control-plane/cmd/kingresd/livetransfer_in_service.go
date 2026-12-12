@@ -145,6 +145,7 @@ func (s *liveInService) Report(ctx context.Context, id int64) (livetransfer.InRe
 		return livetransfer.InReport{}, err
 	}
 	out := livetransfer.InReport{Summary: sum, Report: r.Report}
+	out.Level = sum.State == livetransfer.StateFinishing || sum.State == livetransfer.StateFinished || (sum.State == livetransfer.StateCutover && sum.Detail != nil && *sum.Detail == detailLevel)
 	var paths map[string][2]string
 	if s.rt != nil {
 		paths, out.LagBytes, out.LagSeconds, out.RetainedBytes = s.rt.statsOf(id).snapshot()
@@ -183,10 +184,11 @@ func (s *liveInService) Cutover(ctx context.Context, id int64, req livetransfer.
 	if cur.Direction != "in" {
 		return cur, livetransfer.ErrNotFound
 	}
-	if cur.State != livetransfer.StateStreaming {
+	// a cutover that did not end (a failed verification, a cancel, the bound) is asked again from the state cutover
+	if cur.State != livetransfer.StateStreaming && cur.State != livetransfer.StateCutover {
 		return cur, livetransfer.ErrNotStreaming
 	}
-	if err := s.submit(ctx, livetransfer.KindInCutover, id, livetransfer.TaskInput{TransferID: id}, "system"); err != nil {
+	if err := s.submit(ctx, livetransfer.KindInCutover, id, livetransfer.TaskInput{TransferID: id, Verification: req.Verification, AcknowledgeLedgerRestart: req.AcknowledgeLedgerRestart}, "system"); err != nil {
 		return cur, err
 	}
 	return s.rec.Get(ctx, id)

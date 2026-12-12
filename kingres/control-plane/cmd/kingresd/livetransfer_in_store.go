@@ -278,3 +278,26 @@ func splitQualifiedName(q string) (string, string) {
 	}
 	return "", q
 }
+
+// InRunning lists the incoming transfers whose goroutines must run: copying, streaming, and a cutover that has not reached the level (the stream goes on until then,
+// and again after a failed verification or a cancel).
+func (r liveInRecords) InRunning(ctx context.Context) ([]int64, error) {
+	var ids []int64
+	err := r.records.Run(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT transfer_id FROM kingres_cp.live_transfer WHERE direction = 'in'
+			AND (state IN ('copying', 'streaming') OR (state = 'cutover' AND state_detail IS DISTINCT FROM 'level')) ORDER BY transfer_id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	})
+	return ids, err
+}

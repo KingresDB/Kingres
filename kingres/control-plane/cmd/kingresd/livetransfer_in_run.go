@@ -64,6 +64,9 @@ type liveInRuntime struct {
 	runs  map[int64]context.CancelFunc
 	stats map[int64]*liveInStats
 	beat  time.Time
+	// active counts the goroutines of the stream of a transfer that have not returned; lastFinish is when the finish task of a transfer was asked for last.
+	active     map[int64]int
+	lastFinish map[int64]time.Time
 }
 
 func (rt *liveInRuntime) statsOf(id int64) *liveInStats {
@@ -85,10 +88,11 @@ const liveInLease = 30 * time.Second
 
 // Reconcile makes the goroutines match the records: one for every incoming transfer that is copying or streaming, none for the others.
 func (rt *liveInRuntime) Reconcile(ctx context.Context) error {
-	ids, err := rt.rec.InStates(ctx, livetransfer.StateCopying, livetransfer.StateStreaming)
+	ids, err := rt.rec.InRunning(ctx)
 	if err != nil {
 		return err
 	}
+	rt.submitFinishes(ctx)
 	want := map[int64]bool{}
 	for _, id := range ids {
 		want[id] = true
@@ -112,7 +116,18 @@ func (rt *liveInRuntime) Reconcile(ctx context.Context) error {
 		rctx, cancel := context.WithCancel(rt.base)
 		rt.runs[id] = cancel
 		go rt.watch(rctx, cancel, id)
-		go rt.run(rctx, id)
+		if rt.active == nil {
+			rt.active = map[int64]int{}
+		}
+		rt.active[id]++
+		go func(id int64) {
+			defer func() {
+				rt.mu.Lock()
+				rt.active[id]--
+				rt.mu.Unlock()
+			}()
+			rt.run(rctx, id)
+		}(id)
 	}
 	return nil
 }
@@ -150,7 +165,10 @@ func (rt *liveInRuntime) run(ctx context.Context, id int64) {
 		switch r.State {
 		case livetransfer.StateCopying:
 			err = rt.copyPhase(ctx, r)
-		case livetransfer.StateStreaming:
+		case livetransfer.StateStreaming, livetransfer.StateCutover:
+			if r.State == livetransfer.StateCutover && rt.levelReached(ctx, id) {
+				return
+			}
 			err = rt.streamPhase(ctx, r)
 		default:
 			return
@@ -396,9 +414,9 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	var rm *applier.ErrRowMissing
 	switch {
 	case errors.As(err, &rm):
-		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, livetransfer.StateStreaming, livetransfer.StateBroken, "row_missing")
+		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, r.State, livetransfer.StateBroken, "row_missing")
 	case errors.Is(err, errStructureChanged):
-		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, livetransfer.StateStreaming, livetransfer.StatePaused, "structure_changed")
+		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, r.State, livetransfer.StatePaused, "structure_changed")
 	}
 	return err
 }
@@ -445,6 +463,73 @@ func (rt *liveInRuntime) observe(ctx context.Context, r liveInRecord, st *liveIn
 			return
 		case <-t.C:
 			read()
+		}
+	}
+}
+
+// levelReached says that the cutover of a transfer has stopped its stream (the state detail is the level).
+func (rt *liveInRuntime) levelReached(ctx context.Context, id int64) bool {
+	cur, err := rt.rec.Get(ctx, id)
+	return err == nil && cur.State == livetransfer.StateCutover && cur.Detail != nil && *cur.Detail == detailLevel
+}
+
+// waitStopped asks for a pass of the reconciliation and waits until the goroutines of the transfer are gone (the applier stopped at the level).
+func (rt *liveInRuntime) waitStopped(ctx context.Context, id int64, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		if err := rt.Reconcile(ctx); err != nil {
+			return err
+		}
+		if !rt.running(id) && !rt.live(id) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the stream did not stop")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (rt *liveInRuntime) running(id int64) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	_, ok := rt.runs[id]
+	return ok
+}
+
+// live says that a goroutine of the stream of this transfer has not returned yet (it was told to stop and is closing its connections).
+func (rt *liveInRuntime) live(id int64) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.active[id] > 0
+}
+
+// submitFinishes asks for the finish task of every transfer that is finishing (the cutover verified it); a transfer whose finish failed is asked again after a pause.
+func (rt *liveInRuntime) submitFinishes(ctx context.Context) {
+	ids, err := rt.rec.InStates(ctx, livetransfer.StateFinishing)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		rt.mu.Lock()
+		if rt.lastFinish == nil {
+			rt.lastFinish = map[int64]time.Time{}
+		}
+		last := rt.lastFinish[id]
+		due := time.Since(last) > 20*time.Second
+		if due {
+			rt.lastFinish[id] = time.Now()
+		}
+		rt.mu.Unlock()
+		if !due {
+			continue
+		}
+		if err := rt.submit(ctx, livetransfer.KindInFinish, id, livetransfer.TaskInput{TransferID: id}, "system"); err != nil && !errors.Is(err, livetransfer.ErrBusy) {
+			rt.log.Warn("the finish of an incoming transfer could not be started", "transfer", id, "error", codeOf(err))
 		}
 	}
 }

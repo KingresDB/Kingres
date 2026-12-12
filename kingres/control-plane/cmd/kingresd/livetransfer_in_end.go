@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgoutput"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+)
+
+// The end of an incoming transfer (design section 11, "Level, the cutover and the finish"): the steps of transfer.in.cutover and transfer.in.finish.
+
+// detailLevel is the state detail of a cutover that has reached the level: the runtime stops the receiver and the applier while it is set.
+const detailLevel = "level"
+
+// cutoverPoll is how long the wait for the level sleeps between two readings.
+var cutoverPoll = 2 * time.Second
+
+func (s liveInSteps) flushLSN(ctx context.Context, r liveInRecord) (uint64, error) {
+	sc, _, err := s.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = sc.Close(context.WithoutCancel(ctx)) }()
+	var t string
+	if err := sc.QueryRow(ctx, `SELECT pg_current_wal_flush_lsn()::text`).Scan(&t); err != nil {
+		return 0, err
+	}
+	l, err := pgoutput.ParseLSN(t)
+	return uint64(l), err
+}
+
+func (s liveInSteps) appliedLSN(ctx context.Context, id int64, priv string) (uint64, error) {
+	c, err := s.o.IncomingServiceConn(ctx, priv)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var t string
+	if err := c.QueryRow(ctx, `SELECT commit_lsn::text FROM kingres_transfer.progress WHERE transfer_id = $1`, id).Scan(&t); err != nil {
+		return 0, err
+	}
+	l, err := pgoutput.ParseLSN(t)
+	return uint64(l), err
+}
+
+// CutLevel implements InSteps: the state becomes cutover (the stream goes on), the position F of the source is read, and the step waits until the progress row has
+// reached it (a heartbeat of the stream moves the row on a quiet source) and F, read again, is reached too. Then the stream is stopped.
+func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.TaskInput) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch r.State {
+	case livetransfer.StateStreaming:
+		if moved, err := s.rec.Move(ctx, id, livetransfer.StateStreaming, livetransfer.StateCutover, ""); err != nil || !moved {
+			if err != nil {
+				return err
+			}
+			return livetransfer.ErrNotStreaming
+		}
+	case livetransfer.StateCutover:
+		// asked again (after a failed verification, or a cancel): the stream is started again
+		if err := s.rec.SetDetail(ctx, id, ""); err != nil {
+			return err
+		}
+	default:
+		return livetransfer.ErrNotStreaming
+	}
+	set, err := s.settings(ctx)
+	if err != nil {
+		return err
+	}
+	wait := time.Duration(set.CutoverWaitMinutes) * time.Minute
+	if wait <= 0 {
+		wait = 30 * time.Minute
+	}
+	deadline := time.Now().Add(wait)
+	var lag int64
+	for {
+		f, err := s.flushLSN(ctx, r)
+		if err != nil {
+			return err
+		}
+		got, err := s.appliedLSN(ctx, id, priv)
+		if err != nil {
+			return err
+		}
+		if got >= f {
+			// read again: a write that reached the source after F shows up as a later position
+			f2, err := s.flushLSN(ctx, r)
+			if err != nil {
+				return err
+			}
+			if got2, err := s.appliedLSN(ctx, id, priv); err == nil && got2 >= f2 {
+				break
+			}
+		} else {
+			lag = int64(f - got)
+		}
+		if time.Now().After(deadline) {
+			return problem.New(problem.CutoverNotLevel, fmt.Sprintf("The stream did not reach the position of the source in time; the lag is %d bytes.", lag))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(cutoverPoll):
+		}
+	}
+	// the level: the applier stops
+	if err := s.rec.SetDetail(ctx, id, detailLevel); err != nil {
+		return err
+	}
+	if s.rt != nil {
+		return s.rt.waitStopped(ctx, id, 90*time.Second)
+	}
+	return nil
+}
+
+var fkRe = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(\S+)\s+ADD\s+CONSTRAINT\s+("(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+FOREIGN\s+KEY`)
+
+// CutKeys implements InSteps: every foreign key is made NOT VALID (the rows were copied at different instants and the applier ran as origin), then validated one at a
+// time, as the requesting role through the router. A violation names the constraint and stops the cutover; the stream is restarted when the cutover is asked again.
+func (s liveInSteps) CutKeys(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(r.Progress.Structure.ForeignKeys) == 0 {
+		return nil
+	}
+	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	type fk struct{ table, name, sql string }
+	var fks []fk
+	for _, st := range r.Progress.Structure.ForeignKeys {
+		m := fkRe.FindStringSubmatch(st)
+		if m == nil {
+			return errors.New("a foreign key of the structure is not understood")
+		}
+		sql := strings.TrimRight(strings.TrimSpace(st), "; \n")
+		if !strings.HasSuffix(strings.ToUpper(sql), "NOT VALID") {
+			sql += "\n NOT VALID"
+		}
+		fks = append(fks, fk{m[1], m[2], sql})
+	}
+	var all []string
+	for _, f := range fks {
+		all = append(all, f.sql)
+	}
+	if _, err := s.o.IncomingRunStatements(ctx, conn, "foreign keys", strings.Join(all, ";\n")+";\n", nil, true); err != nil {
+		return err
+	}
+	for _, f := range fks {
+		if _, err := conn.Exec(ctx, "ALTER TABLE "+f.table+" VALIDATE CONSTRAINT "+f.name); err != nil {
+			code := "foreign_key_not_valid"
+			var pe interface{ SQLState() string }
+			if errors.As(err, &pe) && pe.SQLState() == "23503" {
+				code = "foreign_key_violation"
+			}
+			_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, code+": "+f.name)
+			return problem.New(problem.Conflict, fmt.Sprintf("The foreign key %s of %s cannot be validated (%s); fix the rows or abandon the transfer.", f.name, f.table, code))
+		}
+	}
+	return nil
+}
+
+var sessionFormats = []string{"SET DateStyle = 'ISO'", "SET IntervalStyle = 'postgres'", "SET extra_float_digits = 3", "SET bytea_output = 'hex'", "SET TimeZone = 'UTC'"}
+
+// tableDigest is the count and, for checksums, the sum of the hash of every row as text under the fixed formats.
+func tableDigest(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, schema, name string, cols []string, checksums bool) (int64, string, error) {
+	tbl, err := sqlx.QualifiedIdent(schema, name)
+	if err != nil {
+		return 0, "", err
+	}
+	sum := "'0'"
+	if checksums {
+		var cl []string
+		for _, c := range cols {
+			id, err := sqlx.NewIdent(c)
+			if err != nil {
+				return 0, "", err
+			}
+			cl = append(cl, id.String())
+		}
+		sum = "coalesce(sum(hashtextextended(ROW(" + strings.Join(cl, ", ") + ")::text, 0)), 0)::text"
+	}
+	var n int64
+	var h string
+	err = q.QueryRow(ctx, "SELECT count(*)::int8, "+sum+" FROM "+tbl.String()).Scan(&n, &h)
+	return n, h, err
+}
+
+// CutVerify implements InSteps: the counts (and, in the mode checksums, the checksums) of every table on the source and in the cluster. There is no way to skip it.
+func (s liveInSteps) CutVerify(ctx context.Context, id int64, in livetransfer.TaskInput) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	mode := in.Verification
+	if mode != livetransfer.VerifyChecksums {
+		mode = livetransfer.VerifyCounts
+	}
+	sc, _, err := s.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sc.Close(context.WithoutCancel(ctx)) }()
+	tc, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
+	for _, q := range sessionFormats {
+		if _, err := sc.Exec(ctx, q); err != nil {
+			return err
+		}
+		if _, err := tc.Exec(ctx, q); err != nil {
+			return err
+		}
+	}
+	if _, err := sc.Exec(ctx, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"); err != nil {
+		return err
+	}
+	var differ []string
+	for _, t := range r.Tables {
+		q := t.Schema + "." + t.Name
+		cols := r.Progress.Columns[q]
+		sn, sh, err := tableDigest(ctx, sc, t.Schema, t.Name, cols, mode == livetransfer.VerifyChecksums)
+		if err != nil {
+			return err
+		}
+		tn, th, err := tableDigest(ctx, tc, t.Schema, t.Name, cols, mode == livetransfer.VerifyChecksums)
+		if err != nil {
+			return err
+		}
+		if sn != tn || sh != th {
+			differ = append(differ, q)
+		}
+	}
+	_, _ = sc.Exec(context.WithoutCancel(ctx), "ROLLBACK")
+	if len(differ) > 0 {
+		sort.Strings(differ)
+		_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, "verification_failed")
+		return problem.New(problem.Conflict, "verification_failed: the tables differ: "+strings.Join(differ, ", ")+". The writers of the source can be started again; ask for the cutover again or abandon the transfer.")
+	}
+	if moved, err := s.rec.Move(ctx, id, livetransfer.StateCutover, livetransfer.StateFinishing, ""); err != nil {
+		return err
+	} else if !moved {
+		return problem.New(problem.TransferNotReady, "The transfer is not in the cutover any more.")
+	}
+	return nil
+}
+
+// FinSequences implements InSteps: for every sequence of the private database, setval(seq, greatest(the source's last_value, max(owning column))) on every node.
+func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	sc, _, err := s.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
+	if err != nil {
+		return err
+	}
+	rows, err := sc.Query(ctx, `SELECT schemaname::text, sequencename::text, coalesce(last_value, 0)::int8 FROM pg_sequences`)
+	if err != nil {
+		_ = sc.Close(context.WithoutCancel(ctx))
+		return err
+	}
+	src := map[string]int64{}
+	for rows.Next() {
+		var sch, nm string
+		var v int64
+		if err := rows.Scan(&sch, &nm, &v); err != nil {
+			rows.Close()
+			_ = sc.Close(context.WithoutCancel(ctx))
+			return err
+		}
+		src[sch+"."+nm] = v
+	}
+	rows.Close()
+	_ = sc.Close(context.WithoutCancel(ctx))
+	c, err := s.o.IncomingServiceConn(ctx, priv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	trs, err := c.Query(ctx, `SELECT n.nspname::text, c.relname::text, coalesce(tn.nspname || '.' || t.relname, ''), coalesce(a.attname::text, '')
+		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.deptype IN ('a', 'i')
+		LEFT JOIN pg_catalog.pg_class t ON t.oid = d.refobjid
+		LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid = t.relnamespace
+		LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+		WHERE c.relkind = 'S' AND n.nspname !~ '^(pg_|kingres$|kingres_|information_schema$)' ORDER BY 1, 2`)
+	if err != nil {
+		return err
+	}
+	var items []ops.IncomingSeq
+	for trs.Next() {
+		var it ops.IncomingSeq
+		if err := trs.Scan(&it.Schema, &it.Name, &it.Table, &it.Column); err != nil {
+			trs.Close()
+			return err
+		}
+		it.Source = src[it.Schema+"."+it.Name]
+		items = append(items, it)
+	}
+	trs.Close()
+	if err := trs.Err(); err != nil {
+		return err
+	}
+	return s.o.IncomingSequences(ctx, priv, r.Options.Role, items)
+}
+
+// FinViews implements InSteps: the materialized views that were made WITH NO DATA are filled as the requesting role, and the schema of the progress row goes (it is
+// never carried to the final database).
+func (s liveInSteps) FinViews(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
+	if err != nil {
+		return err
+	}
+	rows, err := conn.Query(ctx, `SELECT schemaname::text, matviewname::text FROM pg_catalog.pg_matviews WHERE NOT ispopulated AND schemaname !~ '^(pg_|information_schema$)'`)
+	if err != nil {
+		_ = conn.Close(context.WithoutCancel(ctx))
+		return err
+	}
+	var mvs [][2]string
+	for rows.Next() {
+		var a, b string
+		if err := rows.Scan(&a, &b); err != nil {
+			rows.Close()
+			_ = conn.Close(context.WithoutCancel(ctx))
+			return err
+		}
+		mvs = append(mvs, [2]string{a, b})
+	}
+	rows.Close()
+	for _, mv := range mvs {
+		q, err := sqlx.QualifiedIdent(mv[0], mv[1])
+		if err != nil {
+			_ = conn.Close(context.WithoutCancel(ctx))
+			return err
+		}
+		if _, err := conn.Exec(ctx, "REFRESH MATERIALIZED VIEW "+q.String()); err != nil {
+			_ = conn.Close(context.WithoutCancel(ctx))
+			return err
+		}
+	}
+	_ = conn.Close(context.WithoutCancel(ctx))
+	sc, err := s.o.IncomingServiceConn(ctx, priv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sc.Close(context.WithoutCancel(ctx)) }()
+	_, err = sc.Exec(ctx, "DROP SCHEMA IF EXISTS kingres_transfer CASCADE")
+	return err
+}
+
+// FinRename implements InSteps: the commit point of the finish. After it the database has its final name; the abandon of the transfer finishes it instead of undoing it.
+func (s liveInSteps) FinRename(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	buckets := 0
+	for _, t := range r.Options.Tables {
+		if t.Proposal != nil && t.Proposal.Distribution != nil && t.Proposal.Distribution.BucketCount > buckets {
+			buckets = t.Proposal.Distribution.BucketCount
+		}
+	}
+	if err := s.o.IncomingRename(ctx, priv, r.Database, r.Options.Role, buckets); err != nil {
+		return err
+	}
+	return s.rec.SetDetail(ctx, id, "renamed")
+}
+
+// FinSource implements InSteps: the slot, the publication that the transfer made, the rule; then the transfer is finished. The publication of the source's
+// administrator is left, and the detail says which one to drop.
+func (s liveInSteps) FinSource(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.teardownSource(ctx, r, id); err != nil {
+		return err
+	}
+	j := s.journal(id)
+	if err := livetransfer.RemoveInRules(ctx, j, livetransfer.RecordsInRules{Records: s.records}, livetransfer.RuleApplierFunc(s.o.ApplyTransferRulesEverywhere), id); err != nil {
+		return err
+	}
+	if objs, err := j.Objects(ctx); err == nil {
+		for _, o := range objs {
+			if o.Kind == "database" && o.Name == priv && o.State != livetransfer.ObjDropped {
+				_ = j.Mark(ctx, o, livetransfer.ObjDropped) // the private name is gone: the database has its final name
+			}
+		}
+	}
+	detail := ""
+	if r.Options.SourcePublication != "" {
+		detail = "drop_publication: DROP PUBLICATION " + r.Options.SourcePublication
+	}
+	moved, err := s.rec.Move(ctx, id, livetransfer.StateFinishing, livetransfer.StateFinished, detail)
+	if err != nil {
+		return err
+	}
+	if !moved {
+		// abandoned meanwhile: the abandon finishes it (Teardown)
+		return nil
+	}
+	return nil
+}
