@@ -303,7 +303,16 @@ func (s *Service) stepInstance(ctx context.Context, env *task.Env) error {
 	if err := s.mgr.Start(ctx, NodeID); err != nil {
 		return fmt.Errorf("starting the instance: %w", err)
 	}
-	return s.waitReady(ctx)
+	if err := s.waitReady(ctx); err != nil {
+		return err
+	}
+	// The server must reach its own node (restore points, the deadlock detector, the recovery of prepared transactions) as a server of a cluster does: the certificate rule
+	// for its own address and the certificate settings (issue 68). The step belongs to this one, so that the list of steps of the setup task stays as it was.
+	// A failure does not stop the setup (the host name may not resolve yet); kingresd tries again at every start.
+	if _, err := s.EnsureOwnTrust(ctx, p.rules(), false); err != nil && s.log != nil {
+		s.log.Warn("letting the server reach its own node", "error", err)
+	}
+	return nil
 }
 
 var errNotQuoted = errors.New("internal error: statement could not be built")
