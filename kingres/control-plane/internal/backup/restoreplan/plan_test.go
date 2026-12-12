@@ -475,3 +475,22 @@ func TestATargetTimeIsNormalisedBeforeTheDigest(t *testing.T) {
 		}
 	}
 }
+
+// A target time later than the newest archived WAL is refused by the plan (issue 72), and one before it carries a note that names the end of the archive.
+func TestATargetTimeAfterTheArchiveIsRefused(t *testing.T) {
+	f := newFixture(t) // the objects of the store are stamped with the real clock
+	f.wal(t, 1, 1, 12)
+	b := backup("full-b", "", 1, 5, 6, time.Now().Add(-5*time.Hour))
+	in := f.inputs(Request{Kind: KindTable, Target: Target{Type: TargetTime, Time: time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)}, Database: "shop", Table: "orders", NewName: "o2"}, b)
+	if _, err := Build(context.Background(), in); code(err) != CodeTargetNotAllowed {
+		t.Fatalf("a target after the archive: %v", err)
+	}
+	in = f.inputs(Request{Kind: KindTable, Target: Target{Type: TargetTime, Time: time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)}, Database: "shop", Table: "orders", NewName: "o2"}, b)
+	plan, err := Build(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Notes) == 0 || !strings.Contains(plan.Notes[0], "archive holds WAL up to segment") {
+		t.Errorf("notes %v", plan.Notes)
+	}
+}
