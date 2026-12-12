@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.53.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.54.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -452,7 +452,7 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ### 0.54.0
 
-Revision for the patch release 0.4.1: the texts of the operations and schemas of phase 8 (atomic visibility and the ledger witnesses and notary) said "not released" or "added in 0.36.0 (not released)"; they now say that they were added in 0.51.0 and released in 0.4.0. 0 operations added (358 operations, 280 paths), on top of the 358 of 0.53.0. **No change that is not additive**, and no operation, schema member, enum value or problem code changes: only descriptions. The console types and `kingres-cli` change only in their comments.
+Revision for the patch release 0.4.1: the texts of the operations and schemas of phase 8 (atomic visibility and the ledger witnesses and notary) said "not released" or "added in 0.36.0 (not released)"; they now say that they were added in 0.51.0 and released in 0.4.0. 0 operations added (358 operations, 280 paths), on top of the 358 of 0.53.0. **No change that is not additive**: the revision adds two optional members, one problem code and one listed response, and corrects descriptions; no operation, member, enum value or code is removed or changes meaning, and a client built for 0.53.0 keeps working. The console types and the operation table of `kingres-cli` are regenerated.
 
 #### Breaking
 
@@ -460,7 +460,9 @@ None.
 
 #### Additive
 
-None.
+- `BucketCounts.unknown` (integer, optional, always present from 0.4.1): buckets of a shard group whose primary could not be asked or runs on a server that is late with its heartbeats; and `ClusterSummary.underReplicatedGroups` (integer, optional, always present from 0.4.1): the shard groups with a live primary and fewer live standbys than the replica count. A server of 0.4.0 does not send them.
+- The problem code `no_cluster_role` (403 of `login`): the user name and the password are right and the PostgreSQL role is in no cluster role. Before, the login answered 401 `invalid_credentials`, which read like a wrong password.
+- `getWalDirectory` lists the answer 409 (`server_unreachable`: a server that does not answer within 4 seconds, with no `Retry-After`; before, 503 after the full wait).
 
 #### Documentation
 

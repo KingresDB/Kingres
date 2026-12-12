@@ -8,9 +8,13 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-## [0.4.1] - unreleased
+## [0.4.1] - 2026-12-13
 
-Not released. The first patch release of the 0.4 line, made from the maintenance branches; the date and the tags are set in the commit that is tagged.
+Released 2026-12-13, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.1-pg18` and `kingres-0.4.1-pg19`. It is the first patch release of the 0.4 line, made from the maintenance branches `kingres-18-0.4` and `kingres-19-0.4`. It fixes the faults reported in the issues listed next and the defects that the console check of 0.4.0 and the first runs on the released images found (servers added at the same time that did not trust each other, a warm-up that never started, a cluster overview that missed a dead server, the failover readiness that was never sent, the texts and pages of the console), and it states the limits that these runs showed.
+
+- **Issues fixed:** #68 (a single server could not reach its own node), #69 (a backup run without a restore point cannot be the base of a cluster restore, and now says so), #70 (the plan of a restore refuses what the start refuses), #71 (the target time of a restore is read as RFC 3339 and normalised), #72 (a change of `archive.timeoutSeconds` reaches every instance, and the plan of a restore to a time knows the end of the archive).
+- **REST contract:** 0.53.0 to 0.54.0, additive only (two optional members, the problem code `no_cluster_role`, the 409 of the WAL directory and corrected texts); a client built for 0.53.0 keeps working. See [api/README.md](api/README.md).
+- **System database:** no new migration (0050 to 0059, as in 0.4.0). **Extensions:** no SQL script of any extension changed, so no extension has a new version (`kingres_shard` 0.12, `kingres_timepart` 0.5, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0); the preload list is the one of 0.4.0.
 
 ### Fixed
 
@@ -83,6 +87,15 @@ Not released. The first patch release of the 0.4 line, made from the maintenance
 ### Security
 
 - GHSA-3924-r96c-gp9w (CVE-2026-141514, Dependabot alert 14, low): the development dependency `minimatch` of the web console is raised from 11.0.9 to 11.0.12 in `web/package-lock.json` (no change to `package.json`; the parents' existing ranges allow it, and the copy 5.1.9 under `@redocly/openapi-core` is outside the vulnerable range 11.0.6 to 11.0.9). `minimatch` is used only by ESLint, `typescript-eslint` and `js-beautify` on a developer's machine; it was never in the production build, so the console shipped inside `kingresd` is not affected (checked: no `minimatch` in `web/dist/`). `npm audit` and `npm audit --omit=dev` report 0 vulnerabilities.
+
+### Upgrade
+
+How a 0.4.0 installation moves to 0.4.1 is in [docs/guide/upgrade.md](docs/guide/upgrade.md), "From 0.4.0 to 0.4.1". In short:
+
+- Back up first; there is no rollback of a package.
+- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last. No migration, no extension update and no restart of the instances is needed: the preload list and the internal API are those of 0.4.0.
+- A Debian host takes the `+deb12` or `+deb13` file of 0.4.1 by hand: the signed manifest does not list the Debian files (ADR 0076).
+- On Kubernetes upgrade the operator chart first, then change `spec.version` and `spec.image.digest` and approve the staged revision; the operator does the image run.
 
 ## [0.4.0] - 2026-12-12
 
