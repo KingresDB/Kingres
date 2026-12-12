@@ -33,7 +33,7 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 	}
 	leader := c.Leader()
 	leader.InitCluster("multi")
-	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "gd", "sharding": map[string]any{"enabled": true, "bucketCount": 6}})
+	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "gd", "sharding": map[string]any{"enabled": true, "bucketCount": 6, "mode": "both"}})
 	leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
 	for i := 1; i < 3; i++ {
 		nd := c.Nodes[i]
@@ -158,7 +158,8 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 
 	t.Run("X18 foreign keys to a reference table and to a local table", func(t *testing.T) {
 		before := func() string {
-			return fmt.Sprint(opsAudit(t, svc, all))
+			// a local table exists on one server only (the router does not carry the DDL of a local table): it is audited where it is
+			return fmt.Sprint(append(opsAudit(t, svc, []cdcguard.Table{orders, refs}), opsAudit(t, svc[:1], []cdcguard.Table{loc, loc2})...))
 		}
 		for _, q := range []string{
 			// a distributed table that points at a reference table: the usual shape

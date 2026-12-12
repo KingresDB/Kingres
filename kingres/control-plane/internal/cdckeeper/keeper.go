@@ -43,6 +43,8 @@ type Keeper struct {
 	LagWarnSeconds func(ctx context.Context) (int, error)
 	// Unsealed lists the servers that cannot open the key of the credential store; nil: none.
 	Unsealed func(ctx context.Context) ([]string, error)
+	// Observed returns what the observer of the source of a mirror last read; nil, or ok false: nothing (the observer alerts of the mirror stay as they are).
+	Observed func(mirrorID int64) (Observation, bool)
 	// Repair starts the repair of a mirror (the task cdc.guard.repair); nil: the pass only reports. It is called once for a finding set that changed.
 	Repair func(ctx context.Context, mirrorID int64) error
 	// Audit records the events of the keeper (cdc.guardBroken) with the mirror id and codes, never a secret or a value; nil records none.
@@ -102,6 +104,13 @@ func (k *Keeper) pass(ctx context.Context) (PassResult, error) {
 	unread := map[int64]bool{}
 	for _, m := range mirrors {
 		f := MirrorFacts{ID: m.ID, Name: m.Name, State: m.State, StateDetail: m.StateDetail, LagSeconds: -1, GuardRead: true}
+		if k.Observed != nil {
+			if o, ok := k.Observed(m.ID); ok {
+				f.Observed = &o
+			} else {
+				unread[m.ID] = true // no fresh reading: the observer alerts it has are kept
+			}
+		}
 		recs, err := k.Records.ListTables(ctx, m.ID)
 		if err != nil {
 			return res, fmt.Errorf("the tables of mirror %d: %w", m.ID, err)

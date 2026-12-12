@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdcnative
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/intransfer"
+)
+
+// Severity of an item of the preflight.
+const (
+	SevBlocker     = "blocker"     // the mirror cannot start
+	SevAcknowledge = "acknowledge" // it cannot start until the person names the item in `acknowledge`
+	SevNote        = "note"        // shown, nothing to do
+)
+
+// The ids of the items. An id that ends in ":<subject>" is the acknowledgement code of the closed list of the design (section 16).
+const (
+	ItemVersion      = "source_version_unsupported"
+	ItemWALLevel     = "source_not_ready:wal_level"
+	ItemReplication  = "source_not_ready:replication_role"
+	ItemSlots        = "source_not_ready:slots"
+	ItemSenders      = "source_not_ready:senders"
+	ItemNoTables     = "source_not_ready:no_tables"
+	ItemNoKey        = "tables_without_key"
+	ItemInsertOnly   = "insert_only"
+	ItemUnlogged     = "type_refused:unlogged_table"
+	ItemIdentityFull = "type_refused:replica_identity_full"
+	ItemLogMessage   = "source_log_message"
+	ItemNoEmit       = "source_not_ready:emit_message_privilege"
+	ItemRetentionCap = "retention_by_cap"
+	ItemNotTested    = "managed_services_untested"
+)
+
+// Item is one line of the report.
+type Item struct {
+	ID       string `json:"id"`
+	Severity string `json:"severity"`
+	Subject  string `json:"subject,omitempty"`
+	Text     string `json:"text"`
+	// Given is set on an acknowledgement item that the request names.
+	Given bool `json:"given,omitempty"`
+}
+
+// Report is the preflight of a PostgreSQL source (design section 9, "PostgreSQL (15 to 19; native)"). It is a pure function of the facts and the request.
+type Report struct {
+	Items []Item `json:"items"`
+	// Methods is the way each selected table is copied: initial (one consistent copy before the stream, phase 24's) or incremental (chunks between watermarks, section 7).
+	Methods map[string]string `json:"methods"`
+	Digest  string            `json:"digest"`
+}
+
+// Blockers is the number of blockers, and Open the number of acknowledgement items not given.
+func (r Report) Blockers() (blockers, open int) {
+	for _, it := range r.Items {
+		switch {
+		case it.Severity == SevBlocker:
+			blockers++
+		case it.Severity == SevAcknowledge && !it.Given:
+			open++
+		}
+	}
+	return
+}
+
+// PreflightRequest is what the person and the settings add to the facts.
+type PreflightRequest struct {
+	// Acknowledged is the closed list of codes of the request.
+	Acknowledged map[string]bool
+	// SnapshotMode is initial, incremental or auto (the mirror's snapshot_mode); IncrementalMinBytes is cdc.snapshot.incrementalMinBytes.
+	SnapshotMode        string
+	IncrementalMinBytes int64
+	// CanEmitMessage is whether the source's role has EXECUTE on pg_logical_emit_message (read from the catalog, never by trying: trial X8).
+	CanEmitMessage bool
+}
+
+// MinMajor and MaxMajor are the supported majors of a PostgreSQL source.
+const (
+	MinMajor = 15
+	MaxMajor = 19
+)
+
+// PGPreflight makes the report. The tables are the selected ones of the facts (f.Selected).
+func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
+	var r Report
+	r.Methods = map[string]string{}
+	add := func(id, sev, subject, text string) {
+		it := Item{ID: id, Severity: sev, Subject: subject, Text: text}
+		if sev == SevAcknowledge {
+			it.Given = req.Acknowledged[ackCode(id, subject)]
+		}
+		r.Items = append(r.Items, it)
+	}
+	if f.Major < MinMajor || f.Major > MaxMajor {
+		add(ItemVersion, SevBlocker, "", fmt.Sprintf("The source is PostgreSQL %d; versions %d to %d are supported.", f.Major, MinMajor, MaxMajor))
+	}
+	if f.WALLevel != "logical" {
+		add(ItemWALLevel, SevBlocker, "", fmt.Sprintf("wal_level is %q at the source; it must be logical (a restart of the source is needed to change it).", f.WALLevel))
+	}
+	if !f.Replication && !f.Super {
+		add(ItemReplication, SevBlocker, "", "The login of the source needs the REPLICATION attribute (and SELECT on the tables).")
+	}
+	if f.MaxSlots-f.UsedSlots < 1 {
+		add(ItemSlots, SevBlocker, "", fmt.Sprintf("The source has no free replication slot (%d of %d are used).", f.UsedSlots, f.MaxSlots))
+	}
+	if f.MaxSenders-f.UsedSenders < 1 {
+		add(ItemSenders, SevBlocker, "", fmt.Sprintf("The source has no free WAL sender (%d of %d are used).", f.UsedSenders, f.MaxSenders))
+	}
+	if len(f.Selected) == 0 {
+		add(ItemNoTables, SevBlocker, "", "No table is selected.")
+	}
+	large := false
+	for _, q := range f.Selected {
+		t, ok := f.Table(q)
+		if !ok {
+			continue
+		}
+		switch {
+		case t.Persistence == 'u':
+			add(ItemUnlogged, SevBlocker, q, "An unlogged table is not in the log, so it cannot be mirrored.")
+			continue
+		case t.Identity == 'f':
+			add(ItemIdentityFull, SevBlocker, q, "REPLICA IDENTITY FULL is not supported (the key of a row is the key of the table).")
+			continue
+		case !t.HasKey:
+			// rule T-key: no key, no update or delete can be matched; the table can only be mirrored insert-only, by a named acknowledgement
+			add(ItemInsertOnly, SevAcknowledge, q, "The table has no key: only its inserts can be mirrored, and its updates and deletes would be left out.")
+			r.Methods[q] = "initial"
+			continue
+		}
+		m := "initial"
+		switch req.SnapshotMode {
+		case "incremental":
+			m = "incremental"
+		case "", "auto":
+			if req.IncrementalMinBytes > 0 && t.SizeBytes >= req.IncrementalMinBytes {
+				m = "incremental"
+			}
+		}
+		if m == "incremental" {
+			large = true
+		}
+		r.Methods[q] = m
+	}
+	if large {
+		// the watermark is a message written to the source's log: a write to the source, so it needs the person's word (decision P25-10); without it a large table is
+		// copied by the initial copy under the retention bound
+		if !req.CanEmitMessage {
+			add(ItemNoEmit, SevBlocker, "", "The incremental snapshot needs EXECUTE on pg_logical_emit_message at the source; grant it, or choose the initial snapshot.")
+		}
+		add(ItemLogMessage, SevAcknowledge, "", "The incremental snapshot writes one small message per chunk into the source's log (no table, no object).")
+		if !req.Acknowledged[ItemLogMessage] {
+			for q, m := range r.Methods {
+				if m == "incremental" {
+					r.Methods[q] = "initial"
+				}
+			}
+		}
+	}
+	if f.MaxSlotWALKeep == "" || f.MaxSlotWALKeep == "-1" {
+		add(ItemRetentionCap, SevNote, "", "max_slot_wal_keep_size is not set at the source: the slot holds the log until the cap of the cluster (cdc.maxRetainedWalBytes) drops it; the free space of the source's WAL device is not visible to this product.")
+	} else {
+		add(ItemRetentionCap, SevNote, "", "max_slot_wal_keep_size at the source is "+f.MaxSlotWALKeep+"; a slot that falls behind it is invalidated and the mirror is lost (position_lost).")
+	}
+	add(ItemNotTested, SevNote, "", "Only self-managed PostgreSQL servers are tested; a managed service may work (decision P25-9).")
+	sort.SliceStable(r.Items, func(i, j int) bool { return r.Items[i].ID+r.Items[i].Subject < r.Items[j].ID+r.Items[j].Subject })
+	h := sha256.New()
+	for _, it := range r.Items {
+		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%t\n", it.ID, it.Severity, it.Subject, it.Given)
+	}
+	keys := make([]string, 0, len(r.Methods))
+	for k := range r.Methods {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(h, "%s=%s\n", k, r.Methods[k])
+	}
+	r.Digest = hex.EncodeToString(h.Sum(nil))
+	return r
+}
+
+// ackCode is the code of the closed list that names an acknowledgement item.
+func ackCode(id, subject string) string {
+	switch id {
+	case ItemInsertOnly:
+		return "insert_only:" + subject
+	}
+	if subject != "" && !strings.Contains(id, ":") {
+		return id + ":" + subject
+	}
+	return id
+}
+
+// CanEmitMessageQuery reads, from the catalog and without trying the write, whether the source's role may call pg_logical_emit_message (trial X8).
+const CanEmitMessageQuery = `SELECT has_function_privilege('pg_catalog.pg_logical_emit_message(boolean, text, text, boolean)', 'EXECUTE')`

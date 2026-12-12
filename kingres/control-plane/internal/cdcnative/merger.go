@@ -230,6 +230,9 @@ func (m *Merger) signal(ctx context.Context, s *cce.Signal) error {
 	}
 	switch mk.Kind {
 	case MarkLevel:
+		// everything the source committed before the marker was delivered before it: a heartbeat at its place moves the position of an idle mirror up to it, so the
+		// committed position passes the marker exactly when every earlier transaction is applied
+		m.out = append(m.out, &cce.Heartbeat{Position: s.Position, CommitTime: time.Now(), Seq: m.own(m.lastIn)})
 		if m.OnLevel != nil {
 			m.OnLevel(mk, s.Position)
 		}

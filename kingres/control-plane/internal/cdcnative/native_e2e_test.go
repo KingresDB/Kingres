@@ -123,7 +123,8 @@ func TestIncrementalSnapshotWhileTheSourceWrites(t *testing.T) {
 	cs.HeartbeatEvery = 300 * time.Millisecond
 	cs.SignalPrefix = cdcnative.Prefix
 	var chunks, rowsIn, doneTables atomic.Int64
-	merger := &cdcnative.Merger{In: cs, Mirror: mirror, Marks: cdcnative.PGEmitter{C: ec}, Chunks: &cdcnative.PGChunks{C: rc, Facts: facts}, ChunkRows: 150,
+	var lvl cdcnative.LevelTracker
+	merger := &cdcnative.Merger{OnLevel: lvl.Seen, In: cs, Mirror: mirror, Marks: cdcnative.PGEmitter{C: ec}, Chunks: &cdcnative.PGChunks{C: rc, Facts: facts}, ChunkRows: 150,
 		OnChunk: func(table string, rows int, lk []string, last bool) {
 			t.Logf("chunk %s rows=%d lastKey=%v last=%v", table, rows, lk, last)
 			chunks.Add(1)
@@ -227,6 +228,7 @@ func TestIncrementalSnapshotWhileTheSourceWrites(t *testing.T) {
 		}
 		return out
 	}
+	qs := src.Connect(t, "postgres")
 	qc := tgt.Connect(t, "postgres") // not the applier's session
 	want := state(sc)
 	var got string
@@ -255,6 +257,46 @@ func TestIncrementalSnapshotWhileTheSourceWrites(t *testing.T) {
 		t.Errorf("the progress row did not move: seq %d order %x (start %x)", seq, ord, cce.LSNOrder(uint64(c0)))
 	}
 	t.Logf("equal after the snapshot; progress row seq %d", seq)
+	// the cutover's level: a marker after the writers stopped; reached when the committed position passes it
+	if _, err := cdcnative.SendLevel(ctx, cdcnative.PGEmitter{C: ec}, mirror, "n1"); err != nil {
+		t.Fatal(err)
+	}
+	reached := false
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end) && !reached; time.Sleep(200 * time.Millisecond) {
+		var pos string
+		if err := qc.QueryRow(ctx, `SELECT position::text FROM kingres_mirror.progress WHERE mirror_id = $1`, mirror).Scan(&pos); err != nil {
+			t.Fatal(err)
+		}
+		p, err := cdcnative.DecodePosition(pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reached = lvl.Reached("n1", p)
+	}
+	if !reached {
+		t.Error("the level marker was not reached by the committed position")
+	}
+	// the observer reads the slot (design section 11)
+	slot, err := cdcnative.ReadSlot(ctx, qs, mirror)
+	if err != nil || !slot.Exists || slot.Lost() || !slot.Active || slot.Current < slot.ConfirmedFlush {
+		t.Fatalf("slot: %+v %v", slot, err)
+	}
+	ob, lag := cdcnative.Observe(slot, 20<<30, false)
+	t.Logf("slot %+v, retained %d bytes, lag %d bytes", slot, ob.SlotRetainedBytes, lag)
+	if ob.SlotRetainedBytes < 0 || lag < 0 {
+		t.Errorf("observation: %+v lag %d", ob, lag)
+	}
+	if gone, err := cdcnative.ReadSlot(ctx, qs, 99); err != nil || gone.Exists || !gone.Lost() {
+		t.Errorf("a slot that does not exist: %+v %v", gone, err)
+	}
+	var can bool
+	if err := qs.QueryRow(ctx, cdcnative.CanEmitMessageQuery).Scan(&can); err != nil || !can {
+		t.Errorf("the privilege query: %v %v", can, err)
+	}
+	rep := cdcnative.PGPreflight(facts, cdcnative.PreflightRequest{CanEmitMessage: can})
+	if b, _ := rep.Blockers(); b != 0 {
+		t.Errorf("the preflight of the test source: %+v", rep.Items)
+	}
 	cancel()
 	<-done
 }

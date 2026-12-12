@@ -25,10 +25,13 @@ const (
 	AlertGuardBroken       = "mirrorGuardBroken"
 	AlertReferenceWritable = "cdcReferenceWritable"
 	AlertSecretUnsealed    = "cdcSecretUnsealed"
+	AlertSlotBehind        = "cdcSlotBehind"
+	AlertRetentionRisk     = "cdcRetentionRisk"
+	AlertConnectionHint    = "cdcConnectionHint"
 )
 
 // AlertKinds are the kinds that Reconcile closes when the pass does not say them.
-var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTableBlocked, AlertGuardBroken, AlertReferenceWritable, AlertSecretUnsealed}
+var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTableBlocked, AlertGuardBroken, AlertReferenceWritable, AlertSecretUnsealed, AlertSlotBehind, AlertRetentionRisk, AlertConnectionHint}
 
 // CriticalLagFactor times lagWarnSeconds is the critical lag.
 const CriticalLagFactor = 10
@@ -54,7 +57,27 @@ type MirrorFacts struct {
 	GuardRead bool
 	// LagSeconds is negative while it is not measured.
 	LagSeconds float64
+	// Observed is what the observer of the source read (PostgreSQL: its slot); nil: the source was not observed in this pass, and no observer alert is changed.
+	Observed *Observation
 }
+
+// Observation is what an observer of a source publishes for the keeper (design sections 11 and 21). A negative number is "not measured".
+type Observation struct {
+	// SlotRetainedBytes is the WAL that the slot holds back at the source, and MaxRetainedBytes is cdc.maxRetainedWalBytes (the cap of phase 24's R8).
+	SlotRetainedBytes, MaxRetainedBytes int64
+	// HeadroomPercent is the headroom of the retention in percent of the source's retention (section 11); negative: not measured.
+	HeadroomPercent float64
+	// ConnectionHint is set when a server was added after the mirror started, so the source's firewall may need the address of the new server (section 22).
+	ConnectionHint bool
+}
+
+// Levels of the observer alerts, from design section 21.
+const (
+	SlotWarnPercent      = 50
+	SlotCriticalPercent  = 100
+	RetentionWarnPercent = 50.0 // headroom under this: warning
+	RetentionCritPercent = 20.0 // headroom under this: critical
+)
 
 // Snapshot is the input of a pass.
 type Snapshot struct {
@@ -117,6 +140,28 @@ func EvaluateAlerts(s Snapshot) []Condition {
 				sev = "critical"
 			}
 			add(AlertBehind, sev, ms, fmt.Sprintf("The mirror %s is %.0f seconds behind its source.", m.Name, m.LagSeconds))
+		}
+		if o := m.Observed; o != nil {
+			if o.MaxRetainedBytes > 0 && o.SlotRetainedBytes >= 0 {
+				pct := o.SlotRetainedBytes * 100 / o.MaxRetainedBytes
+				switch {
+				case pct >= SlotCriticalPercent:
+					add(AlertSlotBehind, "critical", ms, fmt.Sprintf("The slot of the mirror %s holds back %d percent of the allowed WAL at the source; at 100 percent the slot is dropped and the mirror is lost.", m.Name, pct))
+				case pct >= SlotWarnPercent:
+					add(AlertSlotBehind, "warning", ms, fmt.Sprintf("The slot of the mirror %s holds back %d percent of the allowed WAL at the source.", m.Name, pct))
+				}
+			}
+			if o.HeadroomPercent >= 0 {
+				switch {
+				case o.HeadroomPercent < RetentionCritPercent:
+					add(AlertRetentionRisk, "critical", ms, fmt.Sprintf("The mirror %s has %.0f percent of the source's log retention left; resume it or raise the retention at the source.", m.Name, o.HeadroomPercent))
+				case o.HeadroomPercent < RetentionWarnPercent:
+					add(AlertRetentionRisk, "warning", ms, fmt.Sprintf("The mirror %s has %.0f percent of the source's log retention left.", m.Name, o.HeadroomPercent))
+				}
+			}
+			if o.ConnectionHint {
+				add(AlertConnectionHint, "info", ms, fmt.Sprintf("A server was added after the mirror %s started: allow its address at the source's firewall.", m.Name))
+			}
 		}
 		for _, f := range m.Guard {
 			if IsReferenceFinding(f, m.ReferenceTables) {
@@ -202,7 +247,9 @@ func Reconcile(ctx context.Context, sink AlertSink, conds []Condition, keepMirro
 
 // heldByUnread: a guard alert of a mirror whose nodes could not all be read is kept.
 func heldByUnread(o OpenAlert, unread map[int64]bool) bool {
-	if o.Kind != AlertGuardBroken && o.Kind != AlertReferenceWritable {
+	switch o.Kind {
+	case AlertGuardBroken, AlertReferenceWritable, AlertSlotBehind, AlertRetentionRisk, AlertConnectionHint:
+	default:
 		return false
 	}
 	var id int64

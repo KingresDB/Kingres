@@ -154,7 +154,13 @@ func TableSteps(s Spec, t Table, kind TableKind) ([]Step, error) {
 	trg := sqlx.MustIdent(TriggerName)
 	applyLit, _ := sqlx.QuoteLiteral(ApplyRole(s.MirrorID))
 	name := t.Schema + "." + t.Name
+	ns, err := sqlx.NewIdent(t.Schema)
+	if err != nil {
+		return nil, err
+	}
 	steps := []Step{
+		// found by the trial X18: a schema other than public gives no USAGE to a role that is not its owner, so the applier could not reach its tables
+		mk("table_privileges", name, "GRANT USAGE ON SCHEMA "+ns.String()+" TO "+apply.String()),
 		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM PUBLIC"),
 		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM "+own.String()),
 		mk("table_privileges", name, "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON "+q.String()+" TO "+apply.String()),
