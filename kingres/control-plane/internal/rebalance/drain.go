@@ -284,11 +284,12 @@ func (s *Service) stepDrainFlag(ctx context.Context, _ *task.Env, _ *PGRows, o O
 }
 
 // stepDrainEmpty waits until no bucket is on the server and none is arriving or leaving (a drain only).
-func (s *Service) stepDrainEmpty(ctx context.Context, env *task.Env, _ *PGRows, o Options) error {
+func (s *Service) stepDrainEmpty(ctx context.Context, env *task.Env, rows *PGRows, o Options) error {
 	if o.DrainServer == "" {
 		return task.Skip("not a drain")
 	}
 	deadline := time.Now().Add(s.drainWait())
+	var cleaned time.Time
 	for {
 		left, private, err := s.bucketsOnWithPrivate(ctx, o.DrainServer)
 		if err != nil {
@@ -297,17 +298,45 @@ func (s *Service) stepDrainEmpty(ctx context.Context, env *task.Env, _ *PGRows, 
 		if left == 0 {
 			return nil
 		}
-		note := privateNote(private)
+		note := privateNote(private) + s.cleanNote(ctx, o.DrainServer)
+		// A move that has switched keeps its bucket counted until its old copy is dropped (after kingres_shard.move_cleanup_delay). The extension's worker does that
+		// on the map group primary; the wait asks for it too (the ordinary call, which keeps the delay), so that the end of the drain does not depend on that worker alone.
+		if time.Since(cleaned) > 20*time.Second {
+			cleaned = time.Now()
+			s.Backend.Cleanup(ctx)
+		}
 		if time.Now().After(deadline) {
 			return problem.New(problem.ServerOwnsBuckets, "Server "+o.DrainServer+" still owns "+strconv.Itoa(left)+" buckets"+s.schemaNote(ctx, o.DrainServer)+note+" (or a move away from it has not been cleaned up) after the drain; start it again.")
 		}
 		_ = env.SetDetail(ctx, fmt.Sprintf("%d buckets%s%s are still on %s", left, s.schemaNote(ctx, o.DrainServer), note, o.DrainServer))
+		if err := s.stopWhileWaiting(ctx, rows); err != nil {
+			return err
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// stopWhileWaiting is the stop request of the operator ("Stop rebalance") seen by a step that only waits: the flag of the run
+// was read by the move loop alone, so a stop that came during the wait for the server to empty (or for its standbys to
+// leave) stayed at "Stopping" until the wait ended or ran into its bound. The run is settled as stopped and the task
+// pauses, as when the move loop sees the stop. A cancel of the task is not asked here: the waiting steps are
+// Interruptible and the engine cancels their context (see Definitions).
+func (s *Service) stopWhileWaiting(ctx context.Context, rows *PGRows) error {
+	if rows == nil {
+		return nil
+	}
+	run, err := rows.Run(ctx)
+	if err != nil {
+		return nil // the next poll asks again; a run that cannot be read is not stopped
+	}
+	if run.StopRequested || run.CancelRequested {
+		return s.loop(rows).stopped(ctx, run)
+	}
+	return nil
 }
 
 func (s *Service) drainPoll() time.Duration {
@@ -369,7 +398,7 @@ func (s *Service) bucketsOnWithPrivate(ctx context.Context, server string) (int,
 // reconcile of phase 5 creates the replacements on the servers that remain before it removes the old ones. With
 // acceptFewerReplicas a group that cannot be placed anywhere else stays with fewer standbys after the wait; without it the
 // step fails and the operator lowers the replica count. A drain without the hook (a build without standby management) skips it.
-func (s *Service) stepDrainStandbys(ctx context.Context, env *task.Env, _ *PGRows, o Options) error {
+func (s *Service) stepDrainStandbys(ctx context.Context, env *task.Env, rows *PGRows, o Options) error {
 	if o.DrainServer == "" {
 		return task.Skip("not a drain")
 	}
@@ -404,6 +433,9 @@ func (s *Service) stepDrainStandbys(ctx context.Context, env *task.Env, _ *PGRow
 		}
 		if env != nil {
 			_ = env.SetDetail(ctx, fmt.Sprintf("%d standbys are still on %s", left, o.DrainServer))
+		}
+		if err := s.stopWhileWaiting(ctx, rows); err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -547,6 +579,41 @@ func (s *Service) schemaNote(ctx context.Context, server string) string {
 		return ""
 	}
 	return fmt.Sprintf(", %d of them distributed schemas", n)
+}
+
+// cleanNote words how many of the buckets that remain on the server have moved away already and only wait for the removal of their old copy
+// ("" when none, or when it cannot be read). GET /servers counts the buckets a server owns, so it already shows 0 for them; the drain ends only when the old
+// copy is gone, which the sharding extension does after kingres_shard.move_cleanup_delay (10 minutes by default), so the detail says that and when.
+func (s *Service) cleanNote(ctx context.Context, server string) string {
+	dbs, err := s.Backend.Databases(ctx, Options{WithPrivate: true})
+	if err != nil {
+		return ""
+	}
+	n := 0
+	var last time.Time
+	for _, db := range dbs {
+		var k int
+		var at *time.Time
+		err := s.Backend.withShard(ctx, db, func(c *pgx.Conn) error {
+			return c.QueryRow(ctx, `SELECT count(*), max(mv.cleanup_after) FROM kingres.bucket_move mv JOIN kingres.node n ON n.group_id = mv.source_group AND n.role = 'primary' AND n.is_active AND n.host = $1
+				WHERE mv.phase = 'cleaning'`, server).Scan(&k, &at)
+		})
+		if err != nil {
+			continue
+		}
+		n += k
+		if at != nil && at.After(last) {
+			last = *at
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	note := fmt.Sprintf(", %d of them already moved away and only wait for the removal of their old copy (kingres_shard.move_cleanup_delay", n)
+	if !last.IsZero() {
+		note += ", the last at " + last.UTC().Format("15:04:05") + " UTC"
+	}
+	return note + ")"
 }
 
 // privateNote words the buckets that the private database of an import holds ("" when none): such a database is kept after a failed import (keepOnFailure) and its

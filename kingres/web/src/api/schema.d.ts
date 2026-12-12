@@ -120,6 +120,7 @@ export interface paths {
          *     response also contains a bearer token for the CLI. The role must have `LOGIN` and be a member
          *     of at least one of the four cluster roles. The response also carries the cluster name and id so that
          *     every signed-in user (including one with only `kingres_stats`) can render the application shell.
+         *     A role whose password is right but that is in no cluster role is answered 403 `no_cluster_role` (from 0.4.1; before, 401 `invalid_credentials`, which read like a wrong password); a wrong password, an unknown role and a role that cannot log in are all 401 `invalid_credentials`, so the answer does not tell whether a role exists.
          *     Rate limited (429).
          *
          *     **A session belongs to the server that created it** (stated in 0.6.0; the server always behaved
@@ -127,7 +128,9 @@ export interface paths {
          *     that answered `login`: the same value presented to another server of the cluster is answered
          *     401 `unauthenticated`, and a restart of the server ends its sessions. A client that talks to several
          *     servers (a load balancer, a failover to another address) signs in once per server and keeps one
-         *     credential per address. Whichever server a request reaches, the cluster operations in it are run by
+         *     credential per address. A role may hold at most 20 live sessions at one server; the 21st sign-in
+         *     ends the oldest one, whose next request is answered 401 (a script that signs in at every run
+         *     loses its earlier tokens this way, long before `expiresAt`). Whichever server a request reaches, the cluster operations in it are run by
          *     the manager leader for the role of the session.
          */
         post: operations["login"];
@@ -4577,7 +4580,9 @@ export interface paths {
         };
         /**
          * Get the WAL directory of a server
-         * @description Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
+         * @description From 0.4.1 a server that does not answer within 4 seconds (it is down, or the network to it is) is answered 409 `server_unreachable` at once, with no `Retry-After`, so that a client does not ask again every few seconds; before, the answer was 503 after the full wait of the call. The 503 stays for a server that answers and cannot be read now.
+         *
+         *     Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
          */
         get: operations["getWalDirectory"];
         put?: never;
@@ -7656,6 +7661,8 @@ export interface components {
         /**
          * @description Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
          *
+         *     Added in 0.54.0 (release 0.4.1): 403 `no_cluster_role` (`login`: the user name and the password are right, and the PostgreSQL role is not a member of any cluster role, so it cannot use the console or this API; it is answered only after the password has been verified, so it tells nobody that a role exists).
+         *
          *     Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
          *
          *     Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
@@ -7711,7 +7718,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused" | "no_cluster_role";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -8437,6 +8444,8 @@ export interface components {
             moving: number;
             /** @description Buckets in state `orphan` (left-over shards awaiting cleanup). */
             orphan: number;
+            /** @description Added in 0.54.0, optional (always present from 0.4.1). Buckets in a shard group whose primary could not be asked, or runs on a server that is late with its heartbeats (suspect). Their state is neither available nor unavailable; `unavailable` counts the buckets of the groups whose primary is on a dead server or does not accept connections, from the live state of the servers and not only from the catalog. */
+            unknown?: number;
         };
         /**
          * @description Why a rebalance is needed.
@@ -8468,6 +8477,8 @@ export interface components {
             unsupported?: boolean;
             /** @description Added in 0.35.0, optional. One sentence per reason; empty when unsupported is false. */
             unsupportedReasons?: string[];
+            /** @description Added in 0.54.0, optional (always present from 0.4.1). The number of shard groups with a live primary and fewer live standbys than the replica count (the setting, at most one standby per other server), also when no bucket is in them. A cluster whose standbys failed to form is `degraded` for this reason. */
+            underReplicatedGroups?: number;
             /**
              * Format: uuid
              * @description Cluster identifier; null when the node state carries no cluster identity.
@@ -8653,7 +8664,7 @@ export interface components {
             buckets: components["schemas"]["BucketHolding"];
             /**
              * Format: int64
-             * @description Data size on this server; null when not available.
+             * @description Data size on this server; null when not available. In 0.4.1 it is always null, because kingresd does not measure the size of the data of a server (the limit is in the guide, limitations). The used bytes of the file system of the data directory are in `resources.diskUsedBytes`, and the sizes of the databases in `getDatabase`.
              */
             sizeBytes: number | null;
             /** @description Largest replay lag of any standby on this server. */
@@ -9473,12 +9484,12 @@ export interface components {
             homeShardGroupId: number | null;
             /**
              * Format: int64
-             * @description Estimated row count over all shards; null when not available.
+             * @description Estimated row count over all shards; null when not available. From 0.4.1 a distributed table has it when every shard group answered and has been analysed (the sum of the planner estimates of the leaves on all groups; a reference table has the figures of its copy). It is null while a group does not answer, so a partial sum is never shown as a total.
              */
             estimatedRows: number | null;
             /**
              * Format: int64
-             * @description Table size over all shards (primary copies); null when not available.
+             * @description Table size over all shards (primary copies); null when not available. From 0.4.1 a distributed table has it when every shard group answered (the sum of the leaves on all groups; a reference table has the size of its copy); null otherwise.
              */
             sizeBytes: number | null;
             /** @description Added in 0.50.0 (phase 23), optional. The snapshots of the table in any state but `failed`; absent when there is none. */
@@ -14762,7 +14773,7 @@ export interface components {
             complete?: boolean;
             /** @description Added in 0.7.0, optional. The shard groups whose chains are not in `chains`; empty when `complete`. */
             uncoveredShardGroupIds?: number[];
-            /** @description Added in 0.11.0, optional. Publication of this database's logs. */
+            /** @description Added in 0.11.0, optional. Publication of this database's logs. Filled by the server from 0.54.0 (before, no server sent it); absent when the answering server cannot read the publication. */
             publication?: {
                 /** @description Whether publication is enabled. */
                 enabled: boolean;
@@ -14774,7 +14785,7 @@ export interface components {
                 /** @description One of `off`, `ok`, `behind`, `diverged`. Clients must tolerate values they do not know. */
                 state: string;
             };
-            /** @description Added in 0.11.0, optional. Anchoring of this database's aggregate. */
+            /** @description Added in 0.11.0, optional. Anchoring of this database's aggregate. Filled by the server from 0.54.0 (before, no server sent it), from the enabled anchor targets of the cluster; absent when the answering server cannot read them. */
             anchoring?: {
                 /** @description Enabled targets. */
                 targets: number;
@@ -15694,6 +15705,8 @@ export interface components {
              * @enum {string}
              */
             kind: "chain" | "aggregate";
+            /** @description Added in 0.54.0, optional. The database of the log; absent for a log that belongs to none. */
+            database?: string;
             /** @description The origin of the log. */
             origin: string;
             /**
@@ -24925,6 +24938,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

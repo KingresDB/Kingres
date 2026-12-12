@@ -418,6 +418,10 @@ type LedgerStatus struct {
 	UncoveredShardGroupIDs []int32 `json:"uncoveredShardGroupIds"`
 	// Chains has one entry per chain.
 	Chains []LedgerChainStatus `json:"chains"`
+	// Publication and Anchoring (contract 0.11.0, filled from 0.54.0): the publication of this database's logs and the anchoring of its aggregate; nil when this server
+	// cannot read them (the console then says that it does not report them).
+	Publication *LedgerStatusPublication `json:"publication,omitempty"`
+	Anchoring   *LedgerStatusAnchoring   `json:"anchoring,omitempty"`
 }
 
 // LedgerStatusList is the response of GET /ledger/status.
@@ -491,4 +495,18 @@ type FailoverReadiness struct {
 	Blockers []FailoverBlocker `json:"blockers"`
 	// CheckedAt is when the topology it is computed from was read.
 	CheckedAt Time `json:"checkedAt"`
+}
+
+// LedgerStatusPublication is the publication member of LedgerStatus.
+type LedgerStatusPublication struct {
+	Enabled          bool   `json:"enabled"`
+	LastCheckpointAt *Time  `json:"lastCheckpointAt"`
+	State            string `json:"state"`
+}
+
+// LedgerStatusAnchoring is the anchoring member of LedgerStatus.
+type LedgerStatusAnchoring struct {
+	Targets          int    `json:"targets"`
+	NewestAnchoredAt *Time  `json:"newestAnchoredAt"`
+	State            string `json:"state"`
 }

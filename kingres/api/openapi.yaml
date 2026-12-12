@@ -263,6 +263,7 @@ paths:
         response also contains a bearer token for the CLI. The role must have `LOGIN` and be a member
         of at least one of the four cluster roles. The response also carries the cluster name and id so that
         every signed-in user (including one with only `kingres_stats`) can render the application shell.
+        A role whose password is right but that is in no cluster role is answered 403 `no_cluster_role` (from 0.4.1; before, 401 `invalid_credentials`, which read like a wrong password); a wrong password, an unknown role and a role that cannot log in are all 401 `invalid_credentials`, so the answer does not tell whether a role exists.
         Rate limited (429).
 
         **A session belongs to the server that created it** (stated in 0.6.0; the server always behaved
@@ -270,7 +271,9 @@ paths:
         that answered `login`: the same value presented to another server of the cluster is answered
         401 `unauthenticated`, and a restart of the server ends its sessions. A client that talks to several
         servers (a load balancer, a failover to another address) signs in once per server and keeps one
-        credential per address. Whichever server a request reaches, the cluster operations in it are run by
+        credential per address. A role may hold at most 20 live sessions at one server; the 21st sign-in
+        ends the oldest one, whose next request is answered 401 (a script that signs in at every run
+        loses its earlier tokens this way, long before `expiresAt`). Whichever server a request reaches, the cluster operations in it are run by
         the manager leader for the role of the session.
       tags: [Auth]
       security: []
@@ -6402,6 +6405,8 @@ paths:
       operationId: getWalDirectory
       summary: Get the WAL directory of a server
       description: |
+        From 0.4.1 a server that does not answer within 4 seconds (it is down, or the network to it is) is answered 409 `server_unreachable` at once, with no `Retry-After`, so that a client does not ask again every few seconds; before, the answer was 503 after the full wait of the call. The 503 stays for a server that answers and cannot be read now.
+
         Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
       tags: [Warm-up]
       x-required-role: kingres_readonly
@@ -6414,6 +6419,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -11584,6 +11590,8 @@ components:
       description: |
         Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
 
+        Added in 0.54.0 (release 0.4.1): 403 `no_cluster_role` (`login`: the user name and the password are right, and the PostgreSQL role is not a member of any cluster role, so it cannot use the console or this API; it is answered only after the password has been verified, so it tells nobody that a role exists).
+
         Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
 
         Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
@@ -11859,6 +11867,7 @@ components:
         - memory_overcommitted
         - autoprewarm_not_available
         - adoption_refused
+        - no_cluster_role
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -12886,6 +12895,10 @@ components:
           type: integer
           minimum: 0
           description: Buckets in state `orphan` (left-over shards awaiting cleanup).
+        unknown:
+          type: integer
+          minimum: 0
+          description: Added in 0.54.0, optional (always present from 0.4.1). Buckets in a shard group whose primary could not be asked, or runs on a server that is late with its heartbeats (suspect). Their state is neither available nor unavailable; `unavailable` counts the buckets of the groups whose primary is on a dead server or does not accept connections, from the live state of the servers and not only from the catalog.
     RebalanceReason:
       type: string
       description: Why a rebalance is needed.
@@ -12935,6 +12948,10 @@ components:
           type: array
           items: { type: string }
           description: Added in 0.35.0, optional. One sentence per reason; empty when unsupported is false.
+        underReplicatedGroups:
+          type: integer
+          minimum: 0
+          description: Added in 0.54.0, optional (always present from 0.4.1). The number of shard groups with a live primary and fewer live standbys than the replica count (the setting, at most one standby per other server), also when no bucket is in them. A cluster whose standbys failed to form is `degraded` for this reason.
         clusterId:
           type:
             - string
@@ -13232,7 +13249,7 @@ components:
             - 'null'
           format: int64
           minimum: 0
-          description: Data size on this server; null when not available.
+          description: Data size on this server; null when not available. In 0.4.1 it is always null, because kingresd does not measure the size of the data of a server (the limit is in the guide, limitations). The used bytes of the file system of the data directory are in `resources.diskUsedBytes`, and the sizes of the databases in `getDatabase`.
         replicationLagMaxSeconds:
           type:
             - number
@@ -14426,14 +14443,14 @@ components:
             - 'null'
           format: int64
           minimum: 0
-          description: Estimated row count over all shards; null when not available.
+          description: Estimated row count over all shards; null when not available. From 0.4.1 a distributed table has it when every shard group answered and has been analysed (the sum of the planner estimates of the leaves on all groups; a reference table has the figures of its copy). It is null while a group does not answer, so a partial sum is never shown as a total.
         sizeBytes:
           type:
             - integer
             - 'null'
           format: int64
           minimum: 0
-          description: Table size over all shards (primary copies); null when not available.
+          description: Table size over all shards (primary copies); null when not available. From 0.4.1 a distributed table has it when every shard group answered (the sum of the leaves on all groups; a reference table has the size of its copy); null otherwise.
         snapshotCount:
           type: integer
           minimum: 1
@@ -21010,7 +21027,7 @@ components:
           items: { type: integer, format: int32, minimum: 0 }
         publication:
           type: object
-          description: Added in 0.11.0, optional. Publication of this database's logs.
+          description: "Added in 0.11.0, optional. Publication of this database's logs. Filled by the server from 0.54.0 (before, no server sent it); absent when the answering server cannot read the publication."
           required: [enabled, lastCheckpointAt, state]
           properties:
             enabled: { type: boolean, description: Whether publication is enabled. }
@@ -21018,7 +21035,7 @@ components:
             state: { type: string, description: 'One of `off`, `ok`, `behind`, `diverged`. Clients must tolerate values they do not know.' }
         anchoring:
           type: object
-          description: Added in 0.11.0, optional. Anchoring of this database's aggregate.
+          description: "Added in 0.11.0, optional. Anchoring of this database's aggregate. Filled by the server from 0.54.0 (before, no server sent it), from the enabled anchor targets of the cluster; absent when the answering server cannot read them."
           required: [targets, newestAnchoredAt, state]
           properties:
             targets: { type: integer, minimum: 0, description: Enabled targets. }
@@ -22138,6 +22155,7 @@ components:
       required: [kind, origin, size, lastCheckpointAt, state]
       properties:
         kind: { type: string, enum: [chain, aggregate], description: A chain log (one per shard group and epoch) or an aggregate log (one per database). }
+        database: { type: string, description: "Added in 0.54.0, optional. The database of the log; absent for a log that belongs to none." }
         origin: { type: string, description: The origin of the log. }
         size: { type: integer, format: int64, minimum: 0, description: Size of the log. }
         lastCheckpointAt:

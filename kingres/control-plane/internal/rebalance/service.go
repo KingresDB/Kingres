@@ -108,6 +108,13 @@ func (s *Service) Definitions() []task.Definition {
 			return run(ctx, env, rows, o)
 		}}
 	}
+	// The two steps that only wait are Interruptible: a cancel of the task ends their wait at once (before, it was looked at between the
+	// steps, so a drain that waited for a bucket count that did not fall stayed "running" until the wait ran into its bound of 30 minutes).
+	waiting := func(name string, run func(ctx context.Context, env *task.Env, rows *PGRows, o Options) error) task.Step {
+		st := step(name, run)
+		st.Interruptible = true
+		return st
+	}
 	return []task.Definition{{
 		Kind: Kind,
 		Steps: []task.Step{
@@ -115,14 +122,26 @@ func (s *Service) Definitions() []task.Definition {
 			step(StepDrainFlag, s.stepDrainFlag),
 			step(StepPlan, s.stepPlan),
 			step(StepMove, s.stepMove),
-			step(StepDrainEmpty, s.stepDrainEmpty),
+			waiting(StepDrainEmpty, s.stepDrainEmpty),
 			step(StepDrainMapGroup, s.stepDrainMapGroup),
-			step(StepDrainStandbys, s.stepDrainStandbys),
+			waiting(StepDrainStandbys, s.stepDrainStandbys),
 			step(StepWrite, s.stepWrite),
 			step(StepDrainEnd, s.stepDrainEnd),
 		},
-		OnFail: s.onFail,
+		OnFail:      s.onFail,
+		Cancellable: rebalanceCancellable,
 	}, s.splitDefinition()}
+}
+
+// rebalanceCancellable: a cancel is accepted until the last step of a drain has started (the removal of the server is handed to a background
+// job there and is not undone by a cancel).
+func rebalanceCancellable(t task.Task) bool {
+	for _, st := range t.Steps {
+		if st.Name == StepDrainEnd && st.State != task.StepPending {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) stepCheck(ctx context.Context, env *task.Env, rows *PGRows, o Options) error {

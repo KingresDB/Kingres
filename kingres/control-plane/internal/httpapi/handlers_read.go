@@ -33,7 +33,8 @@ func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) err
 		Version: s.deps.Version, MapVersion: sum.MapVersion, MapGroupAvailable: sum.MapGroupAvailable,
 		ManagerLeader: s.managerLeader(r.Context()),
 		Servers:       sum.Servers, Buckets: sum.Buckets, DatabaseCount: sum.DatabaseCount,
-		Rebalance: api.RebalanceSummary{Needed: sum.RebalanceNeeded, Reasons: sum.RebalanceReasons, Running: sum.RebalanceRunning, TaskID: sum.RebalanceTaskID},
+		UnderReplicatedGroups: sum.UnderReplicatedGroups,
+		Rebalance:             api.RebalanceSummary{Needed: sum.RebalanceNeeded, Reasons: sum.RebalanceReasons, Running: sum.RebalanceRunning, TaskID: sum.RebalanceTaskID},
 		AutoFailover: api.AutoFailoverSummary{Enabled: settings.AutoFailover.Enabled,
 			EventsSinceReset: settings.AutoFailover.EventsSinceReset, MaxCount: settings.AutoFailover.MaxCount},
 		Features:   settings.Features,
@@ -365,8 +366,10 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return s.storeProblem(r, err, "")
 	}
+	var status *api.RebalanceStatus
 	for i := range v.Items {
 		v.Items[i] = withCancelGuard(v.Items[i])
+		v.Items[i] = s.oneProgress(r.Context(), v.Items[i], &status)
 	}
 	s.writeJSON(w, r, http.StatusOK, v)
 	return nil
@@ -383,6 +386,7 @@ func (s *Server) getTask(_ *call, w http.ResponseWriter, r *http.Request) error 
 		return s.storeProblem(r, err, "Task "+r.PathValue("taskId")+" does not exist.")
 	}
 	t = withCancelGuard(t)
+	t = s.oneProgress(r.Context(), t, nil)
 	s.writeJSON(w, r, http.StatusOK, t)
 	return nil
 }
@@ -393,6 +397,7 @@ func (s *Server) listLedgerStatus(c *call, w http.ResponseWriter, r *http.Reques
 		return s.storeProblem(r, err, "")
 	}
 	s.completeLedgerStatus(c, r, "listLedgerStatus", nil, items)
+	s.fillLedgerExtras(r.Context(), items)
 	for i := range items {
 		normalizeLedgerCoverage(&items[i])
 	}
@@ -412,6 +417,7 @@ func (s *Server) getLedgerStatus(c *call, w http.ResponseWriter, r *http.Request
 	}
 	one := []api.LedgerStatus{v}
 	s.completeLedgerStatus(c, r, "getLedgerStatus", map[string]string{"databaseName": db}, one)
+	s.fillLedgerExtras(r.Context(), one)
 	v = one[0]
 	normalizeLedgerCoverage(&v)
 	if v.Chains == nil {

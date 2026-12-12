@@ -28,6 +28,9 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	// ErrUnavailable means PostgreSQL could not be reached or failed.
 	ErrUnavailable = errors.New("authentication backend unavailable")
+	// ErrNoClusterRole means the password of the role was verified and the role is in no cluster role: it may not connect to the system database, so PostgreSQL
+	// refused it after the password (42501). It is only returned once the password is proved, so it does not tell whether a role exists.
+	ErrNoClusterRole = errors.New("the role has no cluster role")
 )
 
 // Authenticator verifies a PostgreSQL role and returns its cluster roles.
@@ -124,7 +127,17 @@ func (p *Postgres) Authenticate(ctx context.Context, username, password string) 
 	defer cancel()
 	conn, err := pgx.ConnectConfig(cctx, cfg)
 	if err != nil {
-		return nil, classifyConnectError(err)
+		classified := classifyConnectError(err)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" && !p.noSource() {
+			// The password was accepted by the rule (or the rule trusts the address) and the role may not connect to the system database, which only the cluster roles
+			// may. A rule that trusts the address accepts any password, so the verifier decides: only a role that proves its password is told it has no cluster role.
+			if verr := p.checkVerifier(cctx, username, password); verr != nil {
+				return nil, verr
+			}
+			return nil, ErrNoClusterRole
+		}
+		return nil, classified
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	// The connection only proves that the first matching rule of pg_hba.conf accepted the password: for a rule by ldap or pam that is the password of the

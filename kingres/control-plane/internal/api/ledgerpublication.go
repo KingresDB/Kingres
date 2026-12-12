@@ -52,7 +52,9 @@ type LedgerPublicationListener struct {
 
 // LedgerPublicationLog is one published log.
 type LedgerPublicationLog struct {
-	Kind             string `json:"kind"`
+	Kind string `json:"kind"`
+	// Database is the database of the log (0.54.0, optional); empty for a log that belongs to none.
+	Database         string `json:"database,omitempty"`
 	Origin           string `json:"origin"`
 	Size             int64  `json:"size"`
 	LastCheckpointAt *Time  `json:"lastCheckpointAt"`
