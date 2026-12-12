@@ -211,3 +211,19 @@ type RuleApplierFunc func(ctx context.Context, set instance.TransferRules) error
 func (f RuleApplierFunc) ApplyTransferRules(ctx context.Context, set instance.TransferRules) error {
 	return f(ctx, set)
 }
+
+// Current reads the set of the whole cluster as it is now, without changing the revision: what a server that missed an application (a standby that was promoted since, a
+// server that was down) needs to be given again.
+func (s RecordsInRules) Current(ctx context.Context) (instance.TransferRules, error) {
+	var out instance.TransferRules
+	err := s.Records.Run(ctx, func(tx pgx.Tx) error {
+		var rev int64
+		if err := tx.QueryRow(ctx, `SELECT revision FROM kingres_cp.live_transfer_access_revision`).Scan(&rev); err != nil {
+			return err
+		}
+		set, err := readRuleSet(ctx, tx, rev)
+		out = set
+		return err
+	})
+	return out, err
+}

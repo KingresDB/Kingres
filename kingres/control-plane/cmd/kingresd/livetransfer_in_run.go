@@ -76,6 +76,9 @@ type liveInRuntime struct {
 	// keepRec and keepStp replace rec and steps in the housekeeping when set (tests).
 	keepRec keepRecords
 	keepStp keepSteps
+	// rulesFn replaces the write of the access rules (tests); lastRules is when they were last written.
+	rulesFn   func(ctx context.Context) error
+	lastRules time.Time
 	// retainedOf replaces the read of the WAL that a slot holds on the source (tests).
 	retainedOf func(ctx context.Context, r liveInRecord) (int64, bool)
 }

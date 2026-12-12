@@ -26,6 +26,7 @@ func (rt *liveInRuntime) keep(ctx context.Context) {
 	}
 	rt.capRetention(ctx, set.MaxRetainedWalBytes)
 	rt.capIdle(ctx, set.MaxRetainedWalBytes, set.Paused)
+	rt.reapplyRules(ctx)
 	rt.janitor(ctx)
 	if set.RetentionDays > 0 {
 		if _, err := rt.krec().PurgeEnded(ctx, set.RetentionDays); err != nil {
@@ -288,4 +289,33 @@ func (rt *liveInRuntime) kstp() keepSteps {
 		return rt.keepStp
 	}
 	return rt.steps
+}
+
+// rulesEvery is how often the rules of the transfers are written again on every server while there are any.
+const rulesEvery = 2 * time.Minute
+
+// reapplyRules writes the access rules of the transfers on every server again. The rules are kept in the instance of a server and a promoted standby, or a server that was
+// down when they were written, has none: a role that must be refused the private database would be let in there (review brief, item 5). The write of a set that is there already
+// changes nothing. Nothing is done while no rule exists.
+func (rt *liveInRuntime) reapplyRules(ctx context.Context) {
+	rt.mu.Lock()
+	if time.Since(rt.lastRules) < rulesEvery {
+		rt.mu.Unlock()
+		return
+	}
+	rt.lastRules = time.Now()
+	rt.mu.Unlock()
+	apply := rt.rulesFn
+	if apply == nil {
+		apply = func(ctx context.Context) error {
+			set, err := livetransfer.RecordsInRules{Records: rt.steps.records}.Current(ctx)
+			if err != nil || len(set.Rules) == 0 {
+				return err
+			}
+			return rt.o.ApplyTransferRulesEverywhere(ctx, set)
+		}
+	}
+	if err := apply(ctx); err != nil {
+		rt.log.Warn("the access rules of the transfers could not be written again on every server", "error", codeOf(err))
+	}
 }

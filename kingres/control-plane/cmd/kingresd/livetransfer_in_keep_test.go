@@ -141,7 +141,7 @@ func (f *fakeKeepSteps) cleanFinished(_ context.Context, id int64) error {
 
 func keepRuntime(rec *fakeKeepRecords, stp *fakeKeepSteps) *liveInRuntime {
 	return &liveInRuntime{keepRec: rec, keepStp: stp, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		runs: map[int64]context.CancelFunc{}, stats: map[int64]*liveInStats{}}
+		runs: map[int64]context.CancelFunc{}, stats: map[int64]*liveInStats{}, rulesFn: func(context.Context) error { return nil }}
 }
 
 func ptr(n int64) *int64 { return &n }
@@ -348,5 +348,23 @@ func TestCapIdleMeasuresATransferThatIsCopying(t *testing.T) {
 	rt.capIdle(context.Background(), 800, false)
 	if rec.sums[1].State != livetransfer.StateBroken || !cancelled || len(stp.dropped) != 1 {
 		t.Errorf("state %s cancelled %v dropped %v", rec.sums[1].State, cancelled, stp.dropped)
+	}
+}
+
+func TestAccessRulesAreWrittenAgainOnEveryServerNowAndThenAndAFailureIsOnlyAWarning(t *testing.T) {
+	rt := keepRuntime(&fakeKeepRecords{sums: map[int64]livetransfer.Summary{}}, &fakeKeepSteps{})
+	calls := 0
+	var fail error
+	rt.rulesFn = func(context.Context) error { calls++; return fail }
+	rt.reapplyRules(context.Background())
+	rt.reapplyRules(context.Background())
+	if calls != 1 {
+		t.Fatalf("written %d times in one pass window", calls)
+	}
+	rt.lastRules = time.Now().Add(-rulesEvery - time.Second)
+	fail = errors.New("a server is down")
+	rt.reapplyRules(context.Background())
+	if calls != 2 {
+		t.Errorf("not written again after the interval: %d", calls)
 	}
 }
