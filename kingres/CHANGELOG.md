@@ -12,6 +12,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 - **`packaging/release/registry-digests.sh` reads the digest with `--format '{{json .Manifest.Digest}}'`**: with docker buildx 0.30 the plain template `{{.Manifest.Digest}}` prints the whole default view, so the script refused every digest ("is not sha256:<64 hex characters>"). Found at the release of 0.4.0, whose digest list was made with this fix applied to a copy of the script (the tag is unchanged).
 
+### Documentation
+
+- **The help brought up to date with 0.4.0.** `kingres-cli atomic-visibility ...` and the page Atomic visibility no longer say "phase 8, not released"; the console text of the live-transfer connections no longer says that a source is read by an incoming transfer (the incoming direction is not built); the README of `kingres-cli` lists the commands of clone and snapshots, atomic visibility, stored secrets and `upgrade upload`; the operator guide lists every console page of 0.4.0 and the commands of the new groups; the Kubernetes how-to and reference describe the operator upgrade and the managed backup of 0.4.0 instead of "manual in 0.3.x"; `limitations.md` names the Debian 12 and 13 packages, the managed backup and the known issues of 0.4.0 (the PostgreSQL `ATTACH PARTITION` window, the Go tests not run on Windows); the phase table of `README.md` shows the state of phases 8, 12, 17, 22, 23, 24, the credential store and the issues 57, 58, 59 and 61 at 0.4.0.
+
 ## [0.4.0] - 2026-12-12
 
 Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.

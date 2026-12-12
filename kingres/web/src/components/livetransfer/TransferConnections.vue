@@ -167,11 +167,12 @@ const lastCode = (c: TransferConnection): string | null =>
       </GateButton>
     </div>
     <p class="muted">
-      A source is read by an incoming transfer; a target is written to by an outgoing push. The
-      login is kept in the credential store, sealed on every server that can lead, and is never
-      shown again. It is bound to the address it was saved for: a changed host, port, database, user
-      or TLS mode stores it again, and a new password is asked for when the host, port or user
-      changes. Every server that can lead needs to open the key of the store for that. Only
+      A target is written to by an outgoing push. A source is for the incoming direction, which is
+      not built in this release, so nothing reads a saved source yet. The login is kept in the
+      credential store, sealed on every server that can lead, and is never shown again. It is bound
+      to the address it was saved for: a changed host, port, database, user or TLS mode stores it
+      again, and a new password is asked for when the host, port or user changes. Every server that
+      can lead needs to open the key of the store for that. Only
       <code>verify-full</code> and <code>verify-ca</code> are offered: a connection that does not
       check who answers would give the password to whoever stands in between.
     </p>
@@ -267,7 +268,7 @@ const lastCode = (c: TransferConnection): string | null =>
       <FormField
         v-slot="slot"
         label="Purpose"
-        hint="A source is read; a target is written to by a push (PostgreSQL 16 to 19)."
+        hint="A target is written to by a push (PostgreSQL 16 to 19). A source is kept for the incoming direction, which is not built yet."
       >
         <select v-bind="slot" v-model="form.purpose" class="input">
           <option value="source">Source</option>

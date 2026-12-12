@@ -53,7 +53,7 @@ const setBlocked = computed(() => {
 <template>
   <PageHeader
     :title="`Atomic visibility of ${name}`"
-    subtitle="Phase 8, not released. Designed to keep a statement from seeing a distributed transaction on one shard group and not on another."
+    subtitle="Keeps a statement from seeing a distributed transaction on one shard group and not on another. Off by default, and raised one stage at a time."
   >
     <template #actions>
       <GateButton

@@ -93,14 +93,14 @@ var specs = []Spec{
 	{Name: "database list", Short: "databases with their status and sharding", Op: "listDatabases",
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "status", Path: "status"}, {Head: "sharded", Path: "sharding.enabled"}, {Head: "buckets", Path: "sharding.bucketCount"},
 			{Head: "durability", Path: "replication.durability"}, {Head: "ledger", Path: "ledger.mode"}, {Head: "size", Path: "stats.sizeBytes", Fmt: "bytes"}, {Head: "created", Path: "createdAt"}}},
-	// Atomic visibility of distributed transactions (phase 8, not released; contract 0.51.0).
-	{Name: "atomic-visibility status", Short: "atomic visibility of a database: stage, readiness per node, what blocks, the next stage (phase 8, not released)", Op: "getAtomicVisibility", Args: []ArgSpec{dbArg}},
-	{Name: "atomic-visibility set", Short: "change the stage of atomic visibility of a database, one stage up at a time (phase 8, not released)", Op: "setAtomicVisibility", Async: true, Args: []ArgSpec{dbArg},
+	// Atomic visibility of distributed transactions (phase 8; contract 0.51.0).
+	{Name: "atomic-visibility status", Short: "atomic visibility of a database: stage, readiness per node, what blocks, the next stage", Op: "getAtomicVisibility", Args: []ArgSpec{dbArg}},
+	{Name: "atomic-visibility set", Short: "change the stage of atomic visibility of a database, one stage up at a time", Op: "setAtomicVisibility", Async: true, Args: []ArgSpec{dbArg},
 		Long: "The stages are off, record, observe and enforce. Going up is one stage at a time; going down may skip. A refusal lists every reason.\n" +
 			"--scope statements (the read-only part of explicit transactions too) is for enforce only.",
 		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "off, record, observe or enforce", Required: true}, bf("scope", "scope", "string", "autocommit (default) or statements")}},
-	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on (phase 8, not released)", Op: "killAtomicVisibility"},
-	{Name: "atomic-visibility unkill", Short: "take the kill switch of atomic visibility off (phase 8, not released)", Op: "unkillAtomicVisibility"},
+	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on", Op: "killAtomicVisibility"},
+	{Name: "atomic-visibility unkill", Short: "take the kill switch of atomic visibility off", Op: "unkillAtomicVisibility"},
 	{Name: "database show", Short: "one database with its settings, health and statistics", Op: "getDatabase", Args: []ArgSpec{dbArg}},
 	{Name: "database clone plan", Short: "what a clone of a database would do: strategy, space, closed time, refusals (the probe writes and removes a few files on every server)", Op: "getDatabaseClonePlan", Args: []ArgSpec{dbArg},
 		Long:  "A GET with a side effect: each server probes the file system below the data directory of each instance. The plan of one database can be asked once in ten seconds.\nA plan with a refusal cannot be started.",

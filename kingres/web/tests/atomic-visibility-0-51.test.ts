@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Atomic visibility in the console (contract 0.51.0, phase 8, not released): the words and rules of src/lib/atomic-visibility.ts, the
+// Atomic visibility in the console (contract 0.51.0, phase 8): the words and rules of src/lib/atomic-visibility.ts, the
 // four operations in the mock (the contract in executable form), the page Database -> Atomic visibility, its dialog that lists the
 // reasons of a refusal, and the kill switch with its confirmation.
 import { describe, expect, it } from 'vitest'
