@@ -431,3 +431,47 @@ func TestAClusterRestoreNamesTheUnfinishedUpgrade(t *testing.T) {
 		t.Fatalf("%v %v", plan.Confirmations, plan.Notes)
 	}
 }
+
+// A target time is read as RFC 3339 and written in one form (issue 71): Z, an offset and fractions give one instant, one plan digest and a value that
+// recovery_target_time reads.
+func TestATargetTimeIsNormalisedBeforeTheDigest(t *testing.T) {
+	for in, want := range map[string]string{
+		"2026-12-01T11:00:00Z":           "2026-12-01 11:00:00+00:00",
+		"2026-12-01T11:00:00+00:00":      "2026-12-01 11:00:00+00:00",
+		"2026-12-01 14:30:00+03:30":      "2026-12-01 11:00:00+00:00",
+		"2026-12-01T11:00:00.123456789Z": "2026-12-01 11:00:00.123456+00:00",
+		"2026-12-01T11:00:00.5-00:00":    "2026-12-01 11:00:00.5+00:00",
+	} {
+		got, err := NormalTime(in)
+		if err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", in, got, err, want)
+		}
+		if _, err := ParseTime(got); err != nil {
+			t.Errorf("the normal form %q is not read back: %v", got, err)
+		}
+	}
+	f := newFixture(t)
+	f.wal(t, 1, 1, 12)
+	b := backup("full-b", "", 1, 5, 6, now.Add(-5*time.Hour))
+	var digests []string
+	for _, tm := range []string{"2026-12-01T11:00:00Z", "2026-12-01T11:00:00+00:00", "2026-12-01T14:30:00+03:30"} {
+		req := Request{Kind: KindTable, Target: Target{Type: TargetTime, Time: tm}, Database: "shop", Table: "orders", NewName: "o2"}
+		plan, err := Build(context.Background(), f.inputs(req, b))
+		if err != nil {
+			t.Fatalf("%s: %v", tm, err)
+		}
+		if plan.Groups[0].Target.Value != "2026-12-01 11:00:00+00:00" || plan.Request.Target.Time != "2026-12-01 11:00:00+00:00" {
+			t.Errorf("%s: the plan keeps %q", tm, plan.Groups[0].Target.Value)
+		}
+		digests = append(digests, plan.Digest)
+	}
+	if digests[0] != digests[1] || digests[1] != digests[2] {
+		t.Errorf("one instant, several digests: %v", digests)
+	}
+	for _, bad := range []string{"", "yesterday", "2026-12-01", "2026-12-01T11:00:00"} {
+		req := Request{Kind: KindTable, Target: Target{Type: TargetTime, Time: bad}, Database: "shop", Table: "orders", NewName: "o2"}
+		if _, err := Build(context.Background(), f.inputs(req, b)); code(err) != "invalid:target.time" {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}

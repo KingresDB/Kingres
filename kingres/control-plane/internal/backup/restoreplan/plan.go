@@ -162,6 +162,16 @@ func ParseTime(s string) (time.Time, error) {
 	return t, nil
 }
 
+// NormalTime is the one form of a target time (issue 71): UTC, a space between the date and the time, microseconds at most (PostgreSQL keeps no more) and the zone
+// written as +00:00, the form that recovery_target_time reads whatever the request said (a Z, an offset, fractions). Two spellings of one instant give one plan digest.
+func NormalTime(s string) (string, error) {
+	t, err := ParseTime(s)
+	if err != nil {
+		return "", err
+	}
+	return t.UTC().Truncate(time.Microsecond).Format("2006-01-02 15:04:05.999999") + "+00:00", nil
+}
+
 // PointNode is one primary of a restore point.
 type PointNode struct {
 	NodeID     int    `json:"nodeId"`
@@ -353,6 +363,15 @@ func Build(ctx context.Context, in Inputs) (Plan, error) {
 	req := in.Request
 	if err := req.Validate(); err != nil {
 		return Plan{}, err
+	}
+	if req.Target.Type == TargetTime {
+		// once, before the digest and before anything reaches recovery_target_time
+		nt, err := NormalTime(req.Target.Time)
+		if err != nil {
+			return Plan{}, &Invalid{"target.time", err.Error()}
+		}
+		req.Target.Time = nt
+		in.Request = req
 	}
 	var plan Plan
 	plan.Kind, plan.Target, plan.Request = req.Kind, req.Target, req
