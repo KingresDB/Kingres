@@ -47,7 +47,9 @@ func TestApplyTable(t *testing.T) {
 				t.Errorf("%s %s: %s %v, want %s", s, r, got, err, want)
 			case !allowed && err == nil:
 				t.Errorf("%s %s accepted (-> %s)", s, r, got)
-			case !allowed && codeOf(err) != CodeInvalidState:
+			case !allowed && (r == ReqUpdate || r == ReqDelete) && codeOf(err) != CodeMirrorActive:
+				t.Errorf("%s %s: code %q, want mirror_active", s, r, codeOf(err))
+			case !allowed && r != ReqUpdate && r != ReqDelete && codeOf(err) != CodeInvalidState:
 				t.Errorf("%s %s: code %q", s, r, codeOf(err))
 			}
 		}

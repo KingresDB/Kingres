@@ -113,11 +113,13 @@ func Apply(s State, r Request) (State, error) {
 		if s == Draft || s == Ready || s == Paused {
 			return s, nil
 		}
+		return s, &Error{Code: CodeMirrorActive, Detail: string(r) + " needs a draft, ready or paused mirror"}
 	case ReqDelete:
 		switch s {
 		case Draft, Ready, Stopped, Finished, Failed:
 			return s, nil
 		}
+		return s, &Error{Code: CodeMirrorActive, Detail: string(r) + " needs a mirror that is not active"}
 	case ReqSettings:
 		if SettingsApplicable(s) {
 			return s, nil
