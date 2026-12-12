@@ -122,7 +122,7 @@ func decodeCorpus(t *testing.T, path string) corpusStats {
 			if v.Kind == "" || !v.Has("txnMetadata") || (v.Kind == cce.KindDB2) == v.Has("levelAnswer") {
 				t.Fatalf("%s:%d: ready %+v", path, line, v)
 			}
-		case *Retention, *Head, *ObservedStructure, *Observed:
+		case *Retention, *Head, *ObservedStructure, *Observed, *Catalog, *Writers, *Count, *Rows:
 			st.observer++
 		case *LevelReached:
 			st.levels++

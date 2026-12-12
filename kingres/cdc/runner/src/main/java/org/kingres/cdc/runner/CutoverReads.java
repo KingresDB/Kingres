@@ -12,26 +12,23 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Pattern;
 
 /**
  * The read-only questions of the cutover (design sections 4 and 6): the source's catalog (foreign keys, auto-increment counters,
  * sizes, what the cutover does not make), the sessions that hold an open write transaction, and the rows of one table in the
  * canonical text for the verification. Answers {@code catalog}, {@code writers}, {@code count} and {@code rows} to an Observe
- * request (the shapes are in the notes of the cluster side and in design section 28). Built for MySQL and MariaDB; the other kinds
- * answer an {@code error} frame with the code {@code cutover_reads_not_built} (said, never invented).
+ * request (the shapes are in the notes of the cluster side and in design section 28). Built for MySQL, MariaDB, SQL Server, Oracle and Db2; the SQL of the last three
+ * are in {@link CutoverCatalog} (catalog, writers) and {@link CutoverCanon} (the canonical text of a value); this class holds the shared part and the reads of MySQL and MariaDB.
  */
 final class CutoverReads {
-    private static final Pattern IDENT = Pattern.compile("[A-Za-z0-9_$]{1,64}");
     private static final int ROWS_PER_FRAME = 1000;
-    private static final int BYTES_PER_FRAME = 256 * 1024;
+    /** A rows frame stays far below the frame bound (cdc.frameMaxBytes, default 8 MiB): a quarter of it, at most 1 MiB. */
+    private static final int BYTES_PER_FRAME = Math.max(16 * 1024, Math.min(1 << 20, Integer.getInteger("kingres.cdc.frameMaxBytes", 8 << 20) / 4));
+    /** The statement timeout of a verification read (a source that is too slow ends the read; the plan estimated the time). */
+    private static final int STATEMENT_TIMEOUT_SECONDS = 4 * 3600;
 
     private final Frames fr;
     private final String kind;
@@ -42,14 +39,27 @@ final class CutoverReads {
     }
 
     static boolean built(String kind) {
+        return java.util.Set.of("mysql", "mariadb", "sqlserver", "oracle", "db2").contains(kind);
+    }
+
+    private boolean my() {
         return "mysql".equals(kind) || "mariadb".equals(kind);
     }
 
-    private static String ident(String s) {
-        if (!IDENT.matcher(s).matches()) {
-            throw new IllegalArgumentException("identifier shape: " + s);
+    /** An identifier quoted for the kind (a name from the cluster side: any character but a control character, the quote character doubled). */
+    private String ident(String s) {
+        if (s.isEmpty() || s.length() > 256 || s.chars().anyMatch(ch -> ch < 32)) {
+            throw new IllegalArgumentException("identifier shape");
         }
-        return "`" + s + "`";
+        switch (kind) {
+            case "mysql":
+            case "mariadb":
+                return "`" + s.replace("`", "``") + "`";
+            case "sqlserver":
+                return "[" + s.replace("]", "]]") + "]";
+            default:
+                return "\"" + s.replace("\"", "\"\"") + "\"";
+        }
     }
 
     private static String[] split(String table) {
@@ -63,6 +73,9 @@ final class CutoverReads {
     // ------------------------------------------------------------------------------------------ catalog
 
     ObjectNode catalog(Connection c, long id, List<String> tables) throws SQLException {
+        if (!my()) {
+            return CutoverCatalog.catalog(kind, c, id, tables);
+        }
         ObjectNode o = Frames.JSON.createObjectNode();
         o.put("t", "catalog");
         o.put("id", id);
@@ -83,8 +96,12 @@ final class CutoverReads {
         }
         for (String t : tables) {
             String[] sp = split(t);
-            // the foreign keys whose child is this table: one row per column, in order
-            try (PreparedStatement ps = c.prepareStatement(
+            // the foreign keys whose child is this table: one row per column, in order (MariaDB shows the rules and the constraints in information_schema
+            // only to a user with a table privilege other than SELECT, so its foreign keys and checks are read from SHOW CREATE TABLE, which SELECT allows)
+            if ("mariadb".equals(kind)) {
+                mariaCreate(c, t, sp, fks, notCarried);
+            }
+            if (!"mariadb".equals(kind)) try (PreparedStatement ps = c.prepareStatement(
                 "SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.DELETE_RULE, r.UPDATE_RULE "
                     + "FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r "
                     + "ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME "
@@ -162,6 +179,17 @@ final class CutoverReads {
                     }
                 }
             }
+            if (!"mariadb".equals(kind)) try (PreparedStatement ps = c.prepareStatement("SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_TYPE = 'CHECK' ORDER BY 1")) {
+                ps.setString(1, sp[0]);
+                ps.setString(2, sp[1]);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        notCarried.add(t + ": constraint " + rs.getString(1));
+                    }
+                }
+            } catch (SQLException e) {
+                // an older MariaDB has no CHECK rows in this view
+            }
             try (PreparedStatement ps = c.prepareStatement("SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? ORDER BY 1")) {
                 ps.setString(1, sp[0]);
                 ps.setString(2, sp[1]);
@@ -175,9 +203,57 @@ final class CutoverReads {
         return o;
     }
 
+    private static final java.util.regex.Pattern CREATE_FK = java.util.regex.Pattern.compile(
+        "^CONSTRAINT `([^`]+)` FOREIGN KEY \\(([^)]*)\\) REFERENCES (?:`([^`]+)`\\.)?`([^`]+)` \\(([^)]*)\\)(?: ON DELETE (CASCADE|SET NULL|SET DEFAULT|RESTRICT|NO ACTION))?(?: ON UPDATE (CASCADE|SET NULL|SET DEFAULT|RESTRICT|NO ACTION))?,?$");
+    private static final java.util.regex.Pattern CREATE_CHECK = java.util.regex.Pattern.compile("^CONSTRAINT `([^`]+)` CHECK ");
+
+    private static void names(ObjectNode f, String key, String list) {
+        ArrayNode a = f.putArray(key);
+        for (String x : list.split("`\\s*,\\s*`")) {
+            a.add(x.replace("`", "").trim());
+        }
+    }
+
+    /** The foreign keys (child side) and the check constraints of a MariaDB table from its CREATE statement; a clause left out means RESTRICT (what MariaDB itself reports). */
+    private void mariaCreate(Connection c, String t, String[] sp, ArrayNode fks, ArrayNode notCarried) throws SQLException {
+        String ddl;
+        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SHOW CREATE TABLE " + ident(sp[0]) + "." + ident(sp[1]))) {
+            ddl = rs.next() ? rs.getString(2) : "";
+        }
+        for (String line : ddl.split("\\r?\\n")) {
+            String l = line.trim();
+            java.util.regex.Matcher m = CREATE_FK.matcher(l);
+            if (m.matches()) {
+                ObjectNode f = fks.addObject();
+                f.put("name", m.group(1));
+                f.put("table", t);
+                names(f, "columns", m.group(2));
+                f.put("refTable", (m.group(3) == null ? sp[0] : m.group(3)) + "." + m.group(4));
+                names(f, "refColumns", m.group(5));
+                f.put("onDelete", m.group(6) == null ? "RESTRICT" : m.group(6));
+                f.put("onUpdate", m.group(7) == null ? "RESTRICT" : m.group(7));
+                f.put("enforced", true);
+            } else if (CREATE_CHECK.matcher(l).find()) {
+                java.util.regex.Matcher n = CREATE_CHECK.matcher(l);
+                n.find();
+                notCarried.add(t + ": constraint " + n.group(1));
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------------------------ writers
 
     ObjectNode writers(Connection c, long id) throws SQLException {
+        switch (kind) {
+            case "sqlserver":
+                return CutoverCatalog.sqlserverWriters(c, id);
+            case "oracle":
+                return CutoverCatalog.oracleWriters(c, id);
+            case "db2":
+                return CutoverCatalog.db2Writers(c, id);
+            default:
+                break;
+        }
         ObjectNode o = Frames.JSON.createObjectNode();
         o.put("t", "writers");
         o.put("id", id);
@@ -222,8 +298,9 @@ final class CutoverReads {
             throw new IllegalArgumentException("a level above counts needs columns");
         }
         c.setAutoCommit(false);
+        String isolation = begin(c);
         try (Statement s = c.createStatement()) {
-            s.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+            s.setQueryTimeout(STATEMENT_TIMEOUT_SECONDS);
             long rows;
             try (ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM " + from)) {
                 rs.next();
@@ -234,6 +311,7 @@ final class CutoverReads {
             cnt.put("id", id);
             cnt.put("table", table);
             cnt.put("rows", rows);
+            cnt.put("isolation", isolation);
             fr.write(cnt);
             if (!"counts".equals(level)) {
                 StringBuilder sel = new StringBuilder("SELECT ");
@@ -242,22 +320,67 @@ final class CutoverReads {
                 }
                 sel.append(" FROM ").append(from);
                 try (Statement rsS = c.createStatement(ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
-                    rsS.setFetchSize(Integer.MIN_VALUE); // streamed, not held in memory
+                    rsS.setQueryTimeout(STATEMENT_TIMEOUT_SECONDS);
+                    rsS.setFetchSize("mysql".equals(kind) ? Integer.MIN_VALUE : 2000); // streamed (MySQL) or fetched in chunks, not held in memory
                     try (ResultSet rs = rsS.executeQuery(sel.toString())) {
                         sendRows(rs, id, table, maxMBps);
                     }
                 }
             }
-            s.execute("COMMIT");
+        } finally {
+            try {
+                c.rollback(); // a read only transaction: nothing to keep
+            } catch (SQLException e) {
+                // the connection is closed by the caller
+            }
+        }
+    }
+
+    /**
+     * Starts the read transaction of a verification and returns the isolation it got (design section 6: PostgreSQL REPEATABLE READ; MySQL and MariaDB a consistent
+     * snapshot, read only; SQL Server SNAPSHOT where the database allows it, else READ COMMITTED with a lock timeout of 10 s; Oracle the read consistent default
+     * of a read only transaction; Db2 the connection's own isolation with a lock timeout of 10 s).
+     */
+    private String begin(Connection c) throws SQLException {
+        try (Statement s = c.createStatement()) {
+            switch (kind) {
+                case "mysql":
+                case "mariadb":
+                    s.execute("SET SESSION time_zone = '+00:00'"); // a TIMESTAMP is read as UTC
+                    s.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+                    return "repeatable read, consistent snapshot";
+                case "sqlserver": {
+                    boolean snap = false;
+                    try (ResultSet rs = s.executeQuery("SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID()")) {
+                        snap = rs.next() && rs.getInt(1) == 1;
+                    }
+                    c.rollback(); // the query above started a transaction, and snapshot isolation must be set before the first statement of one
+                    if (snap) {
+                        s.execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT");
+                        return "snapshot";
+                    }
+                    s.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+                    s.execute("SET LOCK_TIMEOUT 10000");
+                    return "read committed (the database does not allow snapshot isolation; a shared lock can hold a straggler's write)";
+                }
+                case "oracle":
+                    s.execute("SET TRANSACTION READ ONLY");
+                    return "read only, read consistent";
+                case "db2":
+                    s.execute("SET CURRENT LOCK TIMEOUT 10");
+                    return "cursor stability";
+                default:
+                    throw new IllegalArgumentException("kind");
+            }
         }
     }
 
     private void sendRows(ResultSet rs, long id, String table, long maxMBps) throws SQLException, IOException {
         ResultSetMetaData md = rs.getMetaData();
         int n = md.getColumnCount();
-        String[] types = new String[n];
+        CutoverCanon.Col[] types = new CutoverCanon.Col[n];
         for (int i = 0; i < n; i++) {
-            types[i] = md.getColumnTypeName(i + 1);
+            types[i] = new CutoverCanon.Col(md, i + 1);
         }
         ObjectNode frame = null;
         ArrayNode batch = null;
@@ -277,7 +400,7 @@ final class CutoverReads {
             for (int i = 0; i < n; i++) {
                 String s;
                 try {
-                    s = canon(rs, i + 1, types[i]);
+                    s = CutoverCanon.canon(kind, rs, i + 1, types[i]);
                 } catch (Convert.Unrepresentable e) {
                     throw new SQLException("column " + md.getColumnName(i + 1) + " of " + table + ": " + e.getMessage());
                 }
@@ -316,98 +439,5 @@ final class CutoverReads {
         }
         frame.put("last", true);
         fr.write(frame);
-    }
-
-    /** The canonical text of a column of a MySQL or MariaDB table as the snapshot of the connector gives it (the same functions of {@link Convert}). */
-    static String canon(ResultSet rs, int i, String typeName) throws SQLException {
-        String t = typeName.toUpperCase(Locale.ROOT);
-        String b = t.split(" ")[0];
-        switch (b) {
-            case "TINYINT":
-            case "SMALLINT":
-            case "MEDIUMINT":
-            case "INT":
-            case "INTEGER":
-            case "YEAR": {
-                long x = rs.getLong(i);
-                return rs.wasNull() ? null : Long.toString(x);
-            }
-            case "BIGINT": {
-                java.math.BigDecimal d = rs.getBigDecimal(i);
-                return d == null ? null : d.toBigInteger().toString();
-            }
-            case "DECIMAL":
-            case "NUMERIC": {
-                java.math.BigDecimal d = rs.getBigDecimal(i);
-                return d == null ? null : d.toPlainString();
-            }
-            case "FLOAT": {
-                float f = rs.getFloat(i);
-                return rs.wasNull() ? null : Convert.flt(f);
-            }
-            case "DOUBLE":
-            case "REAL": {
-                double d = rs.getDouble(i);
-                return rs.wasNull() ? null : Convert.flt(d);
-            }
-            case "CHAR":
-            case "VARCHAR":
-            case "TINYTEXT":
-            case "TEXT":
-            case "MEDIUMTEXT":
-            case "LONGTEXT":
-            case "ENUM":
-            case "SET":
-            case "JSON": {
-                String s = rs.getString(i);
-                return s == null ? null : Convert.text(s);
-            }
-            case "BINARY":
-            case "VARBINARY":
-            case "TINYBLOB":
-            case "BLOB":
-            case "MEDIUMBLOB":
-            case "LONGBLOB": {
-                byte[] x = rs.getBytes(i);
-                return x == null ? null : Convert.hex(x);
-            }
-            case "DATE": {
-                LocalDate d = rs.getObject(i, LocalDate.class);
-                return d == null ? null : d.toString();
-            }
-            case "DATETIME": {
-                LocalDateTime d = rs.getObject(i, LocalDateTime.class);
-                return d == null ? null : Convert.ts(d.toEpochSecond(ZoneOffset.UTC), d.getNano());
-            }
-            case "TIMESTAMP": {
-                OffsetDateTime d = rs.getObject(i, OffsetDateTime.class);
-                return d == null ? null : Convert.tstz(d.toString());
-            }
-            case "TIME": {
-                String s = rs.getString(i);
-                return s == null ? null : timeText(s);
-            }
-            default:
-                throw new Convert.Unrepresentable("the verification of the type " + typeName + " is not built");
-        }
-    }
-
-    /** MySQL TIME text ([-]HH:MM:SS[.ffffff], hours up to 838) as the nanoseconds the snapshot's TIME carries. */
-    static String timeText(String s) {
-        boolean neg = s.startsWith("-");
-        String a = neg ? s.substring(1) : s;
-        String[] hms = a.split(":");
-        long h = Long.parseLong(hms[0]);
-        long m = Long.parseLong(hms[1]);
-        String sec = hms[2];
-        long nanos = 0;
-        int dot = sec.indexOf('.');
-        if (dot >= 0) {
-            String f = (sec.substring(dot + 1) + "000000000").substring(0, 9);
-            nanos = Long.parseLong(f);
-            sec = sec.substring(0, dot);
-        }
-        long total = ((h * 60 + m) * 60 + Long.parseLong(sec)) * 1_000_000_000L + nanos;
-        return Convert.time(neg ? -total : total);
     }
 }

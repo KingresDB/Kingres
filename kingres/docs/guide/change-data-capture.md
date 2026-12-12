@@ -84,7 +84,7 @@ Findings from the trials of types (every one is checked by the preflight or by t
 | Retention | There is no retention setting: archived logs stay until the deletion policy or pressure on the recovery area removes them. The headroom is read from `v$archived_log`. |
 | Structure changes | In the trial the connector saw `ALTER TABLE ... ADD` and sent the new structure before the next row; a DDL from another container, `MODIFY` and rename were **not tried**. The mirror's own structure check is the net. |
 | The snapshot | A flashback query as of one SCN: the undo must cover the snapshot's duration (`ORA-01555` otherwise); no table locks. |
-| Latency | Under a second to a few seconds from commit on an active source; commit times have whole-second resolution. |
+| Latency | **Oracle has a lag floor of about 4 to 6 seconds** from commit to delivery under a steady load (LogMiner mines in cycles, and commit times have whole-second resolution); measured p99 5.5 s at 5,900 changes a second. Plan for 6 seconds, not for one. |
 
 ### Db2 for Linux, Unix and Windows (11.5; SQL Replication capture, not z/OS or i)
 
@@ -104,7 +104,7 @@ Db2 has the longest list of limits; read it before you choose it.
 2. **A table with a `BOOLEAN` column is refused**: such a column stops the capture program **for every table**.
 3. **`CLOB`, `BLOB` and `DBCLOB` columns** arrive as "unavailable" in every change (the snapshot carries them), so such a table is a blocker unless the column is excluded.
 4. **`TIMESTAMP(12)` is cut to nine digits** silently by the connector: an acknowledged mapping (`timestamp_over_9`). `DECFLOAT` `NaN` or `Infinity` stops the snapshot loudly.
-5. **Latency is 30 to 60 seconds.** The capture writes its change tables at its commit interval (default 30 s) and the reader sees only what the capture has committed.
+5. **Latency depends on the capture's commit interval.** The capture writes its change tables at its commit interval and the reader sees only what the capture has committed: with the default of **30 seconds** the tail of a burst arrives up to about 38 seconds after its commit, and the latency is 30 to 60 seconds. **Set `COMMIT_INTERVAL` to 1 second** on the capture (`UPDATE ASNCDC.IBMSNAP_CAPPARMS SET COMMIT_INTERVAL = 1`, then restart the capture) for a lag of about 5 seconds at 6,000 changes a second. The product never changes this setting; the preflight **warns** (it does not refuse) when the interval is above 1 second and it can read it.
 6. **A key update arrives as a delete and an insert**, not as one update.
 7. **The cutover level cannot be proved** (next section).
 
@@ -131,7 +131,7 @@ The product cannot change a source's retention, so for the four non-PostgreSQL k
 
 A source transaction is delivered to the cluster whole, in fragments of at most `cdc.frameMaxBytes` (8 MiB). The receiver keeps a transaction of that size in memory up to a few megabytes, and **above that writes it to a spool file in the reader's state directory**, counted against `liveTransfer.spoolQuotaBytes`; the file is removed when the transaction is acknowledged. A transaction larger than the whole quota ends the mirror loudly instead of waiting for ever. Tried: a 400,000-row transaction on MySQL arrived through the spool with every event, one file at a time, and the file was gone after the acknowledgement. The reader itself stops reading the source when its window of unacknowledged bytes is full (`cdc.inflightBytes`, default 32 MiB), so a slow target slows the source reader and does not grow its memory.
 
-**Measured throughput (one reader, 512 MiB heap, three row changes per transaction, parallel writers on the same machine):** see the table at the end of the design's step results; the figures differ widely by engine and are limited by the source's writer or log reader as much as by the product. They are measurements of one developer machine, not a guarantee.
+**Measured throughput** (one reader, 512 MiB heap, one developer machine, not a guarantee): Oracle delivers 12 to 15 thousand changes a second, but its commit-to-delivery lag has a floor of about 4 to 5.5 seconds under steady load (15 seconds and more when the source writes faster than the reader drains); Db2 delivers about 6,000 a second with a lag under 5 seconds only if the capture program's commit interval is lowered to 1 second (with the default 30 seconds the tail of a burst arrives up to 38 seconds late); MySQL delivers 31,500 and MariaDB 21,000 a second with a lag of about a second; SQL Server was writer-limited in the trial and is not measured at load.
 
 ## What is not done
 

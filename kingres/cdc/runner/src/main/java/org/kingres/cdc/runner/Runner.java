@@ -317,6 +317,9 @@ public final class Runner {
             .using(p)
             .using((success, message, error) -> {
                 if (!done.get()) {
+                    if (error != null && "1".equals(System.getenv("KINGRES_CDC_TEST_PLAINTEXT"))) {
+                        error.printStackTrace(); // the trials only: the stack of an engine failure
+                    }
                     String code = success ? "engine_ended" : mapFailure(message, error);
                     try {
                         error(code, redact(withCauses(message, error) + probe(message)));

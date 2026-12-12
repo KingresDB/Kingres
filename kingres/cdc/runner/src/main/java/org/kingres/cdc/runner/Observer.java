@@ -55,7 +55,7 @@ final class Observer {
             }
             tables.add(t.asText());
         }
-        try (Connection c = connect()) {
+        try (Connection c = connect(what.contains("verify"))) {
             c.setReadOnly(true);
             if (what.contains("retention")) {
                 fr.write(retention(c, id, tables));
@@ -68,7 +68,7 @@ final class Observer {
                     fr.write(structure(c, id, t));
                 }
             }
-            if (what.contains("catalog") || what.contains("writers") || what.contains("verify")) {
+            if (what.contains("catalog") || what.contains("writers") || what.contains("verify")) { // the reads of the cutover (design sections 4 and 6)
                 if (!CutoverReads.built(kind)) {
                     error(id, "cutover_reads_not_built", "the cutover reads of the " + kind + " kind are not built in this version of the runner");
                     return;
@@ -113,11 +113,20 @@ final class Observer {
     }
 
     Connection connect() throws SQLException {
+        return connect(false);
+    }
+
+    /** rows: the connection of a verification read, which wants the drivers' plain column types (no TINYINT(1) as a boolean, no YEAR as a date). */
+    Connection connect(boolean rows) throws SQLException {
         DriverManager.setLoginTimeout(10);
-        return connectNoLogin();
+        return connectNoLogin(rows);
     }
 
     private Connection connectNoLogin() throws SQLException {
+        return connectNoLogin(false);
+    }
+
+    private Connection connectNoLogin(boolean rows) throws SQLException {
         String host = text("host", "[A-Za-z0-9._:-]{1,255}");
         int port = spec.path("port").asInt();
         Properties p = new Properties();
@@ -144,6 +153,11 @@ final class Observer {
             case "mysql":
                 url = "jdbc:mysql://" + host + ":" + port + "/?connectTimeout=10000&socketTimeout=60000";
                 p.setProperty("sslMode", plain ? "DISABLED" : "verify-full".equals(ssl) ? "VERIFY_IDENTITY" : "VERIFY_CA");
+                if (rows) {
+                    p.setProperty("tinyInt1isBit", "false");
+                    p.setProperty("transformedBitIsBoolean", "false");
+                    p.setProperty("yearIsDateType", "false");
+                }
                 if (trust != null) {
                     p.setProperty("trustCertificateKeyStoreUrl", trust.path.toUri().toString());
                     p.setProperty("trustCertificateKeyStorePassword", trust.password);
@@ -153,6 +167,11 @@ final class Observer {
             case "mariadb":
                 url = "jdbc:mariadb://" + host + ":" + port + "/?connectTimeout=10000&socketTimeout=60000";
                 p.setProperty("sslMode", plain ? "disable" : ssl);
+                if (rows) {
+                    p.setProperty("tinyInt1isBit", "false");
+                    p.setProperty("transformedBitIsBoolean", "false");
+                    p.setProperty("yearIsDateType", "false");
+                }
                 if (trust != null) {
                     p.setProperty("trustStore", trust.path.toString());
                     p.setProperty("trustStorePassword", trust.password);
@@ -230,6 +249,14 @@ final class Observer {
                 } catch (SQLException e) {
                     detail.put("retentionSeconds", "not readable: " + e.getMessage());
                 }
+                try { // the capture job's polling interval: the least time a change can wait for the capture (the quiet window of the cutover is at least twice it)
+                    Long poll = one(c, "SELECT TOP 1 CAST(pollinginterval AS bigint) FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID() AND job_type = 'capture'");
+                    if (poll != null) {
+                        detail.put("pollingIntervalSeconds", Long.toString(poll));
+                    }
+                } catch (SQLException e) {
+                    // the same grant as the retention above
+                }
                 // fn_cdc_map_lsn_to_time answers in the server's local time: the offset to UTC is taken from the server
                 Long micros = one(c, "SELECT MIN(DATEDIFF_BIG(MICROSECOND, '1970-01-01', DATEADD(SECOND, DATEDIFF(SECOND, GETDATE(), GETUTCDATE()),"
                     + " sys.fn_cdc_map_lsn_to_time(sys.fn_cdc_get_min_lsn(capture_instance))))) FROM cdc.change_tables");
@@ -250,6 +277,14 @@ final class Observer {
                 break;
             }
             case "db2": {
+                try { // the capture's commit interval: a change reaches the change data tables at the next commit of the capture (default 30 s; 1 s for a low lag)
+                    Long ci = one(c, "SELECT CAST(COMMIT_INTERVAL AS BIGINT) FROM ASNCDC.IBMSNAP_CAPPARMS");
+                    if (ci != null) {
+                        detail.put("commitIntervalSeconds", Long.toString(ci));
+                    }
+                } catch (SQLException e) {
+                    detail.put("commitIntervalSeconds", "not readable: " + e.getMessage());
+                }
                 Long minutes = one(c, "SELECT CAST(RETENTION_LIMIT AS BIGINT) FROM ASNCDC.IBMSNAP_CAPPARMS");
                 if (minutes != null) {
                     r.put("retentionSeconds", minutes * 60);
@@ -325,7 +360,7 @@ final class Observer {
                 } catch (SQLException e) {
                     String hex = str(c, "SELECT CONVERT(varchar(20), sys.fn_cdc_get_max_lsn(), 2)");
                     if (hex == null || hex.length() != 20) {
-                        throw new SQLException("fn_cdc_get_max_lsn gave " + hex);
+                        throw new SQLException(hex == null ? "the head cannot be read: without VIEW SERVER PERFORMANCE STATE the head comes from fn_cdc_get_max_lsn, which is NULL until the capture job has processed a transaction" : "fn_cdc_get_max_lsn gave " + hex);
                     }
                     text = hex.substring(0, 8) + ":" + hex.substring(8, 16) + ":" + hex.substring(16);
                     h.putObject("detail").put("source", "cdc_max_lsn (it lags the log; grant VIEW SERVER PERFORMANCE STATE): " + e.getMessage());
