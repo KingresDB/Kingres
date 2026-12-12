@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdcstore
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
+)
+
+// systemEdges are the changes of state that the system makes (the tasks and the keeper), as opposed to the requests of an administrator (cdcmirror.Apply). Each is from a
+// state to the states it may go to; the cutover's own states are moved by the cutover tasks.
+var systemEdges = map[cdcmirror.State][]cdcmirror.State{
+	cdcmirror.Preparing:    {cdcmirror.Snapshotting, cdcmirror.Failed},
+	cdcmirror.Snapshotting: {cdcmirror.Streaming, cdcmirror.Degraded, cdcmirror.Paused, cdcmirror.Broken},
+	cdcmirror.Streaming:    {cdcmirror.Snapshotting, cdcmirror.Degraded, cdcmirror.Paused, cdcmirror.Broken},
+	cdcmirror.Degraded:     {cdcmirror.Streaming, cdcmirror.Snapshotting, cdcmirror.Paused, cdcmirror.Broken},
+	cdcmirror.Paused:       {cdcmirror.Broken},
+	cdcmirror.Stopping:     {cdcmirror.Stopped, cdcmirror.Paused},
+}
+
+// SystemTransition moves a mirror to a state by an edge of the system (a task or the keeper), journals it with the code, and returns the record. A mirror already in the
+// state is left as it is (the keeper repeats). Any other edge is refused as invalid_state.
+func (r Records) SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (Mirror, error) {
+	var out Mirror
+	err := r.Run(ctx, func(tx pgx.Tx) error {
+		m, err := lock(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		out = m
+		from := cdcmirror.State(m.State)
+		if from == to {
+			return nil
+		}
+		ok := false
+		for _, s := range systemEdges[from] {
+			ok = ok || s == to
+		}
+		if !ok {
+			return refuse(cdcmirror.CodeInvalidState, fmt.Sprintf("the system cannot move a mirror from %s to %s", from, to))
+		}
+		out, err = scanMirror(tx.QueryRow(ctx, `UPDATE kingres_cp.cdc_mirror SET state = $2, state_detail = nullif($3,''), updated_at = now(),
+			started_at = CASE WHEN started_at IS NULL AND $2 IN ('snapshotting','streaming') THEN now() ELSE started_at END,
+			stopped_at = CASE WHEN $2 = 'stopped' THEN now() ELSE stopped_at END WHERE mirror_id = $1 RETURNING `+mirrorCols, id, string(to), detail))
+		if err != nil {
+			return err
+		}
+		return journal(ctx, tx, id, code, "", map[string]string{"from": m.State, "to": string(to), "detail": detail})
+	})
+	return out, err
+}
+
+// BlockTable makes a table blocked with a code at the position (a JSON text of the position) where the transaction was refused. A table already blocked keeps its first code.
+func (r Records) BlockTable(ctx context.Context, id int64, schema, table, code string, at []byte) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		t, err := tableForUpdate(ctx, tx, id, schema, table)
+		if err != nil {
+			return err
+		}
+		if t.State == "blocked" {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET state = 'blocked', blocked_code = $4, blocked_at = $5::jsonb WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`,
+			id, schema, table, code, string(at)); err != nil {
+			return err
+		}
+		return journal(ctx, tx, id, "table_blocked", schema+"."+table, map[string]string{"code": code})
+	})
+}
+
+// AddSkipped counts events of a blocked table that were not applied (onBlockedTable = skip); such a table is never resumed without a new snapshot.
+func (r Records) AddSkipped(ctx context.Context, id int64, schema, table string, n int) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET skipped_events = skipped_events + $4 WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`, id, schema, table, n)
+		return err
+	})
+}
+
+// ConsumeTruncateApproval uses up the one-shot approval of a blocked truncate, and the table goes back to mirrored.
+func (r Records) ConsumeTruncateApproval(ctx context.Context, id int64, schema, table string) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET truncate_approved = NULL, state = CASE WHEN state = 'blocked' THEN 'mirrored' ELSE state END,
+			blocked_code = NULL, blocked_at = NULL WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`, id, schema, table); err != nil {
+			return err
+		}
+		return journal(ctx, tx, id, "truncate_applied", schema+"."+table, nil)
+	})
+}
+
+// MarkTableMirrored records the position at which a table became mirrored (strict mode applies above it) and clears the cursor.
+func (r Records) MarkTableMirrored(ctx context.Context, id int64, schema, table string, at []byte) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET state = 'mirrored', mirrored_at = $4::jsonb, snapshot_cursor = NULL, last_code = NULL
+			WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3 AND state IN ('snapshotting','pending')`, id, schema, table, string(at)); err != nil {
+			return err
+		}
+		return journal(ctx, tx, id, "table_mirrored", schema+"."+table, nil)
+	})
+}
+
+// BeginTableSnapshot sets a table snapshotting with the method (cdc.snapshot.table step 3).
+func (r Records) BeginTableSnapshot(ctx context.Context, id int64, schema, table, method string) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET state = 'snapshotting', snapshot_method = $4, blocked_code = NULL, blocked_at = NULL, skipped_events = 0,
+			mirrored_at = NULL, rows_copied = 0, snapshot_cursor = NULL WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3 AND state NOT IN ('excluded','released')`, id, schema, table, method); err != nil {
+			return err
+		}
+		return journal(ctx, tx, id, "table_snapshotting", schema+"."+table, map[string]string{"method": method})
+	})
+}
+
+// AddRows adds to the counters of a table (rows copied by the snapshot, rows applied by the stream).
+func (r Records) AddRows(ctx context.Context, id int64, schema, table string, copied, applied int64) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET rows_copied = rows_copied + $4, rows_applied = rows_applied + $5 WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`,
+			id, schema, table, copied, applied)
+		return err
+	})
+}
+
+// TableApprovals returns, for each table of the mirror that has a one-shot approval of a truncate, the position text it was recorded at.
+func (r Records) TableApprovals(ctx context.Context, id int64) (map[string]string, error) {
+	out := map[string]string{}
+	err := r.Run(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT source_schema || '.' || source_table, truncate_approved::text FROM kingres_cp.cdc_mirror_table WHERE mirror_id = $1 AND truncate_approved IS NOT NULL`, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n, p string
+			if err := rows.Scan(&n, &p); err != nil {
+				return err
+			}
+			out[n] = p
+		}
+		return rows.Err()
+	})
+	return out, err
+}
