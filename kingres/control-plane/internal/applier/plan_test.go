@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package applier
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+)
+
+func tbl(path Path) *Table {
+	return &Table{Schema: "public", Name: "t", Path: path, Types: []string{"bigint", "text", "text"}, Structure: &cce.Structure{ID: 1, Table: cce.TableName{Schema: "public", Name: "t"},
+		Columns: []cce.Column{{Name: "id", Ordinal: 1, KeyOrdinal: 1}, {Name: "a", Ordinal: 2}, {Name: "b", Ordinal: 3}}}}
+}
+
+func row(id, a, b string) cce.Row {
+	r := cce.Row{cce.T(id), cce.T(a), cce.T(b)}
+	if a == "?" {
+		r[1] = cce.U
+	}
+	if b == "?" {
+		r[2] = cce.U
+	}
+	return r
+}
+
+func txn(evs ...cce.Event) *cce.Txn {
+	for i := range evs {
+		evs[i].Ord, evs[i].StructureID = i, 1
+	}
+	return &cce.Txn{Events: evs, Final: true}
+}
+
+func kinds(ss []Stmt) string {
+	var b strings.Builder
+	for _, s := range ss {
+		b.WriteByte(s.Kind)
+	}
+	return b.String()
+}
+
+func TestNetEffect(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathNet)}}
+	ss, err := p.Plan([]*cce.Txn{
+		txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")}, cce.Event{Op: cce.OpUpdate, After: row("1", "a2", "b")}, cce.Event{Op: cce.OpInsert, After: row("2", "x", "y")}),
+		txn(cce.Event{Op: cce.OpDelete, Before: row("2", "x", "y")}, cce.Event{Op: cce.OpUpdate, After: row("3", "u", "v")}, cce.Event{Op: cce.OpUpdate, After: row("3", "u2", "v")}, cce.Event{Op: cce.OpDelete, Before: row("4", "", "")}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// key 1: insert (a2); key 2: came and went; key 3: replace; key 4: delete -> one delete of 3 and 4, one insert of 1 and 3
+	if got := kinds(ss); got != "dc" {
+		t.Fatalf("statements %q, wanted dc: %+v", got, ss)
+	}
+	if ss[0].Rows != 2 || ss[1].Rows != 2 {
+		t.Fatalf("rows %d %d", ss[0].Rows, ss[1].Rows)
+	}
+	ins := ss[1].Args[1].([]*string)
+	if *ins[0] != "a2" || *ins[1] != "u2" {
+		t.Fatalf("the insert carries the end state: %v %v", *ins[0], *ins[1])
+	}
+}
+
+func TestPartialUpdateKeepsRow(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathNet)}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpUpdate, After: row("5", "new", "?")})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(ss) != "u" || !strings.Contains(ss[0].SQL, `"a" = $1`) || strings.Contains(ss[0].SQL, `"b" =`) {
+		t.Fatalf("a partial update is a one-row UPDATE of the columns sent: %+v", ss)
+	}
+}
+
+func TestInsertThenPartialUpdateOverlays(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathNet)}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: row("5", "a", "b")}, cce.Event{Op: cce.OpUpdate, After: row("5", "A", "?")})})
+	if err != nil || kinds(ss) != "c" {
+		t.Fatalf("%v %+v", err, ss)
+	}
+	if *ss[0].Args[1].([]*string)[0] != "A" || *ss[0].Args[2].([]*string)[0] != "b" {
+		t.Fatalf("overlay")
+	}
+}
+
+func TestKeyChange(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathNet)}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpUpdate, Before: row("1", "a", "b"), After: row("9", "a", "b")})})
+	if err != nil || kinds(ss) != "dc" {
+		t.Fatalf("%v %+v", err, ss)
+	}
+}
+
+func TestRowwiseKeepsOrderAndUpdates(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathRowwise)}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")}, cce.Event{Op: cce.OpInsert, After: row("2", "a", "b")}, cce.Event{Op: cce.OpUpdate, After: row("1", "z", "b")},
+		cce.Event{Op: cce.OpDelete, Before: row("2", "", "")}, cce.Event{Op: cce.OpInsert, After: row("2", "again", "b")})})
+	if err != nil || kinds(ss) != "cudc" {
+		t.Fatalf("%v %q", err, kinds(ss))
+	}
+}
+
+func TestRowwiseRunSplitsAtRepeatedKey(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathRowwise)}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpDelete, Before: row("1", "", "")}, cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")}, cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")})})
+	if err != nil || kinds(ss) != "dcc" {
+		t.Fatalf("%v %q", err, kinds(ss))
+	}
+}
+
+func TestErrors(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathNet)}}
+	if _, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")}, cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")})}); err == nil {
+		t.Fatal("a key inserted twice must be an anomaly")
+	}
+	if _, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpDelete, Before: row("1", "", "")}, cce.Event{Op: cce.OpUpdate, After: row("1", "a", "b")})}); err == nil {
+		t.Fatal("an update after a delete must be row_missing")
+	}
+	p2 := &Planner{Tables: map[int]*Table{1: {Schema: "p", Name: "n", Types: []string{"int"}, Structure: &cce.Structure{Columns: []cce.Column{{Name: "x"}}}}}}
+	if _, err := p2.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: cce.Row{cce.T("1")}})}); err == nil {
+		t.Fatal("a table without a key")
+	}
+}
+
+func TestCompositeKeyAndHostileNames(t *testing.T) {
+	tb := &Table{Schema: `s"x`, Name: "t; drop", Types: []string{"int", "int", "text"}, Structure: &cce.Structure{ID: 1, Columns: []cce.Column{{Name: "a", KeyOrdinal: 1}, {Name: `b"c`, KeyOrdinal: 2}, {Name: "v"}}}}
+	p := &Planner{Tables: map[int]*Table{1: tb}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpDelete, Before: cce.Row{cce.T("1"), cce.T("2"), cce.N}})})
+	if err != nil || !strings.Contains(ss[0].SQL, `"b""c" = $2::text::int`) || !strings.Contains(ss[0].SQL, `"s""x"."t; drop"`) {
+		t.Fatalf("%v %+v", err, ss)
+	}
+}
+
+func TestChoosePath(t *testing.T) {
+	cases := []struct {
+		f    TargetFacts
+		want Path
+		why  string
+		ref  bool
+	}{
+		{TargetFacts{}, PathNet, "no_dependency_on_the_row", false},
+		{TargetFacts{ReferencedByForeignKey: true}, PathRowwise, "referenced_by_foreign_key", false},
+		{TargetFacts{HasUserTriggers: true}, PathRowwise, "user_triggers", false},
+		{TargetFacts{Ledger: true}, PathRowwise, "ledger_table", false},
+		{TargetFacts{ExtraColumns: true}, PathRowwise, "target_has_extra_columns", false},
+		{TargetFacts{AppendOnly: true}, PathRowwise, "append_only_table", true},
+	}
+	for _, c := range cases {
+		if g := ChoosePath(c.f); g.Path != c.want || g.Reason != c.why || g.Refused != c.ref {
+			t.Errorf("%+v: %+v", c.f, g)
+		}
+	}
+}
