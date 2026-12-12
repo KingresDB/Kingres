@@ -32,7 +32,7 @@ func TestSetupAndTableSteps(t *testing.T) {
 	if strings.Contains(strings.ToUpper(all), "SECURITY DEFINER") || strings.Contains(strings.ToUpper(all), "SUPERUSER ") && !strings.Contains(all, "NOSUPERUSER") {
 		t.Error("the roles must not be superusers and the function not security definer")
 	}
-	steps, err := TableSteps(spec(), Table{"public", "orders"})
+	steps, err := TableSteps(spec(), Table{"public", "orders"}, KindDistributed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,14 +53,25 @@ func TestSetupAndTableSteps(t *testing.T) {
 	if strings.Contains(strings.ToUpper(txt), "ENABLE ALWAYS") || strings.Contains(strings.ToUpper(txt), "ENABLE REPLICA") {
 		t.Error("the trigger must be of kind O")
 	}
-	// every step is idempotent: a trigger is dropped before it is made
-	if strings.Index(txt, "DROP TRIGGER IF EXISTS") > strings.Index(txt, "CREATE TRIGGER") {
-		t.Error("drop must come first")
+	// the router cannot drop a trigger of a distributed table, so no step of the preparation drops one; each trigger is made only if it is missing
+	if strings.Contains(txt, "DROP TRIGGER") || strings.Count(txt, "IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger") != 2 {
+		t.Error("triggers must be made only when missing")
+	}
+	for _, st := range steps {
+		if st.Kind == "trigger" && st.Scope != ScopeEachNode {
+			t.Errorf("a trigger of a distributed table is made on every node: %s", st.Scope)
+		}
+	}
+	ref, _ := TableSteps(spec(), Table{"public", "refs"}, KindReference)
+	for _, st := range ref {
+		if st.Kind == "trigger" && st.Scope != ScopeEachNode {
+			t.Errorf("a trigger of a reference table is made on every node: %s", st.Scope)
+		}
 	}
 }
 
 func TestStepsRefuseBadNames(t *testing.T) {
-	if _, err := TableSteps(spec(), Table{"public", "x\x00y"}); err == nil {
+	if _, err := TableSteps(spec(), Table{"public", "x\x00y"}, KindLocal); err == nil {
 		t.Error("NUL in a table name")
 	}
 	bad := spec()
@@ -74,13 +85,18 @@ func TestStepsRefuseBadNames(t *testing.T) {
 		t.Error("mirror id 0")
 	}
 	// a hostile name is quoted, never spliced
-	steps, err := TableSteps(spec(), Table{`p"; DROP TABLE x; --`, "t"})
+	steps, err := TableSteps(spec(), Table{`p"; DROP TABLE x; --`, "t"}, KindLocal)
 	if err == nil && strings.Contains(Statements(steps), `p"; DROP`) {
 		t.Error("a name broke out of its quotes")
 	}
-	rel, err := ReleaseSteps(spec(), Table{"public", "orders"}, "app")
+	rel, err := ReleaseSteps(spec(), Table{"public", "orders"}, KindDistributed, "app")
 	if err != nil || !strings.Contains(Statements(rel), `ALTER TABLE "public"."orders" OWNER TO "app"`) {
 		t.Errorf("release: %v", err)
+	}
+	for _, st := range rel {
+		if st.Kind == "trigger" && st.Scope != ScopeEachNode {
+			t.Errorf("DROP TRIGGER of a distributed table runs on every node: %s", st.Scope)
+		}
 	}
 	dr, _ := DropRoleSteps(spec())
 	if !strings.Contains(Statements(dr), `DROP ROLE IF EXISTS "kingres_mirror_apply_7"`) {

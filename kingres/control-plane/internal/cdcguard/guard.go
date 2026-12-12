@@ -61,12 +61,35 @@ func (s Spec) validate() error {
 }
 
 // Step is one idempotent statement of the preparation, recorded in cdc_mirror_object before it is made (design section 6).
+// Scope says where a step is run.
+type Scope string
+
+const (
+	// ScopeRouter: once, as the service role, through the router (the router propagates it to every node that holds the table).
+	ScopeRouter Scope = "router"
+	// ScopeEachNode: on every server's instance by itself, as the service role, in a transaction that first runs SET LOCAL kingres_shard.enable_routing = off. The router refuses
+	// DROP TRIGGER on a distributed table and every trigger on a reference table, and names this superuser path in its hint; trial X11 found it.
+	ScopeEachNode Scope = "each_node"
+)
+
+// TableKind is how the table is stored in the cluster.
+type TableKind string
+
+// The kinds of a mirrored table.
+const (
+	KindLocal       TableKind = "local"
+	KindReference   TableKind = "reference"
+	KindDistributed TableKind = "distributed"
+)
+
 type Step struct {
 	// Kind is the kind of object, for the record: role, schema, function, table_privileges, trigger.
 	Kind string
 	// Name identifies the object for the record.
 	Name string
 	SQL  string
+	// Scope is where the step runs; empty means ScopeRouter.
+	Scope Scope
 }
 
 // guardFunctionBody is the body of kingres_mirror.guard(): it raises insufficient_privilege (42501) unless the current user is the role named by the trigger's argument. The
@@ -102,20 +125,21 @@ func SetupSteps(s Spec) ([]Step, error) {
 	own, apply := sqlx.MustIdent(OwnerRole(s.MirrorID)), sqlx.MustIdent(ApplyRole(s.MirrorID))
 	svc, sch := sqlx.MustIdent(s.ServiceRole), sqlx.MustIdent(Schema)
 	steps := []Step{
-		{"role", OwnerRole(s.MirrorID), roleExistsDO(OwnerRole(s.MirrorID), "CREATE ROLE "+own.String()+" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS")},
+		mk("role", OwnerRole(s.MirrorID), roleExistsDO(OwnerRole(s.MirrorID), "CREATE ROLE "+own.String()+" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS")),
 		// LOGIN without a password: the router opens its node connections as the current user and a NOLOGIN role cannot connect (rule C6)
-		{"role", ApplyRole(s.MirrorID), roleExistsDO(ApplyRole(s.MirrorID), "CREATE ROLE "+apply.String()+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD NULL CONNECTION LIMIT 16")},
-		{"membership", ApplyRole(s.MirrorID) + " to " + s.ServiceRole, "GRANT " + apply.String() + " TO " + svc.String()},
-		{"schema", Schema, "CREATE SCHEMA IF NOT EXISTS " + sch.String() + " AUTHORIZATION " + svc.String()},
-		{"function", Schema + ".guard", "CREATE OR REPLACE FUNCTION " + sch.String() + ".guard() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $kgf$" + guardFunctionBody + "$kgf$"},
-		{"function_privileges", Schema + ".guard", "REVOKE ALL ON FUNCTION " + sch.String() + ".guard() FROM PUBLIC"},
+		mk("role", ApplyRole(s.MirrorID), roleExistsDO(ApplyRole(s.MirrorID), "CREATE ROLE "+apply.String()+" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD NULL CONNECTION LIMIT 16")),
+		mk("membership", ApplyRole(s.MirrorID)+" to "+s.ServiceRole, "GRANT "+apply.String()+" TO "+svc.String()),
+		mk("schema", Schema, "CREATE SCHEMA IF NOT EXISTS "+sch.String()+" AUTHORIZATION "+svc.String()),
+		mk("function", Schema+".guard", "CREATE OR REPLACE FUNCTION "+sch.String()+".guard() RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $kgf$"+guardFunctionBody+"$kgf$"),
+		mk("function_privileges", Schema+".guard", "REVOKE ALL ON FUNCTION "+sch.String()+".guard() FROM PUBLIC"),
 	}
 	return steps, nil
 }
 
 // TableSteps are the steps of one table, to be run after the table was made by the generator, owned by the owner role (design section 6, steps 4 and 5). They are
-// idempotent: a trigger is dropped and made again.
-func TableSteps(s Spec, t Table) ([]Step, error) {
+// idempotent: a trigger is made only when the table has none of that name (the router cannot DROP a trigger of a distributed table, so no step drops one). A trigger on a
+// reference table is refused by the router, and so is CREATE TRIGGER on a distributed table (trial X11), so the steps of both run on every node by themselves (ScopeEachNode).
+func TableSteps(s Spec, t Table, kind TableKind) ([]Step, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
 	}
@@ -128,21 +152,26 @@ func TableSteps(s Spec, t Table) ([]Step, error) {
 	applyLit, _ := sqlx.QuoteLiteral(ApplyRole(s.MirrorID))
 	name := t.Schema + "." + t.Name
 	steps := []Step{
-		{"table_privileges", name, "REVOKE ALL ON " + q.String() + " FROM PUBLIC"},
-		{"table_privileges", name, "REVOKE ALL ON " + q.String() + " FROM " + own.String()},
-		{"table_privileges", name, "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON " + q.String() + " TO " + apply.String()},
+		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM PUBLIC"),
+		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM "+own.String()),
+		mk("table_privileges", name, "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON "+q.String()+" TO "+apply.String()),
 	}
 	for _, r := range s.SelectTo {
-		steps = append(steps, Step{"table_privileges", name, "GRANT SELECT ON " + q.String() + " TO " + sqlx.MustIdent(r).String()})
+		steps = append(steps, mk("table_privileges", name, "GRANT SELECT ON "+q.String()+" TO "+sqlx.MustIdent(r).String()))
 	}
-	steps = append(steps,
-		Step{"trigger", name + " row", "DROP TRIGGER IF EXISTS " + trg.String() + " ON " + q.String()},
-		Step{"trigger", name + " row", "CREATE TRIGGER " + trg.String() + " BEFORE INSERT OR UPDATE OR DELETE ON " + q.String() + " FOR EACH ROW EXECUTE FUNCTION " + sch.String() + ".guard(" + applyLit + ")"},
-	)
+	scope := ScopeRouter
+	if kind != KindLocal {
+		scope = ScopeEachNode
+	}
+	qLit, _ := sqlx.QuoteLiteral(q.String())
+	createIfMissing := func(trigName, create string) string {
+		nameLit, _ := sqlx.QuoteLiteral(trigName)
+		return "DO $kg$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid = " + qLit + "::regclass AND tgname = " + nameLit + " AND NOT tgisinternal) THEN " + create + "; END IF; END $kg$"
+	}
 	// a statement trigger is its own object: PostgreSQL allows one name per table, so the truncate trigger has a name of its own
 	steps = append(steps,
-		Step{"trigger", name + " truncate", "DROP TRIGGER IF EXISTS " + sqlx.MustIdent(TriggerName+"_truncate").String() + " ON " + q.String()},
-		Step{"trigger", name + " truncate", "CREATE TRIGGER " + sqlx.MustIdent(TriggerName+"_truncate").String() + " BEFORE TRUNCATE ON " + q.String() + " FOR EACH STATEMENT EXECUTE FUNCTION " + sch.String() + ".guard(" + applyLit + ")"},
+		mk("trigger", name+" row", createIfMissing(TriggerName, "CREATE TRIGGER "+trg.String()+" BEFORE INSERT OR UPDATE OR DELETE ON "+q.String()+" FOR EACH ROW EXECUTE FUNCTION "+sch.String()+".guard("+applyLit+")"), scope),
+		mk("trigger", name+" truncate", createIfMissing(TriggerName+"_truncate", "CREATE TRIGGER "+sqlx.MustIdent(TriggerName+"_truncate").String()+" BEFORE TRUNCATE ON "+q.String()+" FOR EACH STATEMENT EXECUTE FUNCTION "+sch.String()+".guard("+applyLit+")"), scope),
 	)
 	return steps, nil
 }
@@ -158,7 +187,7 @@ func OwnerSQL(s Spec, t Table) (string, error) {
 
 // ReleaseSteps are the steps that turn a table of a stopped or finished mirror into an ordinary table of newOwner (design section 6: stop with tables: keep, and the
 // finish): both triggers dropped, the applier role's privileges revoked, the owner set. The roles are dropped by DropRoleSteps once every table is released.
-func ReleaseSteps(s Spec, t Table, newOwner string) ([]Step, error) {
+func ReleaseSteps(s Spec, t Table, kind TableKind, newOwner string) ([]Step, error) {
 	q, err := sqlx.QualifiedIdent(t.Schema, t.Name)
 	if err != nil {
 		return nil, err
@@ -168,12 +197,16 @@ func ReleaseSteps(s Spec, t Table, newOwner string) ([]Step, error) {
 		return nil, fmt.Errorf("new owner: %w", err)
 	}
 	apply := sqlx.MustIdent(ApplyRole(s.MirrorID))
+	trigScope := ScopeRouter
+	if kind != KindLocal {
+		trigScope = ScopeEachNode // the router refuses DROP TRIGGER on a distributed table and every trigger on a reference table
+	}
 	name := t.Schema + "." + t.Name
 	return []Step{
-		{"trigger", name + " row", "DROP TRIGGER IF EXISTS " + sqlx.MustIdent(TriggerName).String() + " ON " + q.String()},
-		{"trigger", name + " truncate", "DROP TRIGGER IF EXISTS " + sqlx.MustIdent(TriggerName+"_truncate").String() + " ON " + q.String()},
-		{"table_privileges", name, "REVOKE ALL ON " + q.String() + " FROM " + apply.String()},
-		{"owner", name, "ALTER TABLE " + q.String() + " OWNER TO " + no.String()},
+		mk("trigger", name+" row", "DROP TRIGGER IF EXISTS "+sqlx.MustIdent(TriggerName).String()+" ON "+q.String(), trigScope),
+		mk("trigger", name+" truncate", "DROP TRIGGER IF EXISTS "+sqlx.MustIdent(TriggerName+"_truncate").String()+" ON "+q.String(), trigScope),
+		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM "+apply.String()),
+		mk("owner", name, "ALTER TABLE "+q.String()+" OWNER TO "+no.String()),
 	}, nil
 }
 
@@ -185,9 +218,9 @@ func DropRoleSteps(s Spec) ([]Step, error) {
 	svc := sqlx.MustIdent(s.ServiceRole)
 	apply, own := sqlx.MustIdent(ApplyRole(s.MirrorID)), sqlx.MustIdent(OwnerRole(s.MirrorID))
 	return []Step{
-		{"membership", ApplyRole(s.MirrorID) + " from " + s.ServiceRole, "REVOKE " + apply.String() + " FROM " + svc.String()},
-		{"role", ApplyRole(s.MirrorID), "DROP ROLE IF EXISTS " + apply.String()},
-		{"role", OwnerRole(s.MirrorID), "DROP ROLE IF EXISTS " + own.String()},
+		mk("membership", ApplyRole(s.MirrorID)+" from "+s.ServiceRole, "REVOKE "+apply.String()+" FROM "+svc.String()),
+		mk("role", ApplyRole(s.MirrorID), "DROP ROLE IF EXISTS "+apply.String()),
+		mk("role", OwnerRole(s.MirrorID), "DROP ROLE IF EXISTS "+own.String()),
 	}, nil
 }
 
@@ -199,4 +232,13 @@ func Statements(steps []Step) string {
 		b.WriteString(";\n")
 	}
 	return b.String()
+}
+
+// mk makes a step; the scope is the router unless one is given.
+func mk(kind, name, sql string, scope ...Scope) Step {
+	s := ScopeRouter
+	if len(scope) > 0 {
+		s = scope[0]
+	}
+	return Step{Kind: kind, Name: name, SQL: sql, Scope: s}
 }
