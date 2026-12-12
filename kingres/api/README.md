@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.53.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.54.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -189,6 +189,7 @@ Each task kind has exactly one `subject.type`; `subject.id` is always a string.
 | `cluster.upgrade.image` (0.48.0) | `cluster` | `upgrade`, shared with `cluster.upgrade`: the run of a cluster whose servers all run from the container image, started only by the Kubernetes operator. The step list is frozen: `Preflight`, `Take a restore point`, `Switch the routing settings off`, `Await image on server <id>` and `Wait for server <id>` for every server, `Migrate the system database`, `Update the extensions`, `Switch the routing settings back`, `Restore the atomic visibility modes`, `Restore the preferred primaries`, `Final check`, `Clean the store` |
 | `transfer.preflight`, `transfer.out.prepare`, `transfer.out.cutover`, `transfer.out.finish`, `transfer.abandon` (0.52.0) | `transfer` | the numeric id of the transfer (`kingres_cp.live_transfer`); none of them is in a failover exclusion; `transfer.abandon` cannot be canceled, `transfer.out.finish` only before its first step is done, `transfer.out.prepare` until its last step starts |
 | `transfer.failoverslots.apply` (0.52.0) | `cluster` | `failover-slots`: applies the settings that make the slots of outgoing transfers follow a failover; it gives way and is in no exclusion |
+| `cdc.preflight`, `cdc.prepare`, `cdc.snapshot.table`, `cdc.stop`, `cdc.guard.repair`, `cdc.resumeAfterRestore`, `cdc.release`, `cdc.abandon`, `cdc.cutover.plan`, `cdc.cutover`, `cdc.cutover.cancel`, `cdc.finish` (0.54.0) | `cdc` | the mirror id: one unfinished task per mirror (the mirror is a record with a state and a keeper; a task is a short list of steps around it). None is in a failover exclusion |
 | `upgrade.fetch` (0.39.0) | `cluster` | `upgrade-fetch`: fetches the files of a release from GitHub into the store and has every server verify them; installs nothing |
 | `config.apply` (0.8.0) | `config` | `cluster`: one configuration task at a time; one step per server (`TaskStep.detail` names the server a step waits for) |
 | `config.restart` (0.8.0) | `config` | `restart`: restarts the instances that wait for a restart, one server at a time |
@@ -449,6 +450,30 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
   `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
 
 ## Changelog
+
+### 0.54.0
+
+Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; not released). The number is a placeholder on the branch of the phase and is taken at its merge. Summary for the panel:
+33 operations added (391 operations, 306 paths), on top of the 358 of 0.53.0: the tag `Cdc` with `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror` and `cancelCdcCutover`. **No change that is not additive.**
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- Every operation of the tag needs the cluster setting `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS. `ClusterSettings.cdc` (`CdcSettings`) and `ClusterSettingsUpdateRequest.cdc` (`CdcSettingsUpdate`) hold the settings of design section 15; a value outside its range is 422 `validation_failed` with the field; `cdc.enabled` cannot go off while a mirror is active (409 `mirror_active`).
+- The secret of a source (`password`, `clientKey`, `clientCertificate`, `rootCertificate`) is write-only and is kept in the shared credential store as a secret of the kind `cdc-source`; no response has one. A change of the kind, host, port, user, database, container or instance needs the secret again (422 `secret_rebind_required`).
+- `updateCdcMirrorSettings` changes `onTruncate` (`block` or `apply`) of a mirror and per table (`inherit`, `block`, `apply`) while the mirror runs; it is audited with the old and the new value.
+- Tasks that take time answer 202 with a `Task`: `deleteCdcMirror`, `preflightCdcMirror`, `startCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `planCdcCutover`, `cutoverCdcMirror`, `finishCdcMirror` and `cancelCdcCutover`. `TaskKind` has the twelve kinds `cdc.preflight`, `cdc.prepare`, `cdc.snapshot.table`, `cdc.stop`, `cdc.guard.repair`, `cdc.resumeAfterRestore`, `cdc.release`, `cdc.abandon`, `cdc.cutover.plan`, `cdc.cutover`, `cdc.cutover.cancel` and `cdc.finish`, and `TaskSubject.type` has `cdc`; a client that does not know them shows them as sent.
+- `ProblemCode` has `cdc_disabled` (403), `mirror_active`, `source_in_use`, `cutover_not_ready`, `cutover_open`, `settings_not_applicable`, `cutover_not_level`, `finish_committed`, `not_blocked_by_truncate`, `resnapshot_required`, `driver_changed`, `position_lost`, `restore_unsafe` (409), `verification_failed`, `fk_unresolved`, `owner_role_invalid`, `secret_rebind_required`, `durability_async`, `ack_required`, `package_missing`, `driver_missing`, `runner_incompatible`, `source_not_ready`, `source_version_unsupported`, `type_refused`, `tables_without_key`, `name_collision`, `snapshot_too_long`, `not_available_in_container` (422), `runner_unavailable` and `runner_memory_unavailable` (503). `plan_stale`, `preflight_stale`, `address_refused` and `credential_seal_unavailable` are used as they are.
+- `AlertKind` has `cdcBehind`, `cdcRetentionRisk`, `cdcRetentionLost`, `cdcBroken`, `cdcStructureChanged`, `cdcTableBlocked`, `cdcCutoverBlocked`, `mirrorGuardBroken`, `mirrorDiverged`, `cdcRunnerFailing`, `cdcPackageMissing`, `cdcDriverMissing`, `cdcDriverDiffers`, `cdcSlotBehind`, `cdcSourceLag`, `cdcSecretUnsealed`, `cdcConnectionHint` and `cdcReferenceWritable` (a role can write to a mirrored reference table, decision P25-16; `warning`).
+- `AuditAction` has the operation ids of the tag that change something and the events `cdc.broken`, `cdc.positionLost`, `cdc.tableBlocked`, `cdc.truncateApplied`, `cdc.guardBroken`, `cdc.cutoverLevel`, `cdc.cutoverVerified` and `cdc.finished` (actor `system`). A change of the cluster settings is audited as `updateClusterSettings` with the member `cdc`.
+- Schemas: `CdcSource`, `CdcSourceCreate`, `CdcSourceUpdate`, `CdcSourceTest`, `CdcMirror`, `CdcMirrorCreate`, `CdcMirrorUpdate`, `CdcMirrorSettings`, `CdcMirrorSettingsUpdate`, `CdcMirrorTable`, `CdcEvent`, `CdcServerList`, `CdcCutover`, `CdcCutoverRequest`, `CdcFinishRequest`, `CdcSettings` and `CdcSettingsUpdate`.
+
+#### Documentation
+
+The description of every operation of the tag names its codes; design section 16 of `docs/design/cdc-phase25.md` is the text behind them.
 
 ### 0.53.0
 

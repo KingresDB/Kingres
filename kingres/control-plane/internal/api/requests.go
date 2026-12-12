@@ -3,7 +3,10 @@
 
 package api
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // DatabaseCreateRequest is the body of POST /databases.
 type DatabaseCreateRequest struct {
@@ -207,6 +210,8 @@ type ClusterSettingsUpdateRequest struct {
 	DataTransfer *DataTransferSettingsUpdate `json:"dataTransfer,omitempty"`
 	// LiveTransfer is added in contract 0.52.0.
 	LiveTransfer *LiveTransferSettingsUpdate `json:"liveTransfer,omitempty"`
+	// Cdc is added in contract 0.54.0; the members are checked against the table of internal/cdcsettings.
+	Cdc map[string]json.RawMessage `json:"cdc,omitempty"`
 }
 
 // DataTransferSettingsUpdate is a partial update of DataTransferSettings (contract 0.19.0).

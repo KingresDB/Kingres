@@ -131,3 +131,12 @@ CREATE TABLE kingres_cp.cdc_cutover (
 );
 -- a new plan supersedes an older one that was never confirmed (the task sets that row 'superseded'); only one row per mirror is open
 CREATE UNIQUE INDEX cdc_cutover_open ON kingres_cp.cdc_cutover (mirror_id) WHERE phase NOT IN ('superseded', 'finished', 'cancelled', 'failed');
+
+-- The ids of secrets of the credential store (kind cdc-source) that are about to be written for a source and that no row names yet. An id is entered (and committed) before the
+-- secret is written and leaves the table when the row names it and the write is done, or when the secret is removed again; a crash, a failed commit or a failed removal leaves
+-- the id here, and the sweep of the keeper removes the secret when no row names it after the delay. No value is in it. (A table of its own: the sweep of phase 24 knows only the
+-- rows of the live transfer and would remove the secret of a source.)
+CREATE TABLE kingres_cp.cdc_secret_pending (
+    secret_id  text PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

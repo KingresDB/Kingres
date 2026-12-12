@@ -473,10 +473,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.52.0** of the contract (358 operations, 280
+The server implements revision **0.54.0** of the contract (391 operations, 306
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **358 of 358 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **391 of 391 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -506,6 +506,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter`, `getCloneSnapshotSettings`, `updateCloneSnapshotSettings` |  |
 | Secrets (0.43.0) | `listSecrets`, `getSecret`, `discardStagedSecret`, `confirmSecretRotated`, `rekeyServerStore` |  |
 | Network access | `getNetworkAccess`, `replaceNetworkAccess`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `deleteLdapBindSecret`, `activateLdapBindSecret`, `confirmLdapBindPasswordChanged` |  |
+| Cdc (0.54.0) | `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror`, `cancelCdcCutover` |  |
 | LiveTransfer (0.52.0) | `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection`, `listLiveTransfers`, `getLiveTransfer`, `startLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
 | Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |

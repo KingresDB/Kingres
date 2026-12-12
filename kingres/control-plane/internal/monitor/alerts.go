@@ -208,6 +208,13 @@ var titles = map[string]string{
 	"inDoubtDecidedTransaction": "A decided distributed transaction is not complete everywhere", "atomicVisibilityErrorsHigh": "Atomic visibility fails many statements",
 	"atomicVisibilityGroupNotReady": "Atomic visibility cannot read a group", "dtxWindowOverrun": "A prepare phase was longer than dtx_window",
 	"dtxIncident": "A distributed transaction lost a part", "monotonicClockAnomaly": "The monotonic clock of a node is not steady",
+	// Phase 25, change data capture (contract 0.54.0); raised by internal/cdckeeper.
+	"cdcBehind": "A mirror lags behind its source", "cdcRetentionRisk": "A mirror may lose its position at the source", "cdcRetentionLost": "A mirror lost its position at the source",
+	"cdcBroken": "A mirror is broken", "cdcStructureChanged": "A table of the source changed its structure", "cdcTableBlocked": "A table of a mirror is blocked",
+	"cdcCutoverBlocked": "A cutover of a mirror cannot go on", "mirrorGuardBroken": "The write guard of a mirror is broken", "mirrorDiverged": "A mirror differs from its source",
+	"cdcRunnerFailing": "The runner of a mirror keeps failing", "cdcPackageMissing": "A server lacks the package a mirror needs", "cdcDriverMissing": "A server lacks the driver a mirror needs",
+	"cdcDriverDiffers": "The drivers of the servers differ", "cdcSlotBehind": "The slot of a mirror holds back WAL at the source", "cdcSourceLag": "The source of a mirror is far ahead",
+	"cdcSecretUnsealed": "A server cannot hold the secret of a mirror source", "cdcConnectionHint": "A mirror needs its source connection updated", "cdcReferenceWritable": "A mirrored reference table can be written by a role",
 }
 
 func scanAlert(r pgx.Row) (api.Alert, error) {

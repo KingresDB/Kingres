@@ -25,6 +25,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/localsettings"
@@ -155,6 +156,10 @@ type Deps struct {
 	LiveSecrets transferconn.SecretStore
 	// LiveOut is the service of the outgoing transfers (records and keeper); nil: this build lists none and cannot start one.
 	LiveOut livetransfer.OutService
+	// Cdc is the runtime of the tasks and the keeper of the mirrors (phase 25); nil: this build answers 503 runner_unavailable to every operation that starts a task.
+	Cdc CdcRuntime
+	// CdcSources lets a process or a test replace parts of the service of the sources (the credential store); nil: the service is built from Ops.
+	CdcSources func(*cdcsource.Service) *cdcsource.Service
 	// MaxBodyBytes limits request bodies.
 	MaxBodyBytes int64
 	// RequestTimeout bounds the processing of one API request.

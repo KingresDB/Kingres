@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.53.0
+  version: 0.54.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -101,6 +101,8 @@ tags:
     description: Export a table to a CSV file and import a CSV file into a table (0.19.0). Files are staged on the manager leader, encrypted at rest and kept for a limited time; every operation needs `kingres_admin` and the cluster setting `dataTransfer.enabled`.
   - name: LiveTransfer
     description: "Added in 0.52.0. The live transfer of a database, in and out (phase 24). Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. This revision has the connections to other servers. The logins of the connections and the password of the replication role of a push are secrets of the shared credential store (see `listSecrets`): sealed on every server that can lead, bound to the address they may be sent to, never returned, never in the system database. `liveTransfer.enabled` cannot be switched on (422 `credential_seal_unavailable`) while a server that can lead does not answer or cannot open the key of its store; while it is off every operation of the tag answers 403 `live_transfer_disabled`."
+  - name: Cdc
+    description: "Added in 0.54.0 (phase 25, not released). Change data capture: a permanent read-only mirror of another database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2) in a database of this cluster, and the cutover that turns the mirror into ordinary tables. Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `cdc.enabled` (403 `cdc_disabled`) and a request over TLS. The secret of a source is a secret of the shared credential store (kind `cdc-source`): sealed on every server that can lead, bound to the address it may be sent to, never returned, never in the system database."
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
   - name: Backup
@@ -10823,6 +10825,817 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/sources:
+    get:
+      operationId: listCdcSources
+      summary: List the sources of a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). The sources (another database that a mirror copies) with the state of their last test. No secret is
+        returned: `hasPassword` says only whether one is held. Not paginated. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcSourceList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: createCdcSource
+      summary: Save a source
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Saves the address and the login of a source: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2.
+        The password, the client key, the client certificate and the root certificate are write-only and are stored sealed on every server of the cluster in
+        the credential store (kind `cdc-source`), never in the system database. `sslmode` is `verify-full` or `verify-ca`. 422 `address_refused`: the address
+        is a loopback, link-local, unspecified or multicast address or an address of this cluster. 422 `credential_seal_unavailable`: a server that can lead
+        cannot open the key of the credential store. 409 `already_exists`: the name is taken. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a
+        request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcSourceCreate' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcSource' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/sources/{sourceId}:
+    parameters:
+      - $ref: '#/components/parameters/CdcSourceId'
+    get:
+      operationId: getCdcSource
+      summary: Get a source
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). One source with the result of its last test. No secret is returned. Needs `cdc.enabled` (403
+        `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcSource' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: updateCdcSource
+      summary: Change a source
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Changes the members that are given. A change of the kind, host, port, user, database, container or
+        instance needs the secret again in the same request: 422 `secret_rebind_required` otherwise. A new host is checked like a new address (422
+        `address_refused`). 409 `mirror_active` while an active mirror uses the source and the change would alter what it connects to. Needs `cdc.enabled`
+        (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcSourceUpdate' }
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcSource' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteCdcSource
+      summary: Delete a source
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Deletes the source and removes its secret from every server. 409 `source_in_use` while a mirror that
+        is not deleted uses it. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '204': { description: Done. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/sources/{sourceId}/test:
+    parameters:
+      - $ref: '#/components/parameters/CdcSourceId'
+    post:
+      operationId: testCdcSource
+      summary: Test a source
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). The manager leader connects to the source in a session that cannot write and checks, in this order:
+        the address, the connection, TLS, the login, the version, the privileges, the settings of the source, the driver and the runner on every server. 200
+        with `code` (`ok` or the first check that failed) and the checks; the result is kept in the record. **The text of the source is never returned**, only
+        a code. 422 `not_available_in_container` where the runner cannot run (a cluster formed by the chart or the operator, or an image without the runner).
+        Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcSourceTest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors:
+    get:
+      operationId: listCdcMirrors
+      summary: List the mirrors
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). The mirrors with their state, lag, position in its display form and a per-table summary. A value that
+        is not known yet (the lag of a mirror that has not started) is `null`, never zero. Not paginated. Needs `cdc.enabled` (403 `cdc_disabled` while it is
+        off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirrorList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      operationId: createCdcMirror
+      summary: Create a mirror (draft)
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
+        `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
+        made. 409 `already_exists`: the name is taken. 422 `validation_failed`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
+        TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcMirrorCreate' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirror' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    get:
+      operationId: getCdcMirror
+      summary: Get a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). One mirror: the state and its reason, the settings, the lag, the position in a display form and the
+        summary of its tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirror' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    put:
+      operationId: updateCdcMirror
+      summary: Change a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
+        `draft`, `ready` or `paused`. 409 `mirror_active` otherwise. `onTruncate` is changed by `updateCdcMirrorSettings`, which also works on a running
+        mirror. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcMirrorUpdate' }
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirror' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteCdcMirror
+      summary: Delete a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.abandon` (subject type `cdc`, id the mirror): removes what the mirror made. Only
+        for a mirror in `draft`, `ready`, `failed` or `stopped`. 409 `cutover_open` in `cutover`, 409 `finish_committed` in `finishing`, 409 `mirror_active`
+        otherwise. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/settings:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    patch:
+      operationId: updateCdcMirrorSettings
+      summary: Change what a mirror does on a truncate
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Changes `onTruncate` (`block` or `apply`) of the mirror and, per table, `inherit`, `block` or
+        `apply`. **It works while the mirror is `snapshotting`, `streaming`, `degraded`, `paused` or in `cutover`** (409 `settings_not_applicable` otherwise),
+        takes effect at the next event and is **audited** with the old and the new value and the actor. Any other member is 422. 200 with the values now in
+        force. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcMirrorSettingsUpdate' }
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirrorSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/preflight:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: preflightCdcMirror
+      summary: Run the preflight of a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.preflight` (read only on the source and the target): the report with blockers,
+        acknowledgements, notes, the statements for the administrator of the source (never run by the product), the estimates and a digest. The report is in
+        the mirror record. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/start:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: startCdcMirror
+      summary: Start a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.prepare`. Body: the digest of the preflight and the acknowledgement codes. 409
+        `preflight_stale`; 422 `ack_required` naming the item; 422 `package_missing` and `driver_missing` naming the server; 422 `not_available_in_container`;
+        422 `durability_async`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcMirrorStart' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/pause:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: pauseCdcMirror
+      summary: Pause a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). The applier stops at the next transaction boundary; the position is kept. 409 `mirror_active` in a
+        state that cannot be paused. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirror' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/resume:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: resumeCdcMirror
+      summary: Resume a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Resumes a paused mirror from the committed position. 409 `mirror_active` in a state that cannot be
+        resumed; Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirror' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/stop:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: stopCdcMirror
+      summary: Stop a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
+        requesting role; `drop`: drop them) and the confirmation text. A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
+        `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcMirrorStop' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/resnapshot:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: resnapshotCdcMirror
+      summary: Copy tables again
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
+        partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Needs `cdc.enabled` (403
+        `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcMirrorResnapshot' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/tables:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    get:
+      operationId: listCdcMirrorTables
+      summary: List the tables of a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Per table: state, code, skipped events, snapshot progress and the truncate setting. Not paginated.
+        Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirrorTableList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/tables/{schemaName}/{tableName}/retry:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    post:
+      operationId: retryCdcTable
+      summary: Retry a blocked table
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Puts a blocked table back to work. 409 `resnapshot_required` for a table that skipped events (the
+        only way is a new copy). Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirrorTable' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/tables/{schemaName}/{tableName}/exclude:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    post:
+      operationId: excludeCdcTable
+      summary: Stop mirroring a table
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Leaves the table out of the mirror; its events are skipped from now on and its guard is kept until
+        the mirror stops. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirrorTable' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/tables/{schemaName}/{tableName}/apply-truncate:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    post:
+      operationId: applyCdcTruncate
+      summary: Apply a truncate of the source
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). For a table that is `blocked` with the code `truncate_seen` and no skipped event: records the
+        one-shot approval and resumes the mirror. 409 `resnapshot_required` for a table that skipped events; 409 `not_blocked_by_truncate` otherwise. Needs
+        `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcMirrorTable' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/events:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    get:
+      operationId: listCdcMirrorEvents
+      summary: List the journal of a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). The journal of what a person should see, newest first, paged. Never a secret or a value. Needs
+        `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcEventList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/guard/repair:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: repairCdcMirrorGuard
+      summary: Repair the guard of a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.guard.repair`: remakes a missing guard function, trigger or privilege (the
+        statements of the design), after the confirmation. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcConfirm' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/resume-after-restore:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: resumeCdcMirrorAfterRestore
+      summary: Continue a mirror after a restore
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.resumeAfterRestore`. For the kinds whose log holds the position (not
+        PostgreSQL): checks that the source still has the restored position and continues from it. 409 `restore_unsafe` for PostgreSQL. Needs `cdc.enabled`
+        (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/release:
+    post:
+      operationId: releaseCdcMirrorTables
+      summary: Release orphan tables
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables whose mirror no longer exists (an orphan
+        guard after a restore or a deleted record). Body: the database and the tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request
+        over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcRelease' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/servers:
+    get:
+      operationId: listCdcServers
+      summary: List what each server can run
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Per server: the package version, the bundled runtime and its digest, the drivers with digest and
+        version, the socket, the runners and the free memory. A value that the server did not report is `null`. Needs `cdc.enabled` (403 `cdc_disabled` while
+        it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcServerList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/drivers/confirm:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: confirmCdcDriver
+      summary: Acknowledge a changed driver
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Records the acknowledgement of a driver whose digest changed (`driver_changed`). Needs `cdc.enabled`
+        (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcDriverConfirm' }
+      responses:
+        '204': { description: Done. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/cutover/plan:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: planCdcCutover
+      summary: Plan the cutover
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover.plan` (read only on the source and the target). The plan is kept in the
+        cutover record and is read with `getCdcCutover`. 409 `cutover_not_ready` naming the item. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and
+        a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/cutover:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: cutoverCdcMirror
+      summary: Cut over a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover`. Body: the confirmation text "the writers of the source are stopped",
+        the digest of the plan, the verification level (`counts`, `keys` or `checksums`; no level skips it), the sequence margin, the role to own the tables
+        and the acknowledgements. 409 `plan_stale`, 409 `cutover_not_ready`; 422 `owner_role_invalid`. The task ends with the mirror in `cutover` and its
+        report `ready`, or with 409 `cutover_not_level`, 422 `verification_failed` or 422 `fk_unresolved`. Needs `cdc.enabled` (403 `cdc_disabled` while it is
+        off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcCutoverRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    get:
+      operationId: getCdcCutover
+      summary: Get the cutover of a mirror
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). The record: phase, the level (target and reached), the verification per table (never a value), the
+        objects made and the codes. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CdcCutover' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/finish:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: finishCdcMirror
+      summary: Finish a mirror (the point of no return)
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.finish`. **This cannot be undone.** Body: the confirmation text and `owner`. 409
+        `cutover_not_ready` unless the mirror is in `cutover` with the report `ready`; 409 `cutover_not_level` (reason `writers_active`) when the re-proof
+        finds a write; 422 `owner_role_invalid`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CdcFinishRequest' }
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /cdc/mirrors/{mirrorId}/cutover/cancel:
+    parameters:
+      - $ref: '#/components/parameters/CdcMirrorId'
+    post:
+      operationId: cancelCdcCutover
+      summary: Cancel a cutover
+      description: |
+        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover.cancel`: accepted in `cutover` before the finish is committed; removes
+        what the cutover made on the target and sets the mirror back to `streaming`. 409 `finish_committed` afterwards. Needs `cdc.enabled` (403
+        `cdc_disabled` while it is off) and a request over TLS.
+      tags: [Cdc]
+      x-required-role: kingres_admin
+      responses:
+        '202': { $ref: '#/components/responses/AcceptedTask' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
 components:
   securitySchemes:
     sessionCookie:
@@ -10851,6 +11664,18 @@ components:
         being consumed with `POST /setup/token-check`.
 
   parameters:
+    CdcSourceId:
+      name: sourceId
+      in: path
+      required: true
+      description: Added in 0.54.0. The id of a source of a mirror.
+      schema: { type: integer, format: int64, minimum: 1 }
+    CdcMirrorId:
+      name: mirrorId
+      in: path
+      required: true
+      description: Added in 0.54.0. The id of a mirror.
+      schema: { type: integer, format: int64, minimum: 1 }
     Limit:
       name: limit
       in: query
@@ -11859,6 +12684,37 @@ components:
         - memory_overcommitted
         - autoprewarm_not_available
         - adoption_refused
+        - cdc_disabled
+        - mirror_active
+        - source_in_use
+        - cutover_not_ready
+        - cutover_open
+        - settings_not_applicable
+        - cutover_not_level
+        - verification_failed
+        - fk_unresolved
+        - owner_role_invalid
+        - finish_committed
+        - not_blocked_by_truncate
+        - secret_rebind_required
+        - resnapshot_required
+        - durability_async
+        - runner_memory_unavailable
+        - ack_required
+        - package_missing
+        - driver_missing
+        - driver_changed
+        - runner_unavailable
+        - runner_incompatible
+        - source_not_ready
+        - source_version_unsupported
+        - type_refused
+        - tables_without_key
+        - name_collision
+        - snapshot_too_long
+        - position_lost
+        - restore_unsafe
+        - not_available_in_container
     ValidationIssue:
       type: object
       description: One invalid field of a request.
@@ -17526,6 +18382,18 @@ components:
         - transfer.out.finish
         - transfer.abandon
         - transfer.failoverslots.apply
+        - cdc.preflight
+        - cdc.prepare
+        - cdc.snapshot.table
+        - cdc.stop
+        - cdc.guard.repair
+        - cdc.resumeAfterRestore
+        - cdc.release
+        - cdc.abandon
+        - cdc.cutover.plan
+        - cdc.cutover
+        - cdc.cutover.cancel
+        - cdc.finish
     TaskStep:
       type: object
       description: One step of a task.
@@ -18418,7 +19286,7 @@ components:
       properties:
         type:
           type: string
-          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension, snapshot, repository-probe, repository, backup, repository-credentials, ldapSecret, secretStore, warmup, memory, walmove, transfer]
+          enum: [cluster, server, instance, database, table, rebalance, replication, ledgerVerification, networkAccess, config, ledgerKey, bucket, schema, upload, extension, snapshot, repository-probe, repository, backup, repository-credentials, ldapSecret, secretStore, warmup, memory, walmove, transfer, cdc]
           description: Resource type.
         id:
           type: string
@@ -19278,6 +20146,39 @@ components:
         - liveTransfer.slotDropped
         - liveTransfer.broken
         - liveTransfer.cleanup
+        - createCdcSource
+        - updateCdcSource
+        - deleteCdcSource
+        - testCdcSource
+        - createCdcMirror
+        - updateCdcMirror
+        - deleteCdcMirror
+        - updateCdcMirrorSettings
+        - preflightCdcMirror
+        - startCdcMirror
+        - pauseCdcMirror
+        - resumeCdcMirror
+        - stopCdcMirror
+        - resnapshotCdcMirror
+        - retryCdcTable
+        - excludeCdcTable
+        - applyCdcTruncate
+        - repairCdcMirrorGuard
+        - resumeCdcMirrorAfterRestore
+        - releaseCdcMirrorTables
+        - confirmCdcDriver
+        - planCdcCutover
+        - cutoverCdcMirror
+        - finishCdcMirror
+        - cancelCdcCutover
+        - cdc.broken
+        - cdc.positionLost
+        - cdc.tableBlocked
+        - cdc.truncateApplied
+        - cdc.guardBroken
+        - cdc.cutoverLevel
+        - cdc.cutoverVerified
+        - cdc.finished
 
         - configureApproximateAggregates
         - setTableStorage
@@ -20016,6 +20917,8 @@ components:
           $ref: '#/components/schemas/DataTransferSettings'
         liveTransfer:
           $ref: '#/components/schemas/LiveTransferSettings'
+        cdc:
+          $ref: '#/components/schemas/CdcSettings'
         restart:
           type: object
           description: Pending restart caused by enabling a feature.
@@ -20335,6 +21238,8 @@ components:
           $ref: '#/components/schemas/DataTransferSettingsUpdate'
         liveTransfer:
           $ref: '#/components/schemas/LiveTransferSettingsUpdate'
+        cdc:
+          $ref: '#/components/schemas/CdcSettingsUpdate'
         features:
           type: object
           description: Features to turn on. `false` is rejected for a feature that is already on.
@@ -22788,6 +23693,24 @@ components:
         - liveTransferConnectionHint
         - liveTransferSequencesFailed
         - trustedOwnerMissing
+        - cdcBehind
+        - cdcRetentionRisk
+        - cdcRetentionLost
+        - cdcBroken
+        - cdcStructureChanged
+        - cdcTableBlocked
+        - cdcCutoverBlocked
+        - mirrorGuardBroken
+        - mirrorDiverged
+        - cdcRunnerFailing
+        - cdcPackageMissing
+        - cdcDriverMissing
+        - cdcDriverDiffers
+        - cdcSlotBehind
+        - cdcSourceLag
+        - cdcSecretUnsealed
+        - cdcConnectionHint
+        - cdcReferenceWritable
     Alert:
       type: object
       description: An alert.
@@ -24830,3 +25753,488 @@ components:
         chunkAlign: { type: integer, format: int64 }
         sha256: { type: [string, 'null'], description: Set once the upload is complete. }
         expiresAt: { type: string, format: date-time }
+    CdcSourceKind:
+      type: string
+      description: Added in 0.54.0 (phase 25). The engine of a source.
+      enum: [postgres, mysql, mariadb, sqlserver, oracle, db2]
+    CdcSource:
+      type: object
+      description: Added in 0.54.0 (phase 25). A source of a mirror, as an administrator described it. No secret is a member of it.
+      required: [sourceId, name, kind, host, port, databaseName, container, instance, userName, sslmode, caDigest, hasPassword, createdBy, createdAt, lastTest]
+      properties:
+        sourceId: { type: integer, format: int64 }
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }
+        kind: { $ref: '#/components/schemas/CdcSourceKind' }
+        host: { type: string, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        databaseName: { type: string, maxLength: 128, description: The database (PostgreSQL, MySQL, MariaDB, SQL Server) or the service name (Oracle, Db2). }
+        container: { type: [string, 'null'], description: The Oracle pluggable database; null for the other kinds. }
+        instance: { type: [string, 'null'], description: The SQL Server instance name; null for the other kinds. }
+        userName: { type: string, maxLength: 128 }
+        sslmode: { type: string, enum: [verify-full, verify-ca] }
+        caDigest: { type: [string, 'null'], description: The sha-256 of the pinned root certificate, or null when none is pinned. }
+        hasPassword: { type: boolean }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastTest:
+          description: The result of the last test, or null when there has been none since the last change.
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [at, code, serverVersion]
+              properties:
+                at: { type: string, format: date-time }
+                code: { type: string }
+                serverVersion: { type: [string, 'null'], description: The version string that the test saw. }
+    CdcSourceList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CdcSource' } }
+    CdcSourceCreate:
+      type: object
+      description: Added in 0.54.0 (phase 25). A new source. The four secret members are write-only.
+      additionalProperties: false
+      required: [name, kind, host, port, databaseName, userName, sslmode]
+      properties:
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }
+        kind: { $ref: '#/components/schemas/CdcSourceKind' }
+        host: { type: string, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        databaseName: { type: string, maxLength: 128 }
+        container: { type: string, maxLength: 128 }
+        instance: { type: string, maxLength: 128 }
+        userName: { type: string, maxLength: 128 }
+        sslmode: { type: string, enum: [verify-full, verify-ca] }
+        password: { type: string, writeOnly: true, maxLength: 1024 }
+        clientKey: { type: string, writeOnly: true, description: PEM; not encrypted with a passphrase. Given with the certificate. }
+        clientCertificate: { type: string, writeOnly: true, description: PEM. Given with the key. }
+        rootCertificate: { type: string, writeOnly: true, description: PEM; the certificates that the certificate of the source must chain to. }
+    CdcSourceUpdate:
+      type: object
+      description: Added in 0.54.0 (phase 25). A partial update. The name cannot change. See `updateCdcSource` for what a change of the address or the login needs.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        kind: { $ref: '#/components/schemas/CdcSourceKind' }
+        host: { type: string, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        databaseName: { type: string, maxLength: 128 }
+        container: { type: string, maxLength: 128 }
+        instance: { type: string, maxLength: 128 }
+        userName: { type: string, maxLength: 128 }
+        sslmode: { type: string, enum: [verify-full, verify-ca] }
+        password: { type: string, writeOnly: true, maxLength: 1024 }
+        clientKey: { type: string, writeOnly: true }
+        clientCertificate: { type: string, writeOnly: true }
+        rootCertificate: { type: string, writeOnly: true }
+    CdcSourceTest:
+      type: object
+      description: Added in 0.54.0 (phase 25). The result of a test of a source. The text of the source is never part of it.
+      required: [code, serverVersion, checks]
+      properties:
+        code: { type: string, description: '`ok`, or the code of the first check that failed.' }
+        serverVersion: { type: [string, 'null'] }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [name, ok]
+            properties:
+              name: { type: string }
+              ok: { type: boolean }
+              serverId: { type: [string, 'null'], description: The server that made the check, for the checks that every server makes (the driver, the runner). }
+    CdcMirrorState:
+      type: string
+      description: Added in 0.54.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.
+      enum: [draft, preflight, ready, preparing, snapshotting, streaming, degraded, paused, stopping, stopped, cutover, finishing, finished, broken, failed]
+    CdcTruncateMode:
+      type: string
+      enum: [block, apply]
+      description: What a mirror does when the source truncates a table. `block` blocks the table and pauses the mirror until an administrator decides; `apply` truncates the target table too.
+    CdcTableKind:
+      type: string
+      description: The kind of the target table; `schema` is a table of a distributed schema.
+      enum: [distributed, reference, local, schema]
+    CdcMirror:
+      type: object
+      description: Added in 0.54.0 (phase 25). A mirror of a source into a database of this cluster.
+      required: [mirrorId, name, sourceId, databaseName, state, stateDetail, nameCase, onTruncate, onBlockedTable, snapshotMode, options, lagSeconds, position, tables, createdBy, createdAt, updatedAt, startedAt, stoppedAt]
+      properties:
+        mirrorId: { type: integer, format: int64 }
+        name: { type: string }
+        sourceId: { type: integer, format: int64 }
+        databaseName: { type: string, description: The target database of this cluster. }
+        state: { $ref: '#/components/schemas/CdcMirrorState' }
+        stateDetail: { type: [string, 'null'], description: The reason of the state (a code) when it has one. }
+        nameCase: { type: string, enum: [lower, exact] }
+        onTruncate: { $ref: '#/components/schemas/CdcTruncateMode' }
+        onBlockedTable: { type: string, enum: [pause, skip] }
+        snapshotMode: { type: string, enum: [auto, initial, incremental] }
+        options: { type: object, additionalProperties: true }
+        lagSeconds: { type: [number, 'null'], description: The age of the last applied transaction of the source. Null when none was applied yet. }
+        position: { type: [string, 'null'], description: The committed position in its display form. }
+        tables:
+          type: object
+          description: How many tables the mirror has, in total and per state.
+          required: [total, byState]
+          properties:
+            total: { type: integer }
+            byState: { type: object, additionalProperties: { type: integer } }
+        createdBy: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        startedAt: { type: [string, 'null'], format: date-time }
+        stoppedAt: { type: [string, 'null'], format: date-time }
+    CdcMirrorList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CdcMirror' } }
+    CdcMirrorTableSpec:
+      type: object
+      description: Added in 0.54.0 (phase 25). A table of a mirror in a request.
+      additionalProperties: false
+      required: [sourceSchema, sourceTable]
+      properties:
+        sourceSchema: { type: string, maxLength: 128 }
+        sourceTable: { type: string, maxLength: 128 }
+        targetSchema: { type: string, maxLength: 63, description: The target schema. Defaults to the source schema under the mirror's name case. }
+        targetTable: { type: string, maxLength: 63 }
+        kind: { $ref: '#/components/schemas/CdcTableKind' }
+        distribution: { type: object, additionalProperties: true, description: 'For a distributed table: `{column, buckets}`; the table is distributed while it is empty.' }
+        insertOnly: { type: boolean, default: false }
+        onTruncate: { type: string, enum: [inherit, block, apply], default: inherit }
+    CdcMirrorCreate:
+      type: object
+      description: Added in 0.54.0 (phase 25). A new mirror, recorded as a draft.
+      additionalProperties: false
+      required: [name, sourceId, databaseName]
+      properties:
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }
+        sourceId: { type: integer, format: int64 }
+        databaseName: { type: string, minLength: 1, maxLength: 63 }
+        nameCase: { type: string, enum: [lower, exact], default: lower }
+        onTruncate: { $ref: '#/components/schemas/CdcTruncateMode' }
+        onBlockedTable: { type: string, enum: [pause, skip], default: pause }
+        snapshotMode: { type: string, enum: [auto, initial, incremental], default: auto }
+        options: { type: object, additionalProperties: true }
+        tables: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTableSpec' } }
+    CdcMirrorUpdate:
+      type: object
+      description: Added in 0.54.0 (phase 25). A partial update of a mirror that is a draft, ready or paused.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        nameCase: { type: string, enum: [lower, exact] }
+        onBlockedTable: { type: string, enum: [pause, skip] }
+        snapshotMode: { type: string, enum: [auto, initial, incremental] }
+        options: { type: object, additionalProperties: true }
+        tables: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTableSpec' } }
+    CdcMirrorSettingsUpdate:
+      type: object
+      description: Added in 0.54.0 (phase 25). The settings that can change on a running mirror. No other member is accepted.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        onTruncate: { $ref: '#/components/schemas/CdcTruncateMode' }
+        tables:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [schema, table, onTruncate]
+            properties:
+              schema: { type: string, maxLength: 128 }
+              table: { type: string, maxLength: 128 }
+              onTruncate: { type: string, enum: [inherit, block, apply] }
+    CdcMirrorSettings:
+      type: object
+      description: Added in 0.54.0 (phase 25). The truncate settings now in force, with who changed them last and when.
+      required: [onTruncate, tables, changedBy, changedAt]
+      properties:
+        onTruncate: { $ref: '#/components/schemas/CdcTruncateMode' }
+        tables:
+          type: array
+          items:
+            type: object
+            required: [schema, table, onTruncate]
+            properties:
+              schema: { type: string }
+              table: { type: string }
+              onTruncate: { type: string, enum: [inherit, block, apply] }
+        changedBy: { type: [string, 'null'] }
+        changedAt: { type: [string, 'null'], format: date-time }
+    CdcMirrorTable:
+      type: object
+      description: Added in 0.54.0 (phase 25). A table of a mirror.
+      required: [sourceSchema, sourceTable, targetSchema, targetTable, kind, state, insertOnly, blockedCode, skippedEvents, onTruncate, rowsCopied, rowsApplied, lastCode]
+      properties:
+        sourceSchema: { type: string }
+        sourceTable: { type: string }
+        targetSchema: { type: string }
+        targetTable: { type: string }
+        kind: { $ref: '#/components/schemas/CdcTableKind' }
+        state: { type: string, enum: [pending, snapshotting, mirrored, blocked, failed, excluded, released] }
+        insertOnly: { type: boolean }
+        blockedCode: { type: [string, 'null'], description: 'Why the table is blocked, for example `truncate_seen` or `structure_changed`.' }
+        skippedEvents: { type: integer, format: int64 }
+        onTruncate: { type: string, enum: [inherit, block, apply] }
+        rowsCopied: { type: integer, format: int64 }
+        rowsApplied: { type: integer, format: int64 }
+        lastCode: { type: [string, 'null'] }
+    CdcMirrorTableList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTable' } }
+    CdcEvent:
+      type: object
+      description: Added in 0.54.0 (phase 25). An entry of the journal of a mirror. Never a secret or a value of a row.
+      required: [eventId, at, code, table, detail]
+      properties:
+        eventId: { type: integer, format: int64 }
+        at: { type: string, format: date-time }
+        code: { type: string }
+        table: { type: [string, 'null'] }
+        detail: { type: [object, 'null'], additionalProperties: true }
+    CdcEventList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CdcEvent' } }
+        nextCursor: { type: [string, 'null'] }
+    CdcConfirm:
+      type: object
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm: { type: string, description: The confirmation text that the operation names. }
+    CdcMirrorStart:
+      type: object
+      description: Added in 0.54.0 (phase 25).
+      additionalProperties: false
+      required: [preflightDigest]
+      properties:
+        preflightDigest: { type: string, description: The digest of the preflight report that the person read. }
+        acknowledge: { type: array, items: { type: string, maxLength: 256 }, description: The acknowledgement codes (a closed list; an unknown one is 422). }
+    CdcMirrorStop:
+      type: object
+      description: Added in 0.54.0 (phase 25).
+      additionalProperties: false
+      required: [tables, confirm]
+      properties:
+        tables: { type: string, enum: [keep, drop] }
+        confirm: { type: string }
+    CdcMirrorResnapshot:
+      type: object
+      description: Added in 0.54.0 (phase 25).
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        tables: { type: array, items: { type: string, maxLength: 260 }, description: 'Source tables as `schema.table`; all when empty.' }
+        confirm: { type: string }
+        acknowledge: { type: array, items: { type: string, maxLength: 256 } }
+    CdcRelease:
+      type: object
+      description: Added in 0.54.0 (phase 25).
+      additionalProperties: false
+      required: [databaseName, tables, confirm]
+      properties:
+        databaseName: { type: string, maxLength: 63 }
+        tables: { type: array, minItems: 1, items: { type: string, maxLength: 130 }, description: 'Tables as `schema.table`.' }
+        confirm: { type: string }
+    CdcDriverConfirm:
+      type: object
+      description: Added in 0.54.0 (phase 25).
+      additionalProperties: false
+      required: [kind, digest]
+      properties:
+        kind: { $ref: '#/components/schemas/CdcSourceKind' }
+        digest: { type: string, description: The digest of the driver that the person acknowledges. }
+    CdcServerList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [serverId, packageVersion, runtime, drivers, socket, runners, freeMemoryBytes]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              packageVersion: { type: [string, 'null'] }
+              runtime:
+                oneOf:
+                  - type: 'null'
+                  - type: object
+                    required: [version, digest]
+                    properties:
+                      version: { type: string }
+                      digest: { type: string }
+              drivers:
+                type: array
+                items:
+                  type: object
+                  required: [kind, file, version, digest]
+                  properties:
+                    kind: { $ref: '#/components/schemas/CdcSourceKind' }
+                    file: { type: string }
+                    version: { type: string }
+                    digest: { type: string }
+              socket: { type: [string, 'null'], description: The state of the socket unit. }
+              runners: { type: array, items: { type: integer, format: int64 }, description: The ids of the mirrors whose runner runs on this server. }
+              freeMemoryBytes: { type: [integer, 'null'], format: int64 }
+    CdcCutoverRequest:
+      type: object
+      description: Added in 0.54.0 (phase 25).
+      additionalProperties: false
+      required: [confirm, planDigest, verification, owner]
+      properties:
+        confirm: { type: string, description: The text "the writers of the source are stopped". }
+        planDigest: { type: string }
+        verification: { type: string, enum: [counts, keys, checksums] }
+        tableVerification: { type: object, additionalProperties: { type: string, enum: [counts, keys, checksums] }, description: 'Per-table overrides, by `schema.table`.' }
+        sequenceMargin: { type: integer, format: int64, minimum: 0, maximum: 1000000000 }
+        owner: { type: string, maxLength: 63, description: The role that will own the tables. }
+        acknowledge: { type: array, items: { type: string, maxLength: 256 } }
+    CdcFinishRequest:
+      type: object
+      description: Added in 0.54.0 (phase 25).
+      additionalProperties: false
+      required: [confirm, owner]
+      properties:
+        confirm: { type: string }
+        owner: { type: string, maxLength: 63 }
+    CdcCutover:
+      type: object
+      description: Added in 0.54.0 (phase 25). The cutover record of a mirror. No value of a row is part of it.
+      required: [mirrorId, phase, plan, planDigest, plannedBy, plannedAt, options, levelTarget, levelReached, proofAt, verification, confirmedBy, confirmedAt, finishedAt, lastCode]
+      properties:
+        mirrorId: { type: integer, format: int64 }
+        phase: { type: string, enum: [plan, superseded, level, quiet, verify, sequences, foreign_keys, ready, finishing, finished, cancelled, failed] }
+        plan: { type: object, additionalProperties: true }
+        planDigest: { type: string }
+        plannedBy: { type: string }
+        plannedAt: { type: string, format: date-time }
+        options: { type: [object, 'null'], additionalProperties: true }
+        levelTarget: { type: [object, 'null'], additionalProperties: true }
+        levelReached: { type: [object, 'null'], additionalProperties: true }
+        proofAt: { type: [string, 'null'], format: date-time }
+        verification: { type: [object, 'null'], additionalProperties: true }
+        confirmedBy: { type: [string, 'null'] }
+        confirmedAt: { type: [string, 'null'], format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        lastCode: { type: [string, 'null'] }
+    CdcSettings:
+      type: object
+      description: |
+        Added in 0.54.0 (phase 25). The cluster settings of change data capture (design section 15). Every field is read from the system database at the moment of use
+        and none needs a restart. While `enabled` is false every operation of the tag `Cdc` answers 403 `cdc_disabled`. `enabled` cannot go off while a mirror is active
+        (409 `mirror_active`) and cannot go on while a server does not report the capability or, when a stored secret is needed, a sealed store (422 `credential_seal_unavailable`).
+      required: [enabled, paused, maxMirrors, giveWay, applyGroupTx, applyBatchRows, applyMaxTps, heartbeatSeconds, frameMaxBytes, inflightBytes, maxTransactionBytes, pauseDisconnectMinutes, runnerMaxRestarts, snapshot, cutoverWaitMinutes, cutover, retentionPassSeconds, retentionMinSeconds, structurePollSeconds, guardAuditSeconds, guardRepair, requireNoOtherSuperusers, drift, positionFullEvery, maxRetainedWalBytes, lagWarnSeconds, connectTimeoutSeconds, retentionDays]
+      properties:
+        enabled: { type: boolean }
+        paused: { type: boolean }
+        maxMirrors: { type: integer, minimum: 1, maximum: 16 }
+        giveWay: { type: boolean }
+        applyGroupTx: { type: integer, minimum: 1, maximum: 1000 }
+        applyBatchRows: { type: integer, minimum: 1, maximum: 10000 }
+        applyMaxTps: { type: integer, minimum: 0, maximum: 100000 }
+        heartbeatSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        frameMaxBytes: { type: integer, format: int64, minimum: 1048576, maximum: 67108864 }
+        inflightBytes: { type: integer, format: int64, minimum: 4194304, maximum: 1073741824 }
+        maxTransactionBytes: { type: integer, format: int64, minimum: 67108864, maximum: 68719476736 }
+        pauseDisconnectMinutes: { type: integer, minimum: 1, maximum: 1440 }
+        runnerMaxRestarts: { type: integer, minimum: 1, maximum: 100 }
+        snapshot:
+          type: object
+          required: [incrementalMinBytes, chunkRows, maxMBps, workers]
+          properties:
+            incrementalMinBytes: { type: integer, format: int64, minimum: 1073741824, maximum: 10995116277760 }
+            chunkRows: { type: integer, minimum: 100, maximum: 1000000 }
+            maxMBps: { type: integer, minimum: 0, maximum: 10000 }
+            workers: { type: integer, minimum: 1, maximum: 8 }
+        cutoverWaitMinutes: { type: integer, minimum: 1, maximum: 1440 }
+        cutover:
+          type: object
+          required: [readyMaxMinutes, quietSeconds, sequenceMargin, verifyWorkers, maxMBps]
+          properties:
+            readyMaxMinutes: { type: integer, minimum: 1, maximum: 1440 }
+            quietSeconds: { type: integer, minimum: 5, maximum: 600 }
+            sequenceMargin: { type: integer, format: int64, minimum: 0, maximum: 1000000000 }
+            verifyWorkers: { type: integer, minimum: 1, maximum: 8 }
+            maxMBps: { type: integer, minimum: 0, maximum: 10000 }
+        retentionPassSeconds: { type: integer, minimum: 30, maximum: 3600 }
+        retentionMinSeconds: { type: integer, minimum: 3600, maximum: 2592000 }
+        structurePollSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        guardAuditSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        guardRepair: { type: boolean }
+        requireNoOtherSuperusers: { type: boolean }
+        drift:
+          type: object
+          required: [mode, intervalMinutes, rangeRows]
+          properties:
+            mode: { type: string, enum: [off, sample] }
+            intervalMinutes: { type: integer, minimum: 10, maximum: 10080 }
+            rangeRows: { type: integer, minimum: 100, maximum: 1000000 }
+        positionFullEvery: { type: integer, minimum: 10, maximum: 100000 }
+        maxRetainedWalBytes: { type: integer, format: int64, minimum: 1073741824, maximum: 1099511627776 }
+        lagWarnSeconds: { type: integer, minimum: 10, maximum: 86400 }
+        connectTimeoutSeconds: { type: integer, minimum: 2, maximum: 120 }
+        retentionDays: { type: integer, minimum: 1, maximum: 365 }
+    CdcSettingsUpdate:
+      type: object
+      description: Added in 0.54.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        enabled: { type: boolean }
+        paused: { type: boolean }
+        maxMirrors: { type: integer }
+        giveWay: { type: boolean }
+        applyGroupTx: { type: integer }
+        applyBatchRows: { type: integer }
+        applyMaxTps: { type: integer }
+        heartbeatSeconds: { type: integer }
+        frameMaxBytes: { type: integer, format: int64 }
+        inflightBytes: { type: integer, format: int64 }
+        maxTransactionBytes: { type: integer, format: int64 }
+        pauseDisconnectMinutes: { type: integer }
+        runnerMaxRestarts: { type: integer }
+        snapshot:
+          type: object
+          additionalProperties: false
+          properties:
+            incrementalMinBytes: { type: integer, format: int64 }
+            chunkRows: { type: integer }
+            maxMBps: { type: integer }
+            workers: { type: integer }
+        cutoverWaitMinutes: { type: integer }
+        cutover:
+          type: object
+          additionalProperties: false
+          properties:
+            readyMaxMinutes: { type: integer }
+            quietSeconds: { type: integer }
+            sequenceMargin: { type: integer, format: int64 }
+            verifyWorkers: { type: integer }
+            maxMBps: { type: integer }
+        retentionPassSeconds: { type: integer }
+        retentionMinSeconds: { type: integer }
+        structurePollSeconds: { type: integer }
+        guardAuditSeconds: { type: integer }
+        guardRepair: { type: boolean }
+        requireNoOtherSuperusers: { type: boolean }
+        drift:
+          type: object
+          additionalProperties: false
+          properties:
+            mode: { type: string, enum: [off, sample] }
+            intervalMinutes: { type: integer }
+            rangeRows: { type: integer }
+        positionFullEvery: { type: integer }
+        maxRetainedWalBytes: { type: integer, format: int64 }
+        lagWarnSeconds: { type: integer }
+        connectTimeoutSeconds: { type: integer }
+        retentionDays: { type: integer }

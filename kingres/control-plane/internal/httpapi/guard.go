@@ -111,6 +111,10 @@ func (s *Server) serveOp(op contract.Operation, h handlerFunc) http.Handler {
 			writeProblem(rec, r, p)
 			return
 		}
+		if p := s.cdcEnabled(c, r); p != nil {
+			writeProblem(rec, r, p)
+			return
+		}
 		if p := s.auditReady(c, r); p != nil {
 			writeProblem(rec, r, p)
 			return

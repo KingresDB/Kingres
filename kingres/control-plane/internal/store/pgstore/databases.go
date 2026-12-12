@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
@@ -303,6 +304,8 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 	}
 	dt := transfer.DefaultSettings()
 	lt := livetransfer.Defaults()
+	cdc := cdcsettings.Defaults()
+	out.Cdc = cdcsettings.Nest(cdc)
 	out.LiveTransfer = &lt
 	out.DataTransfer = dt.API()
 	// Values the administrator set (kingres_cp.cluster_setting) win over the
@@ -393,6 +396,9 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 				}
 			default:
 				dt.Apply(k, v)
+				if strings.HasPrefix(k, cdcsettings.KeyPrefix) {
+					_ = cdc.Apply(k, v)
+				}
 				if err := livetransfer.Apply(&lt, k, v); err != nil {
 					liveProblems = append(liveProblems, err)
 				}
@@ -400,6 +406,7 @@ func (s *Store) ClusterSettings(ctx context.Context) (api.ClusterSettings, error
 		}
 		out.DataTransfer = dt.API()
 		out.LiveTransfer = &lt
+		out.Cdc = cdcsettings.Nest(cdc)
 		s.logLiveRows(liveProblems)
 		if err := rows.Err(); err != nil {
 			return out, s.wrap("reading kingres_cp.cluster_setting", err)

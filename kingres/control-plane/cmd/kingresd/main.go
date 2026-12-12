@@ -706,6 +706,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if err != nil {
 			return fmt.Errorf("wiring the live transfer: %w", err)
 		}
+		cdcRecords := wireCdcSecrets(opsSvc)
+		_ = cdcRecords // the keeper of mirrors (design section 18) takes the records and the sweep from here
 		deps.LiveSecrets = liveSecrets
 		deps.LiveOut = liveOut
 		deps.LedgerSigning = lgs.svc

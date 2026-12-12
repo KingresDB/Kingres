@@ -122,20 +122,50 @@ func (r Records) CreateSource(ctx context.Context, in SourceInput, who Actor) (S
 	}
 	var out Source
 	err := r.Run(ctx, func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.cdc_source WHERE name = $1)`, in.Name).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			return refuse(CodeDuplicate, "a source of this name exists")
-		}
 		var err error
-		out, err = scanSource(tx.QueryRow(ctx, `INSERT INTO kingres_cp.cdc_source (name, kind, host, port, database_name, container_name, instance_name, user_name, sslmode, ca_digest, secret_id, created_by, created_by_oid)
-			VALUES ($1,$2,$3,$4,$5,nullif($6,''),nullif($7,''),$8,$9,nullif($10,''),nullif($11,''),$12,$13) RETURNING `+sourceCols,
-			in.Name, in.Kind, in.Host, in.Port, in.Database, in.Container, in.Instance, in.User, in.SSLMode, in.CADigest, in.SecretID, who.Name, who.OID))
+		out, err = InsertSourceTx(ctx, tx, in, who)
 		return err
 	})
 	return out, err
+}
+
+// InsertSourceTx adds a source inside the caller's transaction (the service of the sources writes the secret under the same transaction, because the credential store asks
+// the record for the binding).
+func InsertSourceTx(ctx context.Context, tx pgx.Tx, in SourceInput, who Actor) (Source, error) {
+	if err := in.validate(); err != nil {
+		return Source{}, err
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.cdc_source WHERE name = $1)`, in.Name).Scan(&exists); err != nil {
+		return Source{}, err
+	}
+	if exists {
+		return Source{}, refuse(CodeDuplicate, "a source of this name exists")
+	}
+	return scanSource(tx.QueryRow(ctx, `INSERT INTO kingres_cp.cdc_source (name, kind, host, port, database_name, container_name, instance_name, user_name, sslmode, ca_digest, secret_id, created_by, created_by_oid)
+		VALUES ($1,$2,$3,$4,$5,nullif($6,''),nullif($7,''),$8,$9,nullif($10,''),nullif($11,''),$12,$13) RETURNING `+sourceCols,
+		in.Name, in.Kind, in.Host, in.Port, in.Database, in.Container, in.Instance, in.User, in.SSLMode, in.CADigest, in.SecretID, who.Name, who.OID))
+}
+
+// SetSourceSecretTx records the secret that the credential store now holds for a source (its id and generation).
+func SetSourceSecretTx(ctx context.Context, tx pgx.Tx, id int64, secretID string, generation int64) (Source, error) {
+	return scanSource(tx.QueryRow(ctx, `UPDATE kingres_cp.cdc_source SET secret_id = $2, secret_generation = $3 WHERE source_id = $1 RETURNING `+sourceCols, id, secretID, generation))
+}
+
+// LockSourceTx reads a source and holds its row until the transaction ends.
+func LockSourceTx(ctx context.Context, tx pgx.Tx, id int64) (Source, error) {
+	s, err := scanSource(tx.QueryRow(ctx, `SELECT `+sourceCols+` FROM kingres_cp.cdc_source WHERE source_id = $1 FOR UPDATE`, id))
+	return s, notFound(err, "there is no such source")
+}
+
+// UpdateSourceTx changes a source's members inside the caller's transaction. The secret columns are not touched (SetSourceSecretTx does that).
+func UpdateSourceTx(ctx context.Context, tx pgx.Tx, id int64, in SourceInput) (Source, error) {
+	if err := in.validate(); err != nil {
+		return Source{}, err
+	}
+	return scanSource(tx.QueryRow(ctx, `UPDATE kingres_cp.cdc_source SET kind = $2, host = $3, port = $4, database_name = $5, container_name = nullif($6,''), instance_name = nullif($7,''),
+		user_name = $8, sslmode = $9, ca_digest = nullif($10,''), last_test_at = NULL, last_test_code = NULL, last_test_version = NULL WHERE source_id = $1 RETURNING `+sourceCols,
+		id, in.Kind, in.Host, in.Port, in.Database, in.Container, in.Instance, in.User, in.SSLMode, in.CADigest))
 }
 
 // ListSources lists the sources by id.
@@ -434,6 +464,11 @@ type SettingsChange struct {
 // UpdateSettings is updateCdcMirrorSettings: onTruncate of the mirror and the overrides of tables, while the state allows (409 settings_not_applicable). It returns the
 // changes (empty when nothing changed) for the audit.
 func (r Records) UpdateSettings(ctx context.Context, id int64, onTruncate string, tables []TableSettings) (Mirror, []SettingsChange, error) {
+	return r.UpdateSettingsBy(ctx, id, onTruncate, tables, "")
+}
+
+// UpdateSettingsBy is UpdateSettings with the name of the actor in the journal entry (the console shows who changed the setting and when).
+func (r Records) UpdateSettingsBy(ctx context.Context, id int64, onTruncate string, tables []TableSettings, by string) (Mirror, []SettingsChange, error) {
 	var out Mirror
 	var changes []SettingsChange
 	if onTruncate != "" && onTruncate != "block" && onTruncate != "apply" {
@@ -476,7 +511,7 @@ func (r Records) UpdateSettings(ctx context.Context, id int64, onTruncate string
 			}
 		}
 		for _, c := range changes {
-			if err := journal(ctx, tx, id, "settings_changed", c.Scope, map[string]string{"old": c.Old, "new": c.New}); err != nil {
+			if err := journal(ctx, tx, id, "settings_changed", c.Scope, map[string]string{"old": c.Old, "new": c.New, "by": by}); err != nil {
 				return err
 			}
 		}
