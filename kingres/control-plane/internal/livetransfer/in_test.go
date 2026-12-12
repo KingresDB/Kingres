@@ -234,7 +234,7 @@ func TestPreflightInNeedsRightsToMakeThePublication(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 	// the administrator of the source made a publication: the rights are not needed
-	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true}
+	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true, Truncate: true}
 	if rep := PreflightIn(in, nil); !rep.CanStart {
 		t.Fatalf("%+v", rep)
 	}
@@ -281,5 +281,21 @@ func TestPreflightInRefusesTheSchemasOfTheCluster(t *testing.T) {
 		if r := PreflightIn(in, nil); r.CanStart {
 			t.Errorf("a table in the schema %s was accepted", s)
 		}
+	}
+}
+
+func TestPreflightInAPublicationWithoutTruncateNeedsItsAcknowledgement(t *testing.T) {
+	in := goodIn()
+	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true}
+	r := PreflightIn(in, nil)
+	if r.CanStart || ids(r, Acknowledge)[ItemTruncateNotPub] != 1 {
+		t.Fatalf("a publication without truncate is an open acknowledgement: %+v", r.Items)
+	}
+	if r = PreflightIn(in, []string{ItemTruncateNotPub}); !r.CanStart {
+		t.Errorf("the acknowledgement is not taken: %+v", r.Items)
+	}
+	in.Publication.Truncate = true
+	if r = PreflightIn(in, nil); !r.CanStart || ids(r, Acknowledge)[ItemTruncateNotPub] != 0 {
+		t.Errorf("a publication with truncate is not asked about: %+v", r.Items)
 	}
 }

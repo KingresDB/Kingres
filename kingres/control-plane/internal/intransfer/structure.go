@@ -5,9 +5,11 @@ package intransfer
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/dumpnorm"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlshape"
 )
 
 // Structure is the normalised structure of the source cut into the parts that an incoming transfer makes at different times (design section 11): Pre is what is
@@ -45,17 +47,18 @@ func SplitStructure(out dumpnorm.Output, selected []string) (Structure, error) {
 		if s.Table != "" && !sel[s.Table] {
 			continue
 		}
-		up := strings.ToUpper(s.Text)
+		kind, constraint := shapeKind(s.Text)
 		switch {
-		case strings.HasPrefix(s.Verb, "create index") || strings.HasPrefix(s.Verb, "create unique index"):
+		case kind == "CREATE INDEX":
 			st.Indexes = append(st.Indexes, s.Text)
-		case strings.HasPrefix(s.Verb, "alter table") && strings.Contains(up, "FOREIGN KEY"):
+		case kind == "ALTER TABLE ADD CONSTRAINT" && constraint == "FOREIGN KEY":
 			st.ForeignKeys = append(st.ForeignKeys, s.Text)
-		case strings.HasPrefix(s.Verb, "alter table") && (strings.Contains(up, "PRIMARY KEY") || strings.Contains(up, " UNIQUE")):
+		case kind == "ALTER TABLE ADD CONSTRAINT" && (constraint == "PRIMARY KEY" || constraint == "UNIQUE" || constraint == "CHECK"):
 			st.Pre = append(st.Pre, s.Text)
-		case strings.HasPrefix(s.Verb, "alter table") && strings.Contains(up, "REPLICA IDENTITY"):
+		case kind == "ALTER TABLE REPLICA IDENTITY":
 			// the replica identity of the source is no property of the target
-		case strings.HasPrefix(s.Verb, "alter table") && strings.Contains(up, "OWNER TO"):
+		case ownerRe.MatchString(s.Text):
+			// the owner of the source is no property of the target
 		case s.Table != "":
 			st.Refused = append(st.Refused, s.Verb+" "+s.Table)
 		default:
@@ -63,4 +66,18 @@ func SplitStructure(out dumpnorm.Output, selected []string) (Structure, error) {
 		}
 	}
 	return st, nil
+}
+
+// ownerRe is ALTER TABLE ... OWNER TO, which the grammar of the shape does not accept (the dump of the source names an owner that is no property of the target).
+var ownerRe = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(?:"(?:[^"]|"")+"|[^\s".]+)(?:\.(?:"(?:[^"]|"")+"|[^\s".]+))?\s+OWNER\s+TO\s`)
+
+// shapeKind reads one statement with the grammar of the shape and returns its kind (for example "CREATE INDEX", "ALTER TABLE ADD CONSTRAINT") and, for a constraint, its
+// kind (PRIMARY KEY, UNIQUE, CHECK, FOREIGN KEY, EXCLUDE). A statement the grammar refuses has the kind "" (the caller decides what a statement of no known kind is).
+// The words of the text are never searched: a CHECK that names FOREIGN KEY in a string is a CHECK.
+func shapeKind(text string) (kind, constraint string) {
+	plan, err := sqlshape.ParseFile(strings.NewReader(strings.TrimRight(text, "; \n")+";\n"), "structure", sqlshape.Hints{})
+	if err != nil || len(plan.Statements) != 1 || len(plan.Refused) != 0 {
+		return "", ""
+	}
+	return plan.Statements[0].Kind, plan.Statements[0].Constraint
 }

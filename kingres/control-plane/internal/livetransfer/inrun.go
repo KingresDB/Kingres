@@ -27,6 +27,7 @@ const (
 	ItemUnloggedTable   = "table_not_streamable"
 	ItemExtension       = "extension_not_supported"
 	ItemForeignPub      = "publication_not_safe"
+	ItemTruncateNotPub  = "truncate_not_published"
 	ItemSpace           = "not_enough_space"
 	ItemLedgerRestart   = "ledger_restart"
 	ItemSchemaRefused   = "schema_unrecognised"
@@ -46,8 +47,10 @@ type SourceTable struct {
 
 // SourcePublication is what the preflight read of a publication that the source's administrator made.
 type SourcePublication struct {
-	Name                        string
-	Insert, Update, Delete      bool
+	Name                   string
+	Insert, Update, Delete bool
+	// Truncate is pubtruncate: when false, a TRUNCATE on the source is not carried.
+	Truncate                    bool
 	AllTables                   bool
 	HasRowFilter, HasColumnList bool
 	Tables                      []string // schema.name that it names
@@ -151,6 +154,10 @@ func PreflightIn(in InInput, acks []string) Report {
 		if !p.Insert || !p.Update || !p.Delete || p.HasRowFilter || p.HasColumnList {
 			add(Item{ID: ItemForeignPub, Severity: Blocker, Subject: p.Name, Detail: "the publication lacks insert, update or delete, or has a row filter or a column list: changes would be lost silently"})
 		}
+	}
+	if p := in.Publication; p != nil && p.Insert && p.Update && p.Delete && !p.Truncate {
+		add(Item{ID: ItemTruncateNotPub, Severity: Acknowledge, Subject: p.Name, Given: given[ItemTruncateNotPub],
+			Detail: "the publication does not publish truncate: a TRUNCATE on the source is not carried and the target keeps the rows (acknowledge " + ItemTruncateNotPub + ")"})
 	}
 	if in.Publication == nil {
 		// the transfer makes its own publication: the role needs CREATE on the database and the ownership of every selected table (else the administrator of the source

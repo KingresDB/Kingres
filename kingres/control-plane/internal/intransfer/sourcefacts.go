@@ -360,6 +360,7 @@ func readPublication(ctx context.Context, q Querier, f *SourceFacts, name string
 		return fmt.Errorf("intransfer: the publication cannot be read: %w", err)
 	}
 	f.PublicationFound = true
+	p.Truncate = f.PublicationTruncate
 	if err := q.QueryRow(ctx, `SELECT coalesce(bool_or(pr.prqual IS NOT NULL), false), coalesce(bool_or(pr.prattrs IS NOT NULL), false)
 FROM pg_publication_rel pr JOIN pg_publication pb ON pb.oid = pr.prpubid WHERE pb.pubname = $1`, name).Scan(&p.HasRowFilter, &p.HasColumnList); err != nil {
 		return fmt.Errorf("intransfer: the row filters of the publication cannot be read: %w", err)
