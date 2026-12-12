@@ -164,6 +164,14 @@ public final class Runner {
                     shutdown();
                     return 0;
                 case "level":
+                    if (!levelProvable(kind)) { // owner decision P25-17: the Db2 connector has no heartbeat, so the level cannot be proved
+                        ObjectNode u = Frames.JSON.createObjectNode();
+                        u.put("t", "levelUnprovable");
+                        u.put("nonce", f.path("nonce").asText());
+                        u.put("reason", "db2_no_heartbeat");
+                        fr.write(u);
+                        break;
+                    }
                     levelNonce = f.path("nonce").asText();
                     levelTarget = f.path("target").asText();
                     checkLevel();
@@ -179,6 +187,30 @@ public final class Runner {
         }
         shutdown();
         return 0;
+    }
+
+    /** The capabilities of the producer for a kind (design section 4, Hello): Db2 has no levelAnswer (P25-17). */
+    static boolean levelProvable(String kind) {
+        return !"db2".equals(kind);
+    }
+
+    static List<String> capabilities(String kind) {
+        List<String> c = new ArrayList<>(List.of("txnMetadata", "snapshotInitial", "snapshotIncremental", "beforeImage"));
+        if (!"db2".equals(kind)) {
+            c.add("levelAnswer");
+        }
+        return c;
+    }
+
+    private void sendReady() throws IOException {
+        ObjectNode r = Frames.JSON.createObjectNode();
+        r.put("t", "ready");
+        r.put("kind", kind);
+        ArrayNode caps = r.putArray("capabilities");
+        for (String c : capabilities(kind)) {
+            caps.add(c);
+        }
+        fr.write(r);
     }
 
     private boolean peerAllowed() {
@@ -209,6 +241,7 @@ public final class Runner {
         String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
         Properties p = Props.build(kind, mirror, spec, stateDir);
         prefix = p.getProperty("topic.prefix");
+        sendReady();
         KingresNotificationChannel.handler = n -> {
             try {
                 ObjectNode m = Frames.JSON.createObjectNode();
@@ -329,6 +362,9 @@ public final class Runner {
             return null;
         }
         String s = String.valueOf(v);
+        if ("NULL".equals(s)) { // a snapshot offset of SQL Server and Db2 carries the text NULL: no order yet
+            return null;
+        }
         // Oracle (Debezium 3.7): commit_scn is "<scn>:<n>:<transaction id>"; the order is the SCN alone, decimal (the transaction id is the tie breaker, design section 4)
         return "oracle".equals(kind) && s.indexOf(':') > 0 ? s.substring(0, s.indexOf(':')) : s;
     }
@@ -509,6 +545,8 @@ public final class Runner {
         }
         ObjectNode h = Frames.JSON.createObjectNode();
         h.put("t", "heartbeat");
+        long hseq = ++seq; // the same counter as the transactions (cce.Heartbeat.Seq): an Ack of it releases the window of an idle producer
+        h.put("seq", hseq);
         h.set("position", position(r, null, false));
         Struct v = (Struct) r.value();
         h.put("commitTime", v.getInt64("ts_ms") * 1000L);
