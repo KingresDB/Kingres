@@ -55,7 +55,7 @@ func TestLiveTransferIncomingEndToEnd(t *testing.T) {
 		"INSERT INTO public.ia SELECT g, g % 5, 'v' || g FROM generate_series(1, 300) g",
 		"INSERT INTO public.ib SELECT g, g, 'n' || g FROM generate_series(1, 50) g",
 		"INSERT INTO public.nk SELECT g, 'k' || g FROM generate_series(1, 20) g",
-		"GRANT SELECT ON ALL TABLES IN SCHEMA public TO puller",
+		"GRANT SELECT ON ALL TABLES IN SCHEMA public TO puller", "GRANT CREATE ON DATABASE srcdb TO puller", "ALTER TABLE public.ia OWNER TO puller", "ALTER TABLE public.ib OWNER TO puller", "ALTER TABLE public.nk OWNER TO puller",
 	} {
 		sx(s)
 	}
