@@ -29,10 +29,18 @@ const keys = useUpgradeKeys()
 
 const mixed = computed(() => status.data.value?.state === 'mixed')
 // A cluster whose servers all run from the container image is upgraded by the Kubernetes operator (contract 0.48.0): the console shows the run and does not start it.
-const imageCluster = computed(() => {
+// The field that says so is `orchestrator`, not the image: a cluster of plain Docker containers runs from the image too, and nothing upgrades it (0.4.1, C11).
+const allFromImage = computed(() => {
   const s = status.data.value?.servers ?? []
   return s.length > 0 && s.every((x) => x.fromImage === true)
 })
+const imageCluster = computed(
+  () =>
+    allFromImage.value &&
+    (status.data.value?.servers ?? []).every((x) => x.orchestrator === 'kubernetes'),
+)
+/** Every server runs from the image and none is managed by Kubernetes: the console cannot upgrade it, and no operator will. */
+const plainImageCluster = computed(() => allFromImage.value && !imageCluster.value)
 const awaiting = computed(() => status.data.value?.awaiting)
 const refresh = (): void => {
   void client.invalidateQueries({ queryKey: ['upgrade'] })
@@ -230,7 +238,10 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
             <tr v-for="s in status.data.value.servers" :key="s.serverId">
               <th scope="row"><SafeName :value="s.serverId" :max="60" /></th>
               <td><SafeName :value="s.version" :max="30" /></td>
-              <td><SafeName :value="s.platform" :max="40" /></td>
+              <td>
+                <template v-if="s.fromImage">Container image</template>
+                <SafeName v-else :value="s.platform" :max="40" />
+              </td>
               <td>{{ s.helperPresent ? s.helperVersion || 'present' : 'missing' }}</td>
               <td>{{ s.storeVerified ? 'yes' : 'no' }}</td>
               <td class="num">{{ s.keys?.length ?? 0 }}</td>
@@ -304,7 +315,23 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         </p>
       </section>
 
-      <section v-if="!imageCluster" aria-labelledby="up-pre-h" class="stack">
+      <section
+        v-if="plainImageCluster"
+        aria-labelledby="up-plain-h"
+        class="banner"
+        role="status"
+        data-testid="upgrade-plain-image"
+      >
+        <h2 id="up-plain-h">Upgraded by replacing the container</h2>
+        <p>
+          Every server runs from the container image and no Kubernetes operator manages the cluster,
+          so the console does not upgrade it. Replace the containers with the newer image yourself,
+          one server at a time and the server of the manager leader last, and check the Servers
+          table above until every server reports the new version.
+        </p>
+      </section>
+
+      <section v-if="!allFromImage" aria-labelledby="up-pre-h" class="stack">
         <h2 id="up-pre-h">Checks and start</h2>
         <div class="row">
           <label for="up-version">Target version</label>
