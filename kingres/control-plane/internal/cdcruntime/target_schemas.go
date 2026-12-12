@@ -30,7 +30,9 @@ func (d *Driver) ensureTargetSchemas(ctx context.Context, m cdcstore.Mirror, rec
 		if err != nil {
 			return err
 		}
-		stmts = append(stmts, "CREATE SCHEMA IF NOT EXISTS "+sch.String()+" AUTHORIZATION "+svc.String())
+		stmts = append(stmts, "CREATE SCHEMA IF NOT EXISTS "+sch.String()+" AUTHORIZATION "+svc.String(),
+			// as the schema public: the right to look a name up in it is everybody's, the tables stay bound by their own privileges, and the owner that the finish names can reach its tables
+			"GRANT USAGE ON SCHEMA "+sch.String()+" TO PUBLIC")
 	}
 	if len(stmts) == 0 {
 		return nil
