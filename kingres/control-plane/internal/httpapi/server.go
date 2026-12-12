@@ -155,6 +155,8 @@ type Deps struct {
 	LiveSecrets transferconn.SecretStore
 	// LiveOut is the service of the outgoing transfers (records and keeper); nil: this build lists none and cannot start one.
 	LiveOut livetransfer.OutService
+	// LiveIn is the service of the incoming transfers (contract 0.54.0); nil: this build cannot preview or start one.
+	LiveIn livetransfer.InService
 	// MaxBodyBytes limits request bodies.
 	MaxBodyBytes int64
 	// RequestTimeout bounds the processing of one API request.
