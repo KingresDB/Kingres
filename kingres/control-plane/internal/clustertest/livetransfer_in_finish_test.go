@@ -45,7 +45,7 @@ func newIncomingFixture(t *testing.T) *incomingFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := startExternalPG(t, c.Root, ca, filepath.Join(filepath.Dir(caFile), "server.crt"), filepath.Join(filepath.Dir(caFile), "server.key"))
+	src := startSourcePG(t, c.Root, ca, filepath.Join(filepath.Dir(caFile), "server.crt"), filepath.Join(filepath.Dir(caFile), "server.key"))
 	admin := src.admin("postgres")
 	for _, s := range []string{"CREATE DATABASE srcdb", "CREATE ROLE puller LOGIN REPLICATION PASSWORD 'puller-pass-1'"} {
 		if _, err := admin.Exec(ctx, s); err != nil {

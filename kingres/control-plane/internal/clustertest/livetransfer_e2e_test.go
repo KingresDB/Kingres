@@ -45,6 +45,8 @@ type externalPG struct {
 	// nodeCert and nodeKey are a server certificate of the cluster that the target presents (PGSSLCERT, PGSSLKEY): on one machine every connection arrives from 127.0.0.1,
 	// which the pg_hba.conf of the cluster lists as a node address (a certificate rule written before the rule of the transfer), so the target is let in as a node.
 	nodeCert, nodeKey string
+	// container and password: the source is a docker container (startSourcePG)
+	container, password string
 }
 
 func (e *externalPG) pg(prog string, args ...string) (string, error) {
@@ -111,6 +113,10 @@ func startExternalPG(t *testing.T, root string, clusterCA []byte, nodeCert, node
 }
 
 func (e *externalPG) log() string {
+	if e.container != "" {
+		out, _ := exec.Command("docker", "logs", "--tail", "60", e.container).CombinedOutput()
+		return string(out)
+	}
 	b, _ := os.ReadFile(filepath.Join(e.dir, "server.log"))
 	if len(b) > 6000 {
 		b = b[len(b)-6000:]
@@ -130,6 +136,9 @@ func (e *externalPG) admin(db string) *pgx.Conn {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	if e.password != "" {
+		cfg.Password = e.password
+	}
 	c, err := pgx.ConnectConfig(context.Background(), cfg)
 	if err != nil {
 		e.t.Fatalf("connecting to the external server: %v\n%s", err, e.log())
@@ -140,6 +149,13 @@ func (e *externalPG) admin(db string) *pgx.Conn {
 
 func (e *externalPG) stop() {
 	e.t.Helper()
+	if e.container != "" {
+		if out, err := exec.Command("docker", "stop", e.container).CombinedOutput(); err != nil {
+			e.t.Fatalf("docker stop: %v %s", err, out)
+		}
+		e.running = false
+		return
+	}
 	if out, err := e.pg("pg_ctl", "-D", filepath.Join(e.dir, "data"), "-m", "immediate", "-w", "-t", "60", "stop"); err != nil {
 		e.t.Fatalf("pg_ctl stop: %v\n%s", err, out)
 	}
