@@ -203,3 +203,11 @@ func readRuleSet(ctx context.Context, tx pgx.Tx, rev int64) (instance.TransferRu
 	}
 	return set, rows.Err()
 }
+
+// RuleApplierFunc makes a function a RuleApplier (the wiring passes Ops.ApplyTransferRulesEverywhere).
+type RuleApplierFunc func(ctx context.Context, set instance.TransferRules) error
+
+// ApplyTransferRules implements RuleApplier.
+func (f RuleApplierFunc) ApplyTransferRules(ctx context.Context, set instance.TransferRules) error {
+	return f(ctx, set)
+}

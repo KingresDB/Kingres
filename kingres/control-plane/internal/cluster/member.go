@@ -554,3 +554,22 @@ func seedPreload(m *instance.Manager, extra []string) error {
 	}
 	return m.SetExtraPreload(extra)
 }
+
+// ApplyTransfer records the access rules of the live transfers (phase 24) in every writable instance of this server, rewrites pg_hba.conf with the network rules as
+// they are and reloads. A set that is applied again changes nothing; an empty set removes the record.
+func (s *Service) ApplyTransfer(ctx context.Context, set instance.TransferRules, rules []api.NetworkAccessRule, tlsRequired bool) error {
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+	if !s.Enabled() || !s.mgr.Exists(NodeID) {
+		return errors.New("this server has no instance")
+	}
+	for _, id := range s.ruleIDs() {
+		if err := s.mgr.SetTransfer(id, set); err != nil {
+			return err
+		}
+		if err := s.mgr.WriteHBA(id, HBARules(rules), tlsRequired); err != nil {
+			return err
+		}
+	}
+	return s.reloadAll(ctx)
+}
