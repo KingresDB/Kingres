@@ -311,7 +311,7 @@ public final class Runner {
                 if (!done.get()) {
                     String code = success ? "engine_ended" : mapFailure(message, error);
                     try {
-                        error(code, redact(withCauses(message, error)));
+                        error(code, redact(withCauses(message, error) + probe(message)));
                     } catch (IOException ignored) {
                         // the connection is gone
                     }
@@ -322,6 +322,19 @@ public final class Runner {
             .build();
         engine = e;
         ex.execute(e);
+    }
+
+    /** Debezium reports a failed connection or TLS validation without the driver's reason (the cause chain is empty). The runner repeats the connection once with the same properties and the same driver and adds what the driver says (a refused password, an untrusted certificate, a closed port). */
+    private String probe(String message) {
+        JsonNode spec = streamSpec;
+        if (spec == null || message == null || !(message.contains("connection") || message.contains("Connection") || message.contains("validation"))) {
+            return "";
+        }
+        try (java.sql.Connection c = new Observer(fr, kind, spec).connect()) {
+            return " | probe: the same connection from the runner succeeded";
+        } catch (Exception e) {
+            return " | probe: " + withCauses(e.getClass().getSimpleName() + ": " + e.getMessage(), e.getCause());
+        }
     }
 
     private String mapFailure(String message, Throwable t) {

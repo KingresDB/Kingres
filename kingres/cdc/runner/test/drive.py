@@ -37,6 +37,8 @@ def main():
     a.add_argument("--level", action="append", default=[], help="SECS:command whose output is the target of a level frame")
     a.add_argument("--noack", action="store_true")
     a.add_argument("--jopt", action="append", default=[])
+    a.add_argument("--observe", help="WHAT[,WHAT] (retention,head,structure): an observer session instead of a stream; the tables come from the start file")
+    a.add_argument("--sr1", help="write a throughput and lag summary (JSON) to this file instead of storing frames")
     args = a.parse_args()
     start = json.load(open(args.start))
     start["t"] = "start"
@@ -62,7 +64,21 @@ def main():
       p = subprocess.Popen(cmd,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     send(p, {"t": "hello", "cceVersion": 1})
-    send(p, start)
+    if args.observe:
+        send(p, {"t": "observe", "id": 1, "kind": start["kind"], "mirrorId": start["mirrorId"], "properties": start["properties"],
+                 "what": args.observe.split(","), "tables": start["properties"]["tables"]})
+    else:
+        send(p, start)
+    stats = {"events": 0, "txns": 0, "lag": [], "rss": [], "first": None, "last": None, "bytes": 0}
+    def sample_rss():
+        while time.time() < end:
+            try:
+                for l in open("/proc/%d/status" % p.pid):
+                    if l.startswith("VmRSS"):
+                        stats["rss"].append(int(l.split()[1]) * 1024)
+            except Exception:
+                pass
+            time.sleep(1)
     for spec in args.after:
         secs, cmd = spec.split(":", 1)
         threading.Timer(float(secs), lambda c=cmd: subprocess.call(c, shell=True)).start()
@@ -83,13 +99,27 @@ def main():
             time.sleep(0.5)
         p.kill()
     threading.Thread(target=watchdog, daemon=True).start()
+    if args.sr1 and hasattr(p, "pid"):
+        threading.Thread(target=sample_rss, daemon=True).start()
     while True:
         f = recv(p)
         if f is None:
             break
         f["_rx"] = round(time.time(), 3)
-        line = json.dumps(f, separators=(",", ":"))
-        if out:
+        if args.sr1:
+            if f.get("t") == "txn":
+                stats["events"] += len(f.get("events", []))
+                if f.get("final"):
+                    stats["txns"] += 1
+                    stats["lag"].append(f["_rx"] - f["commitTime"] / 1e6)
+                    stats["first"] = stats["first"] or f["_rx"]
+                    stats["last"] = f["_rx"]
+            line = None
+        else:
+            line = json.dumps(f, separators=(",", ":"))
+        if line is None:
+            pass
+        elif out:
             out.write(line + "\n")
         else:
             print(line[:300])
@@ -101,6 +131,8 @@ def main():
                 break
         if f.get("t") == "error":
             break
+        if f.get("t") == "observed":
+            break
     try:
         send(p, {"t": "stop"})
     except Exception:
@@ -108,5 +140,12 @@ def main():
     time.sleep(0.5)
     p.kill()
     print("frames done, final txns:", final, file=sys.stderr)
+    if args.sr1:
+        lag = sorted(stats["lag"])
+        span = (stats["last"] - stats["first"]) if stats["first"] and stats["last"] and stats["last"] > stats["first"] else 0
+        json.dump({"events": stats["events"], "txns": stats["txns"], "seconds": span,
+                   "eventsPerSec": stats["events"] / span if span else 0, "txnsPerSec": stats["txns"] / span if span else 0,
+                   "lagP50": lag[len(lag) // 2] if lag else None, "lagP99": lag[int(len(lag) * 0.99)] if lag else None, "lagMax": lag[-1] if lag else None,
+                   "rssMaxBytes": max(stats["rss"]) if stats["rss"] else None}, open(args.sr1, "w"))
 
 main()

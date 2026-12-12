@@ -343,6 +343,14 @@ final class Observer {
                 int size = rs.getInt("COLUMN_SIZE");
                 int digits = rs.getInt("DECIMAL_DIGITS");
                 boolean sized = SIZED.contains(base);
+                boolean temporal = Set.of("DATETIME", "TIMESTAMP", "TIME", "DATETIME2").contains(base);
+                if (temporal) { // the stream's descriptors carry the fractional digits as the length
+                    if (digits == 0 && size > 20 && !"TIME".equals(base)) { // a driver that reports only the column size: 19 characters, a point and the digits
+                        digits = size - 20;
+                    }
+                    size = digits;
+                    digits = 0;
+                }
                 col.put("name", rs.getString("COLUMN_NAME"));
                 col.put("ordinal", rs.getInt("ORDINAL_POSITION"));
                 col.put("sourceType", type);

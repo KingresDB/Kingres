@@ -24,7 +24,6 @@ const goldenGlob = "../../../cdc/runner/testdata/golden/*/*.jsonl"
 // that reason. Empty a name from this list when the corpus is re-recorded.
 var legacyHeartbeats = map[string]bool{
 	"oracle-23":    true,
-	"mysql-8.4":    true, // re-recorded in step 2
 	"mariadb-11.4": true,
 }
 
@@ -32,7 +31,7 @@ var legacyHeartbeats = map[string]bool{
 var pendingKinds = map[string]bool{"sqlserver": true}
 
 type corpusStats struct {
-	txns, finals, heartbeats, structures, unavailable, reads, truncates, schemaChanges, marks, levels, hellos int
+	txns, finals, heartbeats, structures, unavailable, reads, truncates, schemaChanges, marks, levels, hellos, observer int
 }
 
 func decodeCorpus(t *testing.T, path string) corpusStats {
@@ -125,6 +124,12 @@ func decodeCorpus(t *testing.T, path string) corpusStats {
 			st.schemaChanges++
 		case *SnapshotMark:
 			st.marks++
+		case *Ready:
+			if v.Kind == "" || !v.Has("txnMetadata") || (v.Kind == cce.KindDB2) == v.Has("levelAnswer") {
+				t.Fatalf("%s:%d: ready %+v", path, line, v)
+			}
+		case *Retention, *Head, *ObservedStructure, *Observed:
+			st.observer++
 		case *LevelReached:
 			st.levels++
 			if v.Nonce == "" || v.ReadPosition == "" {
@@ -188,6 +193,12 @@ func TestGoldenCorpora(t *testing.T) {
 		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
 		t.Run(name, func(t *testing.T) {
 			st := decodeCorpus(t, f)
+			if strings.HasSuffix(name, "/observer.jsonl") {
+				if st.observer < 4 {
+					t.Fatalf("observer corpus too thin: %+v", st)
+				}
+				return
+			}
 			if st.hellos != 1 || st.finals == 0 || st.structures == 0 {
 				t.Fatalf("corpus too thin: %+v", st)
 			}
