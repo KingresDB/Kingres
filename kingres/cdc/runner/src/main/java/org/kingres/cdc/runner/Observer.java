@@ -249,6 +249,14 @@ final class Observer {
                 } catch (SQLException e) {
                     detail.put("retentionSeconds", "not readable: " + e.getMessage());
                 }
+                try { // the capture job's polling interval: the least time a change can wait for the capture (the quiet window of the cutover is at least twice it)
+                    Long poll = one(c, "SELECT TOP 1 CAST(pollinginterval AS bigint) FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID() AND job_type = 'capture'");
+                    if (poll != null) {
+                        detail.put("pollingIntervalSeconds", Long.toString(poll));
+                    }
+                } catch (SQLException e) {
+                    // the same grant as the retention above
+                }
                 // fn_cdc_map_lsn_to_time answers in the server's local time: the offset to UTC is taken from the server
                 Long micros = one(c, "SELECT MIN(DATEDIFF_BIG(MICROSECOND, '1970-01-01', DATEADD(SECOND, DATEDIFF(SECOND, GETDATE(), GETUTCDATE()),"
                     + " sys.fn_cdc_map_lsn_to_time(sys.fn_cdc_get_min_lsn(capture_instance))))) FROM cdc.change_tables");
@@ -269,6 +277,14 @@ final class Observer {
                 break;
             }
             case "db2": {
+                try { // the capture's commit interval: a change reaches the change data tables at the next commit of the capture (default 30 s; 1 s for a low lag)
+                    Long ci = one(c, "SELECT CAST(COMMIT_INTERVAL AS BIGINT) FROM ASNCDC.IBMSNAP_CAPPARMS");
+                    if (ci != null) {
+                        detail.put("commitIntervalSeconds", Long.toString(ci));
+                    }
+                } catch (SQLException e) {
+                    detail.put("commitIntervalSeconds", "not readable: " + e.getMessage());
+                }
                 Long minutes = one(c, "SELECT CAST(RETENTION_LIMIT AS BIGINT) FROM ASNCDC.IBMSNAP_CAPPARMS");
                 if (minutes != null) {
                     r.put("retentionSeconds", minutes * 60);

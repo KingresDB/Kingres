@@ -354,6 +354,7 @@ final class CutoverReads {
                     try (ResultSet rs = s.executeQuery("SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID()")) {
                         snap = rs.next() && rs.getInt(1) == 1;
                     }
+                    c.rollback(); // the query above started a transaction, and snapshot isolation must be set before the first statement of one
                     if (snap) {
                         s.execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT");
                         return "snapshot";
