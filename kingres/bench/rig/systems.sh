@@ -60,7 +60,7 @@ note() { printf '%s\n' "$*" >&2; }
 
 step w1 "${wl}/w01-single-key/run.sh" --rows 100000 --clients 4 --rate 100 --mix 90/10 ${dist[@]+"${dist[@]}"}
 step w2a "${wl}/w02a-routed-tpcb/run.sh" --scale 2 --clients 4 --rate 100 ${dist[@]+"${dist[@]}"}
-step w6 "${wl}/w06-bulk-load/run.sh" --rows 100000 --streams 4 ${dist[@]+"${dist[@]}"}
+step w6 "${wl}/w06-bulk-load/run.sh" --rows 100000 --streams 4 --multirow-tx 100 ${dist[@]+"${dist[@]}"}
 
 note "${system}: W4 has no workload script in this build: the smoke is partial"
 if [ "${DRY_RUN}" -eq 0 ]; then

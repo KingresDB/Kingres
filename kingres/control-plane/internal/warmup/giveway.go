@@ -390,7 +390,7 @@ func groupDecision(members []Member, t Target, limit int64) Decision {
 	}
 	found := false
 	for _, m := range members {
-		if m.ServerID == t.ServerID && m.InstanceID == t.InstanceID {
+		if sameInstance(m, t) {
 			found = true
 			if !m.Running {
 				return wait(ReasonGroupUnavailable)
@@ -413,4 +413,13 @@ func ReasonName(reason string) string {
 		return reason[:i]
 	}
 	return reason
+}
+
+// sameInstance says whether the member of the topology is the instance that is about to be warmed. The topology names an instance by its number in the catalog of the cluster
+// (the pg_dist node), and the server that is asked to warm it names it by the number of the instance on that server (1 for its own primary, 100 and more for a standby it
+// hosts): the two numbers are not the same, so they are not compared (0.4.0 compared them: every instance but the primary of the first server was "not listed", every
+// run waited for ever with the reason groupUnavailable and the keeper never looked at a table). A server runs at most one primary and at most one standby of a group, so the
+// server, the group and the role name the instance.
+func sameInstance(m Member, t Target) bool {
+	return m.ServerID == t.ServerID && m.Group == t.Group && m.Role == t.Role
 }

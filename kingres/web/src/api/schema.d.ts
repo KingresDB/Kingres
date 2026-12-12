@@ -2537,7 +2537,7 @@ export interface paths {
         };
         /**
          * Read the atomic visibility of distributed transactions of a database
-         * @description Added in 0.51.0 (phase 8, part 1; **not released**). Design: `kingres/docs/design/phase8-atomic-visibility.md`.
+         * @description Added in 0.51.0 (phase 8; released in 0.4.0). Design: `kingres/docs/design/phase8-atomic-visibility.md`.
          *     The state the manager keeps for the database and what every node says about it: the mode (`off`, `record`, `observe`, `enforce`) and the scope (`autocommit`, `statements`), the cluster readiness and the reason it is
          *     not ready, the first group and node that keep covered statements from reading (`blocking`), one entry per node, the effective settings with their problems, the metrics of the nodes summed over the cluster
          *     (counters since the start of each node), the kill switch, and `switch`: what the next stage up needs now and whether a request for it would be accepted. The nodes are asked when the request is made, in parallel; a
@@ -2547,7 +2547,7 @@ export interface paths {
         get: operations["getAtomicVisibility"];
         /**
          * Change the mode of atomic visibility of a database, one stage at a time
-         * @description Added in 0.51.0 (phase 8, **not released**). Starts the task `atomicVisibility.setMode` (subject `database`, so one task at a time per database, and not while another `database.*` task runs on it).
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). Starts the task `atomicVisibility.setMode` (subject `database`, so one task at a time per database, and not while another `database.*` task runs on it).
          *     The stages are `off`, `record`, `observe`, `enforce`; **going up is one stage at a time** and going down may skip stages. The request is checked at once and refused with the code of the first reason and
          *     all the reasons in `reasons` (`Problem.reasons`): 409 `av_invalid_transition` (a stage skipped, the mode it is in already, the scope `statements` outside `enforce`), 422 `av_objects_missing` (a primary lacks
          *     functions or tables of `kingres_shard` that atomic visibility needs), 409 `av_node_unreachable`, 409 `av_cluster_not_ready` (a group or the cluster is not ready, a node has not acknowledged the cluster state, a node is young or reports a clock anomaly, recording has
@@ -2578,7 +2578,7 @@ export interface paths {
         put?: never;
         /**
          * Switch atomic visibility off on every node at once (the kill switch)
-         * @description Added in 0.51.0 (phase 8, **not released**). Sets `kingres_shard.atomic_visibility_kill` on every instance of every server and reloads: every statement that starts afterwards runs as without the
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). Sets `kingres_shard.atomic_visibility_kill` on every instance of every server and reloads: every statement that starts afterwards runs as without the
          *     feature; running statements finish; **recording goes on** (a row costs little and keeps the evidence continuous), so no gap is entered and `DELETE` of the switch is safe. The wanted state is stored first and the nodes are
          *     told in parallel; the answer lists the servers that have not applied it yet (`pendingServerIds`), and the manager tells them again until they have. The request is idempotent: a second call keeps who and when. It is
          *     not per database and it is not a task. The answer is 200.
@@ -2586,7 +2586,7 @@ export interface paths {
         post: operations["killAtomicVisibility"];
         /**
          * Take the kill switch of atomic visibility off
-         * @description Added in 0.51.0 (phase 8, **not released**). The reverse of `POST`: statements that start after the reload use the mode of their database again. Idempotent, 200, the same answer.
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). The reverse of `POST`: statements that start after the reload use the mode of their database again. Idempotent, 200, the same answer.
          */
         delete: operations["unkillAtomicVisibility"];
         options?: never;
@@ -7666,7 +7666,7 @@ export interface components {
          *     Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
          *
          *     Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
-         *     Added in 0.51.0 (phase 8, atomic visibility; not released), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
+         *     Added in 0.51.0 (phase 8, atomic visibility; released in 0.4.0), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
          *
          *     Added in 0.19.0 (data transfer): 403 `data_transfer_disabled` (the cluster setting is off) and `insecure_transport` (the request did not arrive over TLS); 409 `transfer_quota_exceeded` (the staging quota or the number of running transfers; `Retry-After` for the second), `upload_incomplete` and `upload_offset_mismatch` (the response header `Upload-Offset` has the right offset); 413 `chunk_too_large`; 422 `upload_checksum_mismatch`, `import_header_mismatch`, `import_ledger_policy`, `import_too_large` (a file above 2 GiB decompressed: split it), `import_end_marker` (an unquoted `.` line) and `export_untrusted_code`. An expired file is 410 with the code `not_found`. The error text of a data transfer never carries a value, a row or text of the server. Clients must tolerate codes they do not know.
          *
@@ -9005,7 +9005,13 @@ export interface components {
             kind: string;
             message: string;
         };
-        /** @description Added in 0.10.0. Whether a failover of the group would be possible now, computed by the leader from its last standby check and the liveness view without a network call per request; never `possible` while a failover runs. */
+        /**
+         * @description Added in 0.10.0. Whether a failover of the group would be possible now, computed by the leader from its own records without a call to another server (0.54.0 text: the answer is the choice and the data loss verdict of the planner of `failoverServer`, taken on the lag of the last standby check, and the refusals of its preflight that need no call to a server).
+         *
+         *     `candidateServerId` and `dataLossVerdict` are those of the dry run: the candidate order is the one of the planner (the position, then a synchronous standby, a `potential` one before an `async` one, the preferred server, the ring distance, the standby id), a check older than 30 seconds, a group that did not stream a synchronous standby at its last check and an unreadable standby (not running, or its lag not known) give `possible` or `unknown`, and a database that commits asynchronously gives `asyncOnly`. A `possible` of `true` says that none of the refusals that are checked applies and that a standby would be promoted; unless `dataLossVerdict` is `none` the request needs `allowDataLoss`. `blockers` carry the codes of the request: `failover_in_progress`, `rebalance_in_progress`, `quorum_unavailable`, `cluster_inconsistent` (a standby that is not in the catalog, or a dead primary that the leader has no proof of a standby for), `no_replica_available` and `standby_unreadable`.
+         *
+         *     Not checked, because each needs a call to a server: that every server reports the same lease settings and a version that reports them (`lease_settings_differ`, `version_mismatch`), that a watchdog runs next to the primary, the synchronous names that the primary lists, the registration of a standby in every database, and the real positions of the standbys. The dry run of `failoverServer` makes all of them and is the answer that counts. The field is left out when the state it needs cannot be read.
+         */
         FailoverReadiness: {
             possible: boolean;
             candidateServerId: string | null;
@@ -10633,7 +10639,7 @@ export interface components {
              */
             errorRate?: number;
         };
-        /** @description Added in 0.36.0 (not released). One reason a change of the mode is refused, or one thing that blocks. It has the shape of `TableBlocker`. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). One reason a change of the mode is refused, or one thing that blocks. It has the shape of `TableBlocker`. */
         AtomicVisibilityReason: {
             /** @description The problem code the refusal carries, for example `av_cluster_not_ready` or `av_settings_differ`. */
             code: string;
@@ -10642,7 +10648,7 @@ export interface components {
             /** @description Human-readable text. */
             message: string;
         };
-        /** @description Added in 0.36.0 (not released). What one node reported for the database. The members after `reachable` are null when the node did not answer, and `detail` then says why. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). What one node reported for the database. The members after `reachable` are null when the node did not answer, and `detail` then says why. */
         AtomicVisibilityNode: {
             /** Format: int32 */
             nodeId: number;
@@ -10679,7 +10685,7 @@ export interface components {
             /** @description Why the node did not answer */
             detail: string | null;
         };
-        /** @description Added in 0.36.0 (not released). The first group and node that keep covered statements from reading, with the reason. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The first group and node that keep covered statements from reading, with the reason. */
         AtomicVisibilityBlocking: {
             /** Format: int32 */
             shardGroupId: number | null;
@@ -10694,7 +10700,7 @@ export interface components {
             message: string;
         };
         /**
-         * @description Added in 0.51.0 (not released). The effective settings of the feature (durations in milliseconds) and what is wrong with them. They are the settings `kingres_shard.dtx_window`, `dtx_window_action`, `av_slop`, `av_wait_timeout`,
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). The effective settings of the feature (durations in milliseconds) and what is wrong with them. They are the settings `kingres_shard.dtx_window`, `dtx_window_action`, `av_slop`, `av_wait_timeout`,
          *     `av_max_rounds`, `av_young_wait`, `dtx_member_retention`, `dtx_member_max_rows`, `av_max_parts`, `atomic_visibility_avoid_repartition` and `atomic_visibility_strict`; `wtMs` is derived (2 * (dtxWindowMs + slopMs)).
          *     The checks: `dtx_window` 100 ms to 30 s, `av_slop` 10 ms to 5 s, `av_wait_timeout` from `av_slop` to 10 min, `av_max_rounds` 1 to 1000, `av_young_wait` at least `Wt + dtx_window`, `dtx_member_retention` at least `2 * Wt`
          *     and at most 24 h, `dtx_member_max_rows` 1000 to 10^9, `av_max_parts` 2 to 16.
@@ -10727,7 +10733,7 @@ export interface components {
             settingsValid: boolean;
             settingsProblems: components["schemas"]["AtomicVisibilityReason"][];
         };
-        /** @description Added in 0.36.0 (not released). One metric of the nodes summed over the cluster; counters count from the start of each node, the ages are the maximum. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). One metric of the nodes summed over the cluster; counters count from the start of each node, the ages are the maximum. */
         AtomicVisibilityMetric: {
             /** @description One of `av_validations_total` (label `result`), `av_statements_not_covered_total` (label `reason`), `av_rounds_sum`, `av_rounds_count`, `av_wait_seconds_sum`, `av_wait_seconds_count`, `av_errors_total` (label `sqlstate`), `av_shadow_violations_total`, `av_decided_pending_age_seconds`, `dtx_member_rows`, `dtx_window_overrun_total`; the Prometheus names have the prefix `kingres_`. Clients tolerate names they do not know. */
             name: string;
@@ -10736,7 +10742,7 @@ export interface components {
             };
             value: number;
         };
-        /** @description Added in 0.36.0 (not released). The cluster-wide kill switch. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The cluster-wide kill switch. */
         AtomicVisibilityKill: {
             active: boolean;
             /**
@@ -10749,7 +10755,7 @@ export interface components {
             /** @description The servers that have not applied the state yet; the manager tells them again until they have. */
             pendingServerIds: components["schemas"]["ServerId"][];
         };
-        /** @description Added in 0.36.0 (not released). What the next stage up needs now. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). What the next stage up needs now. */
         AtomicVisibilitySwitch: {
             /**
              * @description The next stage
@@ -10760,7 +10766,7 @@ export interface components {
             allowed: boolean;
             reasons: components["schemas"]["AtomicVisibilityReason"][];
         };
-        /** @description Added in 0.51.0 (not released). The response of `getAtomicVisibility`. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The response of `getAtomicVisibility`. */
         AtomicVisibility: {
             database: string;
             /** @enum {string} */
@@ -10786,7 +10792,7 @@ export interface components {
             /** @description True when some node did not answer. */
             partial: boolean;
         };
-        /** @description Added in 0.51.0 (not released). The body of `setAtomicVisibility`; closed. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The body of `setAtomicVisibility`; closed. */
         SetAtomicVisibilityRequest: {
             /** @enum {string} */
             mode: "off" | "record" | "observe" | "enforce";
@@ -13246,7 +13252,7 @@ export interface components {
          *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event. From 0.52.0 (phase 24) the keeper of the live transfer writes `liveTransfer.slotDropped` (a slot was dropped at the cap or after the idle time, with the transfer id, the server, the slot and the reason code), `liveTransfer.broken` (a transfer was broken, with its id and code) and `liveTransfer.cleanup` (a pass of the janitor, with the objects still left), actor `system`; none carries a secret or a text of another server.
          *     From 0.51.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. From 0.51.0 also `updateLedgerNotarySettings`.
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
-         *     From 0.51.0 (phase 8, not released) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
+         *     From 0.51.0 (phase 8, released in 0.4.0) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
          * @enum {string}
          */
         AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";

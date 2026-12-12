@@ -60,6 +60,8 @@ type ShardGroup struct {
 	// Lease is the group lease as the answering server knows it (contract 0.7.0,
 	// optional): who holds it and whether this server holds, lost or granted it.
 	Lease *GroupLease `json:"lease,omitempty"`
+	// Failover is whether a failover of the group would be possible now (contract 0.10.0, optional).
+	Failover *FailoverReadiness `json:"failover,omitempty"`
 }
 
 // ReplicationTopology is the replication state of the cluster.
@@ -465,4 +467,28 @@ type GroupLease struct {
 	State           string  `json:"state"`
 	RemainingMillis *int64  `json:"remainingMillis,omitempty"`
 	Enforced        bool    `json:"enforced"`
+}
+
+// FailoverBlocker is why a failover cannot proceed as asked.
+type FailoverBlocker struct {
+	// Code is the problem code the request would get, or failoverNeedsDecision.
+	Code string `json:"code"`
+	// ShardGroupID is the group the blocker is about; null for the cluster.
+	ShardGroupID *int32 `json:"shardGroupId"`
+	// Message is the blocker in words.
+	Message string `json:"message"`
+}
+
+// FailoverReadiness is whether a failover of a group would be possible now (contract 0.10.0, ShardGroup.failover).
+type FailoverReadiness struct {
+	// Possible says whether a failover of the group could start now.
+	Possible bool `json:"possible"`
+	// CandidateServerID is the server of the standby that would be promoted; null when there is none.
+	CandidateServerID *string `json:"candidateServerId"`
+	// DataLossVerdict is none, asyncOnly, possible or unknown; null when there is no candidate.
+	DataLossVerdict *string `json:"dataLossVerdict"`
+	// Blockers are what stands in the way; empty when the failover is possible.
+	Blockers []FailoverBlocker `json:"blockers"`
+	// CheckedAt is when the topology it is computed from was read.
+	CheckedAt Time `json:"checkedAt"`
 }

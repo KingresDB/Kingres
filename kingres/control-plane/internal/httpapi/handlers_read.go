@@ -129,6 +129,7 @@ func (s *Server) getReplicationTopology(_ *call, w http.ResponseWriter, r *http.
 	if v.Groups == nil {
 		v.Groups = []api.ShardGroup{}
 	}
+	s.showFailoverReadiness(r.Context(), &v)
 	s.writeJSON(w, r, http.StatusOK, v)
 	return nil
 }
