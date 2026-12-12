@@ -29,6 +29,8 @@ type BucketCounts struct {
 	UnderReplicated int `json:"underReplicated"`
 	// Unavailable buckets have no live primary.
 	Unavailable int `json:"unavailable"`
+	// Unknown buckets are in a shard group whose primary could not be asked, or runs on a server that is late with its heartbeats: they are neither counted as available nor as unavailable.
+	Unknown int `json:"unknown"`
 	// Moving buckets are in state moving.
 	Moving int `json:"moving"`
 	// Orphan buckets are left-over shards awaiting cleanup.
@@ -123,6 +125,8 @@ type ClusterOverview struct {
 	// Unsupported says that the cluster uses something the project does not support (the escape hatch for unlisted extensions is on; contract 0.35.0).
 	Unsupported        bool     `json:"unsupported,omitempty"`
 	UnsupportedReasons []string `json:"unsupportedReasons,omitempty"`
+	// UnderReplicatedGroups is the number of shard groups that have a live primary and fewer live standbys than the replica count, whether or not a bucket is in them (contract 0.54.0).
+	UnderReplicatedGroups int `json:"underReplicatedGroups"`
 	// UpdatedAt is when the summary was computed.
 	UpdatedAt Time `json:"updatedAt"`
 }

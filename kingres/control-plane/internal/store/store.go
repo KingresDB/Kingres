@@ -114,6 +114,8 @@ type ClusterSummary struct {
 	RebalanceReasons []string
 	// RebalanceRunning and RebalanceTaskID: a rebalance task is pending, running or
 	// stopping (a stopped one is not running).
+	// UnderReplicatedGroups is the number of shard groups with a live primary and fewer live standbys than the replica count (also when no bucket is in them).
+	UnderReplicatedGroups int
 	RebalanceRunning bool
 	RebalanceTaskID  *int64
 }

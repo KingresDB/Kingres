@@ -8437,6 +8437,8 @@ export interface components {
             moving: number;
             /** @description Buckets in state `orphan` (left-over shards awaiting cleanup). */
             orphan: number;
+            /** @description Added in 0.54.0, optional (always present from 0.4.1). Buckets in a shard group whose primary could not be asked, or runs on a server that is late with its heartbeats (suspect). Their state is neither available nor unavailable; `unavailable` counts the buckets of the groups whose primary is on a dead server or does not accept connections, from the live state of the servers and not only from the catalog. */
+            unknown?: number;
         };
         /**
          * @description Why a rebalance is needed.
@@ -8468,6 +8470,8 @@ export interface components {
             unsupported?: boolean;
             /** @description Added in 0.35.0, optional. One sentence per reason; empty when unsupported is false. */
             unsupportedReasons?: string[];
+            /** @description Added in 0.54.0, optional (always present from 0.4.1). The number of shard groups with a live primary and fewer live standbys than the replica count (the setting, at most one standby per other server), also when no bucket is in them. A cluster whose standbys failed to form is `degraded` for this reason. */
+            underReplicatedGroups?: number;
             /**
              * Format: uuid
              * @description Cluster identifier; null when the node state carries no cluster identity.

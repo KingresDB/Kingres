@@ -12886,6 +12886,10 @@ components:
           type: integer
           minimum: 0
           description: Buckets in state `orphan` (left-over shards awaiting cleanup).
+        unknown:
+          type: integer
+          minimum: 0
+          description: Added in 0.54.0, optional (always present from 0.4.1). Buckets in a shard group whose primary could not be asked, or runs on a server that is late with its heartbeats (suspect). Their state is neither available nor unavailable; `unavailable` counts the buckets of the groups whose primary is on a dead server or does not accept connections, from the live state of the servers and not only from the catalog.
     RebalanceReason:
       type: string
       description: Why a rebalance is needed.
@@ -12935,6 +12939,10 @@ components:
           type: array
           items: { type: string }
           description: Added in 0.35.0, optional. One sentence per reason; empty when unsupported is false.
+        underReplicatedGroups:
+          type: integer
+          minimum: 0
+          description: Added in 0.54.0, optional (always present from 0.4.1). The number of shard groups with a live primary and fewer live standbys than the replica count (the setting, at most one standby per other server), also when no bucket is in them. A cluster whose standbys failed to form is `degraded` for this reason.
         clusterId:
           type:
             - string

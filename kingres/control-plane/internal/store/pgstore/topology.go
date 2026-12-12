@@ -133,6 +133,7 @@ func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopolog
 		return api.ReplicationTopology{}, fmt.Errorf("reading replication topology: %w", err)
 	}
 
+	dead := s.deadServers(ctx, cat)
 	managed := map[int32]string{}
 	if list, err := s.opts.HA.Standbys().List(ctx); err == nil {
 		for _, sb := range list {
@@ -143,7 +144,7 @@ func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopolog
 	}
 	topo := api.ReplicationTopology{GeneratedAt: s.now().UTC(), Groups: make([]api.ShardGroup, 0, len(groupIDs))}
 	for i, g := range groupIDs {
-		sg := buildGroup(cat, g, readings[i], managed)
+		sg := buildGroupLive(cat, g, readings[i], managed, dead)
 		sg.Lease = leaseView(s.opts.HA, g)
 		topo.Groups = append(topo.Groups, sg)
 	}
@@ -152,6 +153,12 @@ func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopolog
 
 // buildGroup assembles one shard group of the topology.
 func buildGroup(cat *catalog, g int32, rd primaryReading, managed map[int32]string) api.ShardGroup {
+	return buildGroupLive(cat, g, rd, managed, nil)
+}
+
+// buildGroupLive is buildGroup that also looks at the servers: an instance on a dead server is not running, whatever the catalog says of it (the catalog keeps the
+// role of a primary until a failover has changed it, so a group whose primary was on a dead server read "running" and "healthy").
+func buildGroupLive(cat *catalog, g int32, rd primaryReading, managed map[int32]string, dead map[string]bool) api.ShardGroup {
 	nodes := cat.groups[g]
 	group := api.ShardGroup{
 		ID: g, IsMapGroup: g == 0, Health: "healthy",
@@ -159,17 +166,24 @@ func buildGroup(cat *catalog, g int32, rd primaryReading, managed map[int32]stri
 		PreferredPrimaryServerID: cat.byNode[nodes[0].ID].ID,
 	}
 	primary, hasPrimary := cat.activePrimary(g)
+	primaryDead := hasPrimary && dead[cat.byNode[primary.ID].ID]
 	if hasPrimary {
 		m := api.ReplicationMember{
 			InstanceID: primary.ID, ServerID: cat.byNode[primary.ID].ID, Role: "primary",
 			State: "running", Port: primary.Port, Timeline: rd.timeline,
 			IsOnPreferredServer: cat.byNode[primary.ID].ID == group.PreferredPrimaryServerID,
 		}
+		if primaryDead {
+			m.State = "stopped" // its server does not report: the instance is not known to run
+		}
 		group.Primary = &m
 		if rd.slots != nil {
 			group.Slots = rd.slots
 		}
 	} else {
+		group.Health = "unavailable"
+	}
+	if primaryDead {
 		group.Health = "unavailable"
 	}
 	used := map[int]bool{}
@@ -181,7 +195,12 @@ func buildGroup(cat *catalog, g int32, rd primaryReading, managed map[int32]stri
 			InstanceID: n.ID, ServerID: cat.byNode[n.ID].ID, Role: "standby",
 			State: "stopped", Port: n.Port, Timeline: rd.timeline,
 		}
-		if n.Active {
+		if n.Active && dead[cat.byNode[n.ID].ID] {
+			// the server does not report: the standby is not running as far as anybody knows, and the group is below its copies
+			if group.Health == "healthy" {
+				group.Health = "degraded"
+			}
+		} else if n.Active {
 			m.State = "running"
 			streaming := false
 			for i, w := range rd.senders {
