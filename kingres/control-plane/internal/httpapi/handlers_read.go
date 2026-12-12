@@ -366,8 +366,10 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return s.storeProblem(r, err, "")
 	}
+	var status *api.RebalanceStatus
 	for i := range v.Items {
 		v.Items[i] = withCancelGuard(v.Items[i])
+		v.Items[i] = s.oneProgress(r.Context(), v.Items[i], &status)
 	}
 	s.writeJSON(w, r, http.StatusOK, v)
 	return nil
@@ -384,6 +386,7 @@ func (s *Server) getTask(_ *call, w http.ResponseWriter, r *http.Request) error 
 		return s.storeProblem(r, err, "Task "+r.PathValue("taskId")+" does not exist.")
 	}
 	t = withCancelGuard(t)
+	t = s.oneProgress(r.Context(), t, nil)
 	s.writeJSON(w, r, http.StatusOK, t)
 	return nil
 }
