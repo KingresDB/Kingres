@@ -356,7 +356,7 @@ function saveGroup(): void {
                   groupLabel(g.id, g.isMapGroup)
                 }}</RouterLink>
               </h3>
-              <GroupLeaseInfo :lease="g.lease" />
+              <GroupLeaseInfo :lease="g.lease" :standby-count="g.standbys.length" />
             </li>
           </ul>
         </QueryBoundary>
