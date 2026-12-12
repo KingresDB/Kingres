@@ -168,18 +168,27 @@ func TestLiveTransferIncomingFinish(t *testing.T) {
 	}
 	defer rc.Close(ctx)
 	var valid int
-	if err := rc.QueryRow(ctx, "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND convalidated").Scan(&valid); err != nil || valid != 1 {
+	if err := rc.QueryRow(ctx, "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND convalidated AND conrelid = 'public.ib'::regclass").Scan(&valid); err != nil || valid != 1 {
 		t.Errorf("the foreign key is not made and valid: %d %v", valid, err)
 	}
 	var next int64
 	if err := rc.QueryRow(ctx, "SELECT nextval('public.sq_id_seq')").Scan(&next); err != nil || next < 26 {
 		t.Errorf("the sequence is not ahead of the source's (last value 26): %d %v", next, err)
 	}
+	// sq is a local table: its sequence lives where its group is, and every node that has it must be ahead of the source
+	seen := 0
 	for i, n := range f.c.Nodes {
 		var lv int64
-		if err := n.ServicePG("landed").QueryRow(ctx, "SELECT last_value FROM public.sq_id_seq").Scan(&lv); err != nil || lv < 26 {
-			t.Errorf("node %d: the sequence is %d (%v)", i, lv, err)
+		if err := n.ServicePG("landed").QueryRow(ctx, "SELECT last_value FROM public.sq_id_seq").Scan(&lv); err != nil {
+			continue
 		}
+		seen++
+		if lv < 26 {
+			t.Errorf("node %d: the sequence is %d", i, lv)
+		}
+	}
+	if seen == 0 {
+		t.Error("no node has the sequence")
 	}
 	if n := f.dbCount("landed"); n < 3 {
 		t.Errorf("the final database is on %d of 3 servers", n)
