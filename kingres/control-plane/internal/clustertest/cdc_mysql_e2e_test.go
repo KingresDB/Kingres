@@ -50,13 +50,14 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 	my("DROP DATABASE IF EXISTS src; CREATE DATABASE src;" +
 		"CREATE TABLE src.orders (id BIGINT PRIMARY KEY, tenant INT NOT NULL, v VARCHAR(100), amount DECIMAL(12,2), born DATETIME(6));" +
 		"CREATE TABLE src.refs (id INT PRIMARY KEY, v VARCHAR(50));" +
-		"CREATE TABLE src.notes (id INT PRIMARY KEY, body TEXT);")
+		"CREATE TABLE src.notes (id INT PRIMARY KEY, body TEXT);" +
+		"CREATE TABLE src.items (id INT AUTO_INCREMENT PRIMARY KEY, ref_id INT NOT NULL, label VARCHAR(30), CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));")
 	my("INSERT INTO src.orders SELECT n, n % 7, CONCAT('row', n), n / 4, TIMESTAMPADD(MINUTE, n, '2026-01-01 00:00:00.123456') FROM (SELECT a.N + b.N * 10 + c.N * 100 + d.N * 1000 + 1 AS n FROM " +
 		"(SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) a, " +
 		"(SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) b, " +
 		"(SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) c, " +
 		"(SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3) d) x;")
-	my("INSERT INTO src.refs VALUES (1,'ref1'),(2,'ref2'),(3,'ref3'),(4,'ref4'),(5,'ref5'); INSERT INTO src.notes VALUES (1,'n1'),(2,'n2'),(3,'n3'),(4,'n4'),(5,'n5'),(6,'n6'),(7,'n7'),(8,'n8'),(9,'n9'),(10,'n10'),(11,'n11'),(12,'n12');")
+	my("INSERT INTO src.refs VALUES (1,'ref1'),(2,'ref2'),(3,'ref3'),(4,'ref4'),(5,'ref5'); INSERT INTO src.items (ref_id, label) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'); INSERT INTO src.notes VALUES (1,'n1'),(2,'n2'),(3,'n3'),(4,'n4'),(5,'n5'),(6,'n6'),(7,'n7'),(8,'n8'),(9,'n9'),(10,'n10'),(11,'n11'),(12,'n12');")
 
 	ctx := context.Background()
 	c := clustertest.FormTLS(t, 3, nil, func(leader *clustertest.Node) {
@@ -75,6 +76,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		{"sourceSchema": "src", "sourceTable": "orders", "kind": "distributed", "distribution": map[string]any{"distributionColumn": "id"}},
 		{"sourceSchema": "src", "sourceTable": "refs", "kind": "reference"},
 		{"sourceSchema": "src", "sourceTable": "notes", "kind": "local"},
+		{"sourceSchema": "src", "sourceTable": "items", "kind": "local"},
 	}})
 	mid := int64(mir["mirrorId"].(float64))
 	mpath := fmt.Sprintf("/cdc/mirrors/%d", mid)
@@ -176,6 +178,79 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 	my("INSERT INTO src.notes VALUES (2000, 'after')")
 	waitEqual("after the truncate was applied", 4*time.Minute)
 
+	if os.Getenv("KINGRES_TEST_MYSQL_CUTOVER") == "1" {
+		my("INSERT INTO src.items (ref_id, label) VALUES (2, 'live'), (3, 'live2')")
+		waitEqual("before the cutover", 4*time.Minute)
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+			if m = leader.Expect(200, "GET", mpath, nil); m["state"] == "streaming" {
+				break
+			}
+		}
+		failTask("plan", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover/plan", nil)), 3*time.Minute))
+		cut := leader.Expect(200, "GET", mpath+"/cutover", nil)
+		plan, _ := cut["plan"].(map[string]any)
+		pdigest, _ := cut["planDigest"].(string)
+		t.Logf("plan: %v", plan)
+		req := map[string]any{"confirm": "the writers of the source are stopped", "planDigest": pdigest, "verification": "checksums", "owner": clustertest.AdminUser}
+		if acks, _ := plan["requiredAcks"].([]any); len(acks) > 0 {
+			var a []string
+			for _, x := range acks {
+				a = append(a, fmt.Sprint(x))
+			}
+			req["acknowledge"] = a
+		}
+		// a writer that was not stopped: the level refuses it
+		stop := make(chan struct{})
+		wdone := make(chan struct{})
+		go func() {
+			defer close(wdone)
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				cmd := exec.Command("docker", "exec", "-i", ctr, "mysql", "-uroot", "-prootpw", "-e", fmt.Sprintf("INSERT INTO src.notes VALUES (%d, 'writer')", 50000+i))
+				_ = cmd.Run()
+				time.Sleep(300 * time.Millisecond)
+			}
+		}()
+		res := leader.WaitTask(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 6*time.Minute)
+		close(stop)
+		<-wdone
+		t.Logf("level with a writer: %v %v", res["state"], res["error"])
+		if res["state"] == "done" || !strings.Contains(fmt.Sprint(res["error"]), "writers_active") && !strings.Contains(fmt.Sprint(res["error"]), "cutover_not_level") {
+			t.Fatalf("a writer that was not stopped must be found by the level: %v", res)
+		}
+		failTask("cutover", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 10*time.Minute))
+		cut = leader.Expect(200, "GET", mpath+"/cutover", nil)
+		t.Logf("cutover record: phase %v verification %v", cut["phase"], cut["verification"])
+		failTask("finish", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/finish", map[string]any{"confirm": "finish the mirror: this cannot be undone", "owner": clustertest.AdminUser})), 8*time.Minute))
+		if m = leader.Expect(200, "GET", mpath, nil); m["state"] != "finished" {
+			t.Fatalf("after the finish the mirror is %v (%v)\n%s", m["state"], m["stateDetail"], leader.LogTail(80))
+		}
+		chk := leader.ServicePG("mdb")
+		defer chk.Close(ctx)
+		var srcItems, items int
+		_, _ = fmt.Sscan(my("SELECT COUNT(*) FROM src.items"), &srcItems)
+		if err := chk.QueryRow(ctx, "select count(*) from src.items").Scan(&items); err != nil || items != srcItems {
+			t.Errorf("items %d/%d %v", items, srcItems, err)
+		}
+		var newID, maxSrc int64
+		_, _ = fmt.Sscan(my("SELECT MAX(id) FROM src.items"), &maxSrc)
+		if err := chk.QueryRow(ctx, "INSERT INTO src.items (ref_id, label) VALUES (1, 'after') RETURNING id").Scan(&newID); err != nil {
+			t.Errorf("a new item after the finish: %v", err)
+		} else if newID <= maxSrc {
+			t.Errorf("the identity hands out %d, not above the source's %d", newID, maxSrc)
+		}
+		if _, err := chk.Exec(ctx, "INSERT INTO src.items (ref_id, label) VALUES (9999, 'orphan')"); err == nil {
+			t.Errorf("the foreign key of items is not enforced")
+		}
+		if got, want := tgtState(), srcState(); got != want {
+			t.Errorf("after the finish the target differs from the source:\n source %s\n target %s", want, got)
+		}
+		return
+	}
 	failTask("stop", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/stop", map[string]any{"tables": "keep", "confirm": "stop the mirror"})), 5*time.Minute))
 	if m = leader.Expect(200, "GET", mpath, nil); m["state"] != "stopped" {
 		t.Fatalf("after the stop the mirror is %v (%v)", m["state"], m["stateDetail"])
