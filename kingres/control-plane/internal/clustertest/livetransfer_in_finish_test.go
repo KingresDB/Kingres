@@ -251,3 +251,65 @@ func TestLiveTransferIncomingVerificationFailsAndAbandon(t *testing.T) {
 		t.Errorf("a database of the final name exists on %d servers", n)
 	}
 }
+
+// abandon asks for the abandon until it is accepted (a task of the transfer may still run) and waits for the end.
+func (f *incomingFixture) abandon(id int64) {
+	f.t.Helper()
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		code, _ := f.leader.Do("POST", fmt.Sprintf("/live-transfers/%d/abandon", id), map[string]any{}, nil)
+		if code == 200 || code == 202 {
+			break
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("the abandon is not accepted: %d", code)
+		}
+		time.Sleep(3 * time.Second)
+	}
+	f.wait(id, 5*time.Minute, "abandoned")
+}
+
+// TestLiveTransferIncomingAbandonWhileCopying abandons as soon as the transfer copies: nothing is left on the source or in the cluster.
+func TestLiveTransferIncomingAbandonWhileCopying(t *testing.T) {
+	f := newIncomingFixture(t)
+	id := f.start()
+	deadline := time.Now().Add(6 * time.Minute)
+	for time.Now().Before(deadline) {
+		cur := f.leader.Expect(200, "GET", fmt.Sprintf("/live-transfers/%d", id), nil)
+		if cur["state"] == "copying" || cur["state"] == "streaming" {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	f.abandon(id)
+	if n := f.sourceLeft(); n != 0 {
+		t.Errorf("left on the source: %d", n)
+	}
+	var priv int
+	for _, node := range f.c.Nodes {
+		var k int
+		if err := node.ServicePG("postgres").QueryRow(context.Background(), "SELECT count(*) FROM pg_database WHERE datname LIKE $1", fmt.Sprintf("kingres_transfer_%d_%%", id)).Scan(&k); err == nil {
+			priv += k
+		}
+	}
+	if priv != 0 {
+		t.Errorf("%d private databases are left", priv)
+	}
+}
+
+// TestLiveTransferIncomingStructureChange: a column added on the source stops the stream at that transaction with the code, and the abandon removes everything.
+func TestLiveTransferIncomingStructureChange(t *testing.T) {
+	f := newIncomingFixture(t)
+	id := f.start()
+	f.wait(id, 8*time.Minute, "streaming")
+	f.sx("ALTER TABLE public.ia ADD COLUMN extra int")
+	f.sx("INSERT INTO public.ia (id, tenant, v, extra) VALUES (9001, 1, 'after', 7)")
+	cur := f.wait(id, 3*time.Minute, "paused")
+	if fmt.Sprint(cur["stateDetail"]) != "structure_changed" {
+		t.Errorf("the code of the pause is %v", cur["stateDetail"])
+	}
+	f.abandon(id)
+	if n := f.sourceLeft(); n != 0 {
+		t.Errorf("left on the source: %d", n)
+	}
+}
