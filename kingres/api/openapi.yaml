@@ -263,6 +263,7 @@ paths:
         response also contains a bearer token for the CLI. The role must have `LOGIN` and be a member
         of at least one of the four cluster roles. The response also carries the cluster name and id so that
         every signed-in user (including one with only `kingres_stats`) can render the application shell.
+        A role whose password is right but that is in no cluster role is answered 403 `no_cluster_role` (from 0.4.1; before, 401 `invalid_credentials`, which read like a wrong password); a wrong password, an unknown role and a role that cannot log in are all 401 `invalid_credentials`, so the answer does not tell whether a role exists.
         Rate limited (429).
 
         **A session belongs to the server that created it** (stated in 0.6.0; the server always behaved
@@ -11584,6 +11585,8 @@ components:
       description: |
         Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
 
+        Added in 0.54.0 (release 0.4.1): 403 `no_cluster_role` (`login`: the user name and the password are right, and the PostgreSQL role is not a member of any cluster role, so it cannot use the console or this API; it is answered only after the password has been verified, so it tells nobody that a role exists).
+
         Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
 
         Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
@@ -11859,6 +11862,7 @@ components:
         - memory_overcommitted
         - autoprewarm_not_available
         - adoption_refused
+        - no_cluster_role
     ValidationIssue:
       type: object
       description: One invalid field of a request.

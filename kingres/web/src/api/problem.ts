@@ -1088,6 +1088,12 @@ const entries: Record<ProblemCode, Entry> = {
       'A check of the adoption refuses it. The checks name what is in the way and what to do; nothing was changed.',
     withDetail: true,
   },
+  no_cluster_role: {
+    tone: 'warning',
+    heading: 'This role has no cluster role',
+    message:
+      'The password is correct, but the PostgreSQL role is not a member of kingres_admin, kingres_ops, kingres_readonly or kingres_stats. Ask a cluster administrator to grant one of them.',
+  },
   upgrade_upload_order: {
     tone: 'warning',
     heading: 'Upload the sums and the note first',

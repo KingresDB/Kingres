@@ -89,7 +89,7 @@ func TestLoginFailures(t *testing.T) {
 	}{
 		{"wrong password", map[string]any{"username": "alice", "password": "nope"}, "", nil, 401, "invalid_credentials"},
 		{"unknown user", map[string]any{"username": "mallory", "password": "x"}, "", nil, 401, "invalid_credentials"},
-		{"no cluster role", map[string]any{"username": "nobody", "password": "pw"}, "", nil, 403, "forbidden"},
+		{"no cluster role", map[string]any{"username": "nobody", "password": "pw"}, "", nil, 403, "no_cluster_role"},
 		{"backend down", map[string]any{"username": "alice", "password": "s3cret"}, "", func(e *env) { e.fa.err = auth.ErrUnavailable }, 503, "service_unavailable"},
 		{"missing password", map[string]any{"username": "alice"}, "", nil, 400, "validation_failed"},
 		{"empty username", map[string]any{"username": "", "password": "x"}, "", nil, 400, "validation_failed"},
