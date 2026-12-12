@@ -175,6 +175,61 @@ class RunnerUnitTest {
         assertThrows(IOException.class, () -> w.write("x".repeat(2000)));
     }
 
+    private static java.util.List<com.fasterxml.jackson.databind.node.ObjectNode> events(int bytes) {
+        com.fasterxml.jackson.databind.node.ObjectNode e = Frames.JSON.createObjectNode();
+        e.put("op", "c");
+        e.put("structureId", 1);
+        e.putArray("after").add("x".repeat(bytes));
+        return java.util.List.of(e);
+    }
+
+    private static com.fasterxml.jackson.databind.node.ObjectNode pos() {
+        com.fasterxml.jackson.databind.node.ObjectNode p = Frames.JSON.createObjectNode();
+        p.put("kind", "oracle");
+        return p;
+    }
+
+    /** A transaction above cdc.inflightBytes must flow (found by X5): only the final fragment is counted, and a lone transaction above the cap passes. */
+    @Test
+    void aTransactionLargerThanTheWindowFlowsAndTheWindowStillBlocksTheNextOne() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Runner r = new Runner(new Frames(new ByteArrayInputStream(new byte[0]), out, 1 << 20), 1000, 1 << 20);
+        java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            // 6 fragments of about 600 bytes: 3600 bytes, far above the cap of 1000, no acknowledgement can come before the final one
+            java.util.concurrent.Future<?> big = ex.submit(() -> {
+                for (int i = 0; i < 5; i++) {
+                    r.emitTxn("t1", events(600), i, false, 0, null);
+                }
+                r.emitTxn("t1", events(1500), 5, true, 1L, pos());
+                return null;
+            });
+            big.get(5, java.util.concurrent.TimeUnit.SECONDS); // a window that counted the fragments would block here for ever
+            // the window holds the big transaction (seq 1, above the cap): the next one waits for its acknowledgement
+            java.util.concurrent.Future<?> next = ex.submit(() -> {
+                r.emitTxn("t2", events(10), 0, true, 2L, pos());
+                return null;
+            });
+            try {
+                next.get(400, java.util.concurrent.TimeUnit.MILLISECONDS);
+                org.junit.jupiter.api.Assertions.fail("the window did not block the next transaction");
+            } catch (java.util.concurrent.TimeoutException expected) {
+                // blocked, as the back-pressure must
+            }
+            r.release(1);
+            next.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            // seven frames: six fragments of t1, then t2; the sequence numbers are 1 and 2 (fragments carry the number of their transaction)
+            Frames in = new Frames(new ByteArrayInputStream(out.toByteArray()), new ByteArrayOutputStream(), 1 << 20);
+            long[] seqs = new long[7];
+            for (int i = 0; i < 7; i++) {
+                seqs[i] = in.read().get("seq").asLong();
+            }
+            assertEquals(java.util.List.of(1L, 1L, 1L, 1L, 1L, 1L, 2L), java.util.Arrays.stream(seqs).boxed().toList());
+        } finally {
+            ex.shutdownNow();
+        }
+    }
+
     @Test
     void conversionsOfTheTrickyFamilies() {
         assertEquals("-0", Convert.flt(-0.0d));

@@ -62,6 +62,7 @@ public final class Runner {
     private volatile String levelNonce;
     private volatile String levelTarget;
     private String processedGtids = "";
+    private volatile JsonNode streamSpec; // the connection properties of the streaming session, for Observe frames
     private String signalKey; // schema.table of the signal table, whose events are never sent on
 
     private static final class Open {
@@ -126,6 +127,9 @@ public final class Runner {
         h.put("producerVersion", RUNNER_VERSION);
         fr.write(h);
         JsonNode start = fr.read();
+        if (start != null && "observe".equals(start.path("t").asText())) {
+            return runObserver(start);
+        }
         if (start == null || !"start".equals(start.path("t").asText())) {
             error("bad_start", "the first frame after hello must be start");
             return 2;
@@ -179,6 +183,9 @@ public final class Runner {
                 case "signal":
                     signal(f);
                     break;
+                case "observe":
+                    observeInStream(f);
+                    break;
                 case "keepalive":
                     break;
                 default:
@@ -213,6 +220,48 @@ public final class Runner {
         fr.write(r);
     }
 
+    /** An observer session (design section 8): the Observe frame stands in for Start; the answers are sent and the process ends. */
+    private int runObserver(JsonNode req) throws Exception {
+        kind = req.path("kind").asText();
+        JsonNode spec = req.get("properties");
+        if (spec == null) {
+            error("bad_observe", "an observer session needs the properties");
+            return 2;
+        }
+        password = spec.path("password").asText("");
+        try {
+            Props.build(kind, req.path("mirrorId").asText(), spec, System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", ".")));
+            sendReady();
+            lastRx = System.nanoTime();
+            Thread wd = new Thread(this::watchdog, "watchdog");
+            wd.setDaemon(true);
+            wd.start();
+            new Observer(fr, kind, spec).answer(req);
+        } catch (IllegalArgumentException e) {
+            error("property_rejected", redact(e.getMessage()));
+            return 2;
+        }
+        // the applier ends the session with Stop (or by closing the connection); 10 s at most
+        done.set(true);
+        return 0;
+    }
+
+    private void observeInStream(JsonNode req) {
+        JsonNode spec = streamSpec;
+        if (spec == null) {
+            return;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                new Observer(fr, kind, spec).answer(req);
+            } catch (IOException | RuntimeException e) {
+                System.err.println("observe: " + e);
+            }
+        }, "observe");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private boolean peerAllowed() {
         try {
             java.nio.channels.Channel c = System.inheritedChannel();
@@ -233,6 +282,7 @@ public final class Runner {
         JsonNode token = start.get("token");
         MemoryOffsetStore.seed = token == null || token.isNull() ? null : Frames.JSON.writeValueAsString(token);
         JsonNode spec = start.get("properties");
+        streamSpec = spec;
         password = spec.path("password").asText("");
         if (spec.has("signalTable")) {
             String[] sp = spec.get("signalTable").asText().split("\\.");
@@ -504,7 +554,7 @@ public final class Runner {
         emitTxn("snapshot-" + (seq + 1), ev, 0, true, System.currentTimeMillis() * 1000L, (ObjectNode) snapOffset);
     }
 
-    private void emitTxn(String id, List<ObjectNode> events, int fragment, boolean fin, long commitMicros, ObjectNode pos)
+    void emitTxn(String id, List<ObjectNode> events, int fragment, boolean fin, long commitMicros, ObjectNode pos)
         throws IOException {
         ObjectNode t = Frames.JSON.createObjectNode();
         t.put("t", "txn");
@@ -535,7 +585,7 @@ public final class Runner {
         fr.write(t);
     }
 
-    private void heartbeat(SourceRecord r) throws IOException {
+    void heartbeat(SourceRecord r) throws IOException {
         if (open != null || !snapEvents.isEmpty()) {
             return; // a position taken inside a transaction would be past something a crash loses (section 4)
         }
@@ -629,7 +679,7 @@ public final class Runner {
         }
     }
 
-    private void release(long upToSeq) {
+    void release(long upToSeq) {
         synchronized (winLock) {
             while (!windowQ.isEmpty() && windowQ.peekFirst()[0] <= upToSeq) {
                 inflight -= windowQ.pollFirst()[1];
@@ -700,7 +750,7 @@ public final class Runner {
         }
     }
 
-    private void error(String code, String message) throws IOException {
+    void error(String code, String message) throws IOException {
         ObjectNode e = Frames.JSON.createObjectNode();
         e.put("t", "error");
         e.put("code", code);
