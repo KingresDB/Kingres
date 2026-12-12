@@ -286,7 +286,7 @@ final class Observer {
                 } catch (SQLException e) {
                     String hex = str(c, "SELECT CONVERT(varchar(20), sys.fn_cdc_get_max_lsn(), 2)");
                     if (hex == null || hex.length() != 20) {
-                        throw new SQLException("fn_cdc_get_max_lsn gave " + hex);
+                        throw new SQLException(hex == null ? "the head cannot be read: without VIEW SERVER PERFORMANCE STATE the head comes from fn_cdc_get_max_lsn, which is NULL until the capture job has processed a transaction" : "fn_cdc_get_max_lsn gave " + hex);
                     }
                     text = hex.substring(0, 8) + ":" + hex.substring(8, 16) + ":" + hex.substring(16);
                     h.putObject("detail").put("source", "cdc_max_lsn (it lags the log; grant VIEW SERVER PERFORMANCE STATE): " + e.getMessage());

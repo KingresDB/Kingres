@@ -1378,6 +1378,7 @@ All fourteen questions are answered and **none is open**. The ids are kept for t
 1. **Memory-only assembly under the quota is an interim only.** A source transaction larger than the receiver's memory quota must not stop a mirror in 0.5.0, so a **disk spool is required before 0.5.0**. It is built on the receiver side (`cdcframe.Options.SpoolDir`: the fragments of a large transaction go to a file inside the kingres-cdc state directory, the bytes on disk count against `liveTransfer.spoolQuotaBytes`, the file is removed on `Ack` or `Close`) and in the common type (`cce.Txn.Spooled`, read back one event at a time with `EachEvent`). The applier must use `EachEvent` instead of reading `Txn.Events`; the interface is proposed to the owner of the applier (agent p24in2) in the notes of that agent. Only a transaction larger than the whole disk quota still stops the mirror (`ErrSpoolQuota`, loud).
 2. **The SQL Server observer permissions** (`SELECT` on `msdb.dbo.cdc_jobs` and `VIEW SERVER PERFORMANCE STATE`) produce a **preflight warning, not a refusal**. Without them the observer degrades and says so in the `detail` of its answer (retention not readable, the head taken from `fn_cdc_get_max_lsn`, which lags the log). This follows P25-5: refuse mistakes, diagnose the rest.
 3. **The MariaDB default trust store is accepted:** with no `sslRootCert` the runner names the runtime's own trust store (the JVM `cacerts`), never "trust anything".
+4. **Where a spool lives (main session, 2026-12-12).** The spool written by the cdcframe client inside `kingresd` is in `kingresd`'s own state directory, under `liveTransfer.spoolQuotaBytes` (a directory of the mirror, cleaned with `cdcframe.CleanSpool` when the receiver starts); the runner's own spool, if it ever has one, stays in the kingres-cdc state directory. This replaces the sentence of decision 1 that put the receiver's spool in the kingres-cdc state directory.
 
 **Questions that can still arise** are not among the fourteen: the one of section 27 (a source whose gating trial fails), and the results of the licence checks L4, L7 and L8.
 
@@ -1621,3 +1622,25 @@ Tables need a primary key (or are append-only); a structure change stops that ta
 The SQL Server figure measures the writers, not the runner (lag stayed near 0.2 s); the 5000 events/s gate is **not proven** for SQL Server, Oracle or Db2.
 
 **Not done:** SR1 for SQL Server at load, Oracle and Db2; Oracle golden re-record (heartbeat `seq`); the untested Oracle and Db2 observer queries and their TLS; MySQL `oldestLogTime`; `sourceId`/`sourceVersion` in the hello (only `kind` and capabilities arrive, in `ready`); a disk spool.
+
+### Step results of p25run4 (2026-12-12)
+
+**Disk spool (built, tested).** `cdcframe.Options.SpoolDir` (+ `SpoolMemBytes`, default 8 MiB): the fragments of a transaction that grows above the memory bound go to a file; the delivered `cce.Txn` has `Spooled` set (no `Events`) and is read with `EachEvent` (as often as needed) or `Load`; the file is removed on `Ack` or `Close`; the disk bytes count against `SpoolQuota`; `CleanSpool` removes leftovers at start. Unit tests (fake runner): a 1.6 MB transaction under a 16 KiB bound, a small fragmented transaction stays in memory, the quota still refuses an impossible one, `-race` clean. **Live on MySQL 8.4:** a 400000 row transaction arrived spooled, 400000 distinct ids read back, 52 MB held, one file, gone after `Ack`. The applier must still switch from `Txn.Events` to `EachEvent` (proposal in the notes of p24in2; nothing of that is merged).
+
+**Hello.** The `ready` frame carries `sourceVersion` and `sourceId` for every kind (one read-only query each). Seen live: MySQL `8.4.13` and the server UUID; Oracle `23.26.4.0.0` and `<CON_DBID>:FREEPDB1`; Db2 `DB2 v11.5.9.0` and `SRC`; SQL Server `16.0.4335.5 Developer Edition` and `<database id>:<server name>`. MariaDB (`server_id`) not run live.
+
+**Defects found and fixed.** Oracle observer and identity read the root container (no tables, name `CDB$ROOT`): they now use the PDB's service; Db2 observer failed on a registration without a change data table and on a log marker that the change data tables do not have (the oldest time comes from `ASNCDC.IBMSNAP_UOW`); the golden test now knows `levelUnprovable`.
+
+**Goldens re-recorded:** Oracle (stream-basic, stream-level, snapshot-types, observer), Db2 (stream-basic, stream-types, observer); the legacy heartbeat listing is gone. Observer queries of Oracle and Db2 tested live.
+
+**SR1 (heap 512 MiB; gate: 5000 events/s, p99 lag under 5 s, RSS under 768 MB).**
+
+| Source | Result |
+|---|---|
+| Oracle 23ai Free | Throughput 12 to 15k events/s at saturation (RSS 560 to 690 MB). Lag at saturation 15 to 29 s (a backlog of the LogMiner cycle: one writer gives 17 to 21 s). **Paced at 5.9k events/s: p50 3.2 s, p99 5.52 s, max 5.6 s, RSS 632 MB; at 4.4k: steady 4.2 to 4.6 s, p99 7.7 s including the first 5 s.** A shorter mining sleep (200/500 ms) made it worse (p99 7.7 s) and was not kept. **The p99 gate is narrowly missed (5.5 s): a question for the owner** (accept a floor of about 4 to 5.6 s, or look for another remedy). |
+| Db2 11.5.9 | 30 events per transaction, 4 writers, capture `COMMIT_INTERVAL` 1 s: 6030 events/s, p50 1.8 s, p99 4.48 s, RSS 409 MB: **gate met with a 1 s commit interval.** With the default 30 s: bursts of 13k events/s, p99 5.8 s and the tail of a burst arrives up to 38 s after its commit. 3 changes per transaction is writer-limited (952 events/s, p99 3.1 s). |
+| SQL Server 2022 | **Not measured at load.** The earlier 584 events/s figure is writer-limited. This session's T-SQL loop writers ran (22 active requests) but the capture saw no transaction (`dm_cdc_log_scan_sessions.tran_count` 0, change table empty) for a reason not found; to repeat with the capture job's state checked first. Delayed durability cannot be used with CDC (error 5069). |
+
+Pitfalls learned (Db2): the transaction log fills under load (`SQL0964`, capture rc 926: raise `LOGFILSIZ`/`LOGSECOND`), a `BOOLEAN` column stops the capture (it did in the types run), and `REMOVETABLE`/`ADDTABLE`/`reinit` on a running capture can stop it (rc 409).
+
+**Not done:** SR1 for SQL Server at load; the cutover frames of the runner (catalog, writers, count, rows: proposal in the notes of p25mir6, nothing built); MariaDB identity live; TLS for Oracle and Db2.
