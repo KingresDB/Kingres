@@ -24,15 +24,49 @@ import (
 // through SCRAM (require_auth, V-S4 of the credential store), and the dial of the guard, so that the connection goes to the address that was checked. The error is a
 // *livetransfer.TargetError with a code and nothing else. The caller closes the connection.
 func (g *Guard) Open(ctx context.Context, c Connection, s Secrets, timeout time.Duration, params map[string]string) (*pgx.Conn, error) {
+	cfg, timeout, err := g.config(ctx, c, s, timeout, params)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, &livetransfer.TargetError{Code: classifyError(err)}
+	}
+	return conn, nil
+}
+
+// OpenReplication is Open for a replication connection (replication=database), which is how the main slot and the temporary slots of the copy are made and read.
+// The caller closes it.
+func (g *Guard) OpenReplication(ctx context.Context, c Connection, s Secrets, timeout time.Duration, params map[string]string) (*pgconn.PgConn, error) {
+	p := map[string]string{"replication": "database", "TimeZone": "UTC", "DateStyle": "ISO", "extra_float_digits": "3", "bytea_output": "hex"}
+	for k, v := range params {
+		p[k] = v
+	}
+	cfg, timeout, err := g.config(ctx, c, s, timeout, p)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := pgconn.ConnectConfig(ctx, &cfg.Config)
+	if err != nil {
+		return nil, &livetransfer.TargetError{Code: classifyError(err)}
+	}
+	return conn, nil
+}
+
+func (g *Guard) config(ctx context.Context, c Connection, s Secrets, timeout time.Duration, params map[string]string) (*pgx.ConnConfig, time.Duration, error) {
 	if _, err := g.Check(ctx, c.Host); err != nil {
 		if _, ok := IsRefused(err); ok {
-			return nil, &livetransfer.TargetError{Code: CodeAddressRefused}
+			return nil, 0, &livetransfer.TargetError{Code: CodeAddressRefused}
 		}
-		return nil, &livetransfer.TargetError{Code: CodeUnreachable}
+		return nil, 0, &livetransfer.TargetError{Code: CodeUnreachable}
 	}
 	tcfg, err := tlsConfig(c, s)
 	if err != nil {
-		return nil, &livetransfer.TargetError{Code: CodeTLSFailed}
+		return nil, 0, &livetransfer.TargetError{Code: CodeTLSFailed}
 	}
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -40,11 +74,11 @@ func (g *Guard) Open(ctx context.Context, c Connection, s Secrets, timeout time.
 	// the host, the user and the database are given to the config as fields, never in a string that could be printed; the string holds no password (G2)
 	dsn, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "x"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(c.Port)}, pgconninfo.Pair{Key: "dbname", Value: "x"}, pgconninfo.Pair{Key: "user", Value: "x"})
 	if err != nil {
-		return nil, &livetransfer.TargetError{Code: CodeUnreachable}
+		return nil, 0, &livetransfer.TargetError{Code: CodeUnreachable}
 	}
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return nil, &livetransfer.TargetError{Code: CodeUnreachable}
+		return nil, 0, &livetransfer.TargetError{Code: CodeUnreachable}
 	}
 	cfg.Host, cfg.Port, cfg.Database, cfg.User = c.Host, uint16(c.Port), c.Database, c.User
 	if pw := s[SecretPassword]; len(pw) > 0 {
@@ -59,13 +93,7 @@ func (g *Guard) Open(ctx context.Context, c Connection, s Secrets, timeout time.
 	for k, v := range params {
 		cfg.RuntimeParams[k] = v
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	if err != nil {
-		return nil, &livetransfer.TargetError{Code: classifyError(err)}
-	}
-	return conn, nil
+	return cfg, timeout, nil
 }
 
 func targetErr(err error) error {

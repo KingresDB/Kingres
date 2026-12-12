@@ -553,9 +553,12 @@ func raiseSequence(ctx context.Context, c *pgx.Conn, it importSeqItem, owner str
 	if _, err := sqlx.QualifiedIdent(it.Schema, it.Name); err != nil || protectedSequenceSchema(it.Schema) {
 		return errors.New("a sequence is refused: its schema is not one that an import may change")
 	}
-	ts, tn, ok := splitQualified(it.Table)
-	if !ok {
-		return errors.New("a sequence is refused: its column is not named")
+	var ts, tn string
+	if full {
+		var ok bool
+		if ts, tn, ok = splitQualified(it.Table); !ok {
+			return errors.New("a sequence is refused: its column is not named")
+		}
 	}
 	tag, err := c.Exec(ctx, `SELECT pg_catalog.setval(c.oid, GREATEST($3::pg_catalog.int8, coalesce(pg_catalog.pg_sequence_last_value(c.oid), 0)), true)
 		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -603,7 +606,7 @@ func (o *Ops) countRows(ctx context.Context, conn *pgx.Conn, a *archiveFile) str
 
 // importSequencesLocal raises the sequences to the values: setval(seq, greatest(value, the state here)). A sequence that this server does not have is skipped.
 func (o *Ops) importSequencesLocal(ctx context.Context, op importSeqOp) error {
-	if !strings.HasPrefix(op.Name, privatePrefix) || !dbNameRE.MatchString(op.Name) {
+	if !importdb.HasPrefix(op.Name) || !dbNameRE.MatchString(op.Name) {
 		return errors.New("this database cannot be changed")
 	}
 	c, err := o.Service.ServiceConn(ctx, op.Name)

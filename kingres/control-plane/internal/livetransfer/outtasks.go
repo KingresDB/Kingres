@@ -42,6 +42,10 @@ type TaskInput struct {
 	DropUntrackedSlots []string `json:"dropUntrackedSlots,omitempty"`
 	// TargetGone is the abandon's acknowledgement that the target will never answer again (review F7).
 	TargetGone bool `json:"targetGone,omitempty"`
+	// Verification is the mode of the cutover of an incoming transfer: counts or checksums (there is no way to skip it).
+	Verification string `json:"verification,omitempty"`
+	// AcknowledgeLedgerRestart is given by the cutover request when ledger tables are enabled (phase 14c).
+	AcknowledgeLedgerRestart bool `json:"acknowledgeLedgerRestart,omitempty"`
 }
 
 // StepID names one step of a task for the driver.
@@ -155,6 +159,14 @@ func cancellable(kind string) func(t task.Task) bool {
 	switch kind {
 	case KindPreflight, KindOutCutover:
 		return nil // every unfinished task is cancellable
+	case KindInPrepare:
+		return func(t task.Task) bool { return t.DoneSteps() < 7 } // before the copy is started
+	case KindInPostcopy:
+		return nil
+	case KindInCutover:
+		return func(t task.Task) bool { return t.DoneSteps() < 2 } // until the foreign keys are made
+	case KindInFinish:
+		return func(task.Task) bool { return false }
 	case KindOutPrepare:
 		return func(t task.Task) bool { return t.DoneSteps() < 4 }
 	case KindOutFinish:

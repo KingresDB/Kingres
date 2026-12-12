@@ -127,6 +127,9 @@ type Keeper struct {
 	// Audit records the events of the keeper (liveTransfer.slotDropped, liveTransfer.broken, liveTransfer.cleanup) with the transfer id and codes, never a
 	// secret or a text of another server; nil records none.
 	Audit func(ctx context.Context, action string, details map[string]any)
+	// Extra gives the facts of the transfers that this keeper does not read itself (the incoming ones, whose runtime lives in the daemon), so that their alerts are
+	// judged by the same rules and are not closed by the pass of the outgoing ones; nil adds none.
+	Extra func(ctx context.Context) []TransferFacts
 	// Metrics counts what the passes did and keeps the last picture of the transfers; the zero value is ready.
 	Metrics KeeperMetrics
 
@@ -454,6 +457,9 @@ func (k *Keeper) audit(ctx context.Context, action string, details map[string]an
 
 func (k *Keeper) finish(ctx context.Context, res PassResult, snap AlertSnapshot) (PassResult, error) {
 	k.Metrics.passes.Add(1)
+	if k.Extra != nil {
+		snap.Transfers = append(snap.Transfers, k.Extra(ctx)...)
+	}
 	k.Metrics.record(snap)
 	res.Conditions = EvaluateAlerts(snap)
 	if k.Sink != nil {

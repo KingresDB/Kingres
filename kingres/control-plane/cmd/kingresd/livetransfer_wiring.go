@@ -62,7 +62,7 @@ const liveKeeperEvery = 30 * time.Second
 // function registers the owners with the store, opens the two kinds, gives the switch its question (every server that can lead holds a readable key) and returns the
 // store that the REST operations of the connections write through. A process that runs no store (nil o.Creds) gets the store that is never ready, so the switch stays
 // off and nothing is kept.
-func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, pkiDir string, container bool, log *slog.Logger) (transferconn.SecretStore, livetransfer.OutService, error) {
+func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, reg *ha.Registry, pkiDir string, container bool, log *slog.Logger) (transferconn.SecretStore, livetransfer.OutService, livetransfer.InService, error) {
 	records := livetransfer.Records{Run: o.SystemTx}
 	secrets := wireLiveSecrets(o, records)
 	conns, vault := wireLiveSweepers(o, secrets, records, log)
@@ -87,7 +87,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	feed := liveFeed{world: world, conns: conns, guard: guard, dial: world.dial, settings: factory.settings,
 		container: func() bool { return container }, rebalance: o.LiveRebalanceRunning}
 	if err := feed.validate(); err != nil {
-		return secrets, nil, err
+		return secrets, nil, nil, err
 	}
 	svc := &liveOutService{store: liveOutRecords{records: records, now: time.Now}, world: world, feed: feed, settings: factory.settings, open: factory.Open, sequences: livetransfer.RecordsSequences{Records: records},
 		log:           log,
@@ -120,8 +120,16 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		},
 	}
 	installLiveStepHook()
-	o.LiveDriver = driver
-	o.LiveRecover = livetransfer.RunRecover(factory)
+	inRec := liveInRecords{liveOutRecords: liveOutRecords{records: records, now: time.Now}}
+	inSrc := liveInSource{conns: conns, guard: guard, settings: factory.settings, ops: o}
+	inRT := &liveInRuntime{rec: inRec, src: inSrc, o: o, settings: factory.settings, submit: svc.submit, log: log, base: context.Background()}
+	inSteps := liveInSteps{rec: inRec, records: records, src: inSrc, o: o, log: log, rt: inRT, settings: factory.settings}
+	inRT.steps = inSteps
+	inDrv := livetransfer.InDriver{Steps: inSteps}
+	router := livetransfer.Router{Out: driver, In: inDrv, Direction: inRec.Direction, InRecover: inDrv.Recover, OutRecover: livetransfer.RunRecover(factory)}
+	o.LiveDriver = router
+	o.LiveRecover = router.Recover
+	inSvc := &liveInService{rec: inRec, src: inSrc, o: o, rt: inRT, settings: factory.settings, submit: svc.submit, changed: svc.changed}
 
 	store := livetransfer.KeeperRecords{Records: records}
 	watch := &pauseWatch{}
@@ -129,6 +137,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		Store: store, Groups: readers, Needs: readers, Servers: readers,
 		Janitor: livetransfer.RunJanitor{Factory: factory, Finished: func(ctx context.Context, id int64) (bool, error) { return transferFinished(ctx, records, id) }},
 		Sink:    liveAlerts{sysAlerts{sys: sys}},
+		Extra:   inRT.Facts,
 	}
 	keeper.Audit = func(ctx context.Context, action string, details map[string]any) {
 		if o.Audit != nil {
@@ -144,7 +153,12 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			sweepLiveSecrets(ctx, o, conns, records, log)
 			return nil
 		}}); err != nil {
-		return secrets, nil, err
+		return secrets, nil, nil, err
+	}
+	if err := sched.Add(scheduler.Job{Name: "livetransfer.incoming", Every: liveKeeperEvery, Jitter: 0.1,
+		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
+		Run:  func(ctx context.Context, _ scheduler.Term) error { return inRT.Reconcile(ctx) }}); err != nil {
+		return secrets, nil, nil, err
 	}
 	seqSync := &livetransfer.SequenceSyncer{Every: livetransfer.SequenceSyncMinutes * time.Minute, Record: livetransfer.RecordsSequences{Records: records}}
 	err := sched.Add(scheduler.Job{
@@ -170,7 +184,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			return nil
 		},
 	})
-	return secrets, svc, err
+	return secrets, svc, inSvc, err
 }
 
 // liveKeeperWanted is the gate of the keeper job: the switch reads on, or a transfer is still active (a switch that was turned off with a transfer running

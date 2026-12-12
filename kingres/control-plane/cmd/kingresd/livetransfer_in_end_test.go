@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import "testing"
+
+func TestForeignKeyStatementsAreUnderstood(t *testing.T) {
+	for _, c := range []struct{ sql, table, name string }{
+		{`ALTER TABLE ONLY public.ib ADD CONSTRAINT ib_a_id_fkey FOREIGN KEY (a_id) REFERENCES public.ia(id)`, "public.ib", "ib_a_id_fkey"},
+		{"ALTER TABLE \"S\".\"T\" ADD CONSTRAINT \"Fk \"\"1\" FOREIGN KEY (x) REFERENCES t2(id)", "\"S\".\"T\"", "\"Fk \"\"1\""},
+		{"alter table t add constraint c foreign key (a) references u(id) on delete cascade", "t", "c"},
+	} {
+		m := fkRe.FindStringSubmatch(c.sql)
+		if m == nil || m[1] != c.table || m[2] != c.name {
+			t.Errorf("%q: %v", c.sql, m)
+		}
+	}
+	if fkRe.MatchString("ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0)") {
+		t.Error("a check is no foreign key")
+	}
+}

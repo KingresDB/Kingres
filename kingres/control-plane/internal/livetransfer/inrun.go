@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // The incoming direction as pure parts and steps over fakes (design sections 11 and 13). The preflight of the source is a function of
@@ -39,6 +40,8 @@ type SourceTable struct {
 	HasKey       bool // a primary key, or a unique index usable as the replica identity
 	Persistence  byte // pg_class.relpersistence: p permanent, u unlogged, t temporary
 	SizeBytes    int64
+	// NotOwned: the role of the session neither owns the table nor is a member of its owner (CREATE PUBLICATION needs ownership of every table it names).
+	NotOwned bool
 }
 
 // SourcePublication is what the preflight read of a publication that the source's administrator made.
@@ -69,6 +72,8 @@ type InInput struct {
 	FreeBytes     int64 // free space of the data nodes of the cluster, after the margin
 	Publication   *SourcePublication
 	RefusedSchema []string // kinds of objects the shape grammar refuses (functions, triggers, rules, and so on), by kind
+	// NoCreate: the role has no CREATE on the database of the source (it cannot make the publication).
+	NoCreate bool
 	// StructureDigests is the digest of every table of the source (schema.name to hex), so a change of structure between the report and the start makes the report stale.
 	StructureDigests map[string]string
 }
@@ -140,6 +145,27 @@ func PreflightIn(in InInput, acks []string) Report {
 	if p := in.Publication; p != nil {
 		if !p.Insert || !p.Update || !p.Delete || p.HasRowFilter || p.HasColumnList {
 			add(Item{ID: ItemForeignPub, Severity: Blocker, Subject: p.Name, Detail: "the publication lacks insert, update or delete, or has a row filter or a column list: changes would be lost silently"})
+		}
+	}
+	if in.Publication == nil {
+		// the transfer makes its own publication: the role needs CREATE on the database and the ownership of every selected table (else the administrator of the source
+		// makes the publication and the request names it)
+		var notOwned []string
+		for _, t := range tabs {
+			if name := t.Schema + "." + t.Name; sel[name] && t.NotOwned {
+				notOwned = append(notOwned, name)
+			}
+		}
+		if in.NoCreate || len(notOwned) > 0 {
+			stmt := "CREATE PUBLICATION <name> FOR TABLE " + strings.Join(in.Selected, ", ")
+			detail := "the role cannot make the publication of the transfer"
+			if in.NoCreate {
+				detail += ": it has no CREATE on the database"
+			}
+			if len(notOwned) > 0 {
+				detail += ": it does not own " + strings.Join(notOwned, ", ")
+			}
+			add(Item{ID: ItemSourceRole, Severity: Blocker, Subject: "publication", Detail: detail + "; the administrator of the source makes the publication and the request names it (sourcePublication)", Statement: stmt})
 		}
 	}
 	if in.LargeObjects > 0 {

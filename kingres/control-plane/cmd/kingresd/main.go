@@ -702,7 +702,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if err != nil {
 			return fmt.Errorf("preparing the signing keys of the ledger: %w", err)
 		}
-		liveSecrets, liveOut, err := wireLiveTransfer(lgs.sched, opsSvc, lgs.sys, pg, haReg, svc.PKIDir(), cfg.Orchestrator == "kubernetes", log)
+		liveSecrets, liveOut, liveIn, err := wireLiveTransfer(lgs.sched, opsSvc, lgs.sys, pg, haReg, svc.PKIDir(), cfg.Orchestrator == "kubernetes", log)
 		if err != nil {
 			return fmt.Errorf("wiring the live transfer: %w", err)
 		}
@@ -714,6 +714,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		deps.Cdc = cdcRuntime
 		deps.LiveSecrets = liveSecrets
 		deps.LiveOut = liveOut
+		deps.LiveIn = liveIn
 		deps.LedgerSigning = lgs.svc
 		deps.LedgerPublication = lgs.coll
 		deps.LedgerAnchoring = lgs.anchor

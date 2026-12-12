@@ -140,11 +140,12 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 		case i == 6: // the fence's read
 			var cur Progress
 			cur, berr = a.Store.Read(res.QueryRow())
-			if berr == nil && !sameProgress(cur, *known) {
-				berr = fmt.Errorf("%w: the row holds %v term %d seq %d, remembered %v seq %d", ErrStale, cur.Position.Order, cur.Term, cur.Seq, known.Position.Order, known.Seq)
-			}
+			// a newer leader is said first: it is the answer that ends the transfer, a stale row only makes the applier read again
 			if berr == nil {
 				berr = CheckFence(cur, a.Term)
+			}
+			if berr == nil && !sameProgress(cur, *known) {
+				berr = fmt.Errorf("%w: the row holds %v term %d seq %d, remembered %v seq %d", ErrStale, cur.Position.Order, cur.Term, cur.Seq, known.Position.Order, known.Seq)
 			}
 		case i >= 8 && i < 8+len(stmts):
 			var tag pgconn.CommandTag

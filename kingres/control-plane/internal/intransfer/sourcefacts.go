@@ -69,6 +69,7 @@ type SourceTableFacts struct {
 	Identity     byte // pg_class.relreplident: d, n, f or i
 	HasKey       bool // the stream can find the row of an update or delete: a primary key (identity d) or a replica identity index (identity i)
 	KeyColumns   []string
+	NotOwned     bool // the role neither owns the table nor is a member of its owner
 	Columns      []SourceColumn
 	// Structure is the table as the stream's Relation message will describe it (generated columns are not sent), and Digest is its digest in hex: the stream's
 	// Relation messages are compared with it (the type names the stream uses come from TypeNamer).
@@ -98,6 +99,7 @@ type SourceFacts struct {
 	Replication       bool
 	Super             bool
 	CanLogin          bool
+	NoCreate          bool // the role has no CREATE on the database
 	Encoding          string
 	Collate, Ctype    string
 	LocaleProvider    string
@@ -156,6 +158,11 @@ func ReadSourceFacts(ctx context.Context, q Querier, sel Selection) (livetransfe
 		return livetransfer.InInput{}, f, fmt.Errorf("intransfer: the settings of the source cannot be read: %w", err)
 	}
 	f.Major = num / 10000
+	var canCreate bool
+	if err := q.QueryRow(ctx, `SELECT has_database_privilege(current_user, current_database(), 'CREATE') OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)`).Scan(&canCreate); err != nil {
+		return livetransfer.InInput{}, f, fmt.Errorf("intransfer: the rights of the role cannot be read: %w", err)
+	}
+	f.NoCreate = !canCreate
 	if err := q.QueryRow(ctx, `SELECT rolreplication, rolsuper, rolcanlogin FROM pg_roles WHERE rolname = current_user`).Scan(&f.Replication, &f.Super, &f.CanLogin); err != nil {
 		return livetransfer.InInput{}, f, fmt.Errorf("intransfer: the role of the session cannot be read: %w", err)
 	}
@@ -223,7 +230,8 @@ func readTables(ctx context.Context, q Querier, f *SourceFacts) error {
   OR (c.relreplident = 'i' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisreplident)),
  coalesce((SELECT array_agg(a.attname::text ORDER BY k.ord) FROM pg_index x CROSS JOIN LATERAL unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
-   WHERE x.indrelid = c.oid AND CASE WHEN c.relreplident = 'i' THEN x.indisreplident WHEN c.relreplident = 'd' THEN x.indisprimary ELSE false END), '{}'::text[])
+   WHERE x.indrelid = c.oid AND CASE WHEN c.relreplident = 'i' THEN x.indisreplident WHEN c.relreplident = 'd' THEN x.indisprimary ELSE false END), '{}'::text[]),
+ NOT (pg_has_role(current_user, c.relowner, 'USAGE') OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user))
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND `+userSchemaFilter+` ORDER BY n.nspname, c.relname`)
 	if err != nil {
@@ -235,7 +243,7 @@ WHERE c.relkind IN ('r', 'p') AND `+userSchemaFilter+` ORDER BY n.nspname, c.rel
 		var oid int64
 		var pers, ident string
 		var parent *string
-		if err := rows.Scan(&oid, &t.Schema, &t.Name, &t.Partitioned, &pers, &t.SizeBytes, &t.RowEstimate, &ident, &parent, &t.HasKey, &t.KeyColumns); err != nil {
+		if err := rows.Scan(&oid, &t.Schema, &t.Name, &t.Partitioned, &pers, &t.SizeBytes, &t.RowEstimate, &ident, &parent, &t.HasKey, &t.KeyColumns, &t.NotOwned); err != nil {
 			rows.Close()
 			return err
 		}
@@ -376,9 +384,9 @@ FROM pg_publication_rel pr JOIN pg_publication pb ON pb.oid = pr.prpubid WHERE p
 func inputOf(f SourceFacts) livetransfer.InInput {
 	in := livetransfer.InInput{Major: f.Major, WALLevel: f.WALLevel, MaxSlots: f.MaxSlots, UsedSlots: f.UsedSlots, MaxSenders: f.MaxSenders, UsedSenders: f.UsedSenders,
 		Replication: f.Replication || f.Super, CanLogin: f.CanLogin, Selected: f.Selected, Extensions: f.Extensions, LargeObjects: f.LargeObjects, Publication: f.Publication,
-		StructureDigests: map[string]string{}}
+		NoCreate: f.NoCreate, StructureDigests: map[string]string{}}
 	for _, t := range f.Tables {
-		in.Tables = append(in.Tables, livetransfer.SourceTable{Schema: t.Schema, Name: t.Name, HasKey: t.HasKey, Persistence: t.Persistence, SizeBytes: t.SizeBytes})
+		in.Tables = append(in.Tables, livetransfer.SourceTable{Schema: t.Schema, Name: t.Name, HasKey: t.HasKey, Persistence: t.Persistence, SizeBytes: t.SizeBytes, NotOwned: t.NotOwned})
 		in.StructureDigests[t.QName()] = t.Digest
 	}
 	return in

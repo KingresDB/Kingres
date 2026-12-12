@@ -97,7 +97,7 @@ func startExternalPG(t *testing.T, root string, clusterCA []byte, nodeCert, node
 		t.Fatal(err)
 	}
 	opts := strings.Join([]string{"-c port=" + strconv.Itoa(e.port), "-c listen_addresses=127.0.0.1", "-c unix_socket_directories=" + e.dir, "-c ssl=on", "-c ssl_cert_file=" + crt, "-c ssl_key_file=" + keyf,
-		"-c max_worker_processes=32", "-c max_logical_replication_workers=16", "-c max_sync_workers_per_subscription=2", "-c password_encryption=scram-sha-256"}, " ")
+		"-c max_worker_processes=32", "-c max_logical_replication_workers=16", "-c max_sync_workers_per_subscription=2", "-c password_encryption=scram-sha-256", "-c wal_level=logical", "-c max_wal_senders=16", "-c max_replication_slots=16"}, " ")
 	if out, err := e.pg("pg_ctl", "-D", data, "-o", opts, "-w", "-t", "120", "-l", filepath.Join(e.dir, "server.log"), "start"); err != nil {
 		t.Fatalf("pg_ctl start: %v\n%s\n%s", err, out, e.log())
 	}
