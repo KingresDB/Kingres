@@ -119,9 +119,15 @@ func (o debeziumObserver) ObserveVerify(ctx context.Context, m cdcstore.Mirror, 
 }
 
 // newDebezium makes the opener of the runs of the Debezium kinds.
-func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx context.Context) (cdcsettings.Settings, error), stateDir string, log *slog.Logger) *cdcrun.Debezium {
+// The spool of a large transaction that the cdcframe client assembles lives in kingresd's own state directory (stateDir/spool/<mirror>), under the quota of the cluster
+// setting liveTransfer.spoolQuotaBytes: the client runs inside kingresd, so the directory must be one that kingresd may write (the state directory of the kingres-cdc
+// package belongs to the runner's user). KINGRES_CDC_SPOOL_DIR, when set, names another directory instead.
+func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx context.Context) (cdcsettings.Settings, error), stateDir string, limits func(ctx context.Context) (int64, int64), log *slog.Logger) *cdcrun.Debezium {
+	if v := os.Getenv("KINGRES_CDC_SPOOL_DIR"); v != "" {
+		stateDir = v
+	}
 	return &cdcrun.Debezium{Config: cdcrun.DebeziumConfig{
-		Dial: dialCdcRunner, Log: log,
+		Dial: dialCdcRunner, Log: log, SpoolLimits: limits,
 		Start: func(ctx context.Context, m cdcstore.Mirror, tables []string, token []byte) (cdcframe.StartFrame, error) {
 			hb := 60
 			if settings != nil {

@@ -77,7 +77,10 @@ type DebeziumConfig struct {
 	// SpoolDir is the directory of the disk spool of a mirror ("" turns the spool off); SpoolQuota the bound of the receiver in bytes (0: the default).
 	SpoolDir   func(mirrorID int64) string
 	SpoolQuota int64
-	Log        *slog.Logger
+	// SpoolLimits, when set, gives the quota and the memory bound of the spool at the time of each open (the cluster settings liveTransfer.spoolQuotaBytes and
+	// liveTransfer.spoolMemBytes); 0 keeps the value above or the default.
+	SpoolLimits func(ctx context.Context) (quota, mem int64)
+	Log         *slog.Logger
 }
 
 // Debezium opens the sources of the Debezium kinds and keeps the live session of each mirror, for the proof of the level.
@@ -123,6 +126,14 @@ func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
 		}
 	}
 	opts.SpoolQuota = d.Config.SpoolQuota
+	if d.Config.SpoolLimits != nil {
+		if q, m := d.Config.SpoolLimits(ctx); q > 0 || m > 0 {
+			if q > 0 {
+				opts.SpoolQuota = q
+			}
+			opts.SpoolMemBytes = m
+		}
+	}
 	cli, err := cdcframe.Open(ctx, conn, opts)
 	if err != nil {
 		return nil, err

@@ -6,10 +6,10 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"io"
 	"log/slog"
 	"net/netip"
-	"os"
 	"strconv"
 	"time"
 
@@ -75,7 +75,7 @@ const cdcKeeperEvery = 10 * time.Second
 // wireCdc connects the mirrors (phase 25) to the manager leader: the driver of the task kinds, the runtime that the handlers call, the keeper job (guard audit and repair,
 // the alerts, the audit events, the metrics), the sweep of the pending secrets, and the hook that makes the guard on the target of a bucket move before the move starts.
 // Parts that need the runner (the source, the snapshot, the stream) are not wired here: their task kinds answer runner_unavailable.
-func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, log *slog.Logger) (*cdcruntime.Runtime, error) {
+func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, log *slog.Logger) (*cdcruntime.Runtime, error) {
 	nodes := &cdcNodes{topology: cachedTopology(pg.ReplicationTopology, 5*time.Second), dial: pg.ConnectGroupPrimary,
 		service: func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }}
 	auditFn := func(ctx context.Context, action string, details map[string]any) {
@@ -115,7 +115,17 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		dialers := &cdcDialers{sources: sources, guard: guard}
 		driver.Sources = dialers
 		driver.Observer = debeziumObserver{d: dialers}
-		dbz := newDebezium(dialers, records, driver.Settings, os.Getenv("KINGRES_CDC_SPOOL_DIR"), log)
+		dbz := newDebezium(dialers, records, driver.Settings, stateDir, func(ctx context.Context) (int64, int64) {
+			var q, m int64
+			_ = sys(ctx, func(c *pgx.Conn) error {
+				s, err := livetransfer.Load(ctx, c)
+				if err == nil {
+					q, m = s.SpoolQuotaBytes, s.SpoolMemBytes
+				}
+				return err
+			})
+			return q, m
+		}, log)
 		driver.Dbz = dbz
 		supervisor = newCdcSupervisor(records, dialers, dbz, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
 			func(ctx context.Context) int64 {

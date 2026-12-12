@@ -707,7 +707,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			return fmt.Errorf("wiring the live transfer: %w", err)
 		}
 		cdcRecords := wireCdcSecrets(opsSvc)
-		cdcRuntime, err := wireCdc(lgs.sched, opsSvc, lgs.sys, pg, cdcRecords, log)
+		cdcRuntime, err := wireCdc(lgs.sched, opsSvc, lgs.sys, pg, cdcRecords, filepath.Join(cfg.DataDir, "cdc"), log)
 		if err != nil {
 			return fmt.Errorf("wiring the mirrors: %w", err)
 		}
