@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdcrun
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/intransfer"
+)
+
+// Store is the part of the records that a running mirror uses (cdcstore.Records).
+type Store interface {
+	GetMirror(ctx context.Context, id int64) (cdcstore.Mirror, error)
+	ListTables(ctx context.Context, id int64) ([]cdcstore.TableRecord, error)
+	TableApprovals(ctx context.Context, id int64) (map[string]string, error)
+	BlockTable(ctx context.Context, id int64, schema, table, code string, at []byte) error
+	AddSkipped(ctx context.Context, id int64, schema, table string, n int) error
+	ConsumeTruncateApproval(ctx context.Context, id int64, schema, table string) error
+	MarkTableMirrored(ctx context.Context, id int64, schema, table string, at []byte) error
+	BeginTableSnapshot(ctx context.Context, id int64, schema, table, method string) error
+	AddRows(ctx context.Context, id int64, schema, table string, copied, applied int64) error
+	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
+	AppendEvent(ctx context.Context, id int64, code, table string, detail any) error
+}
+
+// Runner runs one PostgreSQL mirror until its context ends, the mirror leaves the running states, or an error that a restart cannot cure.
+type Runner struct {
+	Store    Store
+	MirrorID int64
+	// Dial opens the connections to the source.
+	Dial cdcnative.Dialer
+	// Target opens a session on the target database as the service role (the applier writes through it with SET ROLE to the applier role of the mirror).
+	Target func(ctx context.Context) (*pgx.Conn, error)
+	Log    *slog.Logger
+	// ChunkRows and HeartbeatEvery are the settings of the snapshot and the idle heartbeat (0: the defaults).
+	ChunkRows      int
+	HeartbeatEvery time.Duration
+	// MaxTxns and MaxWait shape the groups of the applier loop (0: its defaults).
+	MaxTxns int
+	MaxWait time.Duration
+	// Metrics, when set, is told the lag in bytes after every group.
+	Metrics *Metrics
+}
+
+// ErrRestart asks the supervisor to start the run again at once (a table was blocked and the mirror goes on without it).
+var ErrRestart = errors.New("cdcrun: restart")
+
+// state is the live view of the tables that the gate and the effects share.
+type state struct {
+	mu        sync.Mutex
+	m         cdcstore.Mirror
+	tables    map[string]*entry // by source name
+	approvals map[string][]byte // table -> order of the position the approval was recorded at
+}
+
+type entry struct {
+	rec cdcstore.TableRecord
+}
+
+func srcName(r cdcstore.TableRecord) string { return r.SourceSchema + "." + r.SourceTable }
+
+// Get implements Tables.
+func (s *state) Get(name string) (cdcmirror.Table, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.tables[name]
+	if !ok {
+		return cdcmirror.Table{}, false
+	}
+	return cdcmirror.Table{Name: name, State: cdcmirror.TableState(e.rec.State), OnTruncate: cdcmirror.OnTruncate(strings.Replace(e.rec.OnTruncate, "inherit", "", 1)), SkippedEvents: e.rec.SkippedEvents}, true
+}
+
+// Approved implements Tables.
+func (s *state) Approved(name string, at cce.Position) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.approvals[name]
+	return ok && string(o) == string(at.Order)
+}
+
+func (s *state) settings() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Settings{OnTruncate: cdcmirror.OnTruncate(s.m.OnTruncate), OnBlocked: cdcmirror.OnBlocked(s.m.OnBlockedTable)}
+}
+
+func (s *state) set(name, st, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.tables[name]; e != nil {
+		e.rec.State, e.rec.BlockedCode = st, code
+	}
+}
+
+func (r *Runner) refresh(ctx context.Context, s *state) error {
+	m, err := r.Store.GetMirror(ctx, r.MirrorID)
+	if err != nil {
+		return err
+	}
+	recs, err := r.Store.ListTables(ctx, r.MirrorID)
+	if err != nil {
+		return err
+	}
+	ap, err := r.Store.TableApprovals(ctx, r.MirrorID)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m = m
+	s.tables = map[string]*entry{}
+	for _, rec := range recs {
+		s.tables[srcName(rec)] = &entry{rec: rec}
+	}
+	s.approvals = map[string][]byte{}
+	for n, txt := range ap {
+		var pj struct {
+			Order []byte `json:"order"`
+		}
+		if json.Unmarshal([]byte(txt), &pj) == nil && len(pj.Order) > 0 {
+			s.approvals[n] = pj.Order
+		}
+	}
+	return nil
+}
+
+type effects struct {
+	r  *Runner
+	s  *state
+	mg func() *cdcnative.Merger
+	sw *Switcher
+}
+
+func split(name string) (string, string) {
+	i := strings.LastIndex(name, ".")
+	return name[:i], name[i+1:]
+}
+
+func (e *effects) Block(ctx context.Context, table, code string, at cce.Position) error {
+	sc, tb := split(table)
+	if err := e.r.Store.BlockTable(ctx, e.r.MirrorID, sc, tb, code, []byte(cdcnative.EncodePosition(at))); err != nil {
+		return err
+	}
+	e.s.set(table, "blocked", code)
+	return nil
+}
+func (e *effects) CountSkipped(ctx context.Context, table string, n int) error {
+	sc, tb := split(table)
+	return e.r.Store.AddSkipped(ctx, e.r.MirrorID, sc, tb, n)
+}
+func (e *effects) ConsumeApproval(ctx context.Context, table string) error {
+	sc, tb := split(table)
+	if err := e.r.Store.ConsumeTruncateApproval(ctx, e.r.MirrorID, sc, tb); err != nil {
+		return err
+	}
+	e.s.mu.Lock()
+	delete(e.s.approvals, table)
+	e.s.mu.Unlock()
+	e.s.set(table, "mirrored", "")
+	return nil
+}
+func (e *effects) Journal(ctx context.Context, code, table string, detail any) error {
+	return e.r.Store.AppendEvent(ctx, e.r.MirrorID, code, table, detail)
+}
+func (e *effects) RestartSnapshot(ctx context.Context, table string) error {
+	sc, tb := split(table)
+	if err := e.r.Store.BeginTableSnapshot(ctx, e.r.MirrorID, sc, tb, "incremental"); err != nil {
+		return err
+	}
+	e.s.set(table, "snapshotting", "")
+	e.sw.Forget(table)
+	if m := e.mg(); m != nil {
+		m.Restart(table)
+	}
+	return nil
+}
+
+func lenient(state string) bool { return state == "pending" || state == "snapshotting" }
+
+// Run applies the stream of the source to the target until it must stop. A nil return means the context ended or the mirror left the running states; the supervisor decides
+// about every other return.
+func (r *Runner) Run(ctx context.Context) (retErr error) {
+	st := &state{}
+	if err := r.refresh(ctx, st); err != nil {
+		return err
+	}
+	if !running(st.m.State) {
+		return nil
+	}
+	tc, err := r.Target(ctx)
+	if err != nil {
+		return fmt.Errorf("cdcrun: the target session: %w", err)
+	}
+	defer tc.Close(context.Background())
+	var posText string
+	var curText *string
+	if err := tc.QueryRow(ctx, `SELECT position::text, snapshot_cursors::text FROM kingres_mirror.progress WHERE mirror_id = $1`, r.MirrorID).Scan(&posText, &curText); err != nil {
+		return fmt.Errorf("cdcrun: the progress row: %w", err)
+	}
+	start, err := cdcnative.DecodePosition(posText)
+	if err != nil {
+		return err
+	}
+	var resume cdcnative.Cursors
+	if curText != nil {
+		if resume, err = cdcnative.ParseCursors([]byte(*curText)); err != nil {
+			return err
+		}
+	}
+	var all, copy []string
+	for n, e := range st.tables {
+		switch e.rec.State {
+		case "excluded", "released":
+		default:
+			all = append(all, n)
+		}
+		if lenient(e.rec.State) {
+			copy = append(copy, n)
+		}
+	}
+	log := &cdcnative.CursorLog{}
+	sess, err := cdcnative.Open(ctx, r.Dial, cdcnative.SessionOptions{MirrorID: r.MirrorID, Tables: all, Copy: copy, Start: start, Resume: resume, ChunkRows: r.ChunkRows,
+		HeartbeatEvery: r.HeartbeatEvery, Log: log})
+	if err != nil {
+		return r.classifyOpen(ctx, err)
+	}
+	defer sess.Close()
+	sw := &Switcher{Mark: func(ctx context.Context, name string, at cce.Position) error {
+		sc, tb := split(name)
+		if err := r.Store.MarkTableMirrored(ctx, r.MirrorID, sc, tb, []byte(cdcnative.EncodePosition(at))); err != nil {
+			return err
+		}
+		st.set(name, "mirrored", "")
+		return nil
+	}}
+	mg := sess.Merger
+	mg.OnComplete = sw.SnapshotComplete
+	mg.OnChunk = func(table string, rows int, _ []string, _ bool) {
+		if rows > 0 {
+			sc, tb := split(table)
+			_ = r.Store.AddRows(ctx, r.MirrorID, sc, tb, int64(rows), 0)
+		}
+	}
+	fx := &effects{r: r, s: st, mg: func() *cdcnative.Merger { return mg }, sw: sw}
+	gate := &Gate{In: mg, Settings: st.settings, Tables: st, Effects: fx}
+	store := cdcnative.MirrorStore{MirrorID: r.MirrorID, RestoreEpoch: st.m.RestoreEpoch, Log: log}
+	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: st.m.Term}
+	var lastRefresh time.Time
+	lp := &applier.Loop{A: ap, Conn: tc, Src: gate, MaxTxns: r.MaxTxns, MaxWait: r.MaxWait,
+		OnStructure: func(s *cce.Structure) (*applier.Table, error) {
+			name := s.Table.String()
+			st.mu.Lock()
+			e := st.tables[name]
+			st.mu.Unlock()
+			if e == nil {
+				return nil, nil // a table that is not the mirror's: the gate drops its events; the plan has no table for it
+			}
+			tb, _, err := intransfer.TargetTable(ctx, tc, s, e.rec.TargetSchema, e.rec.TargetTable)
+			if err != nil {
+				return nil, err
+			}
+			tb.Lenient = lenient(e.rec.State)
+			sw.Register(name, tb)
+			return tb, nil
+		},
+		OnGroup: func(res applier.Result) {
+			if r.Metrics != nil {
+				r.Metrics.Applied(r.MirrorID, res)
+			}
+			if _, err := sw.Committed(ctx, res.Progress.Position); err != nil {
+				r.Log.Warn("a table could not be recorded as mirrored", "mirror", r.MirrorID, "error", err)
+			}
+			if time.Since(lastRefresh) > time.Second {
+				lastRefresh = time.Now()
+				if err := r.refresh(ctx, st); err == nil {
+					r.afterGroup(ctx, st)
+				}
+			}
+		}}
+	err = lp.Run(ctx)
+	switch {
+	case err == nil || errors.Is(err, context.Canceled):
+		return nil
+	}
+	if p, ok := IsPause(err); ok {
+		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, "table_blocked", p.Table+" "+p.Code)
+		if terr != nil {
+			return terr
+		}
+		return nil
+	}
+	if tbl, code, ok := Anomaly(err); ok {
+		return r.onAnomaly(ctx, st, tbl, code)
+	}
+	var ee *cdcnative.ErrRestoreEpoch
+	if errors.As(err, &ee) {
+		_, _ = r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "restore_epoch_changed", ee.Error())
+		return nil
+	}
+	if errors.Is(err, applier.ErrFenced) {
+		return nil // a newer leader holds the mirror
+	}
+	return err
+}
+
+func running(state string) bool {
+	switch state {
+	case "snapshotting", "streaming", "degraded":
+		return true
+	}
+	return false
+}
+
+// afterGroup moves the mirror between snapshotting, streaming and degraded as its tables change (section 6).
+func (r *Runner) afterGroup(ctx context.Context, s *state) {
+	s.mu.Lock()
+	m := s.m
+	var ts []cdcmirror.Table
+	for n, e := range s.tables {
+		ts = append(ts, cdcmirror.Table{Name: n, State: cdcmirror.TableState(e.rec.State)})
+	}
+	s.mu.Unlock()
+	want := cdcmirror.MirrorStateAfterTables(cdcmirror.OnBlocked(m.OnBlockedTable), ts)
+	if string(want) != m.State && running(m.State) {
+		if _, err := r.Store.SystemTransition(ctx, r.MirrorID, want, "tables_changed", ""); err != nil {
+			r.Log.Warn("the state of the mirror could not be moved", "mirror", r.MirrorID, "error", err)
+		}
+	}
+}
+
+// onAnomaly blocks the table an anomaly names (the gate then pauses the mirror, or skips its events under onBlockedTable = skip) and restarts the run; an anomaly that names
+// no table pauses the mirror with its code.
+func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) error {
+	if table == "" {
+		_, err := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, "")
+		return err
+	}
+	sc, tb := split(table)
+	if err := r.Store.BlockTable(ctx, r.MirrorID, sc, tb, code, []byte(`{}`)); err != nil {
+		return err
+	}
+	if cdcmirror.OnBlocked(s.settings().OnBlocked) == cdcmirror.BlockedSkip {
+		return ErrRestart
+	}
+	_, err := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, "table_blocked", table+" "+code)
+	return err
+}
+
+// classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11); anything else is returned for a retry.
+func (r *Runner) classifyOpen(ctx context.Context, err error) error {
+	msg := err.Error()
+	if strings.Contains(msg, "replication slot") && (strings.Contains(msg, "does not exist") || strings.Contains(msg, "invalidated") || strings.Contains(msg, "can no longer get changes")) {
+		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "position_lost", "the replication slot of the source is gone")
+		if terr != nil {
+			return terr
+		}
+		return nil
+	}
+	return err
+}
