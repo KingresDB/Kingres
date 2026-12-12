@@ -215,10 +215,30 @@ final class Convert {
     }
 
     /** A row as an array parallel to the descriptor's columns. */
+    /** The connectors' placeholder for a value the log did not carry (a string, or the same text as bytes). */
+    static final String CONNECTOR_UNAVAILABLE = "__debezium_unavailable_value";
+
+    static boolean isUnavailable(Object v) {
+        if (v instanceof String) {
+            return CONNECTOR_UNAVAILABLE.equals(v);
+        }
+        if (v instanceof ByteBuffer) {
+            return CONNECTOR_UNAVAILABLE.equals(new String(hexBytes((ByteBuffer) v), java.nio.charset.StandardCharsets.ISO_8859_1));
+        }
+        if (v instanceof byte[]) {
+            return CONNECTOR_UNAVAILABLE.equals(new String((byte[]) v, java.nio.charset.StandardCharsets.ISO_8859_1));
+        }
+        return false;
+    }
+
     static ArrayNode row(Struct row, List<Field> columns) {
         ArrayNode a = Frames.JSON.createArrayNode();
         for (Field f : columns) {
             Object v = row.get(f);
+            if (isUnavailable(v)) { // a LOB the log did not carry (Oracle without the LOB mode): the marker, never a value (rule E5)
+                a.addObject().put("unavailable", true);
+                continue;
+            }
             String t = value(f.schema(), v);
             if (t == null) {
                 a.addNull();

@@ -316,7 +316,12 @@ public final class Runner {
     /** The ordering key of a record for the kinds that have no GTID: the commit LSN or SCN as the connector writes it. */
     static String orderOf(String kind, Map<String, ?> off) {
         Object v = "oracle".equals(kind) ? off.get("commit_scn") : off.get("commit_lsn");
-        return v == null ? null : String.valueOf(v);
+        if (v == null) {
+            return null;
+        }
+        String s = String.valueOf(v);
+        // Oracle (Debezium 3.7): commit_scn is "<scn>:<n>:<transaction id>"; the order is the SCN alone, decimal (the transaction id is the tie breaker, design section 4)
+        return "oracle".equals(kind) && s.indexOf(':') > 0 ? s.substring(0, s.indexOf(':')) : s;
     }
 
     /** What a level answer compares: the executed GTID set (MySQL kinds) or the position the reading has reached. */
@@ -336,7 +341,7 @@ public final class Runner {
     private ObjectNode position(SourceRecord r, String gtid, boolean snapshot) {
         ObjectNode p = Frames.JSON.createObjectNode();
         p.put("kind", kind);
-        if (gtid != null) {
+        if (gtid != null && ("mysql".equals(kind) || "mariadb".equals(kind))) { // only the GTID kinds have one; the others are ordered by "order" and tied by the transaction id
             p.put("gtid", gtid);
         }
         Map<String, ?> off = r.sourceOffset();

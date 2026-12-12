@@ -52,6 +52,33 @@ class RunnerUnitTest {
         assertThrows(Props.Rejected.class, () -> Props.build("db2", "m1", spec(BASE.replace(",\"serverId\":5001", "") + ",\"readOnly\":true}"), "/s"));
     }
 
+    private static final String ORA = "{\"host\":\"db.example\",\"port\":1521,\"user\":\"c##u\",\"password\":\"pw\",\"database\":\"FREE\","
+        + "\"pdb\":\"FREEPDB1\",\"ssl\":\"verify-full\",\"tables\":[\"APP.T1\"]";
+
+    @Test
+    void oracleNeedsTheAcknowledgementOfItsOwnWrites() throws Exception {
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + "}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:mysql\"]}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":\"connector_writes:oracle\"}"), "/s"));
+        Properties p = Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:oracle\"]}"), "/s");
+        assertEquals("false", p.getProperty("lob.enabled"));
+        assertEquals("FREEPDB1", p.getProperty("database.pdb.name"));
+        assertEquals("none", p.getProperty("snapshot.locking.mode"));
+        // the other kinds do not need it
+        Props.build("mysql", "m1", spec(BASE + "}"), "/s");
+    }
+
+    @Test
+    void oracleOrderIsTheCommitScnAndTheUnavailableMarkerIsRecognised() {
+        assertEquals("2294997", Runner.orderOf("oracle", java.util.Map.of("commit_scn", "2294997:1:010009004d020000")));
+        assertEquals("77", Runner.orderOf("oracle", java.util.Map.of("commit_scn", "77")));
+        assertEquals(null, Runner.orderOf("oracle", java.util.Map.of("scn", "1")));
+        assertTrue(Convert.isUnavailable("__debezium_unavailable_value"));
+        assertTrue(Convert.isUnavailable(java.nio.ByteBuffer.wrap("__debezium_unavailable_value".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        assertFalse(Convert.isUnavailable("x"));
+        assertFalse(Convert.isUnavailable(null));
+    }
+
     @Test
     void tableNamesAreChecked() {
         assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1",

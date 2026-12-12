@@ -23,10 +23,11 @@ final class Props {
 
     /** The names kingresd may send (all kinds); kind-specific ones are checked below. */
     private static final Set<String> COMMON = Set.of("host", "port", "user", "password", "database", "tables", "columnsExcluded",
-        "readOnly", "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "ssl", "sslRootCert", "signalTable");
+        "readOnly", "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "ssl", "sslRootCert", "signalTable",
+        "acknowledge");
     private static final Map<String, Set<String>> SPECIFIC = Map.of(
         "mysql", Set.of("serverId"), "mariadb", Set.of("serverId"),
-        "sqlserver", Set.of("databaseNames"), "oracle", Set.of("pdb", "sid", "service"), "db2", Set.of());
+        "sqlserver", Set.of("databaseNames"), "oracle", Set.of("pdb"), "db2", Set.of());
     private static final Set<String> SNAPSHOT_MODES = Set.of("initial", "initial_only", "no_data", "recovery");
 
     static final Map<String, String> CONNECTOR = Map.of(
@@ -85,6 +86,20 @@ final class Props {
         p.put("database.port", Integer.toString(num(spec, "port", 1, 65535)));
         p.put("database.user", str(spec, "user", true, "[^\\u0000\\n\\r]{1,128}"));
         p.put("database.password", str(spec, "password", true, "[^\\u0000]{0,1024}"));
+        checkAcknowledgements(kind, spec);
+        if ("oracle".equals(kind)) {
+            // the container database (or the SID of a non-CDB) and, for a CDB, the pluggable database to read
+            p.put("database.dbname", str(spec, "database", true, "[A-Za-z0-9_$#]{1,128}"));
+            if (spec.has("pdb")) {
+                p.put("database.pdb.name", str(spec, "pdb", true, "[A-Za-z0-9_$#]{1,128}"));
+            }
+            p.put("database.connection.adapter", "logminer");
+            p.put("log.mining.strategy", "online_catalog"); // puts no dictionary into the redo; DDL is found by rule C8
+            p.put("log.mining.buffer.type", "memory");
+            p.put("interval.handling.mode", "string"); // ISO 8601 text; the numeric form approximates a year as 365.25 days (X7)
+            p.put("lob.enabled", "false"); // decision P25-2: no LOB columns; a LOB value in a change is the marker "unavailable"
+            p.put("snapshot.locking.mode", "none"); // the snapshot reads as of an SCN; no table lock (section 9)
+        }
         if (spec.has("databaseNames")) {
             p.put("database.names", str(spec, "databaseNames", true, "[A-Za-z0-9_$#@-]{1,128}"));
         }
@@ -156,6 +171,26 @@ final class Props {
             p.put("heartbeat.interval.ms", Integer.toString(num(spec, "heartbeatSeconds", 1, 3600) * 1000));
         }
         return new TreeMapProps(p);
+    }
+
+    /** Acknowledgements the start frame carries by name (decision P25-10); a kind that writes to its source by itself needs its own. */
+    private static void checkAcknowledgements(String kind, JsonNode spec) {
+        Set<String> given = new java.util.HashSet<>();
+        if (spec.has("acknowledge")) {
+            if (!spec.get("acknowledge").isArray()) {
+                throw new Rejected("value shape of acknowledge");
+            }
+            for (JsonNode a : spec.get("acknowledge")) {
+                if (!a.isTextual() || !a.asText().matches("[a-z_]{1,40}(:[A-Za-z0-9_$.#-]{1,200})?")) {
+                    throw new Rejected("value shape of acknowledge");
+                }
+                given.add(a.asText());
+            }
+        }
+        // Oracle's connector creates its own flush table in the connector user's schema and writes to it (X4)
+        if ("oracle".equals(kind) && !given.contains("connector_writes:oracle")) {
+            throw new Rejected("the connector writes a flush table to the Oracle source: acknowledge connector_writes:oracle");
+        }
     }
 
     /** Properties whose toString never shows the password (a property map is never logged, section 3 C12). */
