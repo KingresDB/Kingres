@@ -154,7 +154,9 @@ final class Observer {
                 if (!plain) {
                     throw new IllegalArgumentException("the observer's TLS for Oracle is not implemented in this version");
                 }
-                url = "jdbc:oracle:thin:@//" + host + ":" + port + "/" + text("database", "[A-Za-z0-9_$#]{1,128}");
+                // the tables live in the PDB: a CDB with a PDB is reached through the PDB's service, so that the catalog the observer reads and the container name of the identity are the PDB's
+                String service = spec.has("pdb") && !spec.get("pdb").asText().isEmpty() ? text("pdb", "[A-Za-z0-9_$#]{1,128}") : text("database", "[A-Za-z0-9_$#]{1,128}");
+                url = "jdbc:oracle:thin:@//" + host + ":" + port + "/" + service;
                 break;
             case "db2":
                 if (!plain) {
