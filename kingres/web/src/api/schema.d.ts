@@ -8660,7 +8660,7 @@ export interface components {
             buckets: components["schemas"]["BucketHolding"];
             /**
              * Format: int64
-             * @description Data size on this server; null when not available.
+             * @description Data size on this server; null when not available. In 0.4.1 it is always null, because kingresd does not measure the size of the data of a server (the limit is in the guide, limitations). The used bytes of the file system of the data directory are in `resources.diskUsedBytes`, and the sizes of the databases in `getDatabase`.
              */
             sizeBytes: number | null;
             /** @description Largest replay lag of any standby on this server. */
@@ -9474,12 +9474,12 @@ export interface components {
             homeShardGroupId: number | null;
             /**
              * Format: int64
-             * @description Estimated row count over all shards; null when not available.
+             * @description Estimated row count over all shards; null when not available. From 0.4.1 a distributed table has it when every shard group answered and has been analysed (the sum of the planner estimates of the leaves on all groups; a reference table has the figures of its copy). It is null while a group does not answer, so a partial sum is never shown as a total.
              */
             estimatedRows: number | null;
             /**
              * Format: int64
-             * @description Table size over all shards (primary copies); null when not available.
+             * @description Table size over all shards (primary copies); null when not available. From 0.4.1 a distributed table has it when every shard group answered (the sum of the leaves on all groups; a reference table has the size of its copy); null otherwise.
              */
             sizeBytes: number | null;
             /** @description Added in 0.50.0 (phase 23), optional. The snapshots of the table in any state but `failed`; absent when there is none. */

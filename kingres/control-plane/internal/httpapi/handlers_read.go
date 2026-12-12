@@ -34,7 +34,7 @@ func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) err
 		ManagerLeader: s.managerLeader(r.Context()),
 		Servers:       sum.Servers, Buckets: sum.Buckets, DatabaseCount: sum.DatabaseCount,
 		UnderReplicatedGroups: sum.UnderReplicatedGroups,
-		Rebalance: api.RebalanceSummary{Needed: sum.RebalanceNeeded, Reasons: sum.RebalanceReasons, Running: sum.RebalanceRunning, TaskID: sum.RebalanceTaskID},
+		Rebalance:             api.RebalanceSummary{Needed: sum.RebalanceNeeded, Reasons: sum.RebalanceReasons, Running: sum.RebalanceRunning, TaskID: sum.RebalanceTaskID},
 		AutoFailover: api.AutoFailoverSummary{Enabled: settings.AutoFailover.Enabled,
 			EventsSinceReset: settings.AutoFailover.EventsSinceReset, MaxCount: settings.AutoFailover.MaxCount},
 		Features:   settings.Features,

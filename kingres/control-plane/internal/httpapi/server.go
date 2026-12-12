@@ -196,6 +196,7 @@ type Server struct {
 	loginUser     *auth.Limiter     // login attempts per user name
 	setupLimiter  *auth.Limiter     // setup token attempts per client address
 	inst          instanceState     // start and stop of the local instance
+	resCache      resourcesCache    // the resource figures of the servers (fillResources)
 }
 
 // Route is a method and a full path pattern the server routes.
