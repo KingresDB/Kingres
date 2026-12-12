@@ -24,6 +24,7 @@ def recv(p):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--java")
+    a.add_argument("--socket", help="connect to this unix socket instead of starting a process (the socket unit or the image launcher)")
     a.add_argument("--launcher", help="run this launcher script instead of java -cp (the package test)")
     a.add_argument("--cp")
     a.add_argument("--start", required=True)
@@ -43,8 +44,22 @@ def main():
         start["token"] = json.load(open(args.token))
     env = dict(os.environ)
     env["KINGRES_CDC_TEST_PLAINTEXT"] = "1"
+    if args.socket:
+        import socket
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(args.socket)
+        class P:
+            stdin = s.makefile("wb")
+            stdout = s.makefile("rb")
+            def kill(self):
+                s.close()
+        p = P()
+        cmd = None
+    else:
+        cmd = None
     cmd = [args.launcher] if args.launcher else [args.java] + args.jopt + ["-cp", args.cp, "org.kingres.cdc.runner.Runner"]
-    p = subprocess.Popen(cmd,
+    if not args.socket:
+      p = subprocess.Popen(cmd,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     send(p, {"t": "hello", "cceVersion": 1})
     send(p, start)
