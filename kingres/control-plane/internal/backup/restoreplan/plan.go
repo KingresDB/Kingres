@@ -576,8 +576,8 @@ func planGroup(ctx context.Context, in Inputs, g Group, point *Point) (GroupPlan
 		// A target later than the newest segment of the archive can never be reached: the recovery ends before it and the restore fails after its download (issue 72). The plan
 		// refuses it, as the start does. A target inside the last segment is not known to be reachable either (the commit that it needs may be in WAL that was not archived yet): the
 		// plan says so in a note.
-		if !gp.LastArchivedAt.IsZero() && t.After(gp.LastArchivedAt) {
-			return gp, &Refusal{CodeTargetNotAllowed, fmt.Sprintf("the target time %s is later than the newest archived WAL of group %d (segment %s, archived at %s): the archive does not reach it", req.Target.Time, g.GroupID, gp.LastArchivedSegment, gp.LastArchivedAt.Format(time.RFC3339))}
+		if !gp.LastArchivedAt.IsZero() && t.After(gp.LastArchivedAt.Add(targetTolerance)) {
+			return gp, &Refusal{CodeTargetNotAllowed, fmt.Sprintf("the target time %s is later than the newest archived WAL of group %d (segment %s, archived at %s): the WAL after that is not archived yet, so the archive does not reach the target. The server archives a segment when it is full or after archive.timeoutSeconds; plan again after the next segment is archived, or switch the segment now (SELECT pg_switch_wal() on the primary of the group) and plan again", req.Target.Time, g.GroupID, gp.LastArchivedSegment, gp.LastArchivedAt.Format(time.RFC3339))}
 		}
 	default: // latest
 		path, err := pathToNewest(ctx, in.Store, g.Lineage, g.Backups, segFor)
@@ -952,3 +952,7 @@ func fillText(in Inputs, plan *Plan, point *Point) {
 		plan.Loses.HoursAfterPoint = in.Now.Sub(point.TakenAt).Hours()
 	}
 }
+
+// targetTolerance is how far a target time may lie after the time the store lists the newest archived segment at and still be planned: the clock of the store and the clock of
+// the servers differ a little, and a segment that was archived a moment ago may not be listed yet (review of 0.4.1, M2).
+const targetTolerance = 5 * time.Second
