@@ -238,24 +238,13 @@ final class Observer {
                 if (minutes != null) {
                     r.put("retentionSeconds", minutes * 60);
                 }
+                // the capture prunes its unit-of-work table together with the change data tables, so its oldest commit time is the oldest change the source still has
+                // (the change data tables of an ASNCDC registration carry no log marker of their own)
                 Long best = null;
                 try (Statement s = c.createStatement();
-                     ResultSet rs = s.executeQuery("SELECT TRIM(CD_OWNER), TRIM(CD_TABLE) FROM ASNCDC.IBMSNAP_REGISTER WHERE SOURCE_OWNER <> 'ASNCDC'")) {
-                    List<String> cds = new ArrayList<>();
-                    while (rs.next()) {
-                        cds.add(rs.getString(1) + "." + rs.getString(2));
-                    }
-                    for (String cd : cds) {
-                        if (!cd.matches("[A-Za-z0-9_$#.]+")) {
-                            continue;
-                        }
-                        try (Statement s2 = c.createStatement();
-                             ResultSet r2 = s2.executeQuery("SELECT MIN(IBMSNAP_LOGMARKER) FROM " + cd)) {
-                            if (r2.next() && r2.getTimestamp(1) != null) {
-                                long m = r2.getTimestamp(1).toInstant().getEpochSecond() * 1_000_000L;
-                                best = best == null ? m : Math.min(best, m);
-                            }
-                        }
+                     ResultSet rs = s.executeQuery("SELECT MIN(IBMSNAP_LOGMARKER) FROM ASNCDC.IBMSNAP_UOW")) {
+                    if (rs.next() && rs.getTimestamp(1) != null) {
+                        best = rs.getTimestamp(1).toInstant().getEpochSecond() * 1_000_000L;
                     }
                 }
                 if (best != null) {
