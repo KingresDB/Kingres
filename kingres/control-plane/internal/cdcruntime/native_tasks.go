@@ -261,6 +261,9 @@ func (d *Driver) prepareTables(ctx context.Context, in TaskInput) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := d.ensureTargetSchemas(ctx, m, recs); err != nil {
+		return err
+	}
 	var shapeOf func(r cdcstore.TableRecord) (cdcnative.TableShape, error)
 	if src.Kind != "postgres" {
 		shapes, err := d.dbzShapes(ctx, m, src, recs)
