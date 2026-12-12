@@ -1531,6 +1531,18 @@ Tested against Db2 11.5.9.0 Community (container `icr.io/db2_community/db2:11.5.
 
 **Not done for Db2:** a user with only the privileges of section 9, the capture's retention pruning against a long stop, a kill in the middle of a large transaction, TLS to the source, the incremental snapshot (X9), Db2 on a host with kernel parameters at their defaults, 11.5.x other than 11.5.9.
 
+### Step 5 results for MySQL (second part; agent p25run2, 2026-12-12)
+
+MySQL 8.4 container, `--default-time-zone=+05:30`, TLS on with the container's own CA.
+
+- **A transaction above `cdc.inflightBytes` blocked the runner for ever (found and fixed).** A 400000 row transaction (about 40 MB) was delivered as fragments, the window counted every fragment, and the applier acknowledges only a whole transaction (C4), so the 32 MiB window never emptied. The runner now counts only the final frame in the window; the bound for fragments is the connection (a receiver that stops reading blocks the write) and the spool's quota. After the fix the transaction flows in 21 fragments.
+- **Kill in the middle of a large transaction (400000 rows, 21 fragments):** the runner was killed after fragment 0; a restart from the token taken before the transaction redelivered it whole: 400000 distinct ids, fragment 0 byte-identical to the first run's (so a receiver may drop a repeated `(txnId, fragment)`).
+- **X5, second half:** the runner was killed in the middle of a read-only incremental snapshot (7951 of 20000 rows delivered); restarted from the last frame's token with no new signal, it continued the snapshot (the token carries `incremental_snapshot_correlation_id` and `incremental_snapshot_maximum_key`; the initial `no_data` snapshot is `SKIPPED`), and the union of both runs holds all 20000 keys, none missing. A read-only incremental snapshot advances only with source transactions (the watermark windows are GTIDs): on an idle source it stays at `IN_PROGRESS`; the guide must say so.
+- **TLS trust store (`sslRootCert`):** with `ssl: verify-ca` and the server CA in `sslRootCert` the connection works; with a different CA, and with no CA, the runner ends with `engine_failed` (the connector's message carries no cause text: "Failed to establish connection with the database: "). Both fail loudly, nothing is read.
+- **Non-UTC server zone (+05:30):** `TIMESTAMP` values come out as the exact UTC instant (`2026-07-01 12:00:00` local is `06:30:00+00`; `2026-03-08 02:30` is `2026-03-07 21:00+00`); `DATETIME(6)` is untouched (`1000-01-01 00:00:00.000001` kept).
+- **Unicode:** CJK, emoji (4-byte), right-to-left text, backslash and both quote characters, a 50 character accented string: all exact, in the snapshot and in the stream. A string with U+0000 stops the runner with `unrepresentable_value` (a PostgreSQL text cannot hold it): by design.
+- **Not done in this part:** observer session frames (Observe, Retention, Head, Structure), SR1 throughput, the same trials on MariaDB (the code is the same, the trial scripts are kind-neutral), SQL Server golden frames, the cleanup job against a long stop and the long-open-transaction resume.
+
 ### Relies on other phases (for the integrator)
 
 | On | What |

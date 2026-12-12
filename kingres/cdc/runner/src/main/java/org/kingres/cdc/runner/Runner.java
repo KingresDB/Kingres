@@ -228,7 +228,7 @@ public final class Runner {
                 if (!done.get()) {
                     String code = success ? "engine_ended" : mapFailure(message, error);
                     try {
-                        error(code, redact(message));
+                        error(code, redact(withCauses(message, error)));
                     } catch (IOException ignored) {
                         // the connection is gone
                     }
@@ -486,9 +486,15 @@ public final class Runner {
             ea.add(e);
         }
         long size = Frames.JSON.writeValueAsBytes(t).length + 4L;
-        acquire(size);
-        synchronized (winLock) {
-            windowQ.add(new long[] {mySeq, size});
+        // A fragment that is not final is not counted in the window: the applier acknowledges a transaction only when it is
+        // whole (C4), so a transaction above the window would wait for an ack that cannot come (found by the X5 trial of a
+        // 400000 row transaction). The bound for the fragments is the connection itself: a receiver that stops reading blocks
+        // this write, and the spool's quota is what makes it stop.
+        if (fin) {
+            acquire(size);
+            synchronized (winLock) {
+                windowQ.add(new long[] {mySeq, size});
+            }
         }
         fr.write(t);
     }
@@ -665,6 +671,19 @@ public final class Runner {
     }
 
     /** Removes the password (and anything that looks like one inside the text) from a message before it leaves the process. */
+    /** The message of the engine plus the class and message of up to four causes (the driver's reason is only there). */
+    static String withCauses(String message, Throwable t) {
+        StringBuilder b = new StringBuilder(message == null ? "" : message);
+        int n = 0;
+        for (Throwable c = t; c != null && n < 4; c = c.getCause() == c ? null : c.getCause(), n++) {
+            b.append(" | ").append(c.getClass().getSimpleName());
+            if (c.getMessage() != null) {
+                b.append(": ").append(c.getMessage());
+            }
+        }
+        return b.toString();
+    }
+
     String redact(String m) {
         if (m == null) {
             return "";
