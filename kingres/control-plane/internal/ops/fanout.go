@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
@@ -108,6 +109,15 @@ func (o *Ops) ApplyLocal(ctx context.Context, kind string, raw json.RawMessage) 
 			return err
 		}
 		return o.dropDB(ctx, p)
+	case ApplyTransferRules:
+		var p transferApply
+		if err := strictJSON(raw, &p); err != nil {
+			return err
+		}
+		if o.Local == nil {
+			return errors.New("this server has no instance")
+		}
+		return o.Local.ApplyTransfer(ctx, p.Set, p.Rules, p.TLSRequired)
 	case ApplyNetwork:
 		var p networkApply
 		if err := strictJSON(raw, &p); err != nil {
@@ -548,4 +558,40 @@ func localHealable(err error) bool {
 		return sqlstateHealable(msg[i:])
 	}
 	return true
+}
+
+// ApplyTransferRules is the kind that writes the access rules of the live transfers (phase 24) on a server.
+const ApplyTransferRules = "transfer.rules.apply"
+
+type transferApply struct {
+	Set         instance.TransferRules  `json:"set"`
+	Rules       []api.NetworkAccessRule `json:"rules"`
+	TLSRequired bool                    `json:"tlsRequired"`
+}
+
+// ApplyTransferRulesEverywhere writes the set of transfer rules on this server and on every other one (livetransfer.RuleApplier). The network rules are read
+// as they are stored, so the rewrite of pg_hba.conf changes nothing but the transfer lines. Every server is tried; the error names how many could not be reached,
+// and the caller repeats the call (the set is the whole set, so a repeat is harmless).
+func (o *Ops) ApplyTransferRulesEverywhere(ctx context.Context, set instance.TransferRules) error {
+	cur, err := o.GetNetworkAccess(ctx)
+	if err != nil {
+		return err
+	}
+	p := transferApply{Set: set, Rules: cur.Rules, TLSRequired: cur.TLSRequired}
+	failed := 0
+	if o.Local == nil {
+		return errors.New("this server has no instance")
+	}
+	if err := o.Local.ApplyTransfer(ctx, p.Set, p.Rules, p.TLSRequired); err != nil {
+		return fmt.Errorf("applying the transfer rules here: %w", err)
+	}
+	for _, s := range o.others(ctx) {
+		if o.Fanout.Apply(ctx, s.ID, ApplyTransferRules, p) != nil {
+			failed++
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("the transfer rules could not be applied on %d other server(s)", failed)
+	}
+	return nil
 }

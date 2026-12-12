@@ -5,6 +5,9 @@ package livetransfer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 )
@@ -66,6 +69,8 @@ type InInput struct {
 	FreeBytes     int64 // free space of the data nodes of the cluster, after the margin
 	Publication   *SourcePublication
 	RefusedSchema []string // kinds of objects the shape grammar refuses (functions, triggers, rules, and so on), by kind
+	// StructureDigests is the digest of every table of the source (schema.name to hex), so a change of structure between the report and the start makes the report stale.
+	StructureDigests map[string]string
 }
 
 // PreflightIn evaluates the facts of a source. acks are the ids that the request named; an item of insert-only tables is named
@@ -153,7 +158,7 @@ func PreflightIn(in InInput, acks []string) Report {
 			can = false
 		}
 	}
-	return Report{Items: items, CanStart: can}
+	return Report{Digest: in.Digest(), Items: items, CanStart: can}
 }
 
 // InCluster is the cluster's side of the steps that need no server of the source: the private database and its structure.
@@ -267,4 +272,19 @@ func (r *InRun) Teardown(ctx context.Context, finished bool) error {
 		return r.Journal.Transition(ctx, StateAbandoned, "")
 	}
 	return r.Journal.Transition(ctx, StateFinished, "")
+}
+
+// Digest is the digest of what the report depends on: the facts of the source that do not change by themselves from one reading to the next (the numbers of used
+// slots and senders, the sizes, the free space and the count of large objects are left out, as OutInput.Digest leaves out its volatile numbers). A start that carries
+// a digest other than the current one is refused with preflight_stale.
+func (in InInput) Digest() string {
+	cp := in
+	cp.UsedSlots, cp.UsedSenders, cp.FreeBytes, cp.LargeObjects = 0, 0, 0, 0
+	cp.Tables = append([]SourceTable(nil), in.Tables...)
+	for i := range cp.Tables {
+		cp.Tables[i].SizeBytes = 0
+	}
+	b, _ := json.Marshal(cp)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
