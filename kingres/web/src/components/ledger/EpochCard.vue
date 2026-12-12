@@ -12,12 +12,21 @@ import ProblemNotice from '@/components/ProblemNotice.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useLedgerAggregateEpoch } from '@/api/queries'
+import { keys, useLedgerAggregateEpoch, useLedgerStatusList } from '@/api/queries'
 import { safeText } from '@/lib/safe-text'
 
 const props = defineProps<{ databaseName: string }>()
 const client = useQueryClient()
-const epoch = useLedgerAggregateEpoch(() => props.databaseName)
+// The epoch is asked for only when the database publishes: otherwise the server answers 409 ledger_not_published (a red line in the console of the browser).
+const statuses = useLedgerStatusList()
+const publication = computed(
+  () => statuses.data.value?.items.find((s) => s.databaseName === props.databaseName)?.publication,
+)
+const published = computed(() => publication.value?.enabled === true)
+const epoch = useLedgerAggregateEpoch(
+  () => props.databaseName,
+  () => published.value,
+)
 const view = computed(() => epoch.data.value)
 const notice = ref<string | null>(null)
 const abandoning = ref(false)
@@ -64,8 +73,16 @@ function closeAbandon(): void {
     <p v-if="notice" class="notice tone-ok" role="status" data-testid="epoch-notice">
       <span aria-hidden="true">&#10003;</span><span>{{ notice }}</span>
     </p>
+    <p
+      v-if="databaseName && !published && !statuses.isPending.value"
+      class="muted"
+      data-testid="epoch-not-published"
+    >
+      The aggregate log has an epoch only while the database publishes its ledger. Publication is
+      off for this database (or this server does not report it).
+    </p>
     <QueryBoundary
-      v-if="databaseName"
+      v-else-if="databaseName"
       :loading="epoch.isPending.value"
       :error="epoch.error.value"
       @retry="epoch.refetch()"

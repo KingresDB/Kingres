@@ -11,13 +11,17 @@ import GateButton from '@/components/GateButton.vue'
 import FormField from '@/components/FormField.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useBackupList } from '@/api/queries'
+import { keys, useBackupList, useBackupRuns } from '@/api/queries'
 import type { components } from '@/api/schema'
 import { formatBytes } from '@/lib/format'
 
 type B = components['schemas']['Backup']
 type Level = components['schemas']['BackupVerifyRequest']['level']
 const backups = useBackupList()
+const runs = useBackupRuns()
+/** The state of the run that took a backup: a backup of one group can be complete in a run that was partial. */
+const runStateOf = (b: B): string | null =>
+  b.runId == null ? null : (runs.items.value.find((r) => r.id === b.runId)?.state ?? null)
 const running = ref(false)
 const verifying = ref<B | null>(null)
 const run = ref({ kind: 'incremental' as 'full' | 'incremental', fallbackToFull: true })
@@ -88,6 +92,13 @@ const tone = (s: string): string =>
               </td>
               <td>
                 <span class="badge" :class="tone(b.state)">{{ b.state }}</span>
+                <span
+                  v-if="runStateOf(b) && runStateOf(b) !== 'complete'"
+                  class="muted"
+                  :data-testid="`backup-run-${b.id}`"
+                >
+                  in a {{ runStateOf(b) }} run
+                </span>
               </td>
               <td>{{ formatBytes(b.sizeBytes) }}</td>
               <td>{{ formatBytes(b.storedBytes) }}</td>

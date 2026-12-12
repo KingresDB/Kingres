@@ -91,7 +91,7 @@ describe('failover and restoring primaries', () => {
     const user = userEvent.setup()
     mockConfig.unsupported.add('failoverServer')
     await renderApp('/servers')
-    const failover = (await screen.findAllByRole('button', { name: /^failover$/i }))[0]
+    const failover = (await screen.findAllByRole('button', { name: /^fail over$/i }))[0]
     await user.click(failover as HTMLElement)
     let dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))
@@ -102,7 +102,7 @@ describe('failover and restoring primaries', () => {
 
     mockConfig.unsupported.delete('failoverServer')
     await user.click(
-      (await screen.findAllByRole('button', { name: /^failover$/i }))[1] as HTMLElement,
+      (await screen.findAllByRole('button', { name: /^fail over$/i }))[1] as HTMLElement,
     )
     dialog = await screen.findByRole('dialog')
     // Graceful is what the real server refuses for now, so the first server's plan comes only with the switch.

@@ -27,6 +27,7 @@ import { formatLabel } from '@/lib/transfer'
 import { forgetUpload, listStoredUploads, type StoredUpload } from '@/lib/upload-store'
 import { ApiError, isSessionLost } from '@/api/problem'
 import { reportSessionLost } from '@/api/server-state'
+import { consoleIsSecure, INSECURE_TRANSFER_REASON } from '@/lib/transport'
 
 const props = defineProps<{
   /** Only the files of this database (the page of a database); the panel says how many others exist. */
@@ -38,7 +39,11 @@ const client = useQueryClient()
 const settings = useClusterSettings()
 const off = computed(() => settings.data.value?.dataTransfer?.enabled === false)
 const allowed = computed(() => session.can('listDataExports'))
-const exports = useDataExports(() => allowed.value && !off.value)
+// Asked only when the list can be answered: the setting is known and on, and the console is on https (the server refuses a transfer request over http with 403).
+const insecure = computed(() => !consoleIsSecure())
+const exports = useDataExports(
+  () => allowed.value && settings.data.value !== undefined && !off.value && !insecure.value,
+)
 
 const all = computed(() => exports.data.value?.items ?? [])
 const shown = computed(() =>
@@ -108,6 +113,10 @@ function levels(e: DataExport): string {
         administrator can turn it on under
         <RouterLink :to="{ name: 'settings' }">Settings, Data transfer</RouterLink>.</span
       >
+    </p>
+    <p v-else-if="insecure" class="notice tone-info" role="status" data-testid="transfers-insecure">
+      <span aria-hidden="true">&#9432;</span>
+      <span>{{ INSECURE_TRANSFER_REASON }} The list of export files is not read over HTTP.</span>
     </p>
     <QueryBoundary
       v-else

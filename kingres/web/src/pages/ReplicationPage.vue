@@ -242,7 +242,7 @@ watch(
           </div>
           <div class="stack">
             <h3>Lease of the primary</h3>
-            <GroupLeaseInfo :lease="g.lease" />
+            <GroupLeaseInfo :lease="g.lease" :standby-count="g.standbys.length" />
           </div>
         </div>
         <FailoverReadiness :readiness="g.failover" />

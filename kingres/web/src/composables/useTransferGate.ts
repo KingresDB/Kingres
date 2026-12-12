@@ -5,6 +5,7 @@
 // not part of it: `GateButton` says that. What is here is the cluster setting and an unfinished task on the table.
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import { useClusterSettings, useTasks } from '@/api/queries'
+import { consoleIsSecure, INSECURE_TRANSFER_REASON } from '@/lib/transport'
 
 /** The subject of a table task (`database/schema.table`, contract 0.14.0 and 0.19.0). */
 export const tableSubject = (database: string, schema: string, table: string): string =>
@@ -21,6 +22,7 @@ export function useTransferGate(
   const reason = computed(() => {
     if (settings.data.value?.dataTransfer?.enabled === false)
       return 'Data transfer is turned off for this cluster (Settings, Data transfer).'
+    if (!consoleIsSecure()) return INSECURE_TRANSFER_REASON
     const subject = tableSubject(toValue(database), toValue(schema), toValue(table))
     const busy = (tasks.data.value?.items ?? []).some(
       (t) =>

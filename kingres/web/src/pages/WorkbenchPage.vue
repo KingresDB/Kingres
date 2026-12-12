@@ -15,6 +15,7 @@ import { ApiError, isSessionLost } from '@/api/problem'
 import { useAnnounce } from '@/composables/useAnnounce'
 import { useApproximateAggregates, useDatabases } from '@/api/queries'
 import { formatNumber } from '@/lib/format'
+import { columnTypeName, formatCellDate } from '@/lib/workbench-values'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import { hasHidden, safeText } from '@/lib/safe-text'
 import { firstError, integerBetween } from '@/lib/validators'
@@ -206,13 +207,18 @@ function onKey(e: KeyboardEvent): void {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') void runStatement()
 }
 
-type Cell = { kind: 'null' } | { kind: 'empty' } | { kind: 'text'; text: string; quote: boolean }
-function describeCell(value: unknown): Cell {
+type Cell =
+  | { kind: 'null' }
+  | { kind: 'empty' }
+  | { kind: 'text'; text: string; quote: boolean; raw?: string }
+function describeCell(value: unknown, type = ''): Cell {
   if (value === null || value === undefined) return { kind: 'null' }
   if (typeof value === 'string') {
     if (value === '') return { kind: 'empty' }
     // The text NULL must not look like SQL NULL, and padding must be visible.
     const confusing = value.trim().toUpperCase() === 'NULL' || value !== value.trim()
+    const date = formatCellDate(type, value)
+    if (date.raw !== null) return { kind: 'text', text: date.text, quote: false, raw: date.raw }
     return { kind: 'text', text: value, quote: confusing }
   }
   return {
@@ -224,7 +230,9 @@ function describeCell(value: unknown): Cell {
 const plain = (text: string) => text.length <= LONG && !hasHidden(text)
 
 const shownRows = computed(() =>
-  (result.value?.data.rows.slice(0, visibleRows.value) ?? []).map((row) => row.map(describeCell)),
+  (result.value?.data.rows.slice(0, visibleRows.value) ?? []).map((row) =>
+    row.map((cell, j) => describeCell(cell, result.value?.data.columns[j]?.type ?? '')),
+  ),
 )
 /**
  * A cut result of a plain read (SELECT, TABLE, VALUES, SHOW) changed nothing. Any other statement is never cut
@@ -247,6 +255,11 @@ const errorHint = computed(() => {
     return 'You cancelled this statement (SQLSTATE 57014). The server ended it, and a statement that was cancelled changed nothing.'
   if (e.code === 'sql_error' && e.problem.sqlState === '57014')
     return 'The statement was cancelled because it ran longer than the time limit (SQLSTATE 57014). This is not a fault of the server: raise the timeout above, or make the statement cheaper. A statement that was cancelled changed nothing.'
+  if (
+    e.code === 'sql_error' &&
+    /multiple commands|more than one statement/i.test(e.problem.detail ?? '')
+  )
+    return 'The workbench runs one statement at a time. Remove the second statement and run it separately; nothing was changed.'
   if (e.code === 'unprocessable')
     return 'A value above 1 MiB, or a row above 16 MiB, cannot be returned. The statement failed; if it changes data, it was rolled back. Select fewer or smaller columns, for example a part of the value.'
   if (e.code === 'workbench_busy')
@@ -465,7 +478,9 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
             <tr>
               <th v-for="(c, j) in result.data.columns" :key="j" scope="col">
                 <SafeName :value="c.name" :max="80" />
-                <div class="muted mono"><SafeName :value="c.type" kind="text" :max="40" /></div>
+                <div class="muted mono">
+                  <SafeName :value="columnTypeName(c.type)" kind="text" :max="40" />
+                </div>
               </th>
             </tr>
           </thead>
@@ -479,6 +494,7 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
                   <em v-else-if="cell.kind === 'empty'" class="empty-cell"
                     ><span aria-hidden="true">""</span><span class="sr-only">empty string</span></em
                   >
+                  <span v-else-if="cell.raw" :title="cell.raw">{{ cell.text }}</span>
                   <template v-else-if="plain(cell.text)"
                     ><template v-if="cell.quote">"{{ cell.text }}"</template
                     ><template v-else>{{ cell.text }}</template></template
