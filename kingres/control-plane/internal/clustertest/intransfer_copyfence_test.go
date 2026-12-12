@@ -96,7 +96,7 @@ func TestIncomingCopyIsFencedByTheTermOfTheProgressRow(t *testing.T) {
 		t.Fatalf("a fenced copy left %d rows", n)
 	}
 	// a newer run takes the transfer while the copy runs: its transaction holds the row, the copy waits for it at its end and finds another term
-	other := c.Nodes[1].ServicePG("indb")
+	other := c.Nodes[0].ServicePG("indb") // a second session on the server that holds the local progress table
 	if _, err := other.Exec(ctx, "BEGIN"); err != nil {
 		t.Fatal(err)
 	}
