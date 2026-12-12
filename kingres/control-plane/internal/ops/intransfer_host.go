@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlshape"
@@ -156,8 +157,9 @@ func (o *Ops) IncomingServiceConn(ctx context.Context, name string) (*pgx.Conn, 
 }
 
 // IncomingRunStatements runs the statements of normalised pre-data as the role: every statement that the shape grammar accepts completely, one per round trip.
-// A refusal of the grammar or of the server ends it; the error names the kind, the position and the code, never the text. It returns the number run.
-func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, name, sql string, skip map[string]bool) (int, error) {
+// A refusal of the grammar or of the server ends it; the error names the kind, the position and the code, never the text. It returns the number run. With idempotent an
+// object that exists already (42P07, 42710) is taken as made by an earlier run.
+func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, name, sql string, skip map[string]bool, idempotent bool) (int, error) {
 	n := 0
 	err := sqlshape.Each(strings.NewReader(sql), name, sqlshape.Hints{}, func(st sqlshape.Statement, text string) error {
 		if err := ctx.Err(); err != nil {
@@ -167,6 +169,10 @@ func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, name, s
 			return nil
 		}
 		if err := execOne(ctx, conn, text); err != nil {
+			var pe *pgconn.PgError
+			if idempotent && errors.As(err, &pe) && (pe.Code == "42P07" || pe.Code == "42710") {
+				return nil // made by an earlier run of the step
+			}
 			return statementError(st, err)
 		}
 		n++
