@@ -75,7 +75,7 @@ func (m *Manager) removeDefinition() task.Definition {
 		{Name: "End the publication of the ledger chains of the server", Run: m.stepRemoveLedger},
 		{Name: "Remove the standbys of the server", Run: m.stepRemoveStandbys},
 		{Name: "Unregister the server in every database", Run: m.stepRemoveUnregister},
-		{Name: "Remove the server from the managed rules of the others", Run: m.stepRemoveTrust},
+		{Name: "Remove the server from the managed rules of the others", Run: m.inAddTurn(m.stepRemoveTrust, true)},
 		// The certificate is revoked before the step that cannot be undone (CP2-14): a task
 		// that fails at the revocation (the CA key went away) then leaves a server that is
 		// still there but cut off, never a server that is gone with a valid certificate.

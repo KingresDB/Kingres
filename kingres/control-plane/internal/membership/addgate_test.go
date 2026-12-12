@@ -81,3 +81,34 @@ func TestServerAddTurnOfAnEndedTaskIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The trust step of a server.remove rewrites the rule list of every server from the active servers: while an add is between its preparation and its record it must wait, or it would
+// drop the server that is being added, and it gives the turn back at once when it has run.
+func TestRemoveTrustStepWaitsForAnAddInProgress(t *testing.T) {
+	m := &Manager{}
+	m.addGate.live = func(context.Context, int64) bool { return true }
+	ctx := context.Background()
+	if err := m.takeAddTurn(ctx, 1); err != nil { // an add is between Prepare and Record
+		t.Fatal(err)
+	}
+	ran := make(chan struct{})
+	step := m.inAddTurn(func(context.Context, *task.Env) error { close(ran); return nil }, true)
+	go func() { _ = step(ctx, &task.Env{Task: task.Task{ID: 2}}) }()
+	select {
+	case <-ran:
+		t.Fatal("the trust step of a remove ran while an add was in progress")
+	case <-time.After(700 * time.Millisecond):
+	}
+	m.releaseAddTurn(1)
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the trust step of a remove did not run after the add finished")
+	}
+	time.Sleep(50 * time.Millisecond)
+	m.addGate.mu.Lock()
+	defer m.addGate.mu.Unlock()
+	if m.addGate.holder != 0 {
+		t.Fatalf("the remove still holds the turn (%d)", m.addGate.holder)
+	}
+}
