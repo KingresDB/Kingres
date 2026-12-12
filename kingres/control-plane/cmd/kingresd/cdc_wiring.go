@@ -97,6 +97,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		return s, err
 	}
 	o.CdcDriver = driver
+	cdcCapabilityHook(o)
 	if o.CdcCapability == nil {
 		o.CdcCapability = o.CdcCapabilityFromPackages
 	}
