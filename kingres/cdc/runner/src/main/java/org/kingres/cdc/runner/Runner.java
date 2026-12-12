@@ -409,7 +409,7 @@ public final class Runner {
         }
         Open o = open;
         open = null;
-        Map<String, ?> endOff = "db2".equals(kind) && o.lastOffset != null ? o.lastOffset : r.sourceOffset();
+        Map<String, ?> endOff = ("db2".equals(kind) || "sqlserver".equals(kind)) && o.lastOffset != null ? o.lastOffset : r.sourceOffset();
         processedGtids = processedOf(kind, endOff, o.id);
         long commitMicros = v.getInt64("ts_ms") * 1000L;
         emitTxn(o.id, o.events, o.fragment, true, commitMicros, position(endOff, o.id, false));

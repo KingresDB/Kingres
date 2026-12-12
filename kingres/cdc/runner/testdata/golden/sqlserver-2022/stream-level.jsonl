@@ -1,0 +1,19 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"sqlserver","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage","levelAnswer"]}
+{"t":"snapshotMark","type":"STARTED","aggregateType":"Initial Snapshot","data":{"connector_name":"ks1"}}
+{"t":"snapshotMark","type":"DATA_COLLECTIONS_RESOLVED","aggregateType":"Initial Snapshot","data":{"connector_name":"ks1","data_collections":"src.dbo.t1"}}
+{"t":"snapshotMark","type":"COMPLETED","aggregateType":"Initial Snapshot","data":{"connector_name":"ks1"}}
+{"t":"schemaChange","table":"src.dbo.t1","kind":"create","text":"","position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL","snapshot":"INITIAL","snapshot_completed":false},"order":"0000002e:00000c88:0003"}}
+{"t":"schemaChange","table":"src.dbo.ty","kind":"create","text":"","position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL","snapshot":"INITIAL","snapshot_completed":false},"order":"0000002e:00000c88:0003"}}
+{"t":"heartbeat","seq":1,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087259662000}
+{"t":"heartbeat","seq":2,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087264587000}
+{"t":"heartbeat","seq":3,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087269687000}
+{"t":"heartbeat","seq":4,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087274787000}
+{"t":"levelReached","nonce":"n1797087274","readPosition":"0000002e:00000c88:0003"}
+{"t":"heartbeat","seq":5,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087279887000}
+{"t":"heartbeat","seq":6,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087284888000}
+{"t":"levelReached","nonce":"n1797087288","readPosition":"0000002e:00000c88:0003"}
+{"t":"heartbeat","seq":7,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087289988000}
+{"t":"heartbeat","seq":8,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087295087000}
+{"t":"heartbeat","seq":9,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087300089000}
+{"t":"heartbeat","seq":10,"position":{"kind":"sqlserver","token":{"event_serial_no":1,"command_id":-1,"commit_lsn":"0000002e:00000c88:0003","change_lsn":"NULL"},"order":"0000002e:00000c88:0003"},"commitTime":1797087305188000}

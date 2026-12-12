@@ -26,9 +26,6 @@ var legacyHeartbeats = map[string]bool{
 	"oracle-23": true,
 }
 
-// pendingKinds have no corpus yet (step 5 records SQL Server).
-var pendingKinds = map[string]bool{"sqlserver": true}
-
 type corpusStats struct {
 	txns, finals, heartbeats, structures, unavailable, reads, truncates, schemaChanges, marks, levels, hellos, observer int
 }
@@ -192,13 +189,13 @@ func TestGoldenCorpora(t *testing.T) {
 		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
 		t.Run(name, func(t *testing.T) {
 			st := decodeCorpus(t, f)
-			if strings.HasSuffix(name, "/observer.jsonl") {
+			if strings.Contains(name, "/observer") {
 				if st.observer < 4 {
 					t.Fatalf("observer corpus too thin: %+v", st)
 				}
 				return
 			}
-			if st.hellos != 1 || st.finals == 0 || st.structures == 0 {
+			if st.hellos != 1 || (st.finals == 0 && st.levels == 0) || (st.structures == 0 && st.levels == 0) {
 				t.Fatalf("corpus too thin: %+v", st)
 			}
 			total.unavailable += st.unavailable
@@ -210,7 +207,7 @@ func TestGoldenCorpora(t *testing.T) {
 		kinds[strings.SplitN(filepath.Base(filepath.Dir(f)), "-", 2)[0]] = true
 	}
 	for _, k := range []string{"mysql", "mariadb", "sqlserver", "oracle", "db2"} {
-		if !kinds[k] && !pendingKinds[k] {
+		if !kinds[k] {
 			t.Errorf("no golden corpus for %s", k)
 		}
 	}

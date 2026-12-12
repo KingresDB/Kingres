@@ -1,0 +1,6 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"sqlserver","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage","levelAnswer"]}
+{"t":"retention","id":1,"detail":{"retentionSeconds":"not readable: The SELECT permission was denied on the object 'cdc_jobs', database 'msdb', schema 'dbo'."},"oldestLogTime":1797086358133333}
+{"t":"head","id":1,"position":{"kind":"sqlserver","token":{"commit_lsn":"0000002d:00000260:001d"},"order":"0000002d:00000260:001d"},"detail":{"source":"cdc_max_lsn (it lags the log; grant VIEW SERVER PERFORMANCE STATE): VIEW SERVER PERFORMANCE STATE permission was denied on object 'server', database 'master'."},"text":"0000002d:00000260:001d"}
+{"t":"structure","observeId":1,"structureId":0,"table":{"schema":"dbo","name":"t1"},"columns":[{"name":"id","ordinal":1,"sourceType":"INT","length":0,"precision":0,"scale":0,"nullable":false,"keyOrdinal":1},{"name":"v","ordinal":2,"sourceType":"NVARCHAR","length":50,"precision":50,"scale":0,"nullable":true,"keyOrdinal":0},{"name":"n","ordinal":3,"sourceType":"DECIMAL","length":20,"precision":20,"scale":4,"nullable":true,"keyOrdinal":0},{"name":"ts","ordinal":4,"sourceType":"DATETIME2","length":7,"precision":7,"scale":0,"nullable":true,"keyOrdinal":0}]}
+{"t":"observed","id":1}

@@ -230,6 +230,17 @@ class RunnerUnitTest {
         }
     }
 
+    /** MariaDB Connector/J accepted a self-signed server certificate when no trust store was named (found by the MariaDB TLS trial): the runner always names one. */
+    @Test
+    void mariadbAlwaysNamesATrustStore() throws Exception {
+        Properties p = Props.build("mariadb", "m1", spec(BASE + "}"), "/state");
+        String ts = p.getProperty("database.ssl.truststore");
+        org.junit.jupiter.api.Assertions.assertNotNull(ts);
+        assertTrue(ts.endsWith("cacerts"), ts);
+        assertEquals("changeit", p.getProperty("database.ssl.truststore.password"));
+        assertEquals("verify-full", p.getProperty("database.ssl.mode"));
+    }
+
     @Test
     void conversionsOfTheTrickyFamilies() {
         assertEquals("-0", Convert.flt(-0.0d));

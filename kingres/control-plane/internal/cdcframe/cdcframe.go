@@ -184,6 +184,8 @@ type Head struct {
 	Position cce.Position
 	// Text is the head in the text of its kind (a GTID set, an SCN, a log sequence number).
 	Text string
+	// Detail says where the head was read from when the kind has more than one source (SQL Server: log_end_lsn, or the capture's own max LSN, which lags).
+	Detail map[string]string
 }
 
 // ObservedStructure is the live structure of a table read by an Observe request (not a structure of the stream: it carries the id of the request and its
@@ -433,9 +435,10 @@ func Decode(payload []byte) (Frame, error) {
 		return r, nil
 	case "head":
 		var x struct {
-			ID       uint64        `json:"id"`
-			Position *wirePosition `json:"position"`
-			Text     string        `json:"text"`
+			ID       uint64            `json:"id"`
+			Position *wirePosition     `json:"position"`
+			Text     string            `json:"text"`
+			Detail   map[string]string `json:"detail"`
 		}
 		if err := json.Unmarshal(payload, &x); err != nil {
 			return nil, err
@@ -447,7 +450,7 @@ func Decode(payload []byte) (Frame, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &Head{ID: x.ID, Position: pos, Text: x.Text}, nil
+		return &Head{ID: x.ID, Position: pos, Text: x.Text, Detail: x.Detail}, nil
 	case "observed":
 		var x struct {
 			ID uint64 `json:"id"`

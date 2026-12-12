@@ -200,9 +200,13 @@ final class Observer {
                 break;
             }
             case "sqlserver": {
-                Long minutes = one(c, "SELECT TOP 1 CAST(retention AS bigint) FROM cdc.cdc_jobs WHERE job_type = 'cleanup'");
-                if (minutes != null) {
-                    r.put("retentionSeconds", minutes * 60);
+                try { // the job table is in msdb: the connector user needs SELECT on msdb.dbo.cdc_jobs (a grant of the preflight text)
+                    Long minutes = one(c, "SELECT TOP 1 CAST(retention AS bigint) FROM msdb.dbo.cdc_jobs WHERE database_id = DB_ID() AND job_type = 'cleanup'");
+                    if (minutes != null) {
+                        r.put("retentionSeconds", minutes * 60);
+                    }
+                } catch (SQLException e) {
+                    detail.put("retentionSeconds", "not readable: " + e.getMessage());
                 }
                 // fn_cdc_map_lsn_to_time answers in the server's local time: the offset to UTC is taken from the server
                 Long micros = one(c, "SELECT MIN(DATEDIFF_BIG(MICROSECOND, '1970-01-01', DATEADD(SECOND, DATEDIFF(SECOND, GETDATE(), GETUTCDATE()),"
@@ -280,11 +284,19 @@ final class Observer {
                 token.put("gtids", text);
                 break;
             case "sqlserver": {
-                String hex = str(c, "SELECT CONVERT(varchar(20), sys.fn_cdc_get_max_lsn(), 2)");
-                if (hex == null || hex.length() != 20) {
-                    throw new SQLException("fn_cdc_get_max_lsn gave " + hex);
+                // the end of the log (fn_cdc_get_max_lsn lags it: it is the last LSN the capture job has processed); reading it needs VIEW SERVER PERFORMANCE STATE
+                try {
+                    text = str(c, "SELECT log_end_lsn FROM sys.dm_db_log_stats(DB_ID())");
+                    h.putObject("detail").put("source", "log_end_lsn");
+                } catch (SQLException e) {
+                    String hex = str(c, "SELECT CONVERT(varchar(20), sys.fn_cdc_get_max_lsn(), 2)");
+                    if (hex == null || hex.length() != 20) {
+                        throw new SQLException("fn_cdc_get_max_lsn gave " + hex);
+                    }
+                    text = hex.substring(0, 8) + ":" + hex.substring(8, 16) + ":" + hex.substring(16);
+                    h.putObject("detail").put("source", "cdc_max_lsn (it lags the log; grant VIEW SERVER PERFORMANCE STATE): " + e.getMessage());
                 }
-                text = (hex.substring(0, 8) + ":" + hex.substring(8, 16) + ":" + hex.substring(16)).toLowerCase(Locale.ROOT);
+                text = text.toLowerCase(Locale.ROOT);
                 token.put("commit_lsn", text);
                 pos.put("order", text);
                 break;
